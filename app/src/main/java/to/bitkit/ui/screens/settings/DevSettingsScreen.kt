@@ -85,6 +85,11 @@ fun DevSettingsScreen(
                 switchTestTag = "DisableAllToastsToggle",
             )
 
+            if (Env.isDebug) {
+                SectionHeader("SWAPS")
+                SettingsButtonRow("Cross-chain Demo") { navController.navigateTo(Routes.CrossChainDemo) }
+            }
+
             SectionHeader("RECOVERY")
             SettingsButtonRow("Legacy Close Recovery") { navController.navigateTo(Routes.LegacyRnRecovery) }
 
