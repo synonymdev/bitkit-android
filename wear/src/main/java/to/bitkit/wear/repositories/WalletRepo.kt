@@ -401,6 +401,19 @@ class WalletRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to disconnect wallet", it, context = TAG) }
             .isSuccess
 
+    /**
+     * Syncs with Spark and loads the balance it then has, as after a payment ended whose amount Spark gives back:
+     * Spark's stored balance only follows with its next sync. A wallet that is not ready is left alone, as its
+     * next start syncs.
+     */
+    suspend fun syncBalance(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (_walletState.value.status != WalletStatus.Ready) return@runSuspendCatching
+            withTimeoutOrNull(SYNC_TIMEOUT) { sparkService.syncWallet() }
+            refreshBalance().getOrThrow()
+        }
+    }
+
     /** Loads the balance from Spark. A balance read while the wallet is wiped is dropped. */
     suspend fun refreshBalance(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
