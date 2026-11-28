@@ -27,8 +27,8 @@ class LinkEndpointsTest {
         val phone = async { phoneSession.run() }
         phoneSession.state.first { it is PairingState.Code }
         watchSession.state.first { it is PairingState.Code }
-        watchSession.confirm()
-        phoneSession.confirm(isAuthenticated = true)
+        watchSession.confirmShown()
+        phoneSession.confirmShown(isAuthenticated = true)
         val phoneLink = phone.await()
         val watchLink = watch.await()
         harness.phoneLink.onPaired(phoneLink)
@@ -82,8 +82,8 @@ class LinkEndpointsTest {
         val phone = async { phoneSession.run() }
         phoneSession.state.first { it is PairingState.Code }
         watchSession.state.first { it is PairingState.Code }
-        watchSession.confirm()
-        phoneSession.confirm()
+        watchSession.confirmShown()
+        phoneSession.confirmShown()
         val watchLink = watch.await()
         harness.phoneLink.onPaired(phone.await())
         harness.phoneLink.publishSettings(quickPayOn)

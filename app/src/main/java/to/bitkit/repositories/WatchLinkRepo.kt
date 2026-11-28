@@ -7,9 +7,11 @@ import com.synonym.bitkitcore.mnemonicToSeed
 import dagger.hilt.android.qualifiers.ApplicationContext
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
-import io.ktor.client.request.get
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.request.prepareGet
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -56,6 +58,7 @@ import to.bitkit.wearlink.PhonePairingEnv
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SettingsDoc
 import to.bitkit.wearlink.WalletLink
+import java.io.ByteArrayOutputStream
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -92,7 +95,7 @@ class WatchLinkRepo internal constructor(
     private val signingDigests: () -> Set<String>,
     private val isUnverifiedTransferAllowed: Boolean,
     private val toSeed: (String, String?) -> ByteArray,
-    private val fetchStatusList: suspend () -> String,
+    private val fetchStatusList: suspend () -> ByteArray,
 ) {
     companion object {
         private const val TAG = "WatchLinkRepo"
@@ -100,16 +103,34 @@ class WatchLinkRepo internal constructor(
         /** How long reading Google's attestation status list may take. */
         private val STATUS_TIMEOUT = 10.seconds
 
+        private const val READ_BUFFER_BYTES = 8 * 1024
+
         /**
          * Reads Google's attestation status list: one GET of a public file that is the same for everyone. The
-         * request names no user, wallet or watch.
+         * request names no user, wallet or watch. A response longer than the list may be is refused by its
+         * declared length, and otherwise as soon as that much of it was read.
          */
-        private suspend fun fetchStatusList(httpClient: HttpClient): String {
-            val response = httpClient.get(AttestationStatusList.URL) {
+        private suspend fun fetchStatusList(httpClient: HttpClient): ByteArray {
+            val request = httpClient.prepareGet(AttestationStatusList.URL) {
                 timeout { requestTimeoutMillis = STATUS_TIMEOUT.inWholeMilliseconds }
             }
-            if (!response.status.isSuccess()) throw WatchLinkError.StatusList("Server returned '${response.status}'")
-            return response.bodyAsText()
+            return request.execute { response ->
+                if (!response.status.isSuccess()) {
+                    throw WatchLinkError.StatusList("Server returned '${response.status}'")
+                }
+                val maxBytes = AttestationStatusList.MAX_BYTES
+                if ((response.contentLength() ?: 0) > maxBytes) throw WatchLinkError.StatusList("Response too long")
+                val channel = response.bodyAsChannel()
+                val body = ByteArrayOutputStream()
+                val buffer = ByteArray(READ_BUFFER_BYTES)
+                while (true) {
+                    val read = channel.readAvailable(buffer)
+                    if (read < 0) break
+                    body.write(buffer, 0, read)
+                    if (body.size() > maxBytes) throw WatchLinkError.StatusList("Response too long")
+                }
+                body.toByteArray()
+            }
         }
 
         /** The SHA-256 digests of the certificates that signed this app, which also sign the watch app. */
@@ -193,21 +214,19 @@ class WatchLinkRepo internal constructor(
             isRestartPending = true
             return
         }
+        var status: WatchPairingStatus = WatchPairingStatus.Idle
         // Started only once it is noted, so a cancel always finds it, also before it found the watch.
         val pairing = scope.launch(start = CoroutineStart.LAZY) {
-            var status: WatchPairingStatus = WatchPairingStatus.Idle
-            try {
-                val result = runSuspendCatching { pair() }
-                result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
-                status = result.fold(
-                    onSuccess = { WatchPairingStatus.Paired },
-                    onFailure = { WatchPairingStatus.Failed(it) },
-                )
-            } finally {
-                onPairingEnd(status)
-            }
+            val result = runSuspendCatching { pair() }
+            result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
+            status = result.fold(
+                onSuccess = { WatchPairingStatus.Paired },
+                onFailure = { WatchPairingStatus.Failed(it) },
+            )
         }
         job = pairing
+        // Runs however the job ends, also when a cancel overtakes its start and its body never runs.
+        pairing.invokeOnCompletion { onPairingEnd(status) }
         pairing.start()
     }
 
@@ -244,13 +263,14 @@ class WatchLinkRepo internal constructor(
     }
 
     /**
-     * The user says the code matches the watch's. [isAuthenticated] is whether the user just passed the app's PIN
-     * or biometric check; without it no wallet is sent. It only counts on a phone that has a PIN, which is the
-     * one check there is to pass.
+     * The user says [code], the one the sheet showed, matches the watch's. It confirms only the pairing that shows
+     * that code now, so never one the user has not seen. [isAuthenticated] is whether the user just passed the
+     * app's PIN or biometric check; without it no wallet is sent. It only counts on a phone that has a PIN, which
+     * is the one check there is to pass.
      */
-    suspend fun confirmPairing(isAuthenticated: Boolean) {
+    suspend fun confirmPairing(code: String, isAuthenticated: Boolean) {
         val isChecked = isAuthenticated && isPinSet()
-        synchronized(lock) { session.takeUnless { isEnding } }?.confirm(isChecked)
+        synchronized(lock) { if (!isEnding) session?.confirm(code, isChecked) }
     }
 
     /**

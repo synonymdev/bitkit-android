@@ -3,6 +3,7 @@ package to.bitkit.wear.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -49,6 +50,7 @@ fun WearNavHost(
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
+    var pairRequests by remember { mutableIntStateOf(0) }
     val currentOnLaunchRequestHandle by rememberUpdatedState(onLaunchRequestHandle)
     val currentIsSendUnderWay by rememberUpdatedState(isSendUnderWay)
     LaunchedEffect(launchRequest) {
@@ -58,6 +60,11 @@ fun WearNavHost(
         // The process is asked too, as the screen's own state follows a send that just started by a frame.
         if (isSending || currentIsSendUnderWay()) {
             Logger.info("Dropped launch request '${request::class.simpleName}' during a send", context = TAG)
+            return@LaunchedEffect
+        }
+        // The Pair screen already shows, perhaps on the end of the last pairing: it takes the request itself.
+        if (request is LaunchRequest.Pair && navController.currentBackStackEntry?.destination?.route == Routes.PAIR) {
+            pairRequests++
             return@LaunchedEffect
         }
         navController.showLaunchRequest(request)
@@ -128,6 +135,7 @@ fun WearNavHost(
         }
         composable(Routes.PAIR) {
             PairScreen(
+                pairRequests = pairRequests,
                 onClose = { navController.popBackStack(Routes.PAIR, inclusive = true) },
                 onWalletReceive = { navController.navigateClearingBackStack(Routes.HOME) },
             )
@@ -226,7 +234,6 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
  */
 private fun NavController.showPair() {
     val route = currentBackStackEntry?.destination?.route
-    if (route == Routes.PAIR) return
     val hasHome = runCatching { getBackStackEntry(Routes.HOME) }.isSuccess
     if (!hasHome && route != Routes.ONBOARDING) {
         Logger.info("Dropped the pair request outside home and onboarding", context = TAG)

@@ -1,11 +1,14 @@
 package to.bitkit.ui.sheets.watch
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.atLeast
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -136,6 +139,28 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.refresh()
 
         assertTrue(sut.uiState.value.connected?.canPair == true)
+    }
+
+    @Test
+    fun `a look that is still under way is not started again, and closing the sheet drops its result`() = test {
+        val gate = CompletableDeferred<Unit>()
+        val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
+        whenever { repo.watches() }.doSuspendableAnswer {
+            gate.await()
+            Result.success(listOf(watch))
+        }
+        val sut = WatchSheetViewModel(repo)
+        sut.onSheetOpen()
+
+        sut.refresh()
+        sut.refresh()
+        verify(repo, times(1)).watches()
+
+        sut.onSheetClose()
+        gate.complete(Unit)
+
+        assertNull(sut.uiState.value.connected)
+        assertTrue(sut.uiState.value.isLoading)
     }
 
     @Test
@@ -302,7 +327,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.onPairConfirm()
 
         assertTrue(sut.uiState.value.isAuthShown)
-        verify(repo, never()).confirmPairing(any())
+        verify(repo, never()).confirmPairing(any(), any())
     }
 
     @Test
@@ -313,8 +338,8 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         sut.onAuthSuccess()
 
-        verify(repo).confirmPairing(true)
-        verify(repo, never()).confirmPairing(false)
+        verify(repo).confirmPairing("048213", true)
+        verify(repo, never()).confirmPairing(any(), eq(false))
         assertFalse(sut.uiState.value.isAuthShown)
     }
 
@@ -328,7 +353,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.uiState.value.isAuthShown)
         assertEquals("048213", (sut.uiState.value.pairing as WatchPairStep.Code).code)
-        verify(repo, never()).confirmPairing(any())
+        verify(repo, never()).confirmPairing(any(), any())
         verify(repo, times(1)).cancelPairing()
     }
 
@@ -340,8 +365,8 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.onPairConfirm()
 
         assertFalse(sut.uiState.value.isAuthShown)
-        verify(repo).confirmPairing(false)
-        verify(repo, never()).confirmPairing(true)
+        verify(repo).confirmPairing("048213", false)
+        verify(repo, never()).confirmPairing(any(), eq(true))
     }
 
     @Test
@@ -354,7 +379,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         step(sut, WatchPairingStatus.Running(proofCode))
         sut.onAuthSuccess()
 
-        verify(repo, never()).confirmPairing(any())
+        verify(repo, never()).confirmPairing(any(), any())
     }
 
     @Test
@@ -367,7 +392,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.uiState.value.isAuthShown)
         sut.onAuthSuccess()
-        verify(repo, never()).confirmPairing(any())
+        verify(repo, never()).confirmPairing(any(), any())
     }
 
     @Test
@@ -377,7 +402,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.onPairConfirm()
 
         assertFalse(sut.uiState.value.isAuthShown)
-        verify(repo, never()).confirmPairing(any())
+        verify(repo, never()).confirmPairing(any(), any())
     }
 
     @Test
@@ -392,6 +417,34 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         sut.onSheetOpen()
         assertEquals(WatchPairStep.Sending, sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `a transfer that failed while the sheet was closed says so when the sheet opens again`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(PairingState.Transferring))
+        sut.onSheetClose()
+        pairing.update { WatchPairingStatus.Failed(LinkError.TransferFailed(StoreFailure.Failed)) }
+
+        sut.onSheetOpen()
+
+        assertEquals(WatchPairStep.Failed(R.string.settings__watch__error_store), sut.uiState.value.pairing)
+
+        sut.onSheetClose()
+        sut.onSheetOpen()
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `a transfer that paired while the sheet was closed shows as the paired watch`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(PairingState.Transferring))
+        sut.onSheetClose()
+        pairing.update { WatchPairingStatus.Paired }
+
+        sut.onSheetOpen()
+
+        assertNull(sut.uiState.value.pairing)
     }
 
     @Test

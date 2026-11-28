@@ -147,15 +147,20 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             toSeed = ::toSeed,
             fetchStatusList = {
                 statusReads++
-                statusList()
+                statusList().encodeToByteArray()
             },
         )
     }
 
     private fun watchSession() = WatchPairing(network.watch, watchLink.pairingPackets, watchEnv)
 
-    private suspend fun awaitCode() =
-        sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+    private suspend fun awaitCode(): String {
+        val status = sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+        return ((status as WatchPairingStatus.Running).state as PairingState.Code).code
+    }
+
+    private suspend fun WatchPairing.confirmShown() =
+        confirm((state.first { it is PairingState.Code } as PairingState.Code).code)
 
     private val watchEnv = object : WatchPairingEnv {
         override val appId = APP_ID
@@ -182,10 +187,8 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val watch = async { runCatching { session.run() } }
         sut.startPairing()
         val confirming = async {
-            session.state.first { it is PairingState.Code }
-            awaitCode()
-            session.confirm()
-            sut.confirmPairing(isAuthenticated)
+            session.confirmShown()
+            sut.confirmPairing(awaitCode(), isAuthenticated)
         }
         val result = watch.await()
         confirming.cancel()
@@ -367,11 +370,11 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
         sut.startPairing()
-        awaitCode()
+        val code = awaitCode()
         settings.update { it.copy(isPinEnabled = false) }
 
-        session.confirm()
-        sut.confirmPairing(isAuthenticated = true)
+        session.confirmShown()
+        sut.confirmPairing(code, isAuthenticated = true)
         watch.await()
         runCurrent()
 
@@ -408,6 +411,44 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(network.opened.isEmpty())
         assertTrue(network.sent.isEmpty())
         assertEquals(0, store.throttle.load().attempts)
+    }
+
+    @Test
+    fun `a cancel that overtakes the start of a pairing leaves the next one free to run`() = test {
+        setUp()
+        sut.startPairing()
+        sut.cancelPairing()
+        runCurrent()
+
+        assertEquals(WatchPairingStatus.Idle, sut.pairing.value)
+        assertTrue(network.opened.isEmpty())
+
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        awaitCode()
+        sut.cancelPairing()
+        watch.await()
+    }
+
+    @Test
+    fun `a confirmation of another code than the one that shows confirms nothing`() = test {
+        hasWatchWallet = false
+        setUp()
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        val code = awaitCode()
+        session.confirmShown()
+
+        sut.confirmPairing(if (code == "000000") "000001" else "000000", isAuthenticated = true)
+        runCurrent()
+
+        val shown = (sut.pairing.value as WatchPairingStatus.Running).state as PairingState.Code
+        assertFalse(shown.isConfirmed)
+        assertTrue(storedSeeds.isEmpty())
+        sut.cancelPairing()
+        watch.await()
     }
 
     @Test
@@ -449,8 +490,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
         sut.startPairing()
-        awaitCode()
-        sut.confirmPairing(isAuthenticated = true)
+        sut.confirmPairing(awaitCode(), isAuthenticated = true)
         runCurrent()
 
         sut.cancelPairing()
@@ -506,10 +546,8 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertIs<LinkError.PeerAborted>(firstWatch.await().exceptionOrNull())
         val second = watchSession()
         val secondWatch = async { runCatching { second.run() } }
-        second.state.first { it is PairingState.Code }
-        awaitCode()
-        second.confirm()
-        sut.confirmPairing(isAuthenticated = false)
+        second.confirmShown()
+        sut.confirmPairing(awaitCode(), isAuthenticated = false)
         secondWatch.await().onSuccess { watchLink.onPaired(it) }
         runCurrent()
         collecting.cancel()

@@ -10,6 +10,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -37,10 +38,12 @@ private val RESULT_TIME = 3.seconds
  * the phone's above the one button that says they match, and ends on a check or one line. Swiping the screen away
  * cancels, at every step. A watch without a wallet receives the phone's here and leaves through
  * [onWalletReceive]; every other end leaves through [onClose]. The code is hidden in ambient mode and from
- * screenshots, like the restore screens.
+ * screenshots, like the restore screens. [pairRequests] counts the phone's requests to open this screen that came
+ * while it showed: each one starts waiting anew when the last pairing has ended.
  */
 @Composable
 fun PairScreen(
+    pairRequests: Int,
     onClose: () -> Unit,
     onWalletReceive: () -> Unit,
     modifier: Modifier = Modifier,
@@ -50,6 +53,9 @@ fun PairScreen(
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnWalletReceive by rememberUpdatedState(onWalletReceive)
     val step = uiState.step
+    LaunchedEffect(pairRequests) {
+        if (pairRequests > 0) viewModel.onPairRequest()
+    }
     LaunchedEffect(step) {
         when (step) {
             is PairStep.Done -> {
@@ -123,7 +129,7 @@ private fun ConfirmButton(onClick: () -> Unit) {
         buttonSize = EdgeButtonSize.Small,
         modifier = Modifier.testTag("WatchPairConfirm")
     ) {
-        Text(text = stringResource(R.string.pair__confirm), maxLines = 1)
+        Text(text = stringResource(R.string.pair__confirm), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -145,6 +151,8 @@ private fun Message(
             text = stringResource(it),
             style = MaterialTheme.typography.titleMedium,
             textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.testTag(testTag)
         )
     }

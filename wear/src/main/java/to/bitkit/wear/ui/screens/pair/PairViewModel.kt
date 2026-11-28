@@ -40,7 +40,19 @@ class PairViewModel @Inject constructor(
         }
     }
 
-    fun onConfirmClick() = phoneLinkRepo.confirmPairing()
+    /**
+     * The phone asked for this screen while it already showed: a pairing that failed starts waiting anew, so the
+     * phone's retry is answered, and one that runs goes on.
+     */
+    fun onPairRequest() {
+        if (phoneLinkRepo.pairing.value is WatchPairingStatus.Paired) return
+        phoneLinkRepo.startPairing()
+    }
+
+    fun onConfirmClick() {
+        val step = _uiState.value.step as? PairStep.Code ?: return
+        phoneLinkRepo.confirmPairing(step.code)
+    }
 
     override fun onCleared() {
         phoneLinkRepo.cancelPairing()

@@ -4,8 +4,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.repositories.PhoneLinkRepo
@@ -74,11 +76,38 @@ class PairViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the button confirms the pairing`() = test {
+    fun `the button confirms the code that shows`() = test {
+        step(WatchPairingStatus.Running(PairingState.Code("048213", PairingMode.Proof, "Pixel 9", null)))
+
         sut.onConfirmClick()
 
-        verify(repo).confirmPairing()
+        verify(repo).confirmPairing("048213")
         verify(repo, never()).cancelPairing()
+    }
+
+    @Test
+    fun `the button confirms nothing without a code on screen`() = test {
+        sut.onConfirmClick()
+
+        verify(repo, never()).confirmPairing(any())
+    }
+
+    @Test
+    fun `the phone's request while a failed pairing still shows starts waiting anew`() = test {
+        step(WatchPairingStatus.Failed(LinkError.PeerAborted(AbortReason.Cancelled)))
+
+        sut.onPairRequest()
+
+        verify(repo, times(2)).startPairing()
+    }
+
+    @Test
+    fun `the phone's request after the watch paired starts nothing`() = test {
+        step(WatchPairingStatus.Paired(isWalletReceived = false))
+
+        sut.onPairRequest()
+
+        verify(repo, times(1)).startPairing()
     }
 
     @Test

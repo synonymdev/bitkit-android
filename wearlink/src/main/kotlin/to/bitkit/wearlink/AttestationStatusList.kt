@@ -33,13 +33,14 @@ class AttestationStatusList private constructor(private val entries: Map<String,
         private const val HEX_RADIX = 16
 
         /**
-         * Reads the list as Google publishes it: `entries`, keyed by a certificate's serial number in hexadecimal,
-         * each with a `status`. Fails with [LinkError.Malformed] for anything else, so a response that is not the
-         * list is never taken for an empty one.
+         * Reads the list as Google publishes it, from the [body] of the response: `entries`, keyed by a
+         * certificate's serial number in hexadecimal, each with a `status`. Fails with [LinkError.Malformed] for
+         * anything else, or beyond [MAX_BYTES], so a response that is not the list is never taken for an empty one.
          */
-        fun parse(json: String): AttestationStatusList {
-            if (json.length > MAX_BYTES) throw LinkError.Malformed()
+        fun parse(body: ByteArray): AttestationStatusList {
+            if (body.size > MAX_BYTES) throw LinkError.Malformed()
             val entries = runCatching {
+                val json = body.decodeToString(throwOnInvalidSequence = true)
                 val listed = linkJson.parseToJsonElement(json).jsonObject.getValue("entries").jsonObject
                 listed.entries.associate { (serial, entry) -> key(serial) to status(entry as? JsonObject) }
             }.getOrElse { throw LinkError.Malformed(it) }

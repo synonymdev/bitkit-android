@@ -160,6 +160,8 @@ class PhoneLinkRepo internal constructor(
     init {
         transport.attach(::onPacket)
         scope.launch {
+            // An erase the phone was told about is finished when the process starts, whatever started it.
+            if (walletRepo.isWipePending()) walletRepo.recover()
             // Keys that no record owns belong to a pairing that a wallet wipe took with the settings.
             runSuspendCatching { if (store.load() == null) keys.clear() }
                 .onFailure { Logger.warn("Failed to delete link keys without a pairing", it, context = TAG) }
@@ -200,9 +202,12 @@ class PhoneLinkRepo internal constructor(
         if (session === pairing && !isEnding) _pairing.update { WatchPairingStatus.Running(state) }
     }
 
-    /** The wearer says the code matches the phone's. A session that was cancelled is not confirmed. */
-    fun confirmPairing(): Unit = synchronized(lock) {
-        if (!isEnding) session?.confirm()
+    /**
+     * The wearer says [code], the one the screen showed, matches the phone's. Only the session that shows that code
+     * now is confirmed, and never one that was cancelled.
+     */
+    fun confirmPairing(code: String): Unit = synchronized(lock) {
+        if (!isEnding) session?.confirm(code)
     }
 
     /** Ends the pairing that runs, as when the Pair screen goes away, and forgets the last one's end. */

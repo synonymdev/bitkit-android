@@ -91,6 +91,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private lateinit var phoneLink: PhoneLink
     private lateinit var sut: PhoneLinkRepo
     private var phoneSeed = SeedPayload(NETWORK, MNEMONIC, PASSPHRASE)
+    private var isWipePending = false
 
     private fun TestScope.setUp() {
         network = FakeLinkNetwork(backgroundScope)
@@ -103,6 +104,8 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         }
         whenever { walletRepo.eraseByPhone() }.thenReturn(Result.success(Unit))
         whenever { walletRepo.noteEraseByPhone() }.thenReturn(Result.success(Unit))
+        whenever { walletRepo.isWipePending() }.thenReturn(isWipePending)
+        whenever { walletRepo.recover() }.thenReturn(Result.success(Unit))
         sut = PhoneLinkRepo(
             ioDispatcher = testDispatcher,
             transport = network.watch,
@@ -144,10 +147,10 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val session = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
         val phone = async { runCatching { session.run() } }
         val confirming = async {
-            session.state.first { it is PairingState.Code }
+            val code = (session.state.first { it is PairingState.Code } as PairingState.Code).code
             sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
-            sut.confirmPairing()
-            session.confirm(isAuthenticated = true)
+            sut.confirmPairing(code)
+            session.confirm(code, isAuthenticated = true)
         }
         val result = phone.await()
         confirming.cancel()
@@ -335,6 +338,41 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `an erase that was noted and not finished is finished when the process starts`() = test {
+        isWipePending = true
+
+        setUp()
+        runCurrent()
+
+        verify(walletRepo).recover()
+    }
+
+    @Test
+    fun `a start with no erase noted leaves the wallet's storage alone`() = test {
+        setUp()
+        runCurrent()
+
+        verify(walletRepo, never()).recover()
+    }
+
+    @Test
+    fun `a pairing asked for after the last one failed waits anew and pairs`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        sut.startPairing()
+        val first = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
+        val firstPhone = async { runCatching { first.run() } }
+        sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+        first.cancel()
+        firstPhone.await()
+        sut.pairing.first { it is WatchPairingStatus.Failed }
+
+        // The Pair screen still shows that end when the phone asks again.
+        assertTrue(pair().isSuccess)
+        assertNotNull(store.load())
+    }
+
+    @Test
     fun `link keys that no pairing owns are deleted at start`() = test {
         watchKeys.import("wearlink.0102030405060708.phone", ByteArray(32))
 
@@ -366,14 +404,15 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.startPairing()
         val first = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
         val firstPhone = async { runCatching { first.run() } }
-        sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+        val shown = sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+        val code = ((shown as WatchPairingStatus.Running).state as PairingState.Code).code
 
         // The screen closes and a new one opens before the session has ended.
         sut.cancelPairing()
         sut.startPairing()
 
         assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
-        sut.confirmPairing()
+        sut.confirmPairing(code)
         assertIs<LinkError.PeerAborted>(firstPhone.await().exceptionOrNull())
         runCurrent()
         assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
