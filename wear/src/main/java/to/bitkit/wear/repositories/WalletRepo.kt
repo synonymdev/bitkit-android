@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.NetworkMonitor
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
@@ -49,6 +51,7 @@ class WalletRepo @Inject constructor(
     private val deviceLock: DeviceLock,
     private val networkMonitor: NetworkMonitor,
     private val foregroundMonitor: ForegroundMonitor,
+    private val sendMonitor: SendMonitor,
 ) {
     companion object {
         private const val TAG = "WalletRepo"
@@ -59,7 +62,10 @@ class WalletRepo @Inject constructor(
         /** How long the wallet sync may take before the start counts as failed; a first sync took about 3.5 minutes. */
         val SYNC_TIMEOUT = 5.minutes
 
-        /** How long the app may be off screen before Spark is disconnected, so a glance away keeps it connected. */
+        /**
+         * How long the app may be off screen before Spark is disconnected, so a glance away keeps it connected. It
+         * counts from the end of [SendMonitor.isSettling] when a payment sent from this watch is still settling.
+         */
         val BACKGROUND_GRACE = 10.seconds
 
         /** How long an offline wallet waits before each try to sync again; the last wait repeats. */
@@ -316,7 +322,12 @@ class WalletRepo @Inject constructor(
             return
         }
         graceJob = scope.launch {
-            delay(BACKGROUND_GRACE)
+            // A payment sent from this watch that is still settling keeps Spark connected, for as long as its hold
+            // lasts, so its outcome is learned. A lock does not wait for it.
+            do {
+                sendMonitor.isSettling.first { !it }
+                delay(BACKGROUND_GRACE)
+            } while (sendMonitor.isSettling.value)
             // Returning to the app cancels only the wait above, never a pause that began.
             withContext(NonCancellable) { pause() }
         }
@@ -324,6 +335,10 @@ class WalletRepo @Inject constructor(
 
     private suspend fun pause() {
         if (isForeground) return
+        // Not ready from before the disconnect on, which can take seconds: an app that returns meanwhile must not
+        // price or send on a wallet that is going away. It reads as connecting, which starts nothing by itself,
+        // until the disconnect is over and the wallet is paused.
+        _walletState.update { if (it.status == WalletStatus.Ready) it.copy(status = WalletStatus.Connecting) else it }
         val isDisconnected = disconnectQuietly()
         _walletState.update { if (it.status in pausableStatuses) it.copy(status = WalletStatus.Paused) else it }
         if (isDisconnected) Logger.info("Disconnected wallet because the app left the screen", context = TAG)

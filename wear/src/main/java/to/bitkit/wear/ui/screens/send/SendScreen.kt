@@ -72,7 +72,8 @@ private const val LOADING_ICON_ALPHA = 0.4f
  * flow by itself ([onClose]). The amount entry shows only for an input that names no amount. Offline before the
  * send starts, the flow ends on a refusal of its own. While a send is under way the screen stays on and cannot be
  * left ([onBusyChange]). In ambient mode a step with an amount hides behind a
- * dimmed bolt, as no amount shows on the always-on screen.
+ * dimmed bolt, as no amount shows on the always-on screen; a pending or unknown result stays readable there, without
+ * its amount.
  */
 @Composable
 fun SendScreen(
@@ -101,10 +102,13 @@ fun SendScreen(
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     val step = uiState.step
-    LaunchedEffect(step is SendStep.Done, step is SendStep.Failed, step is SendStep.Offline) {
+    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again.
+    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
         when (step) {
             is SendStep.Done if step.result == SendResult.Sent ->
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // Softer than the other two: the payment is under way, neither done nor refused.
+            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
             is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
             else -> Unit
         }
@@ -142,7 +146,7 @@ fun TagRefusedScreen(
 }
 
 @Composable
-private fun Content(
+internal fun Content(
     uiState: SendUiState,
     isAmbient: Boolean,
     onAmountChange: (String) -> Unit,
@@ -153,7 +157,8 @@ private fun Content(
 ) {
     val step = uiState.step
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
-    if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || step is SendStep.Done)) {
+    val isSent = step is SendStep.Done && step.result == SendResult.Sent
+    if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
         return
     }
@@ -174,7 +179,7 @@ private fun Content(
             modifier = modifier
         )
         is SendStep.Sending -> Sending(isWaiting = step.isWaiting, modifier = modifier)
-        is SendStep.Done -> Done(step = step, modifier = modifier)
+        is SendStep.Done -> Done(step = step, isAmountShown = !isAmbient, modifier = modifier)
         is SendStep.Failed -> Refusal(
             icon = R.drawable.ic_close,
             text = stringResource(step.failure.text),
@@ -402,8 +407,10 @@ private fun Sending(
 @Composable
 private fun Done(
     step: SendStep.Done,
+    isAmountShown: Boolean,
     modifier: Modifier = Modifier,
 ) {
+    val amount = step.amount.takeIf { isAmountShown }
     CenteredScreen(modifier = modifier) {
         when (step.result) {
             SendResult.Sent -> {
@@ -413,7 +420,7 @@ private fun Done(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.testTag("WatchSendSent")
                 )
-                SmallAmountRow(amount = step.amount, amountTag = "WatchSendResultAmount")
+                amount?.let { SmallAmountRow(amount = it, amountTag = "WatchSendResultAmount") }
             }
             SendResult.Pending -> {
                 StatusIcon(icon = R.drawable.ic_schedule, tint = Colors.White64)
@@ -422,6 +429,7 @@ private fun Done(
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.testTag("WatchSendPending")
                 )
+                amount?.let { SmallAmountRow(amount = it, amountTag = "WatchSendResultAmount") }
             }
             SendResult.Unknown -> {
                 StatusIcon(icon = R.drawable.ic_schedule, tint = Colors.White64)
@@ -595,6 +603,21 @@ private fun PreviewSent() {
     WearPreview {
         Content(
             uiState = SendUiState(step = SendStep.Done(SendResult.Sent, PreviewBitcoin)),
+            isAmbient = false,
+            onAmountChange = {},
+            onAmountConfirm = {},
+            onHoldComplete = {},
+            onCloseClick = {},
+        )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewPending() {
+    WearPreview {
+        Content(
+            uiState = SendUiState(step = SendStep.Done(SendResult.Pending, PreviewBitcoin)),
             isAmbient = false,
             onAmountChange = {},
             onAmountConfirm = {},

@@ -130,9 +130,11 @@ sealed class SendError(message: String, cause: Throwable? = null) : AppError(mes
 
     /**
      * A send of this request is still under way, from the watch or the phone: Spark lists it as pending, or Spark
-     * has not returned the watch's own call of it yet.
+     * has not returned the watch's own call of it yet. [paymentId] and [amountSats] are those of the payment Spark
+     * lists, when it lists one.
      */
-    class InFlight : SendError("A payment of this request is under way")
+    class InFlight(val paymentId: String? = null, val amountSats: ULong? = null) :
+        SendError("A payment of this request is under way")
 
     /**
      * Another send holds the wallet: one that is running, or one of another request whose call Spark has not
@@ -147,9 +149,11 @@ sealed class SendError(message: String, cause: Throwable? = null) : AppError(mes
      * The send was handed to Spark and its outcome could not be learned: it may have been paid. Never shown as a
      * plain failure; the activity list tells once Spark lists it. Sending the same request again from this watch
      * goes out under the same idempotency key, an invoice's derived from its payment hash and a Spark address's kept
-     * until its outcome is known, so it cannot pay twice.
+     * until its outcome is known, so it cannot pay twice. [paymentId] is the id Spark lists the payment under if it
+     * went out.
      */
-    class Unknown(cause: Throwable? = null) : SendError("The payment's outcome is not known yet", cause)
+    class Unknown(cause: Throwable? = null, val paymentId: String? = null) :
+        SendError("The payment's outcome is not known yet", cause)
 }
 
 /** Why an invoice to receive with could not be made. */

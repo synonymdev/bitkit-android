@@ -25,6 +25,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.nfc.NfcRepeatGuard
 import to.bitkit.wear.ui.components.BezelLoading
+import to.bitkit.wear.ui.components.SendOutcomeOverlay
 import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.start.StartErrorScreen
 import to.bitkit.wear.ui.theme.BitkitWearTheme
@@ -83,6 +84,8 @@ class MainActivity : ComponentActivity() {
                                 isSendUnderWay = { launchGate.isSending },
                             )
                         }
+                        // Over every screen, and only with a wallet's screens up: an outcome is a wallet's.
+                        if (uiState.startRoute != null) SendOutcomeOverlay()
                         if (uiState.isStarting) BezelLoading()
                         if (uiState.isRecoveryFailed) {
                             StartErrorScreen(
