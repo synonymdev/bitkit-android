@@ -9,6 +9,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -54,7 +55,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * The timers here count the time the watch is awake, which stands still while it sleeps, so the expiry is also read
  * from the wall clock, [nowSecs]: whenever the tag's request is published, when the screen starts to offer it
- * ([isTagCurrent]), and when the screen shows again ([onShow]), which replaces an invoice that expired meanwhile.
+ * ([isTagCurrent]), and when the screen shows again ([onShow]), which replaces an invoice that expired meanwhile
+ * and sets the timers of one that did not to what the wall clock leaves of them.
  */
 @HiltViewModel
 class ReceiveViewModel internal constructor(
@@ -63,7 +65,7 @@ class ReceiveViewModel internal constructor(
     private val settingsStore: SettingsStore,
     nfcMonitor: NfcMonitor,
     private val nowSecs: () -> Long,
-    private val revokeTag: (String) -> Unit = NfcTagEmitter::revoke,
+    private val revokeTag: () -> Unit = NfcTagEmitter::revoke,
 ) : ViewModel() {
     companion object {
         private const val TAG = "ReceiveViewModel"
@@ -103,7 +105,7 @@ class ReceiveViewModel internal constructor(
 
     private var job: Job? = null
 
-    /** Asks the rotation to read the wall clock again: see [onShow]. */
+    /** Asks the rotation and the tag to read the wall clock again: see [onShow]. */
     private val clockChecks = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     init {
@@ -114,16 +116,20 @@ class ReceiveViewModel internal constructor(
     fun onRefreshClick() = refresh()
 
     /**
-     * The screen shows again, after the app returned or ambient mode ended: the watch may have slept past the
-     * invoice's expiry, so its tag request goes at once and the rotation replaces the invoice now.
+     * The screen shows again, after the app returned, ambient mode ended or the wearer asked for the QR: the watch
+     * may have slept past the invoice's expiry, so its tag request goes at once and the rotation replaces the
+     * invoice now. An invoice that is not due yet has its timers set again from the wall clock.
      */
     fun onShow() {
         _uiState.update { if (it.nfcUri != null && !isCurrent(it.expiresAtSecs)) it.copy(nfcUri = null) else it }
         clockChecks.tryEmit(Unit)
     }
 
-    /** Whether the invoice on screen has not expired by the watch's clock; asked whenever its tag starts. */
-    fun isTagCurrent(): Boolean = isCurrent(_uiState.value.expiresAtSecs)
+    /**
+     * Whether the invoice on screen still has a tag request and has not expired by the watch's clock; asked
+     * whenever its tag starts, so a request that was taken away a frame ago, as a paid one, is not started again.
+     */
+    fun isTagCurrent(): Boolean = _uiState.value.let { it.nfcUri != null && isCurrent(it.expiresAtSecs) }
 
     private fun isCurrent(expiresAtSecs: Long?): Boolean = expiresAtSecs != null && nowSecs() < expiresAtSecs
 
@@ -136,9 +142,10 @@ class ReceiveViewModel internal constructor(
             val rotation = launch { rotate(watcherScope, paid) }
             val payment = paid.await()
             // Paid: the tag goes first, before anything here suspends, so a paid invoice is never offered. It is
-            // also taken from the NFC service here, a frame before the screen stops the offer.
+            // also taken from the NFC service here, a frame before the screen stops the offer: whatever it holds,
+            // since only this screen publishes, and it may still hold the request of an invoice just replaced.
             coroutineContext.cancelChildren()
-            _uiState.value.nfcUri?.let(revokeTag)
+            revokeTag()
             _uiState.update { it.copy(nfcUri = null) }
             rotation.join()
             Logger.info("Received payment '${payment.id}'", context = TAG)
@@ -178,9 +185,7 @@ class ReceiveViewModel internal constructor(
                 withTimeoutOrNull(expiresIn.coerceAtLeast(lifetime + EXPIRY_MARGIN)) { paymentsRepo.awaitPaid(invoice) }
                     ?.let { paid.complete(it) }
             }
-            // The delay stands still while the watch sleeps, so a screen that shows again asks the wall clock too.
-            val replaceAtSecs = nowSecs() + lifetime.inWholeSeconds
-            withTimeoutOrNull(lifetime) { clockChecks.first { nowSecs() >= replaceAtSecs } }
+            awaitWallClock(untilSecs = nowSecs() + lifetime.inWholeSeconds, timeout = lifetime)
             Logger.debug("Replacing invoice '${invoice.paymentHash}' before it expires", context = TAG)
             // An invoice the watch slept past is not shown while its replacement is made.
             val isExpired = nowSecs() >= expiresAtSecs && expiresIn > Duration.ZERO
@@ -189,10 +194,24 @@ class ReceiveViewModel internal constructor(
     }
 
     /**
+     * Waits [timeout], which ends at [untilSecs] on the wall clock. The timeout stands still while the watch sleeps,
+     * so at every [clockChecks] it is set again to what the wall clock leaves of it, and a watch that woke before
+     * [untilSecs] and stays awake still returns on time.
+     */
+    private suspend fun awaitWallClock(untilSecs: Long, timeout: Duration) {
+        var left = timeout
+        while (left > Duration.ZERO) {
+            withTimeoutOrNull(left) { clockChecks.first() } ?: return
+            left = (untilSecs - nowSecs()).seconds
+        }
+    }
+
+    /**
      * Keeps [ReceiveUiState.nfcUri] at [invoice]'s request while that invoice is the one on screen, the wallet is
-     * ready and the invoice has not expired, by [expiresIn] and by the wall clock at every publish, and takes it away
-     * at the first of them that ends. A wallet that was not ready may have been paid meanwhile, so the request
-     * returns only after Spark's list was read and shows no payment; one it shows completes [paid].
+     * ready and the invoice has not expired, by [expiresIn] set again from the wall clock (see [awaitWallClock])
+     * and by the wall clock at every publish, and takes it away at the first of them that ends. A wallet that was
+     * not ready may have been paid meanwhile, so the request returns only after Spark's list was read and shows no
+     * payment; one it shows completes [paid].
      */
     private suspend fun offerTag(
         invoice: ReceiveInvoice,
@@ -204,26 +223,30 @@ class ReceiveViewModel internal constructor(
         fun set(value: String?) = _uiState.update { if (it.qrContent == qrContent) it.copy(nfcUri = value) else it }
         var wasAway = false
         try {
-            withTimeoutOrNull(expiresIn) {
-                walletRepo.walletState.map { it.status == WalletStatus.Ready }
-                    .distinctUntilChanged()
-                    .collectLatest { isReady ->
-                        if (!isReady) {
-                            wasAway = true
-                            set(null)
-                            return@collectLatest
-                        }
-                        if (wasAway) {
-                            // A list that cannot be read keeps the tag away until the wallet is ready anew.
-                            val receipt = paymentsRepo.findPaid(invoice).getOrElse { return@collectLatest }
-                            if (receipt != null) {
-                                paid.complete(receipt)
+            coroutineScope {
+                val offer = launch {
+                    walletRepo.walletState.map { it.status == WalletStatus.Ready }
+                        .distinctUntilChanged()
+                        .collectLatest { isReady ->
+                            if (!isReady) {
+                                wasAway = true
+                                set(null)
                                 return@collectLatest
                             }
-                            wasAway = false
+                            if (wasAway) {
+                                // A list that cannot be read keeps the tag away until the wallet is ready anew.
+                                val receipt = paymentsRepo.findPaid(invoice).getOrElse { return@collectLatest }
+                                if (receipt != null) {
+                                    paid.complete(receipt)
+                                    return@collectLatest
+                                }
+                                wasAway = false
+                            }
+                            set(uri.takeIf { isCurrent(invoice.expiresAtSecs.toLong()) })
                         }
-                        set(uri.takeIf { isCurrent(invoice.expiresAtSecs.toLong()) })
-                    }
+                }
+                awaitWallClock(untilSecs = invoice.expiresAtSecs.toLong(), timeout = expiresIn)
+                offer.cancel()
             }
         } finally {
             set(null)

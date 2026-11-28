@@ -110,7 +110,7 @@ class NfcTagOfferTest {
     fun `a revoked request is served no more, and its offer still closes the route when it stops`() {
         sut.start(URI)
 
-        NfcTagEmitter.revoke(URI)
+        NfcTagEmitter.revoke()
         assertNull(read())
 
         sut.stop()

@@ -38,16 +38,16 @@ class NfcTagEmitterTest {
     fun `a revoked request is served no more, whoever published it`() {
         NfcTagEmitter.publish("lightning:lnbc1").also(tokens::add)
 
-        NfcTagEmitter.revoke("lightning:lnbc1")
+        NfcTagEmitter.revoke()
 
         assertNull(NfcTagEmitter.currentMessage())
     }
 
     @Test
-    fun `revoking another request leaves the published one`() {
-        NfcTagEmitter.publish("lightning:lnbc2").also(tokens::add)
+    fun `revoking while nothing is published leaves the next request alone`() {
+        NfcTagEmitter.revoke()
 
-        NfcTagEmitter.revoke("lightning:lnbc1")
+        NfcTagEmitter.publish("lightning:lnbc2").also(tokens::add)
 
         assertArrayEquals(NdefCodec.encodeUriMessage("lightning:lnbc2"), NfcTagEmitter.currentMessage())
     }

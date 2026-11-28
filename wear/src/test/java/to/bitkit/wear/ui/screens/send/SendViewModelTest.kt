@@ -323,6 +323,45 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a flow whose screen left while quickpay was decided sends nothing`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        val decision = CompletableDeferred<Unit>()
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).doSuspendableAnswer {
+            decision.await()
+            it.getArgument<() -> Boolean>(1)()
+        }
+        val sut = createSut()
+
+        // Another request took this flow off the back stack: its entry stops before its view model is cleared.
+        sut.onShownChange(false)
+        decision.complete(Unit)
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a flow whose screen is not shown asks no quickpay`() = test {
+        val parsed = CompletableDeferred<Unit>()
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.prepare(any(), anyOrNull())).doSuspendableAnswer {
+            parsed.await()
+            Result.success(prepared)
+        }
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        val sut = createSut()
+
+        sut.onShownChange(false)
+        parsed.complete(Unit)
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
     fun `a quickpay send that fails shows the failure like any other`() = test {
         val prepared = prepared()
         stubInvoice(prepared)
