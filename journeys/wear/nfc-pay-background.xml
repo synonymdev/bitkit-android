@@ -4,9 +4,11 @@
     app with an `NDEF_DISCOVERED` intent, the review shows the tag's amount, a repeat of the same tap changes nothing,
     and holding the pay button pays. The emulators have no NFC, so no tag can be tapped there; `adb` sends the intent
     the dispatch would send, with the request as its data and without the tag and its message. That checks the
-    manifest filter, the intent reaching the open app, the reading of the request and the send flow. It does not
-    check that a watch reads a tag and dispatches it, which the manual tests in journeys/wear/README.md › NFC cover
-    on a physical watch. Emulator and physical watch.
+    manifest filter, `onNewIntent`, the repeat filter and the send flow. The reading of a tag's message is
+    unit-tested only (`LaunchRequestTest`): a real tap always carries it, and `adb` cannot. `adb` also adds
+    `FLAG_ACTIVITY_NEW_TASK` and names the package, which the NFC stack does not, so this does not check where a
+    real tap arrives or that a watch reads a tag at all; the manual tests in journeys/wear/README.md › NFC cover
+    those on a physical watch. Emulator and physical watch.
 
     Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
     see journeys/wear/README.md › Local ./spark stack, with the app open on the Balance page and the loading ring
@@ -25,7 +27,6 @@
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
     <action>Wait up to 15 s until "WatchSendSent" is listed</action>
     <action>Verify "WatchSendResultAmount" reads "1 000"</action>
-    <action>Wait 4 s</action>
-    <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
+    <action>Wait up to 6 s until "WatchHomeBalance" is listed: the flow closed by itself on the Balance page</action>
   </actions>
 </journey>
