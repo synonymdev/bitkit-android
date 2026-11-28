@@ -41,7 +41,7 @@
     <string name="restore__checksum_review">Controleren</string>
     <string name="restore__checksum_title">Ongeldige zin</string>
     <string name="restore__error_failed">Wallet opslaan mislukt</string>
-    <string name="restore__error_insecure">Geen veilige hardware</string>
+    <string name="restore__error_insecure">Onveilige hardware</string>
     <plurals name="restore__length_words">
         <item quantity="one">%1$d woord</item>
         <item quantity="other">%1$d woorden</item>
@@ -80,13 +80,16 @@
     <string name="send__waiting">Wachten op netwerk</string>
     <string name="settings__pair">Telefoon koppelen</string>
     <string name="settings__phone">Telefoon</string>
-    <string name="settings__unpair_confirm_title">Telefoon ontkoppelen?</string>
     <string name="settings__phone_settings">Telefooninstellingen</string>
     <string name="settings__phone_settings_failed">Importeren mislukt</string>
     <string name="settings__remove_wallet">Wallet verwijderen</string>
+    <string name="settings__remove_wallet_confirm">Verwijderen</string>
     <string name="settings__remove_wallet_confirm_title">Wallet verwijderen?</string>
     <string name="settings__remove_wallet_failed">Wallet verwijderen mislukt</string>
     <string name="settings__title">Instellingen</string>
+    <string name="settings__unpair_confirm">Ontkoppelen</string>
+    <string name="settings__unpair_confirm_title">Telefoon ontkoppelen?</string>
+    <string name="settings__unpair_failed">Ontkoppelen mislukt</string>
     <string name="unsupported__text">Geen Spark op dit netwerk</string>
     <string name="unsupported__text_mainnet">Nog niet op mainnet</string>
     <string name="unsupported__title">Niet ondersteund</string>
