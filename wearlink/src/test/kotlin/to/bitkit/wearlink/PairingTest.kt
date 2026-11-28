@@ -51,8 +51,8 @@ class PairingTest {
     private suspend fun Run.confirmBoth(isAuthenticated: Boolean = true) {
         phoneCode()
         watchCode()
-        watchSession.confirm()
-        phoneSession.confirm(isAuthenticated)
+        watchSession.confirmShown()
+        phoneSession.confirmShown(isAuthenticated)
     }
 
     private fun LinkHarness.seedPackets() = network.sent.filter { it.path == LinkPaths.SEED }
@@ -138,13 +138,13 @@ class PairingTest {
         run.phoneCode()
         run.watchCode()
 
-        run.phoneSession.confirm(isAuthenticated = true)
+        run.phoneSession.confirmShown(isAuthenticated = true)
         runCurrent()
         assertFalse(run.phone.isCompleted)
         assertFalse(run.watch.isCompleted)
         assertTrue((run.phoneSession.state.value as PairingState.Code).isConfirmed)
 
-        run.watchSession.confirm()
+        run.watchSession.confirmShown()
         assertTrue(run.phone.await().isSuccess)
         assertTrue(run.watch.await().isSuccess)
     }
@@ -369,7 +369,7 @@ class PairingTest {
         assertEquals(relay.phoneSide().code, phoneCode.code)
         assertEquals(relay.watchSide().code, watchCode.code)
         // The wearer taps through; the phone's user sees another code and does not confirm.
-        run.watchSession.confirm()
+        run.watchSession.confirmShown()
         runCurrent()
         assertEquals(0, harness.seedReads)
         assertTrue(harness.seedPackets().isEmpty())
@@ -466,7 +466,7 @@ class PairingTest {
         second.phoneCode()
         second.watchCode()
         harness.network.replay(oldAccept)
-        second.phoneSession.confirm(isAuthenticated = true)
+        second.phoneSession.confirmShown(isAuthenticated = true)
 
         assertIs<LinkError.Rejected>(second.phoneError())
     }
@@ -537,12 +537,12 @@ class PairingTest {
         run.phoneCode()
         run.watchCode()
 
-        run.phoneSession.confirm(isAuthenticated = true)
+        run.phoneSession.confirmShown(isAuthenticated = true)
         runCurrent()
 
         assertEquals(0, harness.seedReads)
         assertTrue(harness.seedPackets().isEmpty())
-        run.watchSession.confirm()
+        run.watchSession.confirmShown()
         assertTrue(run.phone.await().isSuccess)
         assertEquals(1, harness.seedReads)
     }
@@ -554,9 +554,27 @@ class PairingTest {
         run.phoneCode()
         run.watchCode()
 
-        run.watchSession.confirm()
+        run.watchSession.confirmShown()
         runCurrent()
 
+        assertEquals(0, harness.seedReads)
+        assertTrue(harness.seedPackets().isEmpty())
+    }
+
+    @Test
+    fun `a confirmation made before the code shows, or of another code, sends no seed`() = runTest {
+        val harness = transferHarness()
+        val run = start(harness)
+        run.phoneSession.confirm("000000", isAuthenticated = true)
+        val code = run.phoneCode().code
+        run.watchCode()
+        run.phoneSession.confirm(if (code == "000000") "000001" else "000000", isAuthenticated = true)
+
+        run.watchSession.confirmShown()
+        runCurrent()
+
+        assertFalse((run.phoneSession.state.value as PairingState.Code).isConfirmed)
+        assertFalse(run.phone.isCompleted)
         assertEquals(0, harness.seedReads)
         assertTrue(harness.seedPackets().isEmpty())
     }
@@ -659,7 +677,7 @@ class PairingTest {
         var chain = emptyList<ByteArray>()
         attest = { pair, challenge -> attestation.chain(pair.public, challenge).also { chain = it } }
         attestationStatus = {
-            AttestationStatusList.parse("""{"entries":{"${serial(chain[index])}":{"status":"$status"}}}""")
+            statusList("""{"entries":{"${serial(chain[index])}":{"status":"$status"}}}""")
         }
     }
 
@@ -704,7 +722,7 @@ class PairingTest {
     @Test
     fun `a chain that the status list does not name transfers`() = runTest {
         val harness = transferHarness().apply {
-            attestationStatus = { AttestationStatusList.parse("""{"entries":{"ffffffff":{"status":"REVOKED"}}}""") }
+            attestationStatus = { statusList("""{"entries":{"ffffffff":{"status":"REVOKED"}}}""") }
         }
         val run = start(harness)
 

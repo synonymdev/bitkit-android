@@ -40,7 +40,7 @@ class LinkHarness(scope: CoroutineScope) {
     var isPinSet = true
 
     /** What reading Google's status list gives; by default a list that names no certificate. */
-    var attestationStatus: suspend () -> AttestationStatusList? = { AttestationStatusList.parse("""{"entries":{}}""") }
+    var attestationStatus: suspend () -> AttestationStatusList? = { statusList("""{"entries":{}}""") }
     var statusReads = 0
 
     /** What the watch does with a seed it receives; by default it stores it. */
@@ -158,3 +158,9 @@ class LinkHarness(scope: CoroutineScope) {
 
     fun sentPaths(): List<String> = network.sent.map { it.path }
 }
+
+/** The user confirms the code this session shows, as after comparing it with the other screen's. */
+fun PairingSession.confirmShown(isAuthenticated: Boolean = false) =
+    confirm((state.value as PairingState.Code).code, isAuthenticated)
+
+fun statusList(json: String): AttestationStatusList = AttestationStatusList.parse(json.encodeToByteArray())

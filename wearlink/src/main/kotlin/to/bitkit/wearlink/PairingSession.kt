@@ -61,9 +61,11 @@ abstract class PairingSession internal constructor(
     /**
      * This device's user says the code matches the other screen's. [isAuthenticated] is whether the phone's user
      * passed the phone's own authentication just now; a seed is only ever sent after a confirmation that says so.
+     * It counts only while [code] is the code this session shows: no user can have compared any other.
      */
-    fun confirm(isAuthenticated: Boolean = false) {
-        if (!confirmed.complete(isAuthenticated)) return
+    fun confirm(code: String, isAuthenticated: Boolean = false) {
+        val shown = _state.value as? PairingState.Code ?: return
+        if (shown.code != code || !confirmed.complete(isAuthenticated)) return
         _state.update { if (it is PairingState.Code) it.copy(isConfirmed = true) else it }
     }
 

@@ -5,6 +5,7 @@ import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,6 +42,9 @@ class WatchSheetViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(WatchSheetUiState())
     val uiState: StateFlow<WatchSheetUiState> = _uiState.asStateFlow()
 
+    private var refreshJob: Job? = null
+    private var isTransferLeft = false
+
     init {
         viewModelScope.launch {
             watchLinkRepo.record.collect { record ->
@@ -64,21 +68,30 @@ class WatchSheetViewModel @Inject constructor(
 
     /**
      * The sheet came up: looks for a connected watch from scratch, and shows a pairing that is still sending the
-     * wallet from before the sheet was closed.
+     * wallet from before the sheet was closed, or how that one failed meanwhile. One that paired shows as the
+     * paired watch.
      */
     fun onSheetOpen() {
         // Only a transfer outlives the sheet; whatever else still shows there was cancelled and is ending.
-        val sending = (watchLinkRepo.pairing.value as? WatchPairingStatus.Running)
-            ?.takeIf { it.state == PairingState.Transferring }
-        _uiState.update {
-            it.copy(isLoading = true, connected = null, pairing = sending?.let(::step), isAuthShown = false)
+        val shown = when (val status = watchLinkRepo.pairing.value) {
+            is WatchPairingStatus.Running if status.state == PairingState.Transferring -> step(status)
+            is WatchPairingStatus.Failed if isTransferLeft -> step(status)
+            else -> null
         }
-        refresh()
+        isTransferLeft = false
+        _uiState.update { it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false) }
+        lookForWatch()
     }
 
-    /** Looks for a connected watch again, as while the sheet waits for one. */
+    /** Looks for a connected watch again, as while the sheet waits for one, unless a look is still under way. */
     fun refresh() {
-        viewModelScope.launch {
+        if (refreshJob?.isActive == true) return
+        lookForWatch()
+    }
+
+    private fun lookForWatch() {
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
             val watches = watchLinkRepo.watches().getOrDefault(emptyList())
             val watch = watches.firstOrNull { it.hasApp && it.isNearby }
                 ?: watches.firstOrNull { it.hasApp }
@@ -105,15 +118,16 @@ class WatchSheetViewModel @Inject constructor(
             _uiState.update { it.copy(isAuthShown = true) }
             return
         }
-        viewModelScope.launch { watchLinkRepo.confirmPairing(isAuthenticated = false) }
+        viewModelScope.launch { watchLinkRepo.confirmPairing(step.code, isAuthenticated = false) }
     }
 
     /** The user passed the check that [onPairConfirm] asked for. */
     fun onAuthSuccess() {
         val state = _uiState.value
-        if (!state.isAuthShown || state.pairing !is WatchPairStep.Code) return
+        val step = state.pairing as? WatchPairStep.Code ?: return
+        if (!state.isAuthShown) return
         _uiState.update { it.copy(isAuthShown = false) }
-        viewModelScope.launch { watchLinkRepo.confirmPairing(isAuthenticated = true) }
+        viewModelScope.launch { watchLinkRepo.confirmPairing(step.code, isAuthenticated = true) }
     }
 
     /** The user left the check: back to the code, with nothing confirmed. */
@@ -123,7 +137,7 @@ class WatchSheetViewModel @Inject constructor(
     fun onPairClose() {
         watchLinkRepo.cancelPairing()
         _uiState.update { it.copy(pairing = null, isAuthShown = false) }
-        refresh()
+        lookForWatch()
     }
 
     /**
@@ -131,7 +145,9 @@ class WatchSheetViewModel @Inject constructor(
      * which is left to finish so that the phone and the watch agree on how it ended.
      */
     fun onSheetClose() {
-        if (_uiState.value.pairing != WatchPairStep.Sending) watchLinkRepo.cancelPairing()
+        refreshJob?.cancel()
+        isTransferLeft = _uiState.value.pairing == WatchPairStep.Sending
+        if (!isTransferLeft) watchLinkRepo.cancelPairing()
         _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null) }
     }
 

@@ -24,7 +24,7 @@ class AttestationStatusListTest {
         }
     """.trimIndent()
 
-    private val list = AttestationStatusList.parse(published)
+    private val list = statusList(published)
 
     private fun serial(hex: String) = BigInteger(hex, 16)
 
@@ -51,15 +51,31 @@ class AttestationStatusListTest {
 
     @Test
     fun `an empty list names no certificate`() =
-        assertNull(AttestationStatusList.parse("""{"entries":{}}""").status(BigInteger.ONE))
+        assertNull(statusList("""{"entries":{}}""").status(BigInteger.ONE))
 
     @Test
     fun `a response that is not the list is refused, never taken for an empty one`() {
         val responses = listOf("", "{}", "[]", "<html>Sign in to the network</html>", """{"entries":[]}""", "null")
 
         for (response in responses) {
-            assertFailsWith<LinkError.Malformed>(response) { AttestationStatusList.parse(response) }
+            assertFailsWith<LinkError.Malformed>(response) { statusList(response) }
         }
+    }
+
+    @Test
+    fun `a response beyond the size limit is refused, counted in bytes`() {
+        val padding = "é".repeat(AttestationStatusList.MAX_BYTES / 2)
+        val response = """{"entries":{},"padding":"$padding"}"""
+
+        assertTrue(response.length < AttestationStatusList.MAX_BYTES)
+        assertFailsWith<LinkError.Malformed> { statusList(response) }
+    }
+
+    @Test
+    fun `a response that is not valid text is refused`() {
+        val body = """{"entries":{}}""".encodeToByteArray() + byteArrayOf(0xC3.toByte())
+
+        assertFailsWith<LinkError.Malformed> { AttestationStatusList.parse(body) }
     }
 
     @Test
@@ -73,13 +89,13 @@ class AttestationStatusListTest {
         }
 
         for (serial in serials) {
-            val listed = AttestationStatusList.parse("""{"entries":{"$serial":{"status":"REVOKED"}}}""")
+            val listed = statusList("""{"entries":{"$serial":{"status":"REVOKED"}}}""")
             assertTrue(listed.lists(chain), "serial '$serial'")
         }
-        assertFalse(AttestationStatusList.parse("""{"entries":{"ffff":{"status":"REVOKED"}}}""").lists(chain))
+        assertFalse(statusList("""{"entries":{"ffff":{"status":"REVOKED"}}}""").lists(chain))
     }
 
     @Test
     fun `a chain that cannot be read counts as listed`() =
-        assertTrue(AttestationStatusList.parse("""{"entries":{}}""").lists(listOf(ByteArray(8) { 1 })))
+        assertTrue(statusList("""{"entries":{}}""").lists(listOf(ByteArray(8) { 1 })))
 }

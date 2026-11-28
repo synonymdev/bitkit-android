@@ -26,7 +26,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.ui.components.AuthCheckView
@@ -70,10 +73,15 @@ fun WatchSheet(
     val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
 
     LaunchedEffect(viewModel) { viewModel.onSheetOpen() }
-    LaunchedEffect(viewModel, isWaitingForWatch) {
-        while (isWaitingForWatch) {
-            delay(REFRESH_INTERVAL)
-            viewModel.refresh()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, isWaitingForWatch, lifecycleOwner) {
+        if (!isWaitingForWatch) return@LaunchedEffect
+        // Only while the app shows: nothing looks for a watch from the background.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(REFRESH_INTERVAL)
+                viewModel.refresh()
+            }
         }
     }
     DisposableEffect(viewModel) {

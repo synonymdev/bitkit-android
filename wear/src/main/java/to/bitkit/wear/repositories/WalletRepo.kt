@@ -118,6 +118,11 @@ class WalletRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to acknowledge wallet removal", it, context = TAG) }
     }
 
+    /** Whether a wipe was noted that has not finished; [recover] finishes it. */
+    suspend fun isWipePending(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { settingsStore.isWipePending() }.getOrDefault(false)
+    }
+
     /**
      * Run at every launch before the wallet is used: finishes a wipe that the last process did not complete, and
      * deletes Spark storage, a seed key and a half-written seed file that no stored seed owns.

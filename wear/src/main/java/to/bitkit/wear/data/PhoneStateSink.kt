@@ -46,6 +46,10 @@ interface PhoneStateSink {
  * A push's time is the phone's, and a phone whose clock ran ahead would leave a time that no later backup passes.
  * So the time kept is never later than the watch's own clock plus [MAX_PUSH_AHEAD]: the settings of such a push are
  * still adopted, and a backup the phone writes afterwards holds again.
+ *
+ * The cap cannot tell a phone that runs ahead from a watch that runs behind: on a watch whose clock is more than
+ * [MAX_PUSH_AHEAD] behind the phone's, a push is kept as older than it is, and a backup the phone wrote in between
+ * can bring the older settings back until the next push or backup. `docs/wear.md`, Push against import, states it.
  */
 @Singleton
 class SettingsPhoneStateSink @Inject constructor(
