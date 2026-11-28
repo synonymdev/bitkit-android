@@ -28,6 +28,12 @@ internal data class LocalSparkSettings(val configBase64: String, val chainUrl: S
 
 @Suppress("ConstPropertyName", "KotlinConstantConditions", "SimplifyBooleanWithConstants")
 internal object Env {
+    /**
+     * Whether the phone offers pairing with a Wear OS watch. Off on mainnet for as long as the watch app is: two live
+     * Spark instances on one seed are not safe until the real-time sync server is on (#2152).
+     */
+    val isWatchLinkEnabled: Boolean get() = network != Network.BITCOIN
+
     val isUsdtEnabled: Boolean get() = (network == Network.BITCOIN || isDebug) &&
         usdtRpcUrl != null && usdtBundlerUrl.isNotBlank()
     val usdtBundlerUrl: String get() = BuildConfig.USDT_BUNDLER_URL
