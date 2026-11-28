@@ -4,7 +4,6 @@ import android.content.Intent
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Bundle
-import android.os.SystemClock
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
@@ -25,12 +24,10 @@ import androidx.wear.compose.material3.AppScaffold
 import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.nfc.NfcRepeatGuard
-import to.bitkit.wear.nfc.NfcTapFilter
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.start.StartErrorScreen
 import to.bitkit.wear.ui.theme.BitkitWearTheme
-import to.bitkit.wear.utils.Logger
 import javax.inject.Inject
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.TimeSource
@@ -38,8 +35,6 @@ import kotlin.time.TimeSource
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
     companion object {
-        private const val TAG = "MainActivity"
-
         /** How long the splash screen may stay while the first screen is picked; the loading ring takes over. */
         private val SPLASH_LIMIT = 1.seconds
     }
@@ -47,13 +42,14 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var ambientMonitor: AmbientMonitor
 
+    /** Decides what a link or a tap may open; one for the process, so it never depends on this instance. */
+    @Inject
+    lateinit var launchGate: LaunchGate
+
     private val startViewModel: StartViewModel by viewModels()
 
     /** What the intent that opened the app asks for, until the navigation shows it. */
     private var launchRequest by mutableStateOf<LaunchRequest?>(null)
-
-    /** Drops the repeats Android sends while the watch stays on a tag. */
-    private val tapFilter = NfcTapFilter(SystemClock::elapsedRealtime)
 
     /** Whether a tag opened or reached the app, so the next resume holds the reader against its repeats. */
     private var guardNfcOnResume = false
@@ -84,6 +80,7 @@ class MainActivity : ComponentActivity() {
                                 startRoute = it,
                                 launchRequest = launchRequest,
                                 onLaunchRequestHandle = { launchRequest = null },
+                                isSendUnderWay = { launchGate.isSending },
                             )
                         }
                         if (uiState.isStarting) BezelLoading()
@@ -99,9 +96,16 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Where a link or a tap reaches the running app: `singleTask` keeps one activity in one task. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (isReplayedLaunch(intent.flags)) return
         handleLaunch(intent)
+    }
+
+    override fun onDestroy() {
+        NfcRepeatGuard.disengage(this)
+        super.onDestroy()
     }
 
     override fun onResume() {
@@ -113,24 +117,17 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * Takes what [intent] asks for. A tapped tag's intent also arms the repeat guard for the next resume, as on the
-     * phone, and a repeat of the tap just taken asks for nothing.
+     * Takes what [intent] asks for, as far as [LaunchGate] lets it through. A tapped tag's intent also arms the
+     * repeat guard for the next resume, as on the phone.
      */
     private fun handleLaunch(intent: Intent) {
-        val request = LaunchRequest.from(intent)
-        if (intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED) {
+        val isTap = intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED
+        if (isTap) {
             guardNfcOnResume = true
             nfcTagToGuard = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
-            if (request !is LaunchRequest.Send) {
-                Logger.info("Dropped an NFC tag without a payment request the watch takes", context = TAG)
-                return
-            }
-            if (!tapFilter.isNew(request.input)) {
-                Logger.debug("Dropped a repeat of an NFC tap", context = TAG)
-                return
-            }
         }
-        request?.let { launchRequest = it }
+        launchGate.admit(LaunchRequest.from(intent), isTap = isTap, tapData = intent.dataString)
+            ?.let { launchRequest = it }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

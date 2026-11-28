@@ -115,6 +115,26 @@ fun SendScreen(
     )
 }
 
+/**
+ * What a tapped NFC tag without a payment request the watch takes ends on: one line and its close, as the send
+ * flow's own refusals, since Android already brought the app to the front for the tag.
+ */
+@Composable
+fun TagRefusedScreen(
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.Reject) }
+    Refusal(
+        icon = R.drawable.ic_close,
+        text = stringResource(R.string.send__error_unsupported),
+        textTag = "WatchTagRefused",
+        onCloseClick = onClose,
+        modifier = modifier
+    )
+}
+
 @Composable
 private fun Content(
     uiState: SendUiState,

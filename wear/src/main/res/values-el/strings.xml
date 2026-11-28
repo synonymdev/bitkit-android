@@ -17,6 +17,7 @@
     <string name="home__nfc_off">NFC ανενεργό</string>
     <string name="home__offline">Εκτός σύνδεσης</string>
     <string name="home__toggle_unit">Αλλαγή μονάδας</string>
+    <string name="nfc__open_settings">Άνοιγμα ρυθμίσεων NFC</string>
     <string name="nfc__service_description">Αίτημα πληρωμής Bitkit</string>
     <string name="onboarding__restore">Επαναφορά</string>
     <string name="receive__error">Αποτυχία τιμολογίου</string>

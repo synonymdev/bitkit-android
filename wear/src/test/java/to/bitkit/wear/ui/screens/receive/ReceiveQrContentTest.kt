@@ -1,6 +1,10 @@
 package to.bitkit.wear.ui.screens.receive
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.click
@@ -82,7 +86,21 @@ class ReceiveQrContentTest {
     }
 
     @Test
-    fun `the nfc hint shows below the qr, clear of its square`() {
+    fun `the nfc hint shows below the qr, clear of its square`() = assertHintPlaced()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `the nfc hint shows below the qr, clear of its square, on the smallest round screen`() = assertHintPlaced()
+
+    @Test
+    fun `the nfc hint with nfc off sits in the same place and opens the nfc settings`() = assertDisabledHint()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `the nfc hint with nfc off stays on the smallest round screen and opens the nfc settings`() =
+        assertDisabledHint()
+
+    private fun assertHintPlaced() {
         setContent(shown, isAmbient = false, nfcHint = NfcHintState.Active)
 
         val hint = composeRule.onNodeWithTag("WatchReceiveNfc")
@@ -99,13 +117,28 @@ class ReceiveQrContentTest {
         assertTrue(corner.getDistance() <= radius, "$bounds leaves the round screen")
     }
 
-    @Test
-    fun `the nfc hint with nfc off sits in the same place and opens the nfc settings`() {
+    /** The disabled hint's bounds are its touch area: on screen, around the place of the active hint's icon. */
+    private fun assertDisabledHint() {
         setContent(shown, isAmbient = false, nfcHint = NfcHintState.Disabled)
 
         val hint = composeRule.onNodeWithTag("WatchReceiveNfcOff")
         hint.assertContentDescriptionEquals("NFC off")
+        hint.assert(
+            SemanticsMatcher("click label is 'Open NFC settings'") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == "Open NFC settings"
+            }
+        )
         composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+        val bounds = hint.fetchSemanticsNode().boundsInRoot
+        val screen = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val qr = composeRule.onNodeWithTag("WatchReceiveQr").fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.bottom <= screen.bottom + 0.5f, "$bounds leaves $screen")
+        assertTrue(bounds.top >= screen.top && bounds.left >= screen.left && bounds.right <= screen.right)
+        assertEquals(screen.center.x, bounds.center.x, 1f)
+        // The icon keeps the active hint's place: centred in the strip below the QR's square.
+        val density = composeRule.density.density
+        val iconCenterY = bounds.top + 14 * density + 10 * density
+        assertEquals((qr.bottom + screen.bottom) / 2, iconCenterY, 1.5f)
         ShadowSystemClock.advanceBy(2.seconds.toJavaDuration())
         hint.performTouchInput { click() }
         composeRule.waitForIdle()

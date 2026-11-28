@@ -5,6 +5,9 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.os.Handler
 import android.os.Looper
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import to.bitkit.wear.utils.Logger
 import java.lang.ref.WeakReference
 import kotlin.time.Duration
@@ -24,7 +27,8 @@ private const val READER_FLAGS = NfcAdapter.FLAG_READER_NFC_A or
  * left the field, then switches reader mode off. Reader mode pauses the watch's own card emulation meanwhile.
  *
  * A copy of the phone's `to.bitkit.nfc.NfcRepeatGuard` without its hand-over to a scanning screen, which the watch
- * does not have; keep the two in sync.
+ * does not have, and with [isHeld], which the receive QR reads so it never shows a tag no reader reaches; keep the
+ * two in sync.
  */
 internal object NfcRepeatGuard {
     private const val TAG = "NfcRepeatGuard"
@@ -38,9 +42,14 @@ internal object NfcRepeatGuard {
     /** Covers the gap while an emulating phone re-activates its tag after a removal is reported. */
     private val RELEASE_AFTER_REMOVAL: Duration = 500.milliseconds
 
-    private val handler = Handler(Looper.getMainLooper())
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
     private val release = Runnable { release() }
     private var activity = WeakReference<Activity>(null)
+
+    private val _isHeld = MutableStateFlow(false)
+
+    /** Whether reader mode is held right now, which pauses the watch's own card emulation: no reader reaches it. */
+    val isHeld: StateFlow<Boolean> = _isHeld.asStateFlow()
 
     /** Holds reader mode on [activity], which must be resumed. Pass the [tag] just read so its removal ends it. */
     fun engage(activity: Activity, tag: Tag? = null) {
@@ -54,6 +63,7 @@ internal object NfcRepeatGuard {
         }.onFailure { Logger.warn("Failed to hold NFC reader mode", it, context = TAG) }.isSuccess
         if (!enabled) return
         this.activity = WeakReference(activity)
+        _isHeld.value = true
         schedule(HOLD_WITHOUT_TAG)
         tag?.let { onTag(adapter, it) }
     }
@@ -78,7 +88,15 @@ internal object NfcRepeatGuard {
         }
     }
 
+    /** Ends the hold of [activity] as it goes away, so a hold never outlives the activity that reader mode ran on. */
+    fun disengage(activity: Activity) {
+        if (this.activity.get() !== activity) return
+        handler.removeCallbacks(release)
+        release()
+    }
+
     private fun release() {
+        _isHeld.value = false
         val activity = activity.get() ?: return
         this.activity = WeakReference(null)
         runCatching { NfcAdapter.getDefaultAdapter(activity)?.disableReaderMode(activity) }

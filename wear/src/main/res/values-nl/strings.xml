@@ -17,6 +17,7 @@
     <string name="home__nfc_off">NFC uit</string>
     <string name="home__offline">Offline</string>
     <string name="home__toggle_unit">Eenheid wisselen</string>
+    <string name="nfc__open_settings">NFC-instellingen openen</string>
     <string name="nfc__service_description">Bitkit-betaalverzoek</string>
     <string name="onboarding__restore">Herstellen</string>
     <string name="receive__error">Factuur niet gemaakt</string>

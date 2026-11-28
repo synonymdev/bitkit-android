@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Icon
 import kotlinx.coroutines.Dispatchers
@@ -96,7 +97,8 @@ fun nfcHintState(nfc: NfcState, isWalletReady: Boolean, isAmbient: Boolean): Nfc
  *
  * The Balance page shows it for paying by tap; the receive QR shows it at another [size], with its own
  * [activeDescription] and test tags, while the watch offers the invoice as a tag. The disabled icon sits where the
- * active one does when both are aligned by their bottom edge: its touch area reaches below it.
+ * active one does when both are aligned by their bottom edge: its touch area reaches below it, by
+ * [disabledTouchBelow] when given, for a hint so near the screen's edge that the full area would leave the screen.
  */
 @Composable
 fun NfcHint(
@@ -107,6 +109,7 @@ fun NfcHint(
     activeDescription: String = stringResource(R.string.home__nfc_hint),
     activeTag: String = "NfcHint",
     disabledTag: String = "NfcHintDisabled",
+    disabledTouchBelow: Dp? = null,
 ) {
     when (state) {
         NfcHintState.Hidden -> Unit
@@ -119,6 +122,7 @@ fun NfcHint(
         NfcHintState.Disabled -> DisabledHint(
             size = size,
             tag = disabledTag,
+            touchBelow = disabledTouchBelow,
             onClick = onDisabledClick,
             modifier = modifier
         )
@@ -129,19 +133,21 @@ fun NfcHint(
 private fun DisabledHint(
     size: Dp,
     tag: String,
+    touchBelow: Dp?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val description = stringResource(R.string.home__nfc_off)
     val touchPadding = ((DISABLED_TOUCH_SIZE - size) / 2).coerceAtLeast(0.dp)
+    val paddingBelow = touchBelow?.coerceIn(0.dp, touchPadding) ?: touchPadding
     Icon(
         painter = painterResource(R.drawable.ic_broadcast_off),
-        contentDescription = description,
+        contentDescription = stringResource(R.string.home__nfc_off),
         tint = Colors.White32,
         modifier = modifier
-            .offset(y = touchPadding)
-            .clickableAlpha(onClickLabel = description, onClick = onClick)
-            .padding(touchPadding)
+            .offset(y = paddingBelow)
+            // The label says what the tap does: the description alone would read as turning NFC off.
+            .clickableAlpha(onClickLabel = stringResource(R.string.nfc__open_settings), onClick = onClick)
+            .padding(start = touchPadding, top = touchPadding, end = touchPadding, bottom = paddingBelow)
             .size(size)
             .testTag(tag)
     )

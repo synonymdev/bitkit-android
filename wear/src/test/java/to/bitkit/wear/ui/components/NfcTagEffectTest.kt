@@ -32,6 +32,7 @@ class NfcTagEffectTest {
     private var uri by mutableStateOf<String?>(URI)
     private var isShown by mutableStateOf(true)
     private var isOffered = false
+    private var isCurrent = true
 
     @After
     fun tearDown() {
@@ -107,6 +108,29 @@ class NfcTagEffectTest {
     }
 
     @Test
+    fun `a request that is no longer current is not offered`() {
+        isCurrent = false
+        setContent()
+
+        assertStopped()
+        assertEquals(0, route.opens)
+    }
+
+    @Test
+    fun `a request that stopped being current while the app was away is not offered on return`() {
+        setContent()
+        composeRule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+        composeRule.waitForIdle()
+
+        isCurrent = false
+        composeRule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        composeRule.waitForIdle()
+
+        assertStopped()
+        assertEquals(1, route.opens)
+    }
+
+    @Test
     fun `the offer stops when the activity is destroyed`() {
         setContent()
 
@@ -129,7 +153,9 @@ class NfcTagEffectTest {
 
     private fun setContent() {
         composeRule.setContent {
-            if (isShown) NfcTagEffect(uri = uri, route = route, onOfferChange = { isOffered = it })
+            if (isShown) {
+                NfcTagEffect(uri = uri, route = route, onOfferChange = { isOffered = it }, isCurrent = { isCurrent })
+            }
         }
         composeRule.waitForIdle()
     }

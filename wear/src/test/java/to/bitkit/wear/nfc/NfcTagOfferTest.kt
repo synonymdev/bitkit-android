@@ -106,6 +106,17 @@ class NfcTagOfferTest {
         assertNull(NfcTagEmitter.currentMessage())
     }
 
+    @Test
+    fun `a revoked request is served no more, and its offer still closes the route when it stops`() {
+        sut.start(URI)
+
+        NfcTagEmitter.revoke(URI)
+        assertNull(read())
+
+        sut.stop()
+        assertEquals(1, route.closes)
+    }
+
     /** What a reader gets from the tag over the standard read sequence, or null when it finds no tag. */
     private fun read(): List<String>? {
         reader.reset()

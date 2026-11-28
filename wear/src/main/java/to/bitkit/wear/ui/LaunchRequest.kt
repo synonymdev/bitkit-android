@@ -18,6 +18,9 @@ sealed interface LaunchRequest {
     /** Show the receive QR, as from the tile. */
     data object Receive : LaunchRequest
 
+    /** Say that the tapped NFC tag holds no payment request the watch takes; never made from a link. */
+    data object TagRefused : LaunchRequest
+
     companion object {
         /** The extra that asks for [Receive], set by the tile. */
         const val EXTRA_OPEN = "to.bitkit.wear.OPEN"
