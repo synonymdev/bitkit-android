@@ -69,6 +69,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentsRepoTest : BaseUnitTest() {
@@ -90,6 +91,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     private val quickPayRepo = mock<QuickPayRepo>()
     private val sendMonitor = SendMonitor()
 
+    private lateinit var sendOutcomeRepo: SendOutcomeRepo
     private lateinit var sut: PaymentsRepo
 
     @Before
@@ -105,6 +107,14 @@ class PaymentsRepoTest : BaseUnitTest() {
         whenever(sparkService.sendKey(any(), any())).thenAnswer { "key-${it.arguments[1]}" }
         whenever { sparkService.parse(BOLT11) }.thenReturn(invoiceInput(BOLT11))
         whenever { sparkService.prepareSend(eq(BOLT11), anyOrNull()) }.thenReturn(prepared())
+        sendOutcomeRepo = SendOutcomeRepo(
+            testDispatcher,
+            sparkService,
+            walletRepo,
+            uncertainSends,
+            quickPayRepo,
+            sendMonitor,
+        )
         sut = PaymentsRepo(
             testDispatcher,
             sparkService,
@@ -115,11 +125,20 @@ class PaymentsRepoTest : BaseUnitTest() {
             uncertainSends,
             quickPayRepo,
             sendMonitor,
+            sendOutcomeRepo,
         )
     }
 
     /** A new repository over the same stores, as after the app was closed and opened again. */
     private fun restart() {
+        sendOutcomeRepo = SendOutcomeRepo(
+            testDispatcher,
+            sparkService,
+            walletRepo,
+            uncertainSends,
+            quickPayRepo,
+            sendMonitor,
+        )
         sut = PaymentsRepo(
             testDispatcher,
             sparkService,
@@ -130,6 +149,7 @@ class PaymentsRepoTest : BaseUnitTest() {
             uncertainSends,
             quickPayRepo,
             sendMonitor,
+            sendOutcomeRepo,
         )
     }
 
@@ -792,6 +812,49 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a quickpay send reported as pending is taken out of the day's count when it fails later`() = test {
+        whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION)
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.PENDING))
+        val prepared = preparedSend()
+        sut.skipConfirmation(prepared) { true }
+        assertEquals(PaymentState.Pending, sut.send(prepared).getOrThrow().state)
+        verify(quickPayRepo, never()).release(any())
+
+        events.emit(SdkEvent.PaymentFailed(payment("key-0", PaymentStatus.FAILED)))
+        events.emit(SdkEvent.PaymentFailed(payment("key-0", PaymentStatus.FAILED)))
+
+        verify(quickPayRepo, times(1)).release(RESERVATION)
+    }
+
+    @Test
+    fun `a quickpay send reported as pending stays counted when it is paid later`() = test {
+        whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION)
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.PENDING))
+        val prepared = preparedSend()
+        sut.skipConfirmation(prepared) { true }
+        sut.send(prepared).getOrThrow()
+
+        events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED)))
+
+        verify(quickPayRepo, never()).release(any())
+    }
+
+    @Test
+    fun `a quickpay send of unknown outcome is taken out of the day's count once spark lists it failed`() = test {
+        whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION)
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+        val prepared = preparedSend()
+        sut.skipConfirmation(prepared) { true }
+        assertIs<SendError.Unknown>(sut.send(prepared).exceptionOrNull())
+        verify(quickPayRepo, never()).release(any())
+
+        whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(payment("key-0", PaymentStatus.FAILED)))
+        events.emit(SdkEvent.Synced)
+
+        verify(quickPayRepo, times(1)).release(RESERVATION)
+    }
+
+    @Test
     fun `a quickpay send that failed or was refused is taken out of the day's count, once`() = test {
         whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION)
         whenever(sparkService.send(any(), any())).thenReturn(payment("key-0", PaymentStatus.FAILED))
@@ -907,15 +970,56 @@ class PaymentsRepoTest : BaseUnitTest() {
 
     @Test
     fun `an invoice spark lists as paid or pending is not sent again`() = test {
+        // Priced before the list shows the payment, as when the phone sent it meanwhile.
+        val prepared = preparedSend()
         val paid = listOf(payment("random", PaymentStatus.COMPLETED))
         whenever(sparkService.listPayments(anyOrNull())).thenReturn(paid)
-        assertIs<SendError.AlreadyPaid>(sut.send(preparedSend()).exceptionOrNull())
+        assertIs<SendError.AlreadyPaid>(sut.send(prepared).exceptionOrNull())
 
         whenever(sparkService.listPayments(anyOrNull()))
             .thenReturn(listOf(payment("random", PaymentStatus.PENDING, paymentHash = PAYMENT_HASH.uppercase())))
-        assertIs<SendError.InFlight>(sut.send(preparedSend()).exceptionOrNull())
+        assertIs<SendError.InFlight>(sut.send(prepared).exceptionOrNull())
 
         verify(sparkService, never()).send(any(), any())
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+        assertFalse(sendMonitor.isSettling.value)
+    }
+
+    @Test
+    fun `an invoice the watch's list shows pending or paid is told before the review and never priced`() = test {
+        whenever(sparkService.listPayments(anyOrNull())).thenReturn(
+            listOf(payment("key-0", PaymentStatus.PENDING, paymentHash = PAYMENT_HASH.uppercase(), amountSats = 500)),
+        )
+
+        val inFlight = assertIs<SendError.InFlight>(
+            sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull(),
+        )
+        assertEquals("key-0", inFlight.paymentId)
+        assertEquals(500uL, inFlight.amountSats)
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("key-0", PaymentStatus.COMPLETED)))
+        assertIs<SendError.AlreadyPaid>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+
+        verify(sparkService, never()).prepareSend(any(), anyOrNull())
+        verify(sparkService, never()).syncWallet()
+    }
+
+    @Test
+    fun `an invoice whose earlier payment failed, or that was only received, is priced again`() = test {
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("key-0", PaymentStatus.FAILED), receipt("received")))
+
+        assertTrue(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).isSuccess)
+    }
+
+    @Test
+    fun `an invoice is not priced while the list of payments cannot be read`() = test {
+        whenever(sparkService.listPayments(anyOrNull()))
+            .doSuspendableAnswer { throw SdkException.StorageException("locked") }
+
+        assertIs<SendError.NotReady>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+        verify(sparkService, never()).prepareSend(any(), anyOrNull())
     }
 
     @Test
@@ -928,10 +1032,11 @@ class PaymentsRepoTest : BaseUnitTest() {
 
     @Test
     fun `a payment list that cannot be read refuses the send`() = test {
+        val prepared = preparedSend()
         whenever(sparkService.listPayments(anyOrNull()))
             .doSuspendableAnswer { throw SdkException.StorageException("locked") }
 
-        assertIs<SendError.NotReady>(sut.send(preparedSend()).exceptionOrNull())
+        assertIs<SendError.NotReady>(sut.send(prepared).exceptionOrNull())
         verify(sparkService, never()).send(any(), any())
     }
 
@@ -1032,6 +1137,120 @@ class PaymentsRepoTest : BaseUnitTest() {
 
         assertEquals(PaymentState.Pending, sent.state)
         assertEquals(PaymentsRepo.SETTLE_TIMEOUT.inWholeMilliseconds, testScheduler.currentTime)
+        assertEquals(10.seconds, PaymentsRepo.SETTLE_TIMEOUT)
+    }
+
+    @Test
+    fun `a send reported as pending goes on settling, and its outcome is told afterwards`() = test {
+        whenever(sparkService.send(any(), eq("key-0")))
+            .thenReturn(payment("key-0", PaymentStatus.PENDING, amountSats = 500))
+        sut.send(preparedSend()).getOrThrow()
+        assertEquals(listOf("key-0"), uncertainSends.watchedSends.keys.toList())
+        assertTrue(sendOutcomeRepo.outcomes.value.isEmpty())
+
+        events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED, amountSats = 500)))
+
+        assertEquals(listOf(SendOutcome("key-0", 500uL, isSent = true)), sendOutcomeRepo.outcomes.value)
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+    }
+
+    @Test
+    fun `a send that settles in time is not watched and tells no outcome twice`() = test {
+        whenever(sparkService.send(any(), eq("key-0"))).doSuspendableAnswer {
+            events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED)))
+            payment("key-0", PaymentStatus.PENDING)
+        }
+
+        sut.send(preparedSend()).getOrThrow()
+
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+        assertTrue(sendOutcomeRepo.outcomes.value.isEmpty())
+        assertFalse(sendMonitor.isSettling.value)
+    }
+
+    @Test
+    fun `a send of unknown outcome is watched under its key, and told once spark lists it`() = test {
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+
+        val unknown = assertIs<SendError.Unknown>(sut.send(preparedSend()).exceptionOrNull())
+
+        assertEquals("key-0", unknown.paymentId)
+        assertEquals(listOf("key-0"), uncertainSends.watchedSends.keys.toList())
+        assertFalse(sendMonitor.isSettling.value)
+
+        whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(payment("key-0", PaymentStatus.FAILED)))
+        events.emit(SdkEvent.Synced)
+
+        assertEquals(listOf(SendOutcome("key-0", 1_000uL, isSent = false)), sendOutcomeRepo.outcomes.value)
+    }
+
+    @Test
+    fun `spark stays held for a pending send until it settles`() = test {
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.PENDING))
+        val sending = async { sut.send(preparedSend()) }
+        assertTrue(sendMonitor.isSettling.value)
+
+        sending.await().getOrThrow()
+        assertTrue(sendMonitor.isSettling.value)
+
+        events.emit(SdkEvent.PaymentFailed(payment("key-0", PaymentStatus.FAILED)))
+
+        assertFalse(sendMonitor.isSettling.value)
+    }
+
+    @Test
+    fun `spark is held for a pending send for the sdk's own check window at most`() = test {
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.PENDING))
+        sut.send(preparedSend()).getOrThrow()
+
+        testScheduler.advanceTimeBy(SendOutcomeRepo.SETTLE_HOLD - PaymentsRepo.SETTLE_TIMEOUT - 1.seconds)
+        assertTrue(sendMonitor.isSettling.value)
+
+        testScheduler.advanceTimeBy(2.seconds)
+
+        assertFalse(sendMonitor.isSettling.value)
+        assertEquals(listOf("key-0"), uncertainSends.watchedSends.keys.toList())
+    }
+
+    @Test
+    fun `a send that fails while it settles releases the hold`() = test {
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.PENDING))
+        val sending = async { sut.send(preparedSend()) }
+
+        events.emit(SdkEvent.PaymentFailed(payment("key-0", PaymentStatus.FAILED)))
+
+        assertIs<SendError.Failed>(sending.await().exceptionOrNull())
+        assertFalse(sendMonitor.isSettling.value)
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+    }
+
+    @Test
+    fun `a send says it waits on the network only during the sync before it goes out`() = test {
+        val synced = CompletableDeferred<SparkSync>()
+        val prepared = preparedSend()
+        whenever(sparkService.syncWallet()).doSuspendableAnswer { synced.await() }
+        whenever(sparkService.send(any(), eq("key-0"))).doSuspendableAnswer {
+            assertFalse(sendMonitor.isSyncing.value)
+            payment("key-0", PaymentStatus.PENDING)
+        }
+        val sending = async { sut.send(prepared) }
+        assertTrue(sendMonitor.isSyncing.value)
+
+        synced.complete(SparkSync(error = null, syncedAtSecs = 1uL))
+
+        assertFalse(sendMonitor.isSyncing.value)
+        assertFalse(sending.isCompleted)
+        sending.await()
+    }
+
+    @Test
+    fun `a send whose sync does not reach spark stops saying it waits`() = test {
+        val prepared = preparedSend()
+        whenever(sparkService.syncWallet()).thenReturn(SparkSync(error = "offline", syncedAtSecs = null))
+
+        assertIs<SendError.NotReady>(sut.send(prepared).exceptionOrNull())
+
+        assertFalse(sendMonitor.isSyncing.value)
     }
 
     @Test

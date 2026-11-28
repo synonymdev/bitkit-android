@@ -20,6 +20,17 @@ data class UncertainSend(
 )
 
 /**
+ * A payment this watch told the wearer was pending or of unknown outcome, under the [id] Spark lists it by, which is
+ * the idempotency key it went out under. [quickPayDay] and [quickPayCents] are what QuickPay counted for it against
+ * that day's limit, when it went out under QuickPay.
+ */
+data class WatchedSend(
+    val id: String,
+    val quickPayDay: String? = null,
+    val quickPayCents: Long = 0,
+)
+
+/**
  * The sends this watch handed to Spark and has not seen the end of. Each is noted before it goes out and dropped once
  * Spark shows its payment or refuses it unsent, so a send that is still here may have paid: the app was closed during
  * it, or it failed without a trace. A retry then goes out under the same key, which Spark pays once.
@@ -36,11 +47,24 @@ interface UncertainSendStore {
      * first. More than one is noted only when an earlier one could not be dropped.
      */
     suspend fun transferKeys(sparkPayee: String): List<String>
+
+    /**
+     * Remembers [send], whose outcome the wearer was not told, so they are told once Spark lists it. A send already
+     * remembered under the same id is replaced.
+     */
+    suspend fun watch(send: WatchedSend)
+
+    /** The remembered sends whose outcome the wearer was not told yet. */
+    suspend fun watched(): List<WatchedSend>
+
+    /** Forgets the send with [id], whose outcome is being told. Returns whether it was remembered. */
+    suspend fun unwatch(id: String): Boolean
 }
 
 /**
  * [UncertainSendStore] in the watch's settings file, so the wallet's wipe clears it with the settings. An invoice's
- * send is dropped a day after the invoice expired, and at most [MAX_SENDS] are kept: the newest ones.
+ * send is dropped a day after the invoice expired, and at most [MAX_SENDS] are kept: the newest ones. Of the sends
+ * whose outcome the wearer waits to be told, the newest [MAX_WATCHED] are kept, each for [WATCHED_KEPT_SECS].
  */
 @Singleton
 class SettingsUncertainSendStore internal constructor(
@@ -52,6 +76,12 @@ class SettingsUncertainSendStore internal constructor(
 
         /** How long after its invoice expired a send is still kept, in seconds. */
         const val EXPIRED_KEPT_SECS = 86_400uL
+
+        /** How many sends whose outcome the wearer was not told are remembered. */
+        const val MAX_WATCHED = 20
+
+        /** How long a send whose outcome the wearer was not told is remembered, in seconds: 30 days. */
+        const val WATCHED_KEPT_SECS = 2_592_000uL
         private const val SEPARATOR = '|'
         private const val FIELDS = 4
         private const val MILLIS_PER_SEC = 1_000L
@@ -62,6 +92,7 @@ class SettingsUncertainSendStore internal constructor(
         this(dataStore, { (System.currentTimeMillis() / MILLIS_PER_SEC).toULong() })
 
     private val key = stringSetPreferencesKey("uncertain_sends")
+    private val watchedKey = stringSetPreferencesKey("watched_sends")
 
     override suspend fun begin(send: UncertainSend): Boolean {
         val now = nowSecs()
@@ -95,6 +126,53 @@ class SettingsUncertainSendStore internal constructor(
             .sortedByDescending { it.startedAtSecs }
             .map { it.send.key }
     }
+
+    override suspend fun watch(send: WatchedSend) {
+        val now = nowSecs()
+        dataStore.edit { prefs ->
+            prefs[watchedKey] = decodeWatched(prefs[watchedKey], now)
+                .filter { it.send.id != send.id }
+                .plus(WatchedEntry(send, now))
+                .sortedByDescending { it.startedAtSecs }
+                .take(MAX_WATCHED)
+                .mapTo(HashSet()) { it.encode() }
+        }
+    }
+
+    override suspend fun watched(): List<WatchedSend> =
+        decodeWatched(dataStore.data.first()[watchedKey], nowSecs())
+            .sortedByDescending { it.startedAtSecs }
+            .map { it.send }
+
+    override suspend fun unwatch(id: String): Boolean {
+        var wasWatched = false
+        dataStore.edit { prefs ->
+            val entries = prefs[watchedKey].orEmpty()
+            val kept = entries.filterTo(HashSet()) { it.substringBefore(SEPARATOR) != id }
+            wasWatched = kept.size != entries.size
+            if (wasWatched) prefs[watchedKey] = kept
+        }
+        return wasWatched
+    }
+
+    private class WatchedEntry(val send: WatchedSend, val startedAtSecs: ULong) {
+        fun encode(): String = listOf(
+            send.id,
+            send.quickPayDay.orEmpty(),
+            send.quickPayCents.toString(),
+            startedAtSecs.toString(),
+        ).joinToString(SEPARATOR.toString())
+    }
+
+    private fun decodeWatched(entries: Set<String>?, nowSecs: ULong): List<WatchedEntry> =
+        entries.orEmpty().mapNotNull { entry ->
+            val fields = entry.split(SEPARATOR).takeIf { it.size == FIELDS } ?: return@mapNotNull null
+            val startedAt = fields[3].toULongOrNull() ?: return@mapNotNull null
+            if (startedAt + WATCHED_KEPT_SECS <= nowSecs) return@mapNotNull null
+            val day = fields[1].takeIf { it.isNotEmpty() }
+            val cents = fields[2].toLongOrNull()?.takeIf { day != null } ?: 0L
+            WatchedEntry(WatchedSend(fields[0], day, cents), startedAt)
+        }
 
     private class Entry(val send: UncertainSend, val startedAtSecs: ULong) {
         fun encode(): String = listOf(

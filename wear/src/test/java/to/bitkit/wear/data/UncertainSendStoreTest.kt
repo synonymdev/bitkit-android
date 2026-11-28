@@ -32,6 +32,24 @@ class FakeUncertainSendStore : UncertainSendStore {
         failure?.let { throw it }
         return sends.values.filter { it.sparkPayee == sparkPayee.lowercase() }.map { it.key }.reversed()
     }
+
+    val watchedSends = mutableMapOf<String, WatchedSend>()
+    var watchFailure: Throwable? = null
+
+    override suspend fun watch(send: WatchedSend) {
+        watchFailure?.let { throw it }
+        watchedSends[send.id] = send
+    }
+
+    override suspend fun watched(): List<WatchedSend> {
+        watchFailure?.let { throw it }
+        return watchedSends.values.reversed()
+    }
+
+    override suspend fun unwatch(id: String): Boolean {
+        watchFailure?.let { throw it }
+        return watchedSends.remove(id) != null
+    }
 }
 
 /** The store against the real settings file, in a temporary directory. Each [open] is a new process. */
@@ -138,6 +156,68 @@ class UncertainSendStoreTest : BaseUnitTest() {
         settings.finishWipe()
 
         assertTrue(sut.transferKeys(PAYEE).isEmpty())
+        close()
+    }
+
+    @Test
+    fun `a watched send is remembered with its quickpay count, also after a restart, until it is forgotten`() = test {
+        val first = open().first
+        first.watch(WatchedSend("key-0", quickPayDay = "2026-11-28", quickPayCents = 50))
+        first.watch(WatchedSend("key-a"))
+        close()
+        val sut = open().first
+
+        assertEquals(
+            setOf(WatchedSend("key-0", "2026-11-28", 50), WatchedSend("key-a")),
+            sut.watched().toSet(),
+        )
+        assertTrue(sut.unwatch("key-0"))
+        assertFalse(sut.unwatch("key-0"))
+        assertEquals(listOf(WatchedSend("key-a")), sut.watched())
+        close()
+    }
+
+    @Test
+    fun `watched sends do not mix with the noted ones`() = test {
+        val sut = open().first
+        sut.begin(UncertainSend("key-a", sparkPayee = PAYEE))
+        sut.watch(WatchedSend("key-a"))
+
+        sut.settle("key-a")
+        assertEquals(listOf(WatchedSend("key-a")), sut.watched())
+
+        sut.begin(UncertainSend("key-a", sparkPayee = PAYEE))
+        sut.unwatch("key-a")
+        assertEquals(listOf("key-a"), sut.transferKeys(PAYEE))
+        close()
+    }
+
+    @Test
+    fun `only the newest watched sends are kept, each for thirty days`() = test {
+        val sut = open().first
+        repeat(SettingsUncertainSendStore.MAX_WATCHED + 1) {
+            now = 1_000uL + it.toULong()
+            sut.watch(WatchedSend("key-$it"))
+        }
+        val kept = sut.watched().map { it.id }
+        assertEquals(SettingsUncertainSendStore.MAX_WATCHED, kept.size)
+        assertEquals("key-${SettingsUncertainSendStore.MAX_WATCHED}", kept.first())
+        assertFalse("key-0" in kept)
+
+        now = 1_001uL + SettingsUncertainSendStore.WATCHED_KEPT_SECS
+        assertFalse("key-1" in sut.watched().map { it.id })
+        assertTrue("key-2" in sut.watched().map { it.id })
+        close()
+    }
+
+    @Test
+    fun `the wallet's wipe forgets the watched sends`() = test {
+        val (sut, settings) = open()
+        sut.watch(WatchedSend("key-0", quickPayDay = "2026-11-28", quickPayCents = 50))
+
+        settings.finishWipe()
+
+        assertTrue(sut.watched().isEmpty())
         close()
     }
 

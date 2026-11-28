@@ -28,6 +28,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.security.DeviceLock
 import to.bitkit.wear.security.FakeDeviceLock
@@ -56,6 +57,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val deviceLock = FakeDeviceLock()
     private val networkMonitor = FakeNetworkMonitor()
     private val foregroundMonitor = FakeForegroundMonitor()
+    private val sendMonitor = SendMonitor()
     private val seed = WalletSeed(mnemonic = "words", passphrase = null)
 
     private lateinit var sut: WalletRepo
@@ -77,6 +79,7 @@ class WalletRepoTest : BaseUnitTest() {
             deviceLock,
             networkMonitor,
             foregroundMonitor,
+            sendMonitor,
         )
     }
 
@@ -582,6 +585,7 @@ class WalletRepoTest : BaseUnitTest() {
             unannouncedLock,
             networkMonitor,
             foregroundMonitor,
+            sendMonitor,
         )
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
@@ -920,6 +924,102 @@ class WalletRepoTest : BaseUnitTest() {
 
         verify(sparkService).disconnect()
         assertEquals(WalletState(WalletStatus.Paused, 21_000uL, hasSynced = true), sut.walletState.value)
+    }
+
+    @Test
+    fun `a payment that is settling keeps spark connected off screen, until its hold ends and the grace after`() =
+        test {
+            whenever(seedStore.load()).thenReturn(Result.success(seed))
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            sut.start()
+            sendMonitor.holdSettling()
+
+            foregroundMonitor.isForeground.update { false }
+            testScheduler.advanceTimeBy(SendOutcomeRepo.SETTLE_HOLD)
+            verify(sparkService, never()).disconnect()
+            assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+
+            sendMonitor.releaseSettling()
+            testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE - 1.seconds)
+            verify(sparkService, never()).disconnect()
+
+            testScheduler.advanceTimeBy(2.seconds)
+
+            verify(sparkService).disconnect()
+            assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        }
+
+    @Test
+    fun `a payment that starts to settle during the grace period keeps spark connected`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE - 1.seconds)
+        sendMonitor.holdSettling()
+        testScheduler.advanceTimeBy(1.minutes)
+
+        verify(sparkService, never()).disconnect()
+        sendMonitor.releaseSettling()
+    }
+
+    @Test
+    fun `the app returning while a payment settles cancels the pause that waited for it`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.holdSettling()
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(1.minutes)
+        foregroundMonitor.isForeground.update { true }
+        sendMonitor.releaseSettling()
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        verify(sparkService, never()).disconnect()
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a lock disconnects at once, also while a payment is settling`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.holdSettling()
+
+        deviceLock.isLocked.update { true }
+
+        verify(sparkService).disconnect()
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        sendMonitor.releaseSettling()
+    }
+
+    @Test
+    fun `the wallet is not ready while a pause disconnects it, also to an app that returned meanwhile`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        val disconnected = CompletableDeferred<Unit>()
+        val seen = mutableListOf<WalletStatus>()
+        whenever(sparkService.disconnect()).doSuspendableAnswer {
+            seen += sut.walletState.value.status
+            // The app returns while Spark is still disconnecting, as for a tapped tag.
+            foregroundMonitor.isForeground.update { true }
+            seen += sut.walletState.value.status
+            disconnected.await()
+        }
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        assertEquals(listOf(WalletStatus.Connecting, WalletStatus.Connecting), seen)
+        verify(sparkService, times(1)).connect(seed, 0)
+
+        disconnected.complete(Unit)
+
+        verify(sparkService, times(2)).connect(seed, 0)
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
     }
 
     @Test
