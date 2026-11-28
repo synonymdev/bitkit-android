@@ -124,9 +124,13 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `send-insufficient.xml` | local | yes, less than 10 000 000 sats |
 | `send-own-invoice-guard.xml` | local | yes, any balance above 0 |
 | `send-offline-error.xml` | local | yes, any balance above 0 |
-| `send-hold-invoice-settle.xml` | local | yes, 2 000 sats |
-| `send-hold-invoice-cancel.xml` | local | yes, 2 000 sats |
-| `send-pending-reopen.xml` | local | yes, 2 000 sats |
+| `send-hold-invoice-pending.xml` | local | yes, 2 000 sats |
+| `send-hold-invoice-settle.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-hold-invoice-cancel.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-pending-reopen.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-paid-reopen.xml` | local, right after `send-hold-invoice-pending.xml` or `send-pending-reopen.xml` | yes, with that journey's pending payment |
+| `send-outcome-after-restart.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-outcome-before-next-send.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment and 2 000 sats |
 | `activity-list.xml` | local | yes, after `receive-paid.xml` and `send-deeplink-bolt11.xml` |
 | `receive-paid-ambient.xml` | local | no, it funds the wallet with 1 000 sats |
 | `tile-balance.xml` | hosted or local | no |
@@ -480,7 +484,8 @@ adb shell am start -a android.intent.action.VIEW -d "lightning:<invoice>" to.bit
 
 A hold invoice stays unpaid until its receiver claims or cancels it, which is how a journey makes a payment stay
 pending for as long as it needs. Alice's node makes one for a payment hash whose preimage you keep. From the
-bitkit-docker checkout:
+bitkit-docker checkout that runs the local stack, the one with the `spark` script and `spark-regtest/compose.yml`
+(the same directory `./spark up` ran in, so `docker compose` finds the project):
 
 ```bash
 ALICE="docker compose --profile spark exec -T spark-ldk-alice ldk-server-cli --config /local/ldk-alice.toml --base-url localhost:3536"
@@ -491,17 +496,28 @@ $ALICE bolt11-claim-for-hash "$PREIMAGE" -p "$HASH"                 # claim: the
 $ALICE bolt11-fail-for-hash "$HASH"                                 # cancel: the payment fails
 ```
 
+The three subcommands and their arguments are those of the `ldk-server-cli` in the stack's Alice container
+(image `bitkit-spark-ldk-server:7b61242`), checked against its help: `bolt11-receive-for-hash <PAYMENT_HASH>
+[AMOUNT]`, `bolt11-claim-for-hash <PREIMAGE> [-p <PAYMENT_HASH>]` and `bolt11-fail-for-hash <PAYMENT_HASH>`. A
+stack on another image may differ; `$ALICE --help` lists what it has.
+
 Claim or cancel only after the watch paid: before that there is nothing to claim. Each invoice takes one of the
 two, once. Keep the three values until the journey is over: a payment that is neither claimed nor cancelled stays
 pending on the watch, with its amount out of the balance, until the invoice's hold runs out.
 
+`send-hold-invoice-pending.xml` makes the pending payment, and each of the other hold invoice journeys starts from
+the payment it leaves, so run it again before each of them and hand its values on.
+
 The watch reports such a payment as "Pending" (`WatchSendPending`) about 10 s after the hold to pay and shows it
-for 5 s. How it ended shows for 2 s over whatever screen is up, as `WatchOutcomeSent` or `WatchOutcomeFailed`
-with `WatchOutcomeAmount`, or on the pending result itself while that is still on screen (`WatchSendSent`, or
+for 5 s. How it ended shows for 2 s as one element, `WatchOutcomeSent` or `WatchOutcomeFailed`, whose content-desc
+is the status and the amount, such as "Sent, ₿ 1 000"; the screen beneath is not listed meanwhile. It shows over
+whatever screen is up, except a send flow past its loading ring and the receive QR, which it waits for the wearer
+to leave. A pending result that is still on screen takes the outcome itself (`WatchSendSent`, or
 `WatchSendError`). Both are short, so read the layout at least once a second while waiting for them; the log line
 `Resolved watched payment '<id>' as 'COMPLETED'` (or `'FAILED'`) under the `BitkitWear` tag stays as evidence.
 The watch stays connected for a pending payment for up to 3 minutes after the send, also off screen; an outcome
-that arrives after the app paused shows when the app is next opened and synced.
+that arrives after the app paused shows when the app is next opened and synced, and one that was found off screen
+shows at the next open also when Android stopped the app's process in between.
 
 ## Tiles
 
