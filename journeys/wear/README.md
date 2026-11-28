@@ -420,8 +420,14 @@ Notes:
   the `wearlink-socket` file with the rest of the app's data, so [Fresh app](#fresh-app) needs the `touch` again
   after the app was opened once.
 - The phone needs a wallet: create one in the app's onboarding. It needs no funds for the pairing journeys.
+- The phone needs a PIN to send its wallet to a watch (Settings › Security › PIN Code; the journeys use 1111, with
+  biometrics off). Without one that pairing ends on "Set a PIN in Bitkit first, then pair your watch."
+  (`pair-receive-wallet-no-pin.xml`). Pairing with a watch that already holds the wallet needs none.
+- The watch's code screen has one button, Match (`WatchPairConfirm`). It has no cancel button: swipe the screen
+  away (Watch gestures, swipe-to-dismiss).
 - An emulator's Keystore cannot be attested against Google's roots, so the phone's Watch sheet shows
-  `PairedWatchUnverified` when it is about to send the wallet. A release build refuses there.
+  `PairedWatchUnverified` when it is about to send the wallet. A release build refuses there. Google's list of
+  revoked attestation certificates is only read for a watch whose attestation was verified, so never here.
 - The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
   keys of each emulator.
 - To go back to the Data Layer, delete the file on both devices and restart both apps.
@@ -814,12 +820,15 @@ builds (`assembleDevRelease` of both apps with a local keystore).
 1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
    - Expected: the line names the watch as ready to pair and Pair is enabled.
    - 1a. With Bitkit not installed on the watch: the line asks to install Bitkit on it and Pair is disabled.
-   - 1b. With the watch out of Bluetooth range but online over Wi-Fi: Pair is disabled (the watch is not nearby).
-     Note whether the Data Layer reports the node at all.
+   - 1b. With the watch out of Bluetooth range but online over Wi-Fi: the line says the watch is not reachable and
+     to keep it nearby with Bluetooth on, never to install Bitkit, and Pair is disabled. Note whether the Data
+     Layer reports the node at all.
+   - 1c. Open the sheet with the watch disconnected, then connect it: within a few seconds the line names it as
+     ready, without reopening the sheet.
 2. **Pair two holders of one wallet.** Restore the phone's wallet on the watch by typing the phrase. Tap Pair on
    the phone.
    - Expected: the watch app comes to the front on its Pair screen by itself; both screens show the same six
-     digits; after ✓ on the watch and Pair on the phone both say paired; the phone shows the watch's name, "holds
+     digits; after Match on the watch and Pair on the phone both say paired; the phone shows the watch's name, "holds
      your full wallet" and its key's verdict.
    - 2a. Note the verdict (StrongBox, secure hardware or not verified) per watch model.
    - 2b. With the watch app closed before tapping Pair: it opens on the Pair screen.
@@ -833,6 +842,12 @@ builds (`assembleDevRelease` of both apps with a local keystore).
      with a release-signed phone build: the phone says the watch's secure hardware could not be verified and that
      the wallet was not sent, and the watch stays without a wallet.
    - 3c. Cancel the PIN: nothing is sent and the watch keeps waiting.
+   - 3d. Release-signed builds, the phone in airplane mode with Bluetooth back on: the phone says it could not
+     check the watch's secure hardware and to connect to the internet, and the watch stays without a wallet.
+     Online again, the same pairing sends the wallet.
+   - 3e. Without a PIN on the phone: the phone says to set a PIN in Bitkit first, and nothing is sent.
+   - 3f. Tap Pair on the phone and Cancel at once, three times in a row: the watch's Pair screen does not open by
+     itself with a code nobody confirms, and a fourth try is not refused with "Too many attempts".
 4. **Different wallet.** Restore another wallet on the watch and pair: both say "different wallet".
 5. **Erase a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair and
    Erase Watch.
@@ -842,6 +857,9 @@ builds (`assembleDevRelease` of both apps with a local keystore).
      itself once it reconnects, without the app being opened.
    - 5b. Tap Stop Waiting before switching the watch on: the phone forgets the watch, and the watch still erases
      itself when it reconnects.
+   - 5c. Force-stop the watch app the moment the phone's erase is confirmed (`adb shell am force-stop`): at its
+     next launch the watch shows Wallet removed. The phone never reads "Not paired" while the watch still holds
+     its wallet; it may keep showing the erase as waiting, which Stop Waiting ends.
 6. **Settings push.** Paired, turn QuickPay off on the phone with the watch connected.
    - Expected: a small invoice on the watch asks for the hold within seconds; the phone shows the watch's settings
      as up to date.
