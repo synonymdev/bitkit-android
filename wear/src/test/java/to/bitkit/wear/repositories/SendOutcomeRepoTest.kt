@@ -56,6 +56,7 @@ class SendOutcomeRepoTest : BaseUnitTest() {
         whenever(sparkService.events).thenReturn(events)
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever { sparkService.listPayments(anyOrNull()) }.thenReturn(emptyList())
+        whenever { walletRepo.syncBalance() }.thenReturn(Result.success(Unit))
     }
 
     /** A new repository over the same store, as after the app was closed and opened again. */
@@ -406,6 +407,51 @@ class SendOutcomeRepoTest : BaseUnitTest() {
         assertEquals(WatchedSend(ID, "2026-11-28", 50), store.watchedSends[ID])
         verify(quickPayRepo).release(second)
         verify(quickPayRepo, never()).release(RESERVATION)
+    }
+
+    @Test
+    fun `a watched payment that fails syncs the balance, so what it gives back shows`() = test {
+        sut.watch(ID, reservation = null)
+        events.emit(SdkEvent.PaymentPending(payment(ID, PaymentStatus.PENDING)))
+        verify(walletRepo, never()).syncBalance()
+
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+
+        assertEquals(listOf(FAILED), sut.outcomes.value)
+        verify(walletRepo, times(1)).syncBalance()
+    }
+
+    @Test
+    fun `a watched payment that is sent syncs the balance too`() = test {
+        sut.watch(ID, reservation = null)
+
+        events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
+
+        verify(walletRepo, times(1)).syncBalance()
+    }
+
+    @Test
+    fun `a watched payment that Spark's list shows failed syncs the balance, and one still pending does not`() = test {
+        sut.watch(ID, reservation = null)
+        whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(payment(ID, PaymentStatus.PENDING)))
+        events.emit(SdkEvent.Synced)
+        verify(walletRepo, never()).syncBalance()
+
+        whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(payment(ID, PaymentStatus.FAILED)))
+        events.emit(SdkEvent.Synced)
+
+        verify(walletRepo, times(1)).syncBalance()
+    }
+
+    @Test
+    fun `a balance that cannot be synced still tells the outcome`() = test {
+        whenever(walletRepo.syncBalance()).thenReturn(Result.failure(AppError("no sync")))
+        sut.watch(ID, reservation = null)
+
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+
+        assertEquals(listOf(FAILED), sut.outcomes.value)
     }
 
     @Test

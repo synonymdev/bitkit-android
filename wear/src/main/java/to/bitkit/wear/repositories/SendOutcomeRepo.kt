@@ -43,7 +43,8 @@ import kotlin.time.Duration.Companion.minutes
  * screen that waits for it ([awaitLive]) or else into [outcomes], which the app shows once no screen is up that it
  * must not cover. The outcome stays remembered with the payment until it was shown ([consume]), so one that was
  * found while the app was off screen is still told after Android stopped the process.
- * A QuickPay payment that failed after all is taken out of its day's count.
+ * A QuickPay payment that failed after all is taken out of its day's count, and the balance is synced again
+ * ([WalletRepo.syncBalance]), so what a failed payment gives back shows at once.
  *
  * It also keeps Spark connected for a payment that is settling: see [holdConnection].
  */
@@ -278,6 +279,12 @@ class SendOutcomeRepo @Inject constructor(
             if (!isSent && day != null) quickPayRepo.release(QuickPayReservation(day, watched.quickPayCents))
             Logger.info("Resolved watched payment '${payment.id}' as '${payment.status}'", context = TAG)
             deliver(SendOutcome(payment.id, amountSats, isSent))
+        }
+        // Off the caller, which is Spark's event stream or a wallet start: the outcome is told at once, and the
+        // balance follows the sync.
+        scope.launch {
+            walletRepo.syncBalance()
+                .onFailure { Logger.warn("Failed to refresh the balance after a watched payment", it, context = TAG) }
         }
     }
 

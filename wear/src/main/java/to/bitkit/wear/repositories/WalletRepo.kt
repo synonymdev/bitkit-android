@@ -402,6 +402,19 @@ class WalletRepo @Inject constructor(
             .isSuccess
 
     /**
+     * Syncs with Spark and loads the balance it then has, as after a payment ended whose amount Spark gives back:
+     * Spark's stored balance only follows with its next sync. A wallet that is not ready is left alone, as its
+     * next start syncs.
+     */
+    suspend fun syncBalance(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (_walletState.value.status != WalletStatus.Ready) return@runSuspendCatching
+            withTimeoutOrNull(SYNC_TIMEOUT) { sparkService.syncWallet() }
+            refreshBalance().getOrThrow()
+        }
+    }
+
+    /**
      * Loads the balance from Spark. A read that a wipe began or ended during is dropped: it can belong to the removed
      * wallet and finish after another one is restored, so checking for a wipe in progress alone is not enough.
      */

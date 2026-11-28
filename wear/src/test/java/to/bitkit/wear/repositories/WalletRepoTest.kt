@@ -913,6 +913,37 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `syncing the balance syncs with Spark before it loads the balance`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(20_000uL))
+        sut.start()
+        // What a failed payment gives back is in Spark's balance only after the next sync.
+        whenever(sparkService.syncWallet()).doSuspendableAnswer {
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            synced
+        }
+
+        val result = sut.syncBalance()
+
+        assertTrue(result.isSuccess)
+        assertEquals(21_000uL, sut.walletState.value.balanceSats)
+    }
+
+    @Test
+    fun `syncing the balance leaves a wallet alone that is not ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        networkMonitor.isOnline.update { false }
+
+        val result = sut.syncBalance()
+
+        assertTrue(result.isSuccess)
+        verify(sparkService, times(1)).syncWallet()
+        verify(sparkService, times(1)).getInfo()
+    }
+
+    @Test
     fun `the network returning leaves an error for the wearer to retry`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.syncWallet()).thenReturn(offline)
