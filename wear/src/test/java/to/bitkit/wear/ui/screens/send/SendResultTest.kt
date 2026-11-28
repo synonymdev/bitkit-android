@@ -19,6 +19,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.screens.home.DisplayAmount
+import kotlin.test.assertEquals
 
 /** The result of a send as it reads awake and on the always-on screen, which shows no amount. */
 @Config(sdk = [34], qualifiers = "w227dp-h227dp-round")
@@ -74,8 +75,8 @@ class SendResultTest {
     }
 
     @Test
-    fun `a result and a failure are said by a screen reader as they appear`() {
-        val isAnnounced = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+    fun `a pending result that turns sent or failed changes the one live line, which a screen reader is told of`() {
+        val isLive = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         var step by mutableStateOf<SendStep>(SendStep.Done(SendResult.Pending, AMOUNT))
         composeRule.setContent {
             WearPreview {
@@ -89,13 +90,22 @@ class SendResultTest {
                 )
             }
         }
-        composeRule.onNodeWithTag("WatchSendPending").assert(isAnnounced)
+        // Compose reports a live region only for a node that was already there, so the line has to stay the same
+        // node. Whether TalkBack then says it is a manual test.
+        val line = composeRule.onNodeWithTag("WatchSendPending").assert(isLive).fetchSemanticsNode().id
 
         step = SendStep.Done(SendResult.Sent, AMOUNT)
-        composeRule.onNodeWithTag("WatchSendSent").assert(isAnnounced)
+        val sent = composeRule.onNodeWithTag("WatchSendSent").assert(isLive).assertTextEquals("Sent")
+        assertEquals(line, sent.fetchSemanticsNode().id)
+        composeRule.onNodeWithTag("WatchSendClose").assertDoesNotExist()
 
+        step = SendStep.Done(SendResult.Pending, AMOUNT)
+        composeRule.waitForIdle()
         step = SendStep.Failed(SendFailure.Failed)
-        composeRule.onNodeWithTag("WatchSendError").assert(isAnnounced)
+        val failed = composeRule.onNodeWithTag("WatchSendError").assert(isLive).assertTextEquals("Payment failed")
+        assertEquals(line, failed.fetchSemanticsNode().id)
+        composeRule.onNodeWithTag("WatchSendResultAmount").assertDoesNotExist()
+        composeRule.onNodeWithTag("WatchSendClose").assertIsDisplayed()
     }
 
     @Test
