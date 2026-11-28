@@ -30,6 +30,15 @@ class SendMonitor @Inject constructor() {
      */
     val isSettling: StateFlow<Boolean> = _isSettling.asStateFlow()
 
+    private var outcomeHolds = 0
+    private val _isOutcomeHeld = MutableStateFlow(false)
+
+    /**
+     * Whether a screen is up that the outcome of an earlier payment must not cover: a send flow that is past its
+     * start, with its amount, review or result, or the receive QR a payer is scanning.
+     */
+    val isOutcomeHeld: StateFlow<Boolean> = _isOutcomeHeld.asStateFlow()
+
     /** Counts a send that starts now; [end] takes it out again. */
     @Synchronized
     fun begin() {
@@ -59,5 +68,18 @@ class SendMonitor @Inject constructor() {
     fun releaseSettling() {
         settling = (settling - 1).coerceAtLeast(0)
         _isSettling.value = settling > 0
+    }
+
+    /** Counts a screen an outcome must not cover, which is up now; [releaseOutcomes] takes it out again. */
+    @Synchronized
+    fun holdOutcomes() {
+        outcomeHolds++
+        _isOutcomeHeld.value = true
+    }
+
+    @Synchronized
+    fun releaseOutcomes() {
+        outcomeHolds = (outcomeHolds - 1).coerceAtLeast(0)
+        _isOutcomeHeld.value = outcomeHolds > 0
     }
 }

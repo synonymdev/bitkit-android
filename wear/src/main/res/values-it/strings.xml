@@ -63,6 +63,7 @@
     <string name="send__error_unsupported">Non supportato</string>
     <string name="send__fee">Commissione %1$s</string>
     <string name="send__hold">Tieni premuto per pagare</string>
+    <string name="send__outcome_description">%1$s, %2$s</string>
     <string name="send__pay">Paga</string>
     <string name="send__pending">In sospeso</string>
     <string name="send__sent">Inviato</string>

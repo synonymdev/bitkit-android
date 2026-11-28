@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
@@ -157,6 +158,11 @@ fun ReceiveQrScreen(
         onPauseOrDispose {}
     }
     LaunchedEffect(isAmbient) { if (!isAmbient) viewModel.onShow() }
+    // The outcome of an earlier payment waits until this screen is left, so it never covers the QR.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onShownChange(true)
+        onStopOrDispose { viewModel.onShownChange(false) }
+    }
     var isTagOffered by remember { mutableStateOf(false) }
     NfcTagEffect(
         uri = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld),

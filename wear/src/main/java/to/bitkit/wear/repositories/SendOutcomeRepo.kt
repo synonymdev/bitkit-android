@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -23,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSendStore
+import to.bitkit.wear.data.WatchedOutcome
 import to.bitkit.wear.data.WatchedSend
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
@@ -38,7 +40,9 @@ import kotlin.time.Duration.Companion.minutes
  * remembered in [UncertainSendStore], across restarts, until Spark shows it completed or failed: by a payment event
  * while the app is open, or by Spark's list, which is compared after every sync and whenever the wallet becomes
  * ready, since the first sync after a reconnect updates the list without an event. Its outcome then goes to the
- * screen that waits for it ([awaitLive]) or else into [outcomes], which the app shows over whatever screen is up.
+ * screen that waits for it ([awaitLive]) or else into [outcomes], which the app shows once no screen is up that it
+ * must not cover. The outcome stays remembered with the payment until it was shown ([consume]), so one that was
+ * found while the app was off screen is still told after Android stopped the process.
  * A QuickPay payment that failed after all is taken out of its day's count.
  *
  * It also keeps Spark connected for a payment that is settling: see [holdConnection].
@@ -72,8 +76,13 @@ class SendOutcomeRepo @Inject constructor(
 
     private val _outcomes = MutableStateFlow<List<SendOutcome>>(emptyList())
 
-    /** The outcomes the wearer was not shown yet, the oldest first. [consume] takes one out once it was shown. */
+    /**
+     * The outcomes the wearer was not shown yet, the oldest first, also those an earlier run of the app found.
+     * [consume] takes one out once it was shown.
+     */
     val outcomes: StateFlow<List<SendOutcome>> = _outcomes.asStateFlow()
+
+    private val restored = scope.launch { restore() }
 
     init {
         scope.launch {
@@ -96,21 +105,49 @@ class SendOutcomeRepo @Inject constructor(
     /**
      * Remembers the payment Spark lists under [id], which the wearer is told is pending or of unknown outcome, with
      * what QuickPay counted for it ([reservation]). A payment already remembered keeps what was counted for it, and
-     * a second count for it is taken out again. Spark's list is compared at once, for an outcome that arrived
-     * meanwhile. A payment that cannot be remembered is only not announced: Activity still shows how it ended.
+     * a second count for it is taken out again; one whose outcome is known and still to be shown is left as it is.
+     * Spark's list is compared at once, for an outcome that arrived meanwhile. A payment that cannot be remembered
+     * is only not announced: Activity still shows how it ended. Nothing is remembered for a wallet that is being
+     * wiped or is gone, whose settings the wipe already cleared.
      */
     suspend fun watch(id: String, reservation: QuickPayReservation?): Unit = withContext(ioDispatcher) {
         runSuspendCatching {
             mutex.withLock {
-                val counted = store.watched().firstOrNull { it.id == id }?.takeIf { it.quickPayDay != null }
-                if (counted != null) {
+                val known = store.watched().firstOrNull { it.id == id }
+                if (known?.outcome != null) return@withLock
+                if (known?.quickPayDay != null) {
                     reservation?.let { quickPayRepo.release(it) }
                     return@withLock
                 }
                 store.watch(WatchedSend(id, reservation?.dayKey, reservation?.cents ?: 0L))
+                if (isWalletGone()) store.unwatch(id)
             }
         }.onFailure { Logger.warn("Failed to watch the payment '$id'", it, context = TAG) }
         check()
+    }
+
+    /**
+     * Forgets the payment [id] untold, since the send that just ended told the wearer itself how it ended: sent
+     * ([isSent]) or failed. A retry under the id of a watched payment ends like this. What QuickPay counted for the
+     * watched payment is taken out when it failed. Returns whether the payment was watched with a QuickPay count,
+     * which then stands for the payment, so the caller takes the retry's own count out.
+     */
+    suspend fun forget(id: String, isSent: Boolean): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching {
+            mutex.withLock {
+                val watched = store.watched().firstOrNull { it.id == id } ?: return@withLock false
+                if (!store.unwatch(id)) return@withLock false
+                _outcomes.update { queue -> queue.filter { it.id != id } }
+                releaseConnection(id)
+                val day = watched.quickPayDay
+                // A payment whose outcome was already found had its count taken out then.
+                if (!isSent && day != null && watched.outcome == null) {
+                    quickPayRepo.release(QuickPayReservation(day, watched.quickPayCents))
+                }
+                Logger.info("Forgot watched payment '$id' that its send told", context = TAG)
+                day != null
+            }
+        }.onFailure { Logger.warn("Failed to forget the payment '$id'", it, context = TAG) }.getOrDefault(false)
     }
 
     /**
@@ -135,14 +172,16 @@ class SendOutcomeRepo @Inject constructor(
 
     /**
      * Waits for the outcome of the watched payment [id] for as long as the caller shows it as pending, and returns
-     * it in place of [outcomes]. A caller that stops waiting leaves the outcome to [outcomes]: none is lost between
-     * the two.
+     * it in place of [outcomes], also one that was found just before the caller waited. The caller shows it and
+     * then calls [consume], or leaves it to [outcomes] with [enqueue]. A caller that stops waiting leaves the
+     * outcome to [outcomes]: none is lost between the two.
      */
     suspend fun awaitLive(id: String): SendOutcome {
         val claim = CompletableDeferred<SendOutcome>()
         claims[id] = claim
+        takeQueued(id)?.let { if (!claim.complete(it)) enqueue(it) }
         return try {
-            claim.await()
+            claim.await().also { claims.remove(id, claim) }
         } catch (e: CancellationException) {
             claims.remove(id, claim)
             claim.cancel()
@@ -152,13 +191,60 @@ class SendOutcomeRepo @Inject constructor(
         }
     }
 
+    /**
+     * Waits until the wearer was shown every outcome known by now: Spark's list is compared first, for a payment
+     * that ended while the app was closed, and then [outcomes] has to empty. A send flow waits here before it shows
+     * anything of its own, so the end of an earlier payment is always told before the next one's result.
+     */
+    suspend fun awaitTold() {
+        restored.join()
+        withContext(ioDispatcher) { check() }
+        outcomes.first { it.isEmpty() }
+    }
+
     /** Leaves [outcome] to [outcomes] after all, as when the screen that awaited it cannot show it now. */
     fun enqueue(outcome: SendOutcome) = _outcomes.update { queue ->
         if (queue.any { it.id == outcome.id }) queue else queue + outcome
     }
 
-    /** Takes the outcome of the payment [id] out of [outcomes], once it was shown. */
-    fun consume(id: String) = _outcomes.update { queue -> queue.filter { it.id != id } }
+    /**
+     * Forgets the outcome of the payment [id] once it was shown: it leaves [outcomes] and is not told again, also
+     * after a restart. The caller cannot cancel it half way. An outcome that cannot be forgotten is at worst told
+     * once more by the next run of the app.
+     */
+    suspend fun consume(id: String): Unit = withContext(ioDispatcher + NonCancellable) {
+        mutex.withLock {
+            runSuspendCatching { store.unwatch(id) }
+                .onFailure { Logger.warn("Failed to forget the shown payment '$id'", it, context = TAG) }
+            _outcomes.update { queue -> queue.filter { it.id != id } }
+        }
+    }
+
+    private fun takeQueued(id: String): SendOutcome? {
+        var taken: SendOutcome? = null
+        _outcomes.update { queue ->
+            taken = queue.firstOrNull { it.id == id }
+            queue.filter { it.id != id }
+        }
+        return taken
+    }
+
+    private suspend fun restore() {
+        runSuspendCatching {
+            mutex.withLock {
+                val resolved = store.watched().filter { it.outcome != null }
+                if (isWalletGone()) return@withLock
+                resolved.reversed().forEach { send ->
+                    send.outcome?.let { enqueue(SendOutcome(send.id, it.amountSats, it.isSent)) }
+                }
+            }
+        }.onFailure { Logger.warn("Failed to read the outcomes that were not shown", it, context = TAG) }
+    }
+
+    private fun isWalletGone(): Boolean {
+        val status = walletRepo.walletState.value.status
+        return sparkService.isWiping || status == WalletStatus.Missing || status == WalletStatus.Removed
+    }
 
     private suspend fun onEvent(event: SdkEvent) = when (event) {
         is SdkEvent.PaymentSucceeded -> resolve(event.payment)
@@ -170,7 +256,7 @@ class SendOutcomeRepo @Inject constructor(
     private suspend fun check() {
         runSuspendCatching {
             if (sparkService.isWiping) return@runSuspendCatching
-            val ids = store.watched().mapTo(HashSet()) { it.id }
+            val ids = store.watched().filter { it.outcome == null }.mapTo(HashSet()) { it.id }
             if (ids.isEmpty()) return@runSuspendCatching
             sparkService.listPayments().filter { it.id in ids }.forEach { resolve(it) }
         }.onFailure { Logger.warn("Failed to compare the watched payments with the list", it, context = TAG) }
@@ -179,15 +265,19 @@ class SendOutcomeRepo @Inject constructor(
     private suspend fun resolve(payment: Payment) {
         if (payment.status == PaymentStatus.PENDING || sparkService.isWiping) return
         val isSent = payment.status == PaymentStatus.COMPLETED
+        val amountSats = payment.amount.toLong().toULong()
         mutex.withLock {
-            val watched = store.watched().firstOrNull { it.id == payment.id } ?: return
-            // Forgotten before it is told, so an outcome is never told twice, nor a count taken out twice.
-            if (!store.unwatch(payment.id)) return
+            // A wipe that began meanwhile ends in the queue being emptied, which waits for this lock.
+            if (sparkService.isWiping) return
+            val watched = store.watched().firstOrNull { it.id == payment.id && it.outcome == null } ?: return
+            // Noted before it is told, so an outcome is found once and a count is never taken out twice, and kept
+            // until it was shown, so it is still told when the process ends before the wearer looks.
+            if (!store.resolve(payment.id, WatchedOutcome(isSent, amountSats))) return
             releaseConnection(payment.id)
             val day = watched.quickPayDay
             if (!isSent && day != null) quickPayRepo.release(QuickPayReservation(day, watched.quickPayCents))
             Logger.info("Resolved watched payment '${payment.id}' as '${payment.status}'", context = TAG)
-            deliver(SendOutcome(payment.id, payment.amount.toLong().toULong(), isSent))
+            deliver(SendOutcome(payment.id, amountSats, isSent))
         }
     }
 
@@ -196,8 +286,8 @@ class SendOutcomeRepo @Inject constructor(
         if (claim == null || !claim.complete(outcome)) enqueue(outcome)
     }
 
-    private fun clear() {
-        _outcomes.update { emptyList() }
+    private suspend fun clear() {
+        mutex.withLock { _outcomes.update { emptyList() } }
         val held = synchronized(holds) { holds.keys.toList() }
         held.forEach { releaseConnection(it) }
     }

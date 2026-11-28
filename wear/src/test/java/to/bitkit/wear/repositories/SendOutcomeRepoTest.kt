@@ -20,6 +20,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeUncertainSendStore
 import to.bitkit.wear.data.SendMonitor
+import to.bitkit.wear.data.WatchedOutcome
 import to.bitkit.wear.data.WatchedSend
 import to.bitkit.wear.services.SparkFixtures.payment
 import to.bitkit.wear.services.WatchSparkService
@@ -70,7 +71,47 @@ class SendOutcomeRepoTest : BaseUnitTest() {
         events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
 
         assertEquals(listOf(SENT), sut.outcomes.value)
+        assertEquals(WatchedOutcome(isSent = true, amountSats = 1_000uL), store.watchedSends[ID]?.outcome)
+    }
+
+    @Test
+    fun `an outcome found while nobody looked is still told after the process ended, until it was shown`() = test {
+        sut.watch(ID, reservation = null)
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+
+        // Android stopped the process before the wearer came back: the next run tells it, with no wallet needed.
+        walletState.update { it.copy(status = WalletStatus.Idle) }
+        val reopened = create()
+        assertEquals(listOf(FAILED), reopened.outcomes.value)
+
+        reopened.consume(ID)
+
+        assertTrue(reopened.outcomes.value.isEmpty())
         assertTrue(store.watchedSends.isEmpty())
+        assertTrue(create().outcomes.value.isEmpty())
+    }
+
+    @Test
+    fun `outcomes an earlier run found are told the oldest first, and their counts are not taken out again`() = test {
+        store.watchedSends["key-1"] = WatchedSend("key-1", outcome = WatchedOutcome(isSent = true, amountSats = 5uL))
+        store.watchedSends[ID] =
+            WatchedSend(ID, RESERVATION.dayKey, RESERVATION.cents, WatchedOutcome(isSent = false, amountSats = 1_000uL))
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment(ID, PaymentStatus.FAILED), payment("key-1", PaymentStatus.COMPLETED)))
+
+        events.emit(SdkEvent.Synced)
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+
+        assertEquals(listOf(SendOutcome("key-1", 5uL, isSent = true), FAILED), sut.outcomes.value)
+        verify(quickPayRepo, never()).release(any())
+    }
+
+    @Test
+    fun `a removed wallet's outcomes from an earlier run are not told`() = test {
+        store.watchedSends[ID] = WatchedSend(ID, outcome = WatchedOutcome(isSent = true, amountSats = 1_000uL))
+        walletState.update { it.copy(status = WalletStatus.Missing) }
+
+        assertTrue(sut.outcomes.value.isEmpty())
     }
 
     @Test
@@ -111,7 +152,7 @@ class SendOutcomeRepoTest : BaseUnitTest() {
         walletState.update { it.copy(status = WalletStatus.Ready) }
 
         assertEquals(listOf(FAILED), sut.outcomes.value)
-        assertTrue(store.watchedSends.isEmpty())
+        assertEquals(WatchedOutcome(isSent = false, amountSats = 1_000uL), store.watchedSends[ID]?.outcome)
     }
 
     @Test
@@ -161,6 +202,116 @@ class SendOutcomeRepoTest : BaseUnitTest() {
         sut.consume(ID)
 
         assertEquals(listOf(SendOutcome("key-1", 1_000uL, isSent = false)), sut.outcomes.value)
+        assertEquals(listOf("key-1"), store.watchedSends.keys.toList())
+    }
+
+    @Test
+    fun `a shown outcome that cannot be forgotten still leaves the queue`() = test {
+        sut.watch(ID, reservation = null)
+        events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
+        store.unwatchFailure = AppError("disk")
+
+        sut.consume(ID)
+
+        assertTrue(sut.outcomes.value.isEmpty())
+    }
+
+    @Test
+    fun `an outcome found just before the screen waited for it is taken from the overlay's queue`() = test {
+        sut.watch(ID, reservation = null)
+        events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
+        assertEquals(listOf(SENT), sut.outcomes.value)
+
+        assertEquals(SENT, sut.awaitLive(ID))
+
+        assertTrue(sut.outcomes.value.isEmpty())
+        // Remembered until the screen has shown it.
+        assertEquals(listOf(ID), store.watchedSends.keys.toList())
+    }
+
+    @Test
+    fun `a watched payment whose retry ended sent is forgotten untold, and keeps its count`() = test {
+        sut.watch(ID, RESERVATION)
+
+        assertTrue(sut.forget(ID, isSent = true))
+        events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
+
+        assertTrue(sut.outcomes.value.isEmpty())
+        assertTrue(store.watchedSends.isEmpty())
+        verify(quickPayRepo, never()).release(any())
+    }
+
+    @Test
+    fun `a watched payment whose retry ended failed is forgotten untold, and its count is taken out once`() = test {
+        sut.watch(ID, RESERVATION)
+        sut.holdConnection(ID)
+
+        assertTrue(sut.forget(ID, isSent = false))
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+
+        assertTrue(sut.outcomes.value.isEmpty())
+        assertFalse(sendMonitor.isSettling.value)
+        verify(quickPayRepo, times(1)).release(RESERVATION)
+    }
+
+    @Test
+    fun `a retry that ends after the event already resolved the payment takes its outcome back`() = test {
+        sut.watch(ID, RESERVATION)
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+        assertEquals(listOf(FAILED), sut.outcomes.value)
+
+        assertTrue(sut.forget(ID, isSent = false))
+
+        assertTrue(sut.outcomes.value.isEmpty())
+        assertTrue(store.watchedSends.isEmpty())
+        verify(quickPayRepo, times(1)).release(RESERVATION)
+    }
+
+    @Test
+    fun `forgetting a payment that is not watched, or was not counted, tells so`() = test {
+        sut.watch(ID, reservation = null)
+
+        assertFalse(sut.forget("other", isSent = true))
+        assertFalse(sut.forget(ID, isSent = false))
+
+        verify(quickPayRepo, never()).release(any())
+    }
+
+    @Test
+    fun `nothing is remembered for a wallet that is being wiped or is gone`() = test {
+        whenever(sparkService.isWiping).thenReturn(true)
+        sut.watch(ID, RESERVATION)
+        assertTrue(store.watchedSends.isEmpty())
+
+        whenever(sparkService.isWiping).thenReturn(false)
+        walletState.update { it.copy(status = WalletStatus.Missing) }
+        sut.watch(ID, RESERVATION)
+
+        assertTrue(store.watchedSends.isEmpty())
+    }
+
+    @Test
+    fun `a send flow waits until every outcome was shown, also one the list holds from while the app was closed`() =
+        test {
+            store.watchedSends[ID] = WatchedSend(ID)
+            walletState.update { it.copy(status = WalletStatus.Connecting) }
+            whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(payment(ID, PaymentStatus.FAILED)))
+
+            val told = async { sut.awaitTold() }
+
+            assertEquals(listOf(FAILED), sut.outcomes.value)
+            assertFalse(told.isCompleted)
+
+            sut.consume(ID)
+
+            assertTrue(told.isCompleted)
+        }
+
+    @Test
+    fun `a send flow does not wait when nothing is left to tell`() = test {
+        sut.awaitTold()
+
+        verify(sparkService, never()).listPayments(anyOrNull())
     }
 
     @Test

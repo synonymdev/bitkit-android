@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import org.junit.Before
@@ -68,6 +69,9 @@ class SendViewModelTest : BaseUnitTest() {
 
     /** What the pending result's wait for its payment's outcome ends with, once completed. */
     private val outcome = CompletableDeferred<SendOutcome>()
+
+    /** The outcomes of earlier payments the wearer was not shown yet. */
+    private val outcomes = MutableStateFlow<List<SendOutcome>>(emptyList())
     private var isAwaitingOutcome = false
     private var elapsedMs = 1_000_000L
 
@@ -78,6 +82,11 @@ class SendViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(WatchSettings()))
         whenever { paymentsRepo.skipConfirmation(any(), any()) }.thenReturn(false)
         whenever { walletRepo.start() }.thenReturn(Result.success(Unit))
+        whenever(sendOutcomeRepo.outcomes).thenReturn(outcomes)
+        whenever { sendOutcomeRepo.awaitTold() }.doSuspendableAnswer {
+            outcomes.first { it.isEmpty() }
+            Unit
+        }
         whenever { sendOutcomeRepo.awaitLive(any()) }.doSuspendableAnswer {
             isAwaitingOutcome = true
             try {
@@ -626,6 +635,7 @@ class SendViewModelTest : BaseUnitTest() {
             assertEquals(SendEffect.Close, awaitItem())
         }
         verify(sendOutcomeRepo, never()).enqueue(any())
+        verify(sendOutcomeRepo).consume("send")
     }
 
     @Test
@@ -644,6 +654,7 @@ class SendViewModelTest : BaseUnitTest() {
             testScheduler.advanceTimeBy(SendViewModel.PENDING_CLOSE_DELAY + 1.seconds)
             expectNoEvents()
         }
+        verify(sendOutcomeRepo).consume("send")
     }
 
     @Test
@@ -662,6 +673,93 @@ class SendViewModelTest : BaseUnitTest() {
             assertEquals(SendEffect.Close, awaitItem())
         }
         verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = true))
+        verify(sendOutcomeRepo, never()).consume(any())
+    }
+
+    @Test
+    fun `an outcome that arrives with the app off screen is left to the overlay, never shown unseen`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Pending)))
+        val sut = createSut()
+        sut.onHoldComplete()
+        // The wearer pressed the crown on "Pending": the view model lives on behind the watch face.
+        foregroundMonitor.isForeground.update { false }
+
+        outcome.complete(SendOutcome("send", 21_000uL, isSent = false))
+
+        verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = false))
+        verify(sendOutcomeRepo, never()).consume(any())
+        assertEquals(SendResult.Pending, assertIs<SendStep.Done>(sut.uiState.value.step).result)
+    }
+
+    @Test
+    fun `an outcome that arrives after the flow's screen left is left to the overlay`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Pending)))
+        val sut = createSut()
+        sut.onHoldComplete()
+        sut.onShownChange(false)
+
+        outcome.complete(SendOutcome("send", 21_000uL, isSent = true))
+
+        verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = true))
+        verify(sendOutcomeRepo, never()).consume(any())
+    }
+
+    @Test
+    fun `a flow waits at its start until earlier outcomes were shown, and no outcome covers it from then on`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        outcomes.update { listOf(SendOutcome("earlier", 1_000uL, isSent = false)) }
+
+        val sut = createSut()
+
+        assertEquals(SendStep.Loading, sut.uiState.value.step)
+        assertFalse(sendMonitor.isOutcomeHeld.value)
+        verify(paymentsRepo, never()).parse(any())
+
+        outcomes.update { emptyList() }
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertTrue(sendMonitor.isOutcomeHeld.value)
+
+        // A flow whose screen left, as for the app in the background, holds nothing back; back on screen it does.
+        sut.onShownChange(false)
+        assertFalse(sendMonitor.isOutcomeHeld.value)
+        sut.onShownChange(true)
+        assertTrue(sendMonitor.isOutcomeHeld.value)
+    }
+
+    @Test
+    fun `quickpay pays only after an earlier payment's outcome was shown`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).thenReturn(true)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Completed)))
+        outcomes.update { listOf(SendOutcome("earlier", 21_000uL, isSent = false)) }
+
+        val sut = createSut()
+        testScheduler.advanceTimeBy(2.seconds)
+
+        verify(paymentsRepo, never()).send(any())
+
+        outcomes.update { emptyList() }
+
+        verify(paymentsRepo).send(prepared)
+        assertEquals(SendResult.Sent, assertIs<SendStep.Done>(sut.uiState.value.step).result)
+    }
+
+    @Test
+    fun `a flow that ended offline while it waited at its start is not covered either`() = test {
+        outcomes.update { listOf(SendOutcome("earlier", 1_000uL, isSent = false)) }
+        val sut = createSut()
+
+        walletState.update { it.copy(status = WalletStatus.Offline) }
+
+        assertEquals(SendStep.Offline, sut.uiState.value.step)
+        assertTrue(sendMonitor.isOutcomeHeld.value)
     }
 
     @Test
@@ -841,6 +939,23 @@ class SendViewModelTest : BaseUnitTest() {
         sendMonitor.setSyncing(true)
         testScheduler.advanceTimeBy(SendViewModel.WAITING_HINT_DELAY + 1.seconds)
         assertEquals(SendStep.Sending(isWaiting = true), sut.uiState.value.step)
+    }
+
+    @Test
+    fun `a send whose wallet went offline says it is waiting for the network, until it is back`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.send(prepared)).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        sut.onHoldComplete()
+
+        walletState.update { it.copy(status = WalletStatus.Offline) }
+        testScheduler.advanceTimeBy(SendViewModel.WAITING_HINT_DELAY + 1.seconds)
+        assertEquals(SendStep.Sending(isWaiting = true), sut.uiState.value.step)
+
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        assertEquals(SendStep.Sending(isWaiting = false), sut.uiState.value.step)
     }
 
     @Test

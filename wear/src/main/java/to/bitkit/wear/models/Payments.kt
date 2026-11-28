@@ -142,8 +142,8 @@ sealed class SendError(message: String, cause: Throwable? = null) : AppError(mes
      */
     class Busy : SendError("The wallet is busy with another payment")
 
-    /** Spark refused or failed the payment. */
-    class Failed(cause: Throwable? = null) : SendError("The payment failed", cause)
+    /** Spark refused or failed the payment. [paymentId] is the id Spark lists the failed payment under, if any. */
+    class Failed(cause: Throwable? = null, val paymentId: String? = null) : SendError("The payment failed", cause)
 
     /**
      * The send was handed to Spark and its outcome could not be learned: it may have been paid. Never shown as a
