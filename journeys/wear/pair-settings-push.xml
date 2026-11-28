@@ -1,0 +1,21 @@
+<journey name="wear pair settings push">
+  <description>
+    A paired watch gets the phone's settings the moment one changes, with no backup in between: switching the
+    phone's local currency reaches the watch within seconds, and the phone shows that the watch has it. Two
+    emulators over the debug socket. The same push carries QuickPay; unit tests cover its values.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired by pair-receive-wallet.xml
+    or pair-same-wallet.xml. Phone: Local Currency USD, on Home. Watch: on the Balance page.
+  </description>
+  <actions>
+    <action>Run `adb -s $WATCH logcat -c`</action>
+    <action>On the phone, open Settings and tap Local Currency (tag "CurrenciesSettings")</action>
+    <action>Tap EUR in the list</action>
+    <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
+    <action>On the phone, go back to Settings and tap Watch (tag "PairedWatchSettings")</action>
+    <action>Verify "PairedWatchSettingsState" reads "Watch settings up to date."</action>
+    <action>On the watch, tap "WatchHomeBalanceToggle" until "WatchHomeBalanceSymbol" is a fiat symbol, and verify it reads "€"</action>
+    <action>On the phone, set Local Currency back to USD</action>
+    <action>Wait up to 10 s until "WatchHomeBalanceSymbol" on the watch reads "$"</action>
+  </actions>
+</journey>

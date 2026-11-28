@@ -1,0 +1,19 @@
+<journey name="wear pair unpair from phone">
+  <description>
+    Unpair on the phone asks first, then ends the pairing on both devices. The watch keeps its wallet. Two emulators
+    over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired. Phone: on Home. Watch:
+    on the Settings page, which lists "WatchSettingsPaired".
+  </description>
+  <actions>
+    <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
+    <action>Tap Unpair (tag "PairedWatchUnpair")</action>
+    <action>Tap Cancel in the dialog (tag "DialogCancel") and verify "PairedWatchName" is still listed</action>
+    <action>Tap Unpair (tag "PairedWatchUnpair") again, then Unpair in the dialog (tag "DialogConfirm")</action>
+    <action>Wait up to 10 s until the phone lists "PairedWatchPair" and no "PairedWatchName"</action>
+    <action>Verify the watch lists "WatchSettingsPair" and no "WatchSettingsPaired"</action>
+    <action>On the watch, swipe right three times and verify "WatchHomeBalance" is listed: the wallet is still there</action>
+    <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists one file</action>
+  </actions>
+</journey>

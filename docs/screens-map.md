@@ -357,6 +357,15 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | CustomFeeSettingsScreen.kt | Send (Paste) (On-chain) › Set custom fee |
 | TransactionSpeedSettingsScreen.kt | Settings > General › Speed |
 
+## ui/settings/watch
+
+Pairing with a Wear OS watch; see `docs/wear.md`, Pairing. No design exists yet.
+
+| Android | Figma |
+| - | - |
+| WatchPairScreen.kt | `todo` |
+| WatchSettingsScreen.kt | `todo` |
+
 ### USDT receive
 
 [Figma](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=49861-374947):
@@ -405,6 +414,12 @@ Layout scaffolds that other screens build on, not screens of their own.
 | Android | Figma |
 | - | - |
 | OnboardingScreen.kt | `todo` |
+
+### ui/screens/pair
+
+| Android | Figma |
+| - | - |
+| PairScreen.kt | `todo` |
 
 ### ui/screens/receive
 
