@@ -615,7 +615,7 @@ The emulators read no tag and offer none, so two things stand in for a tap there
   only such an `adb` or app intent: Android lowercases a tag record's scheme. The journey passed on the API 37
   emulator while `MainActivity` was `singleTop`. The activity is `singleTask` now, which changes how every wear
   journey that starts it arrives (`onNewIntent`), so the journeys must be re-run under `singleTask`.
-  Re-run under `singleTask`: pending.
+  Re-run under `singleTask` at `7ac718aad` on the local stack: passed, along with send-deeplink-bolt11, send-own-invoice-guard, send-offline-error, receive-qr, receive-paid, tile-balance, nfc-required and restore-background-drops-words.
 
   ```bash
   adb shell am start -a android.nfc.action.NDEF_DISCOVERED -d "lightning:<invoice>" to.bitkit.dev
