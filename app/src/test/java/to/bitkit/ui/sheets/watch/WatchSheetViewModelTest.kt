@@ -395,6 +395,19 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `reopening the sheet does not show a cancelled pairing that is still ending`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(transferCode))
+        sut.onSheetClose()
+
+        sut.onSheetOpen()
+        assertNull(sut.uiState.value.pairing)
+
+        pairing.update { WatchPairingStatus.Failed(LinkError.Cancelled()) }
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
     fun `tapping pair cancels what still runs before it starts, so a pairing that is ending is replaced`() = test {
         val sut = WatchSheetViewModel(repo)
 
