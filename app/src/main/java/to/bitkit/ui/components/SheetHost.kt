@@ -99,6 +99,9 @@ sealed interface Sheet {
     data object MoveToSpark : Sheet
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
+
+    /** The Wear OS watch: pairing it, its state, unpairing and erasing it. */
+    data object Watch : Sheet
     data class BTCPayConnection(
         val setup: SamRockSetupRequest,
         val isConnecting: Boolean = false,

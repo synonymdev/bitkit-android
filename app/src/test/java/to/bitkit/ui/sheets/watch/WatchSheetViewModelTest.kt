@@ -1,4 +1,4 @@
-package to.bitkit.ui.settings.watch
+package to.bitkit.ui.sheets.watch
 
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -30,7 +30,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
-class WatchViewModelsTest : BaseUnitTest() {
+class WatchSheetViewModelTest : BaseUnitTest() {
     private val repo = mock<WatchLinkRepo>()
     private val record = MutableStateFlow<LinkRecord?>(null)
     private val pairing = MutableStateFlow<WatchPairingStatus>(WatchPairingStatus.Idle)
@@ -58,7 +58,7 @@ class WatchViewModelsTest : BaseUnitTest() {
     fun `a connected watch with bitkit nearby can be paired`() = test {
         val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
         whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
 
         sut.refresh()
 
@@ -68,7 +68,7 @@ class WatchViewModelsTest : BaseUnitTest() {
 
     @Test
     fun `a watch without bitkit, or reached through the cloud, cannot be paired`() = test {
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
         whenever { repo.watches() }.thenReturn(Result.success(listOf(LinkNode("n", "Watch", true, hasApp = false))))
         sut.refresh()
         assertEquals(ConnectedWatch("Watch", canPair = false), sut.uiState.value.connected)
@@ -81,7 +81,7 @@ class WatchViewModelsTest : BaseUnitTest() {
     @Test
     fun `no watch, or no wearable service, shows as none connected`() = test {
         whenever { repo.watches() }.thenReturn(Result.failure(IllegalStateException("no api")))
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
 
         sut.refresh()
 
@@ -91,7 +91,7 @@ class WatchViewModelsTest : BaseUnitTest() {
 
     @Test
     fun `the paired watch shows its key level and whether the settings reached it`() = test {
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
 
         record.update { record(settingsSent = 3) }
 
@@ -106,7 +106,7 @@ class WatchViewModelsTest : BaseUnitTest() {
     fun `unpair and erase each ask first and act only on confirm`() = test {
         whenever { repo.remove(isErase = true) }.thenReturn(Result.success(Unit))
         whenever { repo.remove(isErase = false) }.thenReturn(Result.success(Unit))
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
         record.update { record() }
 
         sut.onEraseClick()
@@ -127,7 +127,7 @@ class WatchViewModelsTest : BaseUnitTest() {
     @Test
     fun `a removal that waits shows as pending and can be dropped`() = test {
         whenever { repo.forget() }.thenReturn(Result.success(Unit))
-        val sut = WatchSettingsViewModel(repo)
+        val sut = WatchSheetViewModel(repo)
         record.update { record(removal = Removal.Erase) }
 
         assertTrue(sut.uiState.value.paired?.isRemoving == true)
@@ -142,28 +142,43 @@ class WatchViewModelsTest : BaseUnitTest() {
 
     // region pair
 
-    private fun step(sut: WatchPairViewModel, status: WatchPairingStatus): WatchPairStep {
+    private fun step(sut: WatchSheetViewModel, status: WatchPairingStatus): WatchPairStep {
         pairing.update { status }
-        return sut.uiState.value.step
+        return checkNotNull(sut.uiState.value.pairing)
     }
 
-    private fun message(sut: WatchPairViewModel, error: Throwable) =
+    private fun message(sut: WatchSheetViewModel, error: Throwable) =
         (step(sut, WatchPairingStatus.Failed(error)) as WatchPairStep.Failed).message
 
     @Test
-    fun `the pair screen starts a pairing as it opens and cancels it as it closes`() = test {
-        val sut = WatchPairViewModel(repo)
+    fun `a pairing starts on the tap and is cancelled when the sheet closes`() = test {
+        val sut = WatchSheetViewModel(repo)
+        assertNull(sut.uiState.value.pairing)
+        verify(repo, never()).startPairing()
+
+        sut.onPairClick()
 
         verify(repo).startPairing()
-        assertEquals(WatchPairStep.Connecting, sut.uiState.value.step)
+        assertEquals(WatchPairStep.Connecting, sut.uiState.value.pairing)
 
-        sut.onCancel()
+        sut.onSheetClose()
+
         verify(repo, atLeast(2)).cancelPairing()
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `the end of an earlier pairing does not show until a pairing is started`() = test {
+        val sut = WatchSheetViewModel(repo)
+
+        pairing.update { WatchPairingStatus.Failed(LinkError.Timeout()) }
+
+        assertNull(sut.uiState.value.pairing)
     }
 
     @Test
     fun `the code step says when confirming sends the wallet and whether the watch is verified`() = test {
-        val sut = WatchPairViewModel(repo)
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
         val verified = AttestationVerdict.Verified(KeyLevel.TrustedEnvironment)
         val transfer = PairingState.Code("048213", PairingMode.Transfer, "Pixel Watch", verified)
 
@@ -183,16 +198,16 @@ class WatchViewModelsTest : BaseUnitTest() {
 
     @Test
     fun `the confirmation carries whether the phone's check was passed`() = test {
-        val sut = WatchPairViewModel(repo)
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
 
-        sut.onConfirm(isAuthenticated = true)
+        sut.onPairConfirm(isAuthenticated = true)
 
         verify(repo).confirmPairing(true)
     }
 
     @Test
     fun `each failure gets its line, and a refused attestation says the wallet was not sent`() = test {
-        val sut = WatchPairViewModel(repo)
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
 
         assertEquals(
             R.string.settings__watch__error_unverified,

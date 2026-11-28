@@ -60,8 +60,8 @@ import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.screens.wallets.HwWalletViewModel
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
-import to.bitkit.ui.settings.watch.WatchSettingsViewModel
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.sheets.watch.WatchSheetViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import to.bitkit.viewmodels.LanguageViewModel
@@ -81,7 +81,7 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
-    watchViewModel: WatchSettingsViewModel = hiltViewModel(),
+    watchViewModel: WatchSheetViewModel = hiltViewModel(),
 ) {
     val app = appViewModel ?: return
     val settings = settingsViewModel ?: return
@@ -184,7 +184,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsEvent.HardwareWalletsClick -> navController.navigateTo(Routes.HardwareWalletsSettings)
-                SettingsEvent.WatchClick -> navController.navigateTo(Routes.WatchSettings)
+                SettingsEvent.WatchClick -> app.showSheet(Sheet.Watch)
                 SettingsEvent.BackupWalletClick -> app.showSheet(Sheet.Backup())
                 SettingsEvent.DataBackupsClick -> navController.navigateTo(Routes.BackupSettings)
                 SettingsEvent.ResetWalletClick ->

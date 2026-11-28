@@ -2,7 +2,7 @@
   <description>
     A watch without a wallet is set up from the phone: both screens show one code, each confirms it, and the phone
     sends the watch its wallet. The watch then opens Home and holds an encrypted seed. Two emulators over the debug
-    socket, whose Keystore cannot be attested, so the phone's Pair screen says the watch is not verified; a release
+    socket, whose Keystore cannot be attested, so the phone's Watch sheet says the watch is not verified; a release
     build refuses here (manual test 3 in journeys/wear/README.md › Manual tests for pairing). The phone has no PIN
     in this journey; pair-receive-wallet-pin.xml covers the phone's check.
 

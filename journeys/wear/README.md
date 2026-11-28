@@ -411,7 +411,7 @@ adb -s $WATCH shell am force-stop to.bitkit.dev
 ```
 
 4. Start the watch app, then the phone app. Both log `Using the debug socket link transport` (the watch under
-   `BitkitWear`, the phone in its app log). The phone's Settings › General › Watch then names the watch
+   `BitkitWear`, the phone in its app log). The sheet behind the phone's Settings › General › Watch then names the watch
    "Debug socket" as ready to pair.
 
 Notes:
@@ -420,7 +420,7 @@ Notes:
   the `wearlink-socket` file with the rest of the app's data, so [Fresh app](#fresh-app) needs the `touch` again
   after the app was opened once.
 - The phone needs a wallet: create one in the app's onboarding. It needs no funds for the pairing journeys.
-- An emulator's Keystore cannot be attested against Google's roots, so the phone's Pair screen shows
+- An emulator's Keystore cannot be attested against Google's roots, so the phone's Watch sheet shows
   `PairedWatchUnverified` when it is about to send the wallet. A release build refuses there.
 - The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
   keys of each emulator.
