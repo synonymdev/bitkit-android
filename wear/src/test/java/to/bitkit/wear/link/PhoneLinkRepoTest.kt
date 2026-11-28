@@ -1,0 +1,328 @@
+package to.bitkit.wear.link
+
+import androidx.datastore.preferences.core.emptyPreferences
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.PhoneStateSink
+import to.bitkit.wear.data.PhoneStateSource
+import to.bitkit.wear.models.BitcoinDisplayUnit
+import to.bitkit.wear.models.PhoneSettings
+import to.bitkit.wear.models.PrimaryDisplay
+import to.bitkit.wear.models.QuickPayLimits
+import to.bitkit.wear.repositories.PhoneLinkRepo
+import to.bitkit.wear.repositories.WalletRepo
+import to.bitkit.wear.repositories.WatchPairingStatus
+import to.bitkit.wear.security.FakeBip39
+import to.bitkit.wear.security.FakeDeviceLock
+import to.bitkit.wear.security.FakeSeedStore
+import to.bitkit.wear.security.KeyBacking
+import to.bitkit.wear.security.SeedStoreError
+import to.bitkit.wear.security.WalletSeed
+import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wear.test.InMemoryDataStore
+import to.bitkit.wearlink.AttestationPolicy
+import to.bitkit.wearlink.AttestationVerifier
+import to.bitkit.wearlink.Handshake
+import to.bitkit.wearlink.LinkError
+import to.bitkit.wearlink.PairedLink
+import to.bitkit.wearlink.PairingState
+import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PhoneLink
+import to.bitkit.wearlink.PhonePairing
+import to.bitkit.wearlink.PhonePairingEnv
+import to.bitkit.wearlink.SeedPayload
+import to.bitkit.wearlink.SettingsDoc
+import to.bitkit.wearlink.StoreFailure
+import to.bitkit.wearlink.WalletLink
+import to.bitkit.wearlink.testing.FakeLinkNetwork
+import to.bitkit.wearlink.testing.InMemoryLinkKeyStore
+import to.bitkit.wearlink.testing.InMemoryRecordStore
+import to.bitkit.wearlink.testing.InMemoryThrottleStore
+import to.bitkit.wearlink.testing.SoftwareAgreementKey
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * The watch's link repository against the real protocol, with the phone's side played by `:wearlink`'s own phone
+ * classes over the in-process carrier.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
+    private companion object {
+        const val APP_ID = "to.bitkit.dev"
+        const val NOW = 1_800_000_000_000L
+        const val MNEMONIC = "abandon ability able about"
+        const val PASSPHRASE = "pass"
+        val bip39 = FakeBip39()
+
+        /** The network name of this build, as `Env.network` gives it. */
+        const val NETWORK = "REGTEST"
+
+        fun secret(mnemonic: String, passphrase: String?) =
+            WalletLink.secret(bip39.toSeed(mnemonic, passphrase), NETWORK)
+    }
+
+    private val watchKeys = InMemoryLinkKeyStore()
+    private val phoneKeys = InMemoryLinkKeyStore()
+    private val phoneStore = InMemoryRecordStore()
+    private val seedStore = FakeSeedStore()
+    private val walletRepo = mock<WalletRepo>()
+    private val sink = mock<PhoneStateSink>()
+    private val agreementKey = SoftwareAgreementKey()
+
+    private lateinit var network: FakeLinkNetwork
+    private lateinit var store: WatchLinkStore
+    private lateinit var phoneLink: PhoneLink
+    private lateinit var sut: PhoneLinkRepo
+    private var phoneSeed = SeedPayload(NETWORK, MNEMONIC, PASSPHRASE)
+
+    private fun TestScope.setUp() {
+        network = FakeLinkNetwork(backgroundScope)
+        store = WatchLinkStore(InMemoryDataStore(emptyPreferences()))
+        phoneLink = PhoneLink(network.phone, phoneKeys, phoneStore, nowMs = { NOW })
+        network.phone.attach { packet -> runCatching { phoneLink.onPacket(packet) } }
+        whenever { walletRepo.restore(any()) }.doAnswer {
+            seedStore.seed = it.getArgument<WalletSeed>(0)
+            Result.success(Unit)
+        }
+        whenever { walletRepo.eraseByPhone() }.thenReturn(Result.success(Unit))
+        sut = PhoneLinkRepo(
+            ioDispatcher = testDispatcher,
+            transport = network.watch,
+            keys = watchKeys,
+            agreementKey = agreementKey,
+            store = store,
+            walletRepo = walletRepo,
+            seedStore = seedStore,
+            bip39 = bip39,
+            sink = sink,
+            deviceLock = FakeDeviceLock(),
+            appId = APP_ID,
+            nowMs = { NOW },
+        )
+    }
+
+    private val phoneEnv = object : PhonePairingEnv {
+        override val appId = APP_ID
+        override val name = "Pixel 9"
+        override val verifier = AttestationVerifier(AttestationPolicy(APP_ID, emptySet(), nowMs = { NOW }))
+        override val isUnverifiedTransferAllowed = true
+        override val throttle = PairingThrottle(InMemoryThrottleStore()) { NOW }
+        override val keys = phoneKeys
+
+        override suspend fun phoneId() = ByteArray(Handshake.ID_BYTES) { 1 }
+
+        override suspend fun walletSecret() = secret(MNEMONIC, PASSPHRASE)
+
+        override suspend fun seed() = phoneSeed
+    }
+
+    /** Runs a pairing from the phone against the repository, confirming on both sides. */
+    private suspend fun TestScope.pair(): Result<PairedLink> {
+        sut.startPairing()
+        val session = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
+        val phone = async { runCatching { session.run() } }
+        val confirming = async {
+            session.state.first { it is PairingState.Code }
+            sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+            sut.confirmPairing()
+            session.confirm(isAuthenticated = true)
+        }
+        val result = phone.await()
+        confirming.cancel()
+        runCurrent()
+        result.onSuccess { phoneLink.onPaired(it) }
+        runCurrent()
+        return result
+    }
+
+    @Test
+    fun `a watch without a wallet stores the wallet the phone sends, through the wallet's own restore`() = test {
+        setUp()
+
+        val link = pair().getOrThrow()
+
+        verify(walletRepo).restore(WalletSeed(MNEMONIC, PASSPHRASE))
+        assertEquals(WatchPairingStatus.Paired(isWalletReceived = true), sut.pairing.value)
+        assertEquals(link.pairingId, assertNotNull(store.load()).pairingId)
+        assertEquals("Pixel 9", assertNotNull(store.load()).peerName)
+    }
+
+    @Test
+    fun `a watch that holds the phone's wallet pairs without storing anything`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+
+        pair().getOrThrow()
+
+        verify(walletRepo, never()).restore(any())
+        assertEquals(WatchPairingStatus.Paired(isWalletReceived = false), sut.pairing.value)
+    }
+
+    @Test
+    fun `a watch with another wallet does not pair`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, "another passphrase")
+
+        val result = pair()
+
+        assertIs<LinkError.PeerAborted>(result.exceptionOrNull())
+        assertIs<LinkError.DifferentWallet>((sut.pairing.value as WatchPairingStatus.Failed).error)
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `a phrase that fails the checksum is not stored`() = test {
+        setUp()
+        phoneSeed = SeedPayload(NETWORK, "abandon ability able above", null)
+
+        val error = assertIs<LinkError.TransferFailed>(pair().exceptionOrNull())
+
+        assertEquals(StoreFailure.InvalidPhrase, error.reason)
+        verify(walletRepo, never()).restore(any())
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `a wallet of another network is not stored`() = test {
+        setUp()
+        phoneSeed = SeedPayload("bitcoin", MNEMONIC, null)
+
+        val error = assertIs<LinkError.TransferFailed>(pair().exceptionOrNull())
+
+        assertEquals(StoreFailure.WrongNetwork, error.reason)
+        verify(walletRepo, never()).restore(any())
+    }
+
+    @Test
+    fun `a watch without secure hardware refuses the wallet and says why`() = test {
+        setUp()
+        whenever { walletRepo.restore(any()) }
+            .thenReturn(Result.failure(SeedStoreError.InsecureKey(KeyBacking.Software)))
+
+        val error = assertIs<LinkError.TransferFailed>(pair().exceptionOrNull())
+
+        assertEquals(StoreFailure.InsecureKey, error.reason)
+        assertNull(store.load())
+        assertTrue(watchKeys.keys.isEmpty())
+    }
+
+    @Test
+    fun `the phone's pushed settings go to the sink as a push, held to the backup's rules`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        phoneLink.publishSettings(SettingsDoc("fiat", "CLASSIC", "EUR", true, 10, 3, changedAtMs = 500))
+        runCurrent()
+
+        val expected = PhoneSettings(
+            primaryDisplay = PrimaryDisplay.FIAT,
+            displayUnit = BitcoinDisplayUnit.CLASSIC,
+            selectedCurrency = "EUR",
+            quickPay = QuickPayLimits(isEnabled = true, amountUsd = 10, dailyMultiplier = 3),
+        )
+        verify(sink).applySettings(expected, PhoneStateSource.Push(500), NOW)
+        assertTrue(assertNotNull(phoneStore.load()).isSettingsUpToDate)
+    }
+
+    @Test
+    fun `pushed QuickPay values outside the phone's sliders turn QuickPay off`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        phoneLink.publishSettings(SettingsDoc("BITCOIN", "MODERN", "usd", true, 5_000, 3, changedAtMs = 500))
+        runCurrent()
+
+        val expected = PhoneSettings(
+            primaryDisplay = PrimaryDisplay.BITCOIN,
+            displayUnit = BitcoinDisplayUnit.MODERN,
+            selectedCurrency = null,
+            quickPay = null,
+        )
+        verify(sink).applySettings(expected, PhoneStateSource.Push(500), NOW)
+    }
+
+    @Test
+    fun `the phone's erase runs the wallet's own wipe and ends the pairing`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        phoneLink.remove(isErase = true)
+        runCurrent()
+
+        verify(walletRepo).eraseByPhone()
+        assertNull(store.load())
+        assertTrue(watchKeys.keys.isEmpty())
+        assertNull(phoneStore.load())
+    }
+
+    @Test
+    fun `the phone's unpair keeps the wallet and lets the backup import hold again`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        phoneLink.remove(isErase = false)
+        runCurrent()
+
+        verify(walletRepo, never()).eraseByPhone()
+        verify(sink).onPushSourceGone()
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `the wearer's unpair tells the phone and forgets it`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        sut.unpair().getOrThrow()
+        runCurrent()
+
+        assertNull(store.load())
+        assertNull(phoneStore.load())
+        assertTrue(watchKeys.keys.isEmpty())
+    }
+
+    @Test
+    fun `link keys that no pairing owns are deleted at start`() = test {
+        watchKeys.import("wearlink.0102030405060708.phone", ByteArray(32))
+
+        setUp()
+        runCurrent()
+
+        assertTrue(watchKeys.keys.isEmpty())
+    }
+
+    @Test
+    fun `leaving the pair screen ends the pairing and tells the phone`() = test {
+        setUp()
+        sut.startPairing()
+        val session = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
+        val phone = async { runCatching { session.run() } }
+        session.state.first { it is PairingState.Code }
+
+        sut.cancelPairing()
+
+        assertIs<LinkError.PeerAborted>(phone.await().exceptionOrNull())
+        val failed = sut.pairing.first { it is WatchPairingStatus.Failed } as WatchPairingStatus.Failed
+        assertIs<LinkError.Cancelled>(failed.error)
+    }
+}

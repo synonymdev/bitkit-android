@@ -53,6 +53,7 @@ class SettingsStore @Inject constructor(
     private val quickPayAmountKey = intPreferencesKey("quickpay_amount_usd")
     private val quickPayMultiplierKey = intPreferencesKey("quickpay_daily_multiplier")
     private val phoneSyncedAtKey = longPreferencesKey("phone_settings_synced_at")
+    private val phonePushedAtKey = longPreferencesKey("phone_settings_pushed_at")
 
     val data: Flow<WatchSettings> = dataStore.data.map { prefs ->
         WatchSettings(
@@ -81,23 +82,44 @@ class SettingsStore @Inject constructor(
      * is off when the backup's values cannot be read.
      */
     suspend fun applyPhoneSettings(settings: PhoneSettings, syncedAtMs: Long) {
+        dataStore.edit { it.adopt(settings, syncedAtMs) }
+    }
+
+    /**
+     * Adopts [settings] as [applyPhoneSettings] does, for settings the paired phone pushed, and notes the phone's
+     * time of the change, [changedAtMs]: see [PhoneStateSink] for what that time decides.
+     */
+    suspend fun applyPushedSettings(settings: PhoneSettings, syncedAtMs: Long, changedAtMs: Long) {
         dataStore.edit { prefs ->
-            settings.primaryDisplay?.let {
-                if (prefs[phonePrimaryDisplayKey] != it.name) prefs[primaryDisplayKey] = it.name
-                prefs[phonePrimaryDisplayKey] = it.name
-            }
-            settings.displayUnit?.let { prefs[displayUnitKey] = it.name }
-            settings.selectedCurrency?.let { prefs[selectedCurrencyKey] = it }
-            val quickPay = settings.quickPay
-            if (quickPay == null) {
-                prefs.clearQuickPay()
-            } else {
-                prefs[quickPayEnabledKey] = quickPay.isEnabled
-                prefs[quickPayAmountKey] = quickPay.amountUsd
-                prefs[quickPayMultiplierKey] = quickPay.dailyMultiplier
-            }
-            prefs[phoneSyncedAtKey] = syncedAtMs
+            prefs.adopt(settings, syncedAtMs)
+            prefs[phonePushedAtKey] = changedAtMs
         }
+    }
+
+    /** The phone's time of the last pushed settings the watch applied, or null when none holds. */
+    suspend fun pushedSettingsAtMs(): Long? = dataStore.data.first()[phonePushedAtKey]
+
+    /** Forgets that pushed settings hold, as when the pairing ends. The settings themselves stay. */
+    suspend fun clearPushedSettingsAt() {
+        dataStore.edit { it.remove(phonePushedAtKey) }
+    }
+
+    private fun MutablePreferences.adopt(settings: PhoneSettings, syncedAtMs: Long) {
+        settings.primaryDisplay?.let {
+            if (this[phonePrimaryDisplayKey] != it.name) this[primaryDisplayKey] = it.name
+            this[phonePrimaryDisplayKey] = it.name
+        }
+        settings.displayUnit?.let { this[displayUnitKey] = it.name }
+        settings.selectedCurrency?.let { this[selectedCurrencyKey] = it }
+        val quickPay = settings.quickPay
+        if (quickPay == null) {
+            clearQuickPay()
+        } else {
+            this[quickPayEnabledKey] = quickPay.isEnabled
+            this[quickPayAmountKey] = quickPay.amountUsd
+            this[quickPayMultiplierKey] = quickPay.dailyMultiplier
+        }
+        this[phoneSyncedAtKey] = syncedAtMs
     }
 
     /**
@@ -121,8 +143,14 @@ class SettingsStore @Inject constructor(
     suspend fun clearPhoneSettings() {
         dataStore.edit { prefs ->
             prefs.clearQuickPay()
-            listOf(phoneSyncedAtKey, phonePrimaryDisplayKey, primaryDisplayKey, displayUnitKey, selectedCurrencyKey)
-                .forEach { prefs.remove(it) }
+            listOf(
+                phoneSyncedAtKey,
+                phonePushedAtKey,
+                phonePrimaryDisplayKey,
+                primaryDisplayKey,
+                displayUnitKey,
+                selectedCurrencyKey,
+            ).forEach { prefs.remove(it) }
         }
     }
 

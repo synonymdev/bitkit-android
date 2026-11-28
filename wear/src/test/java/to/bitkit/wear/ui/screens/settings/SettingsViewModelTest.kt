@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -13,10 +14,12 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.data.WatchSettings
+import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.repositories.SettingsSyncRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.services.SparkError
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.LinkRecord
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -26,6 +29,8 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val walletRepo = mock<WalletRepo>()
     private val settingsSyncRepo = mock<SettingsSyncRepo>()
     private val settingsStore = mock<SettingsStore>()
+    private val phoneLinkRepo = mock<PhoneLinkRepo>()
+    private val linkRecord = MutableStateFlow<LinkRecord?>(null)
     private val settings = MutableStateFlow(WatchSettings())
 
     private lateinit var sut: SettingsViewModel
@@ -33,7 +38,9 @@ class SettingsViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settings)
-        sut = SettingsViewModel(walletRepo, settingsSyncRepo, settingsStore)
+        whenever(phoneLinkRepo.record).thenReturn(linkRecord)
+        whenever { phoneLinkRepo.unpair() }.thenReturn(Result.success(Unit))
+        sut = SettingsViewModel(walletRepo, settingsSyncRepo, phoneLinkRepo, settingsStore)
     }
 
     @Test
@@ -102,5 +109,32 @@ class SettingsViewModelTest : BaseUnitTest() {
 
         assertTrue(sut.uiState.value.isRemoveFailed)
         assertFalse(sut.uiState.value.isRemoving)
+    }
+
+    @Test
+    fun `removing the wallet tells the paired phone before the wipe takes the link`() = test {
+        whenever(walletRepo.wipe()).thenReturn(Result.success(Unit))
+
+        sut.onRemoveConfirm()
+
+        inOrder(phoneLinkRepo, walletRepo) {
+            verify(phoneLinkRepo).unpair()
+            verify(walletRepo).wipe()
+        }
+    }
+
+    @Test
+    fun `the row shows the paired phone and unpairs only on confirm`() = test {
+        linkRecord.update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", pairedAtMs = 1) }
+        assertEquals("Pixel 9", sut.uiState.value.pairedPhone)
+
+        sut.onUnpairClick()
+        assertTrue(sut.uiState.value.isUnpairDialogVisible)
+        verify(phoneLinkRepo, never()).unpair()
+
+        sut.onUnpairConfirm()
+
+        verify(phoneLinkRepo).unpair()
+        assertFalse(sut.uiState.value.isUnpairDialogVisible)
     }
 }

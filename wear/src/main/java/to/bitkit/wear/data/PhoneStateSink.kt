@@ -1,0 +1,67 @@
+package to.bitkit.wear.data
+
+import to.bitkit.wear.models.PhoneSettings
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** How a piece of the phone's state reached the watch. */
+sealed interface PhoneStateSource {
+    /**
+     * The phone's backup on VSS, which the watch only reads; [createdAtMs] is when the phone wrote it, by the
+     * phone's clock, or null when the backup does not say.
+     */
+    data class Backup(val createdAtMs: Long?) : PhoneStateSource
+
+    /** The paired phone's live push over the link; [changedAtMs] is the phone's time of the change. */
+    data class Push(val changedAtMs: Long) : PhoneStateSource
+}
+
+/**
+ * Where the phone's state lands on the watch, whichever way it travelled. Every source of it, the backup import and
+ * the paired phone's push today, feeds this one sink, and the sink alone decides which of two versions holds. What
+ * reads the state afterwards, such as the QuickPay check, reads the stores and never learns where a value came from,
+ * so another source can be added, or one replaced, without touching a reader.
+ */
+interface PhoneStateSink {
+    /**
+     * Adopts [settings] unless something newer from the phone already holds; returns whether it did. [syncedAtMs] is
+     * the watch's own time of this read.
+     */
+    suspend fun applySettings(settings: PhoneSettings, source: PhoneStateSource, syncedAtMs: Long): Boolean
+
+    /** [source] holds no readable settings: QuickPay goes off, unless a pushed version holds. */
+    suspend fun onSettingsMissing(source: PhoneStateSource)
+
+    /** The pairing ended: the next backup import holds again, whatever its age. */
+    suspend fun onPushSourceGone()
+}
+
+/**
+ * [PhoneStateSink] over [SettingsStore]. A push always holds: the link has already put the pushes in order and
+ * refused replays, so the newest push is the phone's current state. A backup holds only when the phone wrote it
+ * after the last push the watch applied, by the phone's own clock on both, so an older backup never undoes a
+ * QuickPay change that already arrived live. A watch that was never pushed anything imports as before.
+ */
+@Singleton
+class SettingsPhoneStateSink @Inject constructor(
+    private val settingsStore: SettingsStore,
+) : PhoneStateSink {
+    override suspend fun applySettings(settings: PhoneSettings, source: PhoneStateSource, syncedAtMs: Long): Boolean {
+        when (source) {
+            is PhoneStateSource.Push -> settingsStore.applyPushedSettings(settings, syncedAtMs, source.changedAtMs)
+            is PhoneStateSource.Backup -> {
+                val pushedAtMs = settingsStore.pushedSettingsAtMs()
+                if (pushedAtMs != null && (source.createdAtMs ?: 0) <= pushedAtMs) return false
+                settingsStore.applyPhoneSettings(settings, syncedAtMs)
+            }
+        }
+        return true
+    }
+
+    override suspend fun onSettingsMissing(source: PhoneStateSource) {
+        if (settingsStore.pushedSettingsAtMs() != null) return
+        settingsStore.clearQuickPay()
+    }
+
+    override suspend fun onPushSourceGone() = settingsStore.clearPushedSettingsAt()
+}

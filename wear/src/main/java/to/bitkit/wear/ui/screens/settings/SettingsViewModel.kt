@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.wear.data.SettingsStore
+import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.repositories.SettingsSyncRepo
 import to.bitkit.wear.repositories.WalletRepo
 import javax.inject.Inject
@@ -20,6 +21,7 @@ import javax.inject.Inject
 class SettingsViewModel @Inject constructor(
     private val walletRepo: WalletRepo,
     private val settingsSyncRepo: SettingsSyncRepo,
+    private val phoneLinkRepo: PhoneLinkRepo,
     settingsStore: SettingsStore,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(SettingsUiState())
@@ -31,6 +33,25 @@ class SettingsViewModel @Inject constructor(
                 _uiState.update { it.copy(phoneSyncedAtMs = syncedAtMs) }
             }
         }
+        viewModelScope.launch {
+            phoneLinkRepo.record.map { it?.peerName }.distinctUntilChanged().collect { name ->
+                _uiState.update { it.copy(pairedPhone = name, isUnpairDialogVisible = false) }
+            }
+        }
+    }
+
+    fun onUnpairClick() {
+        _uiState.update { it.copy(isUnpairDialogVisible = true) }
+    }
+
+    fun onUnpairDismiss() {
+        _uiState.update { it.copy(isUnpairDialogVisible = false) }
+    }
+
+    /** Forgets the paired phone, after telling it. The wallet stays on the watch. */
+    fun onUnpairConfirm() {
+        _uiState.update { it.copy(isUnpairDialogVisible = false) }
+        viewModelScope.launch { phoneLinkRepo.unpair() }
     }
 
     /**
@@ -62,6 +83,8 @@ class SettingsViewModel @Inject constructor(
         if (_uiState.value.isRemoving) return
         _uiState.update { it.copy(isRemoveDialogVisible = false, isRemoving = true, isRemoveFailed = false) }
         viewModelScope.launch {
+            // The phone is told while the link keys still exist; the wipe then takes the pairing with the settings.
+            phoneLinkRepo.unpair()
             walletRepo.wipe().onFailure { _uiState.update { it.copy(isRemoveFailed = true) } }
             _uiState.update { it.copy(isRemoving = false) }
         }
@@ -77,4 +100,7 @@ data class SettingsUiState(
     val isSyncFailed: Boolean = false,
     /** When the phone's settings were last imported, in epoch milliseconds, or null when there is no import. */
     val phoneSyncedAtMs: Long? = null,
+    /** The name of the paired phone, or null when none is paired. */
+    val pairedPhone: String? = null,
+    val isUnpairDialogVisible: Boolean = false,
 )
