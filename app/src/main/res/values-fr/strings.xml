@@ -756,8 +756,10 @@
     <string name="settings__watch__error_different_wallet">La montre contient un autre portefeuille.</string>
     <string name="settings__watch__error_failed">L\'association a échoué. Veuillez réessayer.</string>
     <string name="settings__watch__error_insecure">Cette montre n\'a pas de matériel sécurisé pour conserver un portefeuille.</string>
+    <string name="settings__watch__error_pin">Définissez d\'abord un code PIN dans Bitkit, puis associez votre montre.</string>
+    <string name="settings__watch__error_status">Impossible de vérifier le matériel sécurisé de la montre. Connectez-vous à Internet et réessayez.</string>
     <string name="settings__watch__error_store">La montre n\'a pas pu enregistrer le portefeuille.</string>
-    <string name="settings__watch__error_throttled">Trop de tentatives. Réessayez dans 10 minutes.</string>
+    <string name="settings__watch__error_throttled">Trop de tentatives. Réessayez plus tard.</string>
     <string name="settings__watch__error_timeout">L\'association a expiré.</string>
     <string name="settings__watch__error_unreachable">Votre montre est injoignable. Gardez-la à proximité avec le Bluetooth activé.</string>
     <string name="settings__watch__error_unverified">Le matériel sécurisé de cette montre n\'a pas pu être vérifié, votre portefeuille n\'a donc pas été envoyé.</string>

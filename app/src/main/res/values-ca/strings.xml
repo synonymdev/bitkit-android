@@ -914,8 +914,10 @@
     <string name="settings__watch__error_different_wallet">El rellotge conté una cartera diferent.</string>
     <string name="settings__watch__error_failed">La vinculació ha fallat. Torna-ho a provar.</string>
     <string name="settings__watch__error_insecure">Aquest rellotge no té maquinari segur per guardar una cartera.</string>
+    <string name="settings__watch__error_pin">Primer defineix un PIN a Bitkit i després vincula el rellotge.</string>
+    <string name="settings__watch__error_status">No s\'ha pogut comprovar el maquinari segur del rellotge. Connecta\'t a internet i torna-ho a provar.</string>
     <string name="settings__watch__error_store">El rellotge no ha pogut desar la cartera.</string>
-    <string name="settings__watch__error_throttled">Massa intents. Torna-ho a provar d\'aquí a 10 minuts.</string>
+    <string name="settings__watch__error_throttled">Massa intents. Torna-ho a provar més tard.</string>
     <string name="settings__watch__error_timeout">S\'ha esgotat el temps de vinculació.</string>
     <string name="settings__watch__error_unreachable">No es pot accedir al teu rellotge. Mantén-lo a prop amb el Bluetooth activat.</string>
     <string name="settings__watch__error_unverified">No s\'ha pogut verificar el maquinari segur d\'aquest rellotge, de manera que la teva cartera no s\'ha enviat.</string>

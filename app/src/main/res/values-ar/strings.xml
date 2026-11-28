@@ -899,8 +899,10 @@
     <string name="settings__watch__error_different_wallet">الساعة تحتوي على محفظة مختلفة.</string>
     <string name="settings__watch__error_failed">فشل الإقران. يرجى المحاولة مرة أخرى.</string>
     <string name="settings__watch__error_insecure">لا تحتوي هذه الساعة على عتاد آمن لحفظ محفظة.</string>
+    <string name="settings__watch__error_pin">عيّن رمز PIN في Bitkit أولًا، ثم أقرن ساعتك.</string>
+    <string name="settings__watch__error_status">تعذّر التحقق من العتاد الآمن للساعة. اتصل بالإنترنت وحاول مرة أخرى.</string>
     <string name="settings__watch__error_store">تعذّر على الساعة حفظ المحفظة.</string>
-    <string name="settings__watch__error_throttled">محاولات كثيرة جدًا. حاول مرة أخرى بعد 10 دقائق.</string>
+    <string name="settings__watch__error_throttled">محاولات كثيرة جدًا. حاول مرة أخرى لاحقًا.</string>
     <string name="settings__watch__error_timeout">انتهت مهلة الإقران.</string>
     <string name="settings__watch__error_unreachable">تعذّر الوصول إلى ساعتك. أبقِها قريبة مع تشغيل Bluetooth.</string>
     <string name="settings__watch__error_unverified">تعذّر التحقق من العتاد الآمن لهذه الساعة، لذا لم تُرسَل محفظتك.</string>

@@ -757,8 +757,10 @@
     <string name="settings__watch__error_different_wallet">Na zegarku jest inny portfel.</string>
     <string name="settings__watch__error_failed">Parowanie nie powiodło się. Spróbuj ponownie.</string>
     <string name="settings__watch__error_insecure">Ten zegarek nie ma bezpiecznego sprzętu do przechowywania portfela.</string>
+    <string name="settings__watch__error_pin">Najpierw ustaw kod PIN w Bitkit, a potem sparuj zegarek.</string>
+    <string name="settings__watch__error_status">Nie udało się sprawdzić bezpiecznego sprzętu zegarka. Połącz się z internetem i spróbuj ponownie.</string>
     <string name="settings__watch__error_store">Zegarek nie mógł zapisać portfela.</string>
-    <string name="settings__watch__error_throttled">Zbyt wiele prób. Spróbuj ponownie za 10 minut.</string>
+    <string name="settings__watch__error_throttled">Zbyt wiele prób. Spróbuj ponownie później.</string>
     <string name="settings__watch__error_timeout">Upłynął czas parowania.</string>
     <string name="settings__watch__error_unreachable">Twój zegarek jest nieosiągalny. Trzymaj go w pobliżu z włączonym Bluetooth.</string>
     <string name="settings__watch__error_unverified">Nie udało się zweryfikować bezpiecznego sprzętu tego zegarka, więc Twój portfel nie został wysłany.</string>

@@ -3,6 +3,7 @@ package to.bitkit.wearlink
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -10,6 +11,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import to.bitkit.wearlink.testing.FakeLinkNetwork
 import java.security.SecureRandom
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -172,6 +175,32 @@ class PairingTest {
     }
 
     @Test
+    fun `a pairing cancelled before it started opens nothing on the watch and sends nothing`() = runTest {
+        val harness = LinkHarness(backgroundScope)
+        val session = harness.phonePairing()
+
+        session.cancel()
+        val error = runCatching { session.run() }.exceptionOrNull()
+
+        assertIs<LinkError.Cancelled>(error)
+        assertTrue(harness.network.opened.isEmpty())
+        assertTrue(harness.network.sent.isEmpty())
+    }
+
+    @Test
+    fun `a cancel on the phone while it waits for the watch ends the pairing`() = runTest {
+        val harness = LinkHarness(backgroundScope)
+        val session = harness.phonePairing()
+        val phone = async { runCatching { session.run() } }
+        runCurrent()
+
+        session.cancel()
+
+        assertIs<LinkError.Cancelled>(phone.await().exceptionOrNull())
+        assertEquals(LinkPaths.ABORT, harness.sentPaths().last())
+    }
+
+    @Test
     fun `an unconfirmed pairing times out on both sides`() = runTest {
         val run = start()
         run.phoneCode()
@@ -319,6 +348,85 @@ class PairingTest {
         }
 
         assertNoPairing(harness)
+    }
+
+    @Test
+    fun `a relay that completes a handshake with each side leaves two different codes`() = runTest {
+        // The relay answers the phone as the watch and the watch as the phone, each with its own key, and gets as
+        // far as the code on both. It had to pick its key before it saw the phone's, so it cannot steer the codes.
+        val harness = LinkHarness(backgroundScope).apply {
+            watchSeed = null
+            isUnverifiedTransferAllowed = true
+        }
+        val relay = Relay(harness)
+        harness.network.intercept = relay::forward
+        val run = start(harness)
+
+        val phoneCode = run.phoneCode()
+        val watchCode = run.watchCode()
+
+        assertNotEquals(phoneCode.code, watchCode.code)
+        assertEquals(relay.phoneSide().code, phoneCode.code)
+        assertEquals(relay.watchSide().code, watchCode.code)
+        // The wearer taps through; the phone's user sees another code and does not confirm.
+        run.watchSession.confirm()
+        runCurrent()
+        assertEquals(0, harness.seedReads)
+        assertTrue(harness.seedPackets().isEmpty())
+        run.phoneSession.cancel()
+        assertIs<LinkError.Cancelled>(run.phoneError())
+        assertTrue(harness.storedSeeds.isEmpty())
+        assertTrue(harness.phoneKeys.keys.isEmpty())
+    }
+
+    private class Relay(private val harness: LinkHarness) {
+        private val key = LinkCrypto.generateKeyPair(SecureRandom())
+        private val nonce = ByteArray(Handshake.NONCE_BYTES) { 9 }
+        private val reveal = Reveal(key.public.encoded, nonce).encode()
+        private var phoneHello = ByteArray(0)
+        private var relayHello = ByteArray(0)
+        private var watchReply = ByteArray(0)
+        private var relayReply = ByteArray(0)
+        private var phoneReveal = ByteArray(0)
+
+        fun phoneSide(): SessionKeys = keys(Reveal.decode(phoneReveal).publicKey, phoneHello, relayReply, phoneReveal)
+
+        fun watchSide(): SessionKeys = keys(Reply.decode(watchReply).publicKey, relayHello, watchReply, reveal)
+
+        fun forward(packet: FakeLinkNetwork.Sent): ByteArray? {
+            val isFromPhone = packet.from === harness.network.phone
+            return when (packet.path) {
+                LinkPaths.HELLO -> {
+                    phoneHello = packet.payload
+                    val hello = Hello.decode(packet.payload)
+                    val commitment = Handshake.commitment(key.public.encoded, nonce)
+                    Hello(1, 1, hello.appId, hello.phoneId, hello.nonce, commitment, hello.name).encode()
+                        .also { relayHello = it }
+                }
+                LinkPaths.REPLY -> {
+                    watchReply = packet.payload
+                    val reply = Reply.decode(packet.payload)
+                    Reply(1, reply.watchId, reply.nonce, false, key.public.encoded, emptyList(), reply.name, true)
+                        .encode().also { relayReply = it }
+                }
+                LinkPaths.REVEAL -> {
+                    phoneReveal = packet.payload
+                    reveal
+                }
+                LinkPaths.CONFIRM if isFromPhone -> Confirm(watchSide().keyMac(LinkRole.Phone), null).encode()
+                LinkPaths.CONFIRM -> Confirm(phoneSide().keyMac(LinkRole.Watch), null).encode()
+                LinkPaths.ACCEPT if !isFromPhone -> {
+                    val accept = watchSide().open(LinkRole.Watch, LinkPaths.ACCEPT, packet.payload)
+                    phoneSide().seal(LinkRole.Watch, LinkPaths.ACCEPT, accept, SecureRandom())
+                }
+                else -> packet.payload
+            }
+        }
+
+        private fun keys(peerKey: ByteArray, hello: ByteArray, reply: ByteArray, reveal: ByteArray): SessionKeys {
+            val shared = LinkCrypto.agree(key.private, LinkCrypto.decodePublicKey(peerKey))
+            return SessionKeys.derive(shared, Handshake.transcript(hello, reply, reveal))
+        }
     }
 
     @Test
@@ -539,6 +647,147 @@ class PairingTest {
         run.confirmBoth()
 
         assertIs<AttestationVerdict.Unverified>(run.phone.await().getOrThrow().attestation)
+    }
+
+    private fun serial(certificate: ByteArray): String {
+        val parsed = CertificateFactory.getInstance("X.509").generateCertificate(certificate.inputStream())
+        return (parsed as X509Certificate).serialNumber.toString(16)
+    }
+
+    /** Has the watch attest its key as a genuine hardware key, and lists the certificate at [index] of its chain. */
+    private fun LinkHarness.listCertificate(index: Int, status: String) {
+        var chain = emptyList<ByteArray>()
+        attest = { pair, challenge -> attestation.chain(pair.public, challenge).also { chain = it } }
+        attestationStatus = {
+            AttestationStatusList.parse("""{"entries":{"${serial(chain[index])}":{"status":"$status"}}}""")
+        }
+    }
+
+    private suspend fun assertStatusRefuses(run: Run, expected: AttestationFailure, toldWatch: AbortReason) {
+        val harness = run.harness
+        assertEquals(expected, assertIs<LinkError.AttestationFailed>(run.phoneError()).failure)
+        assertEquals(toldWatch, assertIs<LinkError.PeerAborted>(run.watchError()).reason)
+        assertTrue(harness.sentPaths().none { it == LinkPaths.REVEAL || it == LinkPaths.SEED })
+        assertEquals(0, harness.seedReads)
+        assertTrue(harness.storedSeeds.isEmpty())
+        assertEquals(0, harness.throttleStore.state.attempts)
+    }
+
+    @Test
+    fun `a revoked attestation certificate refuses the transfer before the phone reveals its key`() = runTest {
+        val harness = transferHarness().apply { listCertificate(index = 1, status = "REVOKED") }
+
+        assertStatusRefuses(start(harness), AttestationFailure.Revoked, AbortReason.Unverified)
+    }
+
+    @Test
+    fun `a suspended attestation certificate refuses the transfer`() = runTest {
+        val harness = transferHarness().apply { listCertificate(index = 0, status = "SUSPENDED") }
+
+        assertStatusRefuses(start(harness), AttestationFailure.Revoked, AbortReason.Unverified)
+    }
+
+    @Test
+    fun `a certificate listed with a status this version does not know refuses the transfer`() = runTest {
+        val harness = transferHarness().apply { listCertificate(index = 2, status = "SOMETHING_NEW") }
+
+        assertStatusRefuses(start(harness), AttestationFailure.Revoked, AbortReason.Unverified)
+    }
+
+    @Test
+    fun `a status list that cannot be read refuses the transfer`() = runTest {
+        val harness = transferHarness().apply { attestationStatus = { null } }
+
+        assertStatusRefuses(start(harness), AttestationFailure.StatusUnknown, AbortReason.Failed)
+    }
+
+    @Test
+    fun `a chain that the status list does not name transfers`() = runTest {
+        val harness = transferHarness().apply {
+            attestationStatus = { AttestationStatusList.parse("""{"entries":{"ffffffff":{"status":"REVOKED"}}}""") }
+        }
+        val run = start(harness)
+
+        assertEquals(AttestationVerdict.Verified(KeyLevel.TrustedEnvironment), run.phoneCode().attestation)
+        run.confirmBoth()
+
+        assertTrue(run.phone.await().isSuccess)
+        assertEquals(1, harness.statusReads)
+        assertEquals(1, harness.storedSeeds.size)
+    }
+
+    @Test
+    fun `a debug build goes on without the status list, and says the watch is unverified`() = runTest {
+        val harness = transferHarness().apply {
+            attestationStatus = { null }
+            isUnverifiedTransferAllowed = true
+        }
+        val run = start(harness)
+
+        assertEquals(AttestationVerdict.Unverified(AttestationFailure.StatusUnknown), run.phoneCode().attestation)
+        run.confirmBoth()
+
+        assertIs<AttestationVerdict.Unverified>(run.phone.await().getOrThrow().attestation)
+    }
+
+    @Test
+    fun `the status list is not read for a chain that was not verified`() = runTest {
+        val harness = transferHarness().apply { attest = { _, _ -> emptyList() } }
+        val run = start(harness)
+
+        assertIs<LinkError.AttestationFailed>(run.phoneError())
+        assertEquals(0, harness.statusReads)
+    }
+
+    @Test
+    fun `two wallet holders pair with a revoked or unread status, and the watch counts as unverified`() = runTest {
+        val revoked = LinkHarness(backgroundScope).apply { listCertificate(index = 1, status = "REVOKED") }
+        val unread = LinkHarness(backgroundScope).apply { attestationStatus = { null } }
+
+        val cases = listOf(revoked to AttestationFailure.Revoked, unread to AttestationFailure.StatusUnknown)
+        for ((harness, failure) in cases) {
+            val run = start(harness)
+            run.confirmBoth()
+
+            assertEquals(AttestationVerdict.Unverified(failure), run.phone.await().getOrThrow().attestation)
+            assertTrue(harness.seedPackets().isEmpty())
+        }
+    }
+
+    @Test
+    fun `a cancel on the phone while the status list is read ends the pairing`() = runTest {
+        val harness = transferHarness().apply { attestationStatus = { awaitCancellation() } }
+        val run = start(harness)
+        runCurrent()
+        assertEquals(1, harness.statusReads)
+
+        run.phoneSession.cancel()
+
+        assertIs<LinkError.Cancelled>(run.phoneError())
+        assertEquals(AbortReason.Cancelled, assertIs<LinkError.PeerAborted>(run.watchError()).reason)
+        assertTrue(harness.sentPaths().none { it == LinkPaths.REVEAL })
+    }
+
+    @Test
+    fun `a phone without a PIN sends no seed, and ends before it reveals its key`() = runTest {
+        val harness = transferHarness().apply { isPinSet = false }
+        val run = start(harness)
+
+        assertIs<LinkError.PinRequired>(run.phoneError())
+        assertEquals(AbortReason.Failed, assertIs<LinkError.PeerAborted>(run.watchError()).reason)
+        assertTrue(harness.sentPaths().none { it == LinkPaths.REVEAL || it == LinkPaths.SEED })
+        assertEquals(0, harness.seedReads)
+        assertEquals(0, harness.statusReads)
+        assertEquals(0, harness.throttleStore.state.attempts)
+    }
+
+    @Test
+    fun `a phone without a PIN pairs with a watch that already holds its wallet`() = runTest {
+        val run = start(LinkHarness(backgroundScope).apply { isPinSet = false })
+        run.confirmBoth(isAuthenticated = false)
+
+        assertEquals(PairingMode.Proof, run.phone.await().getOrThrow().mode)
+        assertTrue(run.harness.seedPackets().isEmpty())
     }
 
     @Test

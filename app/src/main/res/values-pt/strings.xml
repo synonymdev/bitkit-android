@@ -735,8 +735,10 @@
     <string name="settings__watch__error_different_wallet">O relógio contém uma carteira diferente.</string>
     <string name="settings__watch__error_failed">O emparelhamento falhou. Tente novamente.</string>
     <string name="settings__watch__error_insecure">Este relógio não tem hardware seguro para guardar uma carteira.</string>
+    <string name="settings__watch__error_pin">Primeiro defina um PIN na Bitkit e depois emparelhe o relógio.</string>
+    <string name="settings__watch__error_status">Não foi possível verificar o hardware seguro do relógio. Ligue-se à internet e tente novamente.</string>
     <string name="settings__watch__error_store">O relógio não conseguiu guardar a carteira.</string>
-    <string name="settings__watch__error_throttled">Demasiadas tentativas. Tente novamente dentro de 10 minutos.</string>
+    <string name="settings__watch__error_throttled">Demasiadas tentativas. Tente novamente mais tarde.</string>
     <string name="settings__watch__error_timeout">O emparelhamento expirou.</string>
     <string name="settings__watch__error_unreachable">O seu relógio não está acessível. Mantenha-o por perto com o Bluetooth ligado.</string>
     <string name="settings__watch__error_unverified">Não foi possível verificar o hardware seguro deste relógio, por isso a sua carteira não foi enviada.</string>

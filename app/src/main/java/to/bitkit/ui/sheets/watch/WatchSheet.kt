@@ -1,5 +1,6 @@
 package to.bitkit.ui.sheets.watch
 
+import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
@@ -15,9 +16,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -29,9 +27,9 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.ui.components.AuthCheckView
-import to.bitkit.ui.components.BiometricsView
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheetPreview
@@ -48,19 +46,19 @@ import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.wearlink.KeyLevel
+import kotlin.time.Duration.Companion.seconds
 
-/** The phone's own check before a wallet is sent to a watch: the one the app's other protected actions use. */
-private enum class LocalAuth { None, AuthCheck, Biometrics }
+/** How often the sheet looks for a connected watch while it has none to pair. */
+private val REFRESH_INTERVAL = 3.seconds
 
 /**
  * Everything about the Wear OS watch in one sheet, opened from Settings › General › Watch. It shows the connected
- * watch with Pair, or what is missing; then the pairing: one code on both screens, the phone's PIN or biometric
- * check when confirming sends the watch this phone's wallet, the transfer, and its end; and for a paired watch its
- * state with Unpair and Erase. A phone with neither a PIN nor biometrics has no check to run, as when it shows the
- * recovery phrase. A pairing under way is cancelled when the sheet closes.
+ * watch with Pair, or what is missing; then the pairing: one code on both screens, the app's PIN or biometric check
+ * when confirming sends the watch this phone's wallet, the transfer, and its end; and for a paired watch its state
+ * with Unpair and Erase. A phone without a PIN sends no wallet: that pairing ends on a line that says to set one.
+ * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way.
  */
 @Composable
 fun WatchSheet(
@@ -69,12 +67,15 @@ fun WatchSheet(
 ) {
     val settings = settingsViewModel ?: return
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val isPinEnabled by settings.isPinEnabled.collectAsStateWithLifecycle()
-    val isBiometricEnabled by settings.isBiometricEnabled.collectAsStateWithLifecycle()
-    val isBiometrySupported = rememberBiometricAuthSupported()
-    var auth by remember { mutableStateOf(LocalAuth.None) }
+    val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
 
-    LaunchedEffect(viewModel) { viewModel.refresh() }
+    LaunchedEffect(viewModel) { viewModel.onSheetOpen() }
+    LaunchedEffect(viewModel, isWaitingForWatch) {
+        while (isWaitingForWatch) {
+            delay(REFRESH_INTERVAL)
+            viewModel.refresh()
+        }
+    }
     DisposableEffect(viewModel) {
         onDispose { viewModel.onSheetClose() }
     }
@@ -84,15 +85,7 @@ fun WatchSheet(
             uiState = uiState,
             onPairClick = viewModel::onPairClick,
             onPairClose = viewModel::onPairClose,
-            onPairConfirm = { sendsWallet ->
-                auth = when {
-                    !sendsWallet -> LocalAuth.None
-                    isPinEnabled -> LocalAuth.AuthCheck
-                    isBiometricEnabled && isBiometrySupported -> LocalAuth.Biometrics
-                    else -> LocalAuth.None
-                }
-                if (auth == LocalAuth.None) viewModel.onPairConfirm(isAuthenticated = sendsWallet)
-            },
+            onPairConfirm = viewModel::onPairConfirm,
             onUnpairClick = viewModel::onUnpairClick,
             onEraseClick = viewModel::onEraseClick,
             onStopWaitingClick = viewModel::onStopWaitingClick,
@@ -100,25 +93,16 @@ fun WatchSheet(
             onDialogDismiss = viewModel::onDialogDismiss,
             onDismiss = { app.hideSheet() },
         )
-        when (auth) {
-            LocalAuth.None -> Unit
-            LocalAuth.AuthCheck -> AuthCheckView(
+        if (uiState.isAuthShown) {
+            AuthCheckView(
                 appViewModel = app,
                 settingsViewModel = settings,
-                onSuccess = {
-                    auth = LocalAuth.None
-                    viewModel.onPairConfirm(isAuthenticated = true)
-                },
-                onBack = { auth = LocalAuth.None },
-            )
-            LocalAuth.Biometrics -> BiometricsView(
-                onSuccess = {
-                    auth = LocalAuth.None
-                    viewModel.onPairConfirm(isAuthenticated = true)
-                },
-                onFailure = { auth = LocalAuth.None },
+                onSuccess = viewModel::onAuthSuccess,
+                onBack = viewModel::onAuthDismiss,
             )
         }
+        // Back leaves the check for the code; without this it would close the sheet and cancel the pairing.
+        BackHandler(enabled = uiState.isAuthShown, onBack = viewModel::onAuthDismiss)
     }
 }
 
@@ -129,7 +113,7 @@ private fun Content(
     modifier: Modifier = Modifier,
     onPairClick: () -> Unit = {},
     onPairClose: () -> Unit = {},
-    onPairConfirm: (Boolean) -> Unit = {},
+    onPairConfirm: () -> Unit = {},
     onUnpairClick: () -> Unit = {},
     onEraseClick: () -> Unit = {},
     onStopWaitingClick: () -> Unit = {},
@@ -196,7 +180,8 @@ private fun ColumnScope.Unpaired(
     val text = when {
         uiState.isLoading -> stringResource(R.string.settings__watch__looking)
         connected == null -> stringResource(R.string.settings__watch__no_watch)
-        !connected.canPair -> stringResource(R.string.settings__watch__no_app).replace("{name}", connected.name)
+        !connected.hasApp -> stringResource(R.string.settings__watch__no_app).replace("{name}", connected.name)
+        !connected.isNearby -> stringResource(R.string.settings__watch__error_unreachable)
         else -> stringResource(R.string.settings__watch__ready).replace("{name}", connected.name)
     }
     BodyM(
@@ -275,7 +260,7 @@ private fun ColumnScope.Paired(
         )
         return
     }
-    Illustration(R.drawable.shield_check)
+    Illustration(if (watch.keyLevel == null) R.drawable.shield else R.drawable.shield_check)
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         SecondaryButton(
             text = stringResource(R.string.settings__watch__unpair),
@@ -306,7 +291,7 @@ private fun ColumnScope.Paired(
 private fun ColumnScope.Pairing(
     step: WatchPairStep,
     onClose: () -> Unit,
-    onConfirm: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
 ) {
     when (step) {
         WatchPairStep.Connecting -> {
@@ -341,7 +326,7 @@ private fun ColumnScope.Pairing(
 private fun ColumnScope.Code(
     step: WatchPairStep.Code,
     onCancel: () -> Unit,
-    onConfirm: (Boolean) -> Unit,
+    onConfirm: () -> Unit,
 ) {
     BodyM(
         text = stringResource(R.string.settings__watch__pair_code_text).replace("{name}", step.watchName),
@@ -390,7 +375,7 @@ private fun ColumnScope.Code(
         )
         PrimaryButton(
             text = stringResource(R.string.settings__watch__pair_confirm),
-            onClick = { onConfirm(step.sendsWallet) },
+            onClick = onConfirm,
             enabled = !step.isConfirmed,
             fullWidth = false,
             modifier = Modifier
@@ -448,7 +433,7 @@ private fun PreviewUnpaired() {
             Content(
                 uiState = WatchSheetUiState(
                     isLoading = false,
-                    connected = ConnectedWatch("Pixel Watch 3", canPair = true),
+                    connected = ConnectedWatch("Pixel Watch 3", hasApp = true, isNearby = true),
                 ),
                 modifier = Modifier.sheetHeight(),
             )

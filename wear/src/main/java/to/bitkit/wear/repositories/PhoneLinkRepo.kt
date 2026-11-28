@@ -53,7 +53,8 @@ import javax.inject.Singleton
  *
  * A pairing runs only while the Pair screen asks for it, in this repo's own scope: once a seed has arrived it is
  * stored and answered even if the screen went away meanwhile. The phone's settings go to the [PhoneStateSink], as
- * the backup import's do. The phone's erase command runs the wallet's own wipe.
+ * the backup import's do. The phone's erase command runs the wallet's own wipe, noted on disk before the phone is
+ * told, so an erase the phone was told about is always finished.
  */
 @Singleton
 class PhoneLinkRepo internal constructor(
@@ -118,6 +119,11 @@ class PhoneLinkRepo internal constructor(
             Logger.info("Applied the settings the phone pushed", context = TAG)
         }
 
+        override suspend fun prepareErase() {
+            Logger.warn("Noting the wallet erase the paired phone asked for", context = TAG)
+            walletRepo.noteEraseByPhone().getOrThrow()
+        }
+
         override suspend fun erase() {
             Logger.warn("Erasing the wallet as the paired phone asked", context = TAG)
             walletRepo.eraseByPhone().getOrThrow()
@@ -148,6 +154,7 @@ class PhoneLinkRepo internal constructor(
 
     @Volatile
     private var session: WatchPairing? = null
+    private var isEnding = false
     private var isRestartPending = false
 
     init {
@@ -161,18 +168,21 @@ class PhoneLinkRepo internal constructor(
 
     /**
      * Starts waiting for the phone's hello, as the Pair screen comes up. One pairing runs at a time; its progress and
-     * its end show in [pairing]. While an earlier one is still ending, the new one starts as soon as it has.
+     * its end show in [pairing]. While a cancelled one is still ending, the new one starts as soon as it has.
      */
     fun startPairing(): Unit = synchronized(lock) {
         if (session != null) {
+            if (!isEnding) return
+            // The screen that asks is a new one: it must not show, or confirm, the code of the session that ends.
             isRestartPending = true
+            _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
             return
         }
         val pairing = WatchPairing(transport, link.pairingPackets, PairingEnv())
         session = pairing
         _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
         val progress = scope.launch {
-            pairing.state.collect { state -> _pairing.update { WatchPairingStatus.Running(state) } }
+            pairing.state.collect { state -> showProgress(pairing, state) }
         }
         scope.launch {
             val result = runSuspendCatching { pairing.run().also { link.onPaired(it) } }
@@ -186,23 +196,36 @@ class PhoneLinkRepo internal constructor(
         }
     }
 
-    /** The wearer says the code matches the phone's. */
-    fun confirmPairing() {
-        session?.confirm()
+    private fun showProgress(pairing: WatchPairing, state: PairingState) = synchronized(lock) {
+        if (session === pairing && !isEnding) _pairing.update { WatchPairingStatus.Running(state) }
+    }
+
+    /** The wearer says the code matches the phone's. A session that was cancelled is not confirmed. */
+    fun confirmPairing(): Unit = synchronized(lock) {
+        if (!isEnding) session?.confirm()
     }
 
     /** Ends the pairing that runs, as when the Pair screen goes away, and forgets the last one's end. */
     fun cancelPairing(): Unit = synchronized(lock) {
         isRestartPending = false
-        session?.cancel() ?: _pairing.update { WatchPairingStatus.Idle }
+        val running = session
+        if (running == null) {
+            _pairing.update { WatchPairingStatus.Idle }
+            return
+        }
+        isEnding = true
+        running.cancel()
     }
 
-    private fun onPairingEnd(status: WatchPairingStatus) {
-        val isRestarting = synchronized(lock) {
-            session = null
-            isRestartPending.also { isRestartPending = false }
+    private fun onPairingEnd(status: WatchPairingStatus) = synchronized(lock) {
+        session = null
+        isEnding = false
+        if (!isRestartPending) {
+            _pairing.update { status }
+            return@synchronized
         }
-        if (isRestarting) startPairing() else _pairing.update { status }
+        isRestartPending = false
+        startPairing()
     }
 
     /** Tells the phone and forgets it. The wallet stays; also run before the wallet is removed from the watch. */

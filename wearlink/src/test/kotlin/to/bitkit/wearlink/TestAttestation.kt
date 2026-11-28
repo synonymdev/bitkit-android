@@ -12,6 +12,7 @@ import org.bouncycastle.asn1.DERTaggedObject
 import org.bouncycastle.asn1.x500.X500Name
 import org.bouncycastle.asn1.x509.BasicConstraints
 import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.KeyUsage
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
 import java.math.BigInteger
@@ -76,9 +77,19 @@ class TestAttestation(
         return listOf(leaf) + authorities()
     }
 
-    /** The intermediate and root certificates, as the end of every chain. */
-    fun authorities(): List<ByteArray> = listOf(
-        certificate("intermediate", intermediate.public, "root", root.private, isAuthority = true),
+    /**
+     * The intermediate and root certificates, as the end of every chain. [intermediateUsage] is the intermediate's
+     * key usage, or null for a certificate that names none.
+     */
+    fun authorities(intermediateUsage: Int? = null): List<ByteArray> = listOf(
+        certificate(
+            "intermediate",
+            intermediate.public,
+            "root",
+            root.private,
+            isAuthority = true,
+            keyUsage = intermediateUsage,
+        ),
         certificate("root", root.public, "root", root.private, isAuthority = true),
     )
 
@@ -92,6 +103,7 @@ class TestAttestation(
         isAuthority: Boolean,
         record: ASN1Encodable? = null,
         notAfterMs: Long = nowMs + DAY_MS,
+        keyUsage: Int? = null,
     ): ByteArray {
         val builder = JcaX509v3CertificateBuilder(
             X500Name("CN=$issuer"),
@@ -102,6 +114,7 @@ class TestAttestation(
             key,
         )
         if (isAuthority) builder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+        keyUsage?.let { builder.addExtension(Extension.keyUsage, true, KeyUsage(it)) }
         record?.let {
             builder.addExtension(ASN1ObjectIdentifier(AttestationVerifier.KEY_DESCRIPTION_OID), false, it)
         }

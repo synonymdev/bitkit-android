@@ -188,6 +188,26 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an erase the phone asked for is noted with the removed notice, and deletes nothing yet`() = test {
+        assertTrue(sut.noteEraseByPhone().isSuccess)
+
+        verify(settingsStore).beginWipe(true)
+        verify(seedStore, never()).wipe()
+        verify(sparkService, never()).wipeStorage()
+        verify(settingsStore, never()).finishWipe()
+    }
+
+    @Test
+    fun `an erase note that cannot be written, even on a second try, fails`() = test {
+        whenever(settingsStore.beginWipe(any())).thenAnswer { throw SeedStoreError.Failed() }
+
+        assertIs<SeedStoreError.Failed>(sut.noteEraseByPhone().exceptionOrNull())
+
+        verify(settingsStore, times(2)).beginWipe(true)
+        verify(seedStore, never()).wipe()
+    }
+
+    @Test
     fun `a removal whose note cannot be written deletes nothing and fails`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))

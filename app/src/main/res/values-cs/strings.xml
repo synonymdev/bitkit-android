@@ -919,8 +919,10 @@
     <string name="settings__watch__error_different_wallet">Hodinky obsahují jinou peněženku.</string>
     <string name="settings__watch__error_failed">Párování se nezdařilo. Zkuste to prosím znovu.</string>
     <string name="settings__watch__error_insecure">Tyto hodinky nemají bezpečný hardware pro uložení peněženky.</string>
+    <string name="settings__watch__error_pin">Nejprve si v aplikaci Bitkit nastavte PIN a potom hodinky spárujte.</string>
+    <string name="settings__watch__error_status">Bezpečný hardware hodinek se nepodařilo zkontrolovat. Připojte se k internetu a zkuste to znovu.</string>
     <string name="settings__watch__error_store">Hodinky nemohly peněženku uložit.</string>
-    <string name="settings__watch__error_throttled">Příliš mnoho pokusů. Zkuste to znovu za 10 minut.</string>
+    <string name="settings__watch__error_throttled">Příliš mnoho pokusů. Zkuste to znovu později.</string>
     <string name="settings__watch__error_timeout">Časový limit párování vypršel.</string>
     <string name="settings__watch__error_unreachable">Hodinky nejsou dostupné. Mějte je poblíž se zapnutým Bluetooth.</string>
     <string name="settings__watch__error_unverified">Bezpečný hardware těchto hodinek se nepodařilo ověřit, proto vaše peněženka nebyla odeslána.</string>

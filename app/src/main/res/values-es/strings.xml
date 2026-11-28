@@ -753,8 +753,10 @@
     <string name="settings__watch__error_different_wallet">El reloj contiene una cartera distinta.</string>
     <string name="settings__watch__error_failed">La vinculación ha fallado. Inténtelo de nuevo.</string>
     <string name="settings__watch__error_insecure">Este reloj no tiene hardware seguro para guardar una cartera.</string>
+    <string name="settings__watch__error_pin">Primero configure un PIN en Bitkit y luego vincule su reloj.</string>
+    <string name="settings__watch__error_status">No se pudo comprobar el hardware seguro del reloj. Conéctese a internet e inténtelo de nuevo.</string>
     <string name="settings__watch__error_store">El reloj no pudo guardar la cartera.</string>
-    <string name="settings__watch__error_throttled">Demasiados intentos. Inténtelo de nuevo en 10 minutos.</string>
+    <string name="settings__watch__error_throttled">Demasiados intentos. Inténtelo de nuevo más tarde.</string>
     <string name="settings__watch__error_timeout">Se agotó el tiempo de vinculación.</string>
     <string name="settings__watch__error_unreachable">No se puede acceder a su reloj. Manténgalo cerca y con el Bluetooth activado.</string>
     <string name="settings__watch__error_unverified">No se pudo verificar el hardware seguro de este reloj, por lo que no se envió su cartera.</string>

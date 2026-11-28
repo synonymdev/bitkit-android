@@ -47,6 +47,12 @@ enum class AttestationFailure {
 
     /** The key belongs to another app, or to one signed by another key. */
     WrongApp,
+
+    /** A certificate of the chain is on Google's status list: its key leaked or was withdrawn. */
+    Revoked,
+
+    /** Google's status list could not be read, so whether the chain is revoked is not known. */
+    StatusUnknown,
 }
 
 sealed interface AttestationVerdict {
@@ -84,10 +90,10 @@ class AttestationPolicy(
  * inside its secure hardware, by Bitkit, for this handshake, and can do nothing but a key agreement.
  *
  * The chain is walked by hand, as Google's own verifier does, since attestation chains do not pass the general PKIX
- * rules: each certificate must be valid now and signed by the next, every certificate but the first must be a CA and
- * must not carry an attestation record (so a key attested for signing cannot issue a forged record below itself),
- * and the last one's public key must be a pinned Google root. Revocation is not checked: Google's status list needs a
- * network call the pairing does not make.
+ * rules: each certificate must be valid now and signed by the next, every certificate but the first must be a CA that
+ * may sign certificates and must not carry an attestation record (so a key attested for signing cannot issue a forged
+ * record below itself), and the last one's public key must be a pinned Google root. Revocation is not checked here:
+ * [PhonePairing] reads Google's [AttestationStatusList] for a chain this accepts.
  */
 class AttestationVerifier(private val policy: AttestationPolicy) {
     companion object {
@@ -117,6 +123,9 @@ class AttestationVerifier(private val policy: AttestationPolicy) {
         private const val ORIGIN_GENERATED = 0
         private const val BOOT_VERIFIED = 0
         private const val ROOT_OF_TRUST_MIN_SIZE = 3
+
+        /** The index of keyCertSign in a certificate's key usage. */
+        private const val USAGE_CERT_SIGN = 5
     }
 
     /**
@@ -163,8 +172,9 @@ class AttestationVerifier(private val policy: AttestationPolicy) {
             }.getOrElse { refuse(AttestationFailure.BrokenChain) }
             if (index == 0) return@forEachIndexed
             val isAuthority = certificate.basicConstraints >= 0
+            val maySign = certificate.keyUsage?.getOrNull(USAGE_CERT_SIGN) != false
             val hasRecord = certificate.getExtensionValue(KEY_DESCRIPTION_OID) != null
-            if (!isAuthority || hasRecord) refuse(AttestationFailure.BrokenChain)
+            if (!isAuthority || !maySign || hasRecord) refuse(AttestationFailure.BrokenChain)
         }
         val root = LinkCrypto.sha256(certificates.last().publicKey.encoded).toHex()
         if (root !in policy.trustedRoots) refuse(AttestationFailure.UntrustedRoot)

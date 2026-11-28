@@ -933,8 +933,10 @@
     <string name="settings__watch__error_different_wallet">На часах другой кошелёк.</string>
     <string name="settings__watch__error_failed">Не удалось выполнить сопряжение. Пожалуйста, попробуйте снова.</string>
     <string name="settings__watch__error_insecure">В этих часах нет защищённого модуля для хранения кошелька.</string>
+    <string name="settings__watch__error_pin">Сначала установите PIN-код в Bitkit, затем выполните сопряжение часов.</string>
+    <string name="settings__watch__error_status">Не удалось проверить защищённый модуль часов. Подключитесь к интернету и попробуйте снова.</string>
     <string name="settings__watch__error_store">Часам не удалось сохранить кошелёк.</string>
-    <string name="settings__watch__error_throttled">Слишком много попыток. Попробуйте снова через 10 минут.</string>
+    <string name="settings__watch__error_throttled">Слишком много попыток. Попробуйте позже.</string>
     <string name="settings__watch__error_timeout">Время сопряжения истекло.</string>
     <string name="settings__watch__error_unreachable">Часы недоступны. Держите их рядом с включённым Bluetooth.</string>
     <string name="settings__watch__error_unverified">Не удалось проверить защищённый модуль этих часов, поэтому ваш кошелёк не был отправлен.</string>
