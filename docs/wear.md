@@ -399,6 +399,9 @@ The two differences from the phone:
     the link opens the app. The wait never runs across `WalletStatus.Offline`: an offline wallet ends the flow on
     the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
     network returns.
+  - The flow's screen is still shown (`SendViewModel.onShownChange`, from the screen's `LifecycleStartEffect`). A
+    flow that a new link, tap or tile request took off the back stack is stopped at once, while its view model
+    lives until the transition ends, and it must not pay unseen in that moment.
   - It is the link's first send flow. Android keeps the Send route and its link in the saved back stack, and
     builds the flow again when it restores the app, as after the process was killed in the background. The first
     flow leaves a mark in that saved state (`SendViewModel.KEY_STARTED`), and a flow that finds it never asks
@@ -502,14 +505,18 @@ Receive is, so the phone's Send by NFC and any wallet or terminal that reads Bit
 - **The wall clock.** The view model's timers count the time the watch is awake and stand still while it sleeps,
   so the expiry is also read from the wall clock, `nowSecs() < expiresAtSecs`: whenever `nfcUri` is published,
   each time `NfcTagEffect` starts the offer (`isTagCurrent`, also on every resume), and when the screen shows
-  again after a resume or ambient mode (`onShow`). An invoice the watch slept past loses its request at once and
-  is replaced: it leaves the screen for the loading ring when it has expired, and stays until its replacement
-  exists when it is only within a minute of its expiry.
+  again after a resume, ambient mode or a tap on the resting QR (`onShow`). An invoice the watch slept past loses
+  its request at once and is replaced: it leaves the screen for the loading ring when it has expired, and stays
+  until its replacement exists when it is only within a minute of its expiry. One that is not due yet has its
+  replacement and its tag's end set again to what the wall clock leaves of them (`awaitWallClock`), so a watch
+  that woke and stays awake replaces it on time.
 - **Stopping.** `NfcTagOffer.stop` first clears the request in `NfcTagEmitter`, then takes the application id
   away. With no request the emulator reports the tag application as not found, also to a reader in the middle of a
   tap, so nothing is served from the moment the offer stops, whatever the NFC stack still routes. A process that
-  died holds no request at all. At the moment of a payment the view model takes the request out of `NfcTagEmitter`
-  itself (`revoke`), a frame before the screen stops the offer, so a paid invoice is not readable in between.
+  died holds no request at all. At the moment of a payment the view model takes whatever request `NfcTagEmitter`
+  holds out of it itself (`revoke`), a frame before the screen stops the offer, so a paid invoice is not readable
+  in between. Nor does a resume in that frame start it again: `isTagCurrent` also asks that the invoice on screen
+  still has a request.
 - **Failing closed.** A tag that cannot be registered, or made the preferred service, is not offered and the hint
   stays hidden. An invoice Spark could not remember as the wallet's own is never shown, so never offered either.
 - **The hint.** Below the QR, centred in the strip between the QR's square, quiet zone included, and the bottom of
@@ -601,14 +608,15 @@ The emulators have no NFC adapter, so no tag is read or offered there and the hi
   also during a send (`LaunchGateTest`, `SendMonitorTest`), the wall clock, the revoke and the check of Spark's
   list (`ReceiveViewModelTest`, `NfcTagEmitterTest`), the tap's send flow with QuickPay and the own tag
   (`SendViewModelTest`, `PaymentsRepoTest`).
-- **Previews.** `ReceiveQrScreen`'s `PreviewNfc` and `PreviewNfcOff`.
+- **Previews.** `ReceiveQrScreen`'s `PreviewNfc` and `PreviewNfcOff`, `SendScreen`'s `PreviewTagRefused`
+  (`TagRefusedTest` checks its line and its close).
 - **Physical watch.** The manual tests in [journeys/wear/README.md](../journeys/wear/README.md#nfc). Not run yet:
   no physical watch was at hand.
 
 ### Open questions
 
 - **Where does a tap arrive?** `singleTask` should deliver it to the running activity (`onNewIntent`), as on the
-  phone; manual tests 1e to 1g check it on a watch.
+  phone; manual tests 1e to 1h check it on a watch.
 - **Does the watch read tags at all?** Wear OS watches ship NFC for card emulation; whether a given watch polls for
   tags and dispatches `NDEF_DISCOVERED` with the screen on is the vendor's choice and was not tried. On a watch that
   does not, Pay by tap needs reader mode on a screen of the app, which reads only while Bitkit is in front.
