@@ -17,6 +17,7 @@
     <string name="home__nfc_off">NFC désactivé</string>
     <string name="home__offline">Hors ligne</string>
     <string name="home__toggle_unit">Changer d\'unité</string>
+    <string name="nfc__open_settings">Ouvrir les réglages NFC</string>
     <string name="nfc__service_description">Demande de paiement Bitkit</string>
     <string name="onboarding__restore">Restaurer</string>
     <string name="receive__error">Facture non créée</string>

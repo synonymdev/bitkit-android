@@ -53,6 +53,13 @@ class ReceiveTagTest {
     }
 
     @Test
+    fun `nothing is offered, and no hint shows, while the repeat guard holds reader mode`() {
+        assertNull(tagUri(isReaderHeld = true))
+        assertEquals(NfcHintState.Hidden, hint(isOffered = true, isReaderHeld = true))
+        assertEquals(NfcHintState.Hidden, hint(nfc = NfcState.Off, isReaderHeld = true))
+    }
+
+    @Test
     fun `nothing is offered while there is no invoice`() {
         for (state in listOf(ReceiveUiState(isLoading = true), ReceiveUiState(isError = true), ReceiveUiState())) {
             assertNull(tagUri(state))
@@ -99,7 +106,8 @@ class ReceiveTagTest {
         hasCardEmulation: Boolean = true,
         isAmbient: Boolean = false,
         isResting: Boolean = false,
-    ) = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting)
+        isReaderHeld: Boolean = false,
+    ) = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld)
 
     private fun hint(
         uiState: ReceiveUiState = shown,
@@ -108,7 +116,8 @@ class ReceiveTagTest {
         isAmbient: Boolean = false,
         isResting: Boolean = false,
         isOffered: Boolean = false,
-    ) = receiveNfcHintState(uiState, nfc, hasCardEmulation, isAmbient, isResting, isOffered)
+        isReaderHeld: Boolean = false,
+    ) = receiveNfcHintState(uiState, nfc, hasCardEmulation, isAmbient, isResting, isOffered, isReaderHeld)
 
     private companion object {
         const val URI = "lightning:lnbcrt1invoice"

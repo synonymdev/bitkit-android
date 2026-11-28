@@ -36,6 +36,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
 import to.bitkit.wear.data.FakeUncertainSendStore
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.models.PaymentState
 import to.bitkit.wear.models.PreparedSend
@@ -87,6 +88,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     private val uncertainSends = FakeUncertainSendStore()
     private val decoder = FakeInputDecoder()
     private val quickPayRepo = mock<QuickPayRepo>()
+    private val sendMonitor = SendMonitor()
 
     private lateinit var sut: PaymentsRepo
 
@@ -110,6 +112,7 @@ class PaymentsRepoTest : BaseUnitTest() {
             ownInvoices,
             uncertainSends,
             quickPayRepo,
+            sendMonitor,
         )
     }
 
@@ -124,6 +127,7 @@ class PaymentsRepoTest : BaseUnitTest() {
             ownInvoices,
             uncertainSends,
             quickPayRepo,
+            sendMonitor,
         )
     }
 
@@ -193,6 +197,24 @@ class PaymentsRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(receipt("paid")))
 
         assertEquals("paid", sut.awaitPaid(invoice()).id)
+    }
+
+    @Test
+    fun `an invoice's payment is found in spark's list, and none when it lists none`() = test {
+        assertNull(sut.findPaid(invoice()).getOrThrow())
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(receipt("other", paymentHash = "ff".repeat(32)), receipt("paid")))
+
+        assertEquals("paid", sut.findPaid(invoice()).getOrThrow()?.id)
+    }
+
+    @Test
+    fun `a list that cannot be read is no answer about an invoice's payment`() = test {
+        whenever(sparkService.listPayments(anyOrNull()))
+            .doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+
+        assertTrue(sut.findPaid(invoice()).isFailure)
     }
 
     @Test
@@ -1133,6 +1155,31 @@ class PaymentsRepoTest : BaseUnitTest() {
 
         verify(sparkService).send(any(), any())
         assertEquals(noted, uncertainSends.sends.keys)
+    }
+
+    @Test
+    fun `a send is under way for the whole process until it ends, also after its caller is cancelled`() = test {
+        val release = CompletableDeferred<Payment>()
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { release.await() }
+        assertFalse(sendMonitor.isSending.value)
+        val caller = launch { sut.send(preparedSend()) }
+        assertTrue(sendMonitor.isSending.value)
+
+        caller.cancel()
+        assertTrue(sendMonitor.isSending.value)
+
+        release.complete(payment("key-0", PaymentStatus.COMPLETED))
+        assertFalse(sendMonitor.isSending.value)
+    }
+
+    @Test
+    fun `a send that is refused is no longer under way`() = test {
+        val prepared = preparedSend()
+        walletState.update { it.copy(status = WalletStatus.Offline) }
+
+        assertIs<SendError.NotReady>(sut.send(prepared).exceptionOrNull())
+
+        assertFalse(sendMonitor.isSending.value)
     }
 
     @Test

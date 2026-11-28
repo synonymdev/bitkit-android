@@ -9,6 +9,11 @@ class NfcTapFilterTest {
     private val sut = NfcTapFilter { time }
 
     @Test
+    fun `the filter is one for the process, so a repeat is dropped whichever activity it reaches`() {
+        assertTrue(NfcTapFilter::class.java.isAnnotationPresent(javax.inject.Singleton::class.java))
+    }
+
+    @Test
     fun `the first tap is new`() {
         assertTrue(sut.isNew(REQUEST))
     }

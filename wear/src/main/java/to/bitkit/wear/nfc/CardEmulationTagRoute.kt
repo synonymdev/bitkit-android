@@ -38,11 +38,12 @@ internal class CardEmulationTagRoute(private val activity: Activity) : TagRoute 
             .getOrDefault(false)
     }
 
+    /** Each step by itself: the preference can only be unset while resumed, and the id must go either way. */
     override fun close() {
         val cardEmulation = cardEmulation ?: return
-        runCatching {
-            cardEmulation.unsetPreferredService(activity)
-            cardEmulation.removeAidsForService(service, CardEmulation.CATEGORY_OTHER)
-        }.onFailure { Logger.warn("Failed to release NFC tag service", it, context = TAG) }
+        runCatching { cardEmulation.unsetPreferredService(activity) }
+            .onFailure { Logger.warn("Failed to unset the preferred NFC tag service", it, context = TAG) }
+        runCatching { cardEmulation.removeAidsForService(service, CardEmulation.CATEGORY_OTHER) }
+            .onFailure { Logger.warn("Failed to remove the NFC tag application id", it, context = TAG) }
     }
 }

@@ -17,6 +17,7 @@
     <string name="home__nfc_off">NFC off</string>
     <string name="home__offline">Offline</string>
     <string name="home__toggle_unit">Switch unit</string>
+    <string name="nfc__open_settings">Open NFC settings</string>
     <string name="nfc__service_description">Bitkit payment request</string>
     <string name="onboarding__restore">Restore</string>
     <string name="receive__error">Couldn\'t create invoice</string>

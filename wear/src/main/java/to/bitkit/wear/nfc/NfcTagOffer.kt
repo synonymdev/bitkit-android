@@ -38,8 +38,9 @@ internal class NfcTagOffer(
     fun stop() {
         val published = token ?: return
         token = null
-        // Another offer may have published since; it then owns the route too.
-        if (!emitter.clear(published)) return
+        // Another offer may have published since; it then owns the route too. A request that was revoked left
+        // nothing published, and its route still closes here.
+        if (!emitter.clear(published) && emitter.currentMessage() != null) return
         route.close()
     }
 }

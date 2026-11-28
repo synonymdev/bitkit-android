@@ -31,6 +31,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
@@ -75,7 +76,8 @@ private val NFC_HINT_SIZE = 20.dp
 /**
  * The request the watch offers as an NFC tag, or null when it offers none: the invoice the QR shows right now, so
  * not in ambient mode, not while the QR rests and not once paid, with NFC on and on a watch that can act as a tag.
- * [ReceiveUiState.nfcUri] is already null unless the wallet is ready and the invoice is current.
+ * Nor while the repeat guard holds reader mode after a tap, [isReaderHeld], since no reader reaches the watch's tag
+ * meanwhile. [ReceiveUiState.nfcUri] is already null unless the wallet is ready and the invoice is current.
  */
 internal fun receiveTagUri(
     uiState: ReceiveUiState,
@@ -83,15 +85,17 @@ internal fun receiveTagUri(
     hasCardEmulation: Boolean,
     isAmbient: Boolean,
     isResting: Boolean,
+    isReaderHeld: Boolean = false,
 ): String? {
     val isQrShown = uiState.qrContent != null && uiState.paidAmount == null && !isAmbient && !isResting
-    return uiState.nfcUri?.takeIf { isQrShown && hasCardEmulation && nfc == NfcState.On && it.isNotBlank() }
+    val canOffer = isQrShown && hasCardEmulation && nfc == NfcState.On && !isReaderHeld
+    return uiState.nfcUri?.takeIf { canOffer && it.isNotBlank() }
 }
 
 /**
  * The NFC hint below the QR: animated while the tag is offered, [isOffered]; dimmed and slashed when only NFC being
  * off keeps the invoice on screen from being offered; hidden otherwise, as without NFC hardware, in ambient mode,
- * while the QR rests, or when the tag could not be registered.
+ * while the QR rests, while the repeat guard holds reader mode, or when the tag could not be registered.
  */
 internal fun receiveNfcHintState(
     uiState: ReceiveUiState,
@@ -100,11 +104,14 @@ internal fun receiveNfcHintState(
     isAmbient: Boolean,
     isResting: Boolean,
     isOffered: Boolean,
-): NfcHintState = when {
-    nfc == NfcState.Off && receiveTagUri(uiState, NfcState.On, hasCardEmulation, isAmbient, isResting) != null ->
-        NfcHintState.Disabled
-    isOffered && receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting) != null -> NfcHintState.Active
-    else -> NfcHintState.Hidden
+    isReaderHeld: Boolean = false,
+): NfcHintState {
+    fun tagUri(nfc: NfcState) = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld)
+    return when {
+        nfc == NfcState.Off && tagUri(NfcState.On) != null -> NfcHintState.Disabled
+        isOffered && tagUri(nfc) != null -> NfcHintState.Active
+        else -> NfcHintState.Hidden
+    }
 }
 
 /**
@@ -143,9 +150,17 @@ fun ReceiveQrScreen(
     LaunchedEffect(isAmbient, isPaid) { if (isAmbient || isPaid) isResting = false }
     val nfc by viewModel.nfcState.collectAsStateWithLifecycle()
     val hasCardEmulation by viewModel.hasCardEmulation.collectAsStateWithLifecycle()
+    val isReaderHeld by viewModel.isReaderHeld.collectAsStateWithLifecycle()
+    // The watch may have slept past the invoice's expiry: the view model reads the clock when the screen is back.
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onShow()
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(isAmbient) { if (!isAmbient) viewModel.onShow() }
     var isTagOffered by remember { mutableStateOf(false) }
     NfcTagEffect(
-        uri = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting),
+        uri = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld),
+        isCurrent = viewModel::isTagCurrent,
         onOfferChange = { isTagOffered = it },
     )
     val context = LocalContext.current
@@ -153,7 +168,15 @@ fun ReceiveQrScreen(
         uiState = uiState,
         isAmbient = isAmbient,
         isResting = isResting,
-        nfcHint = receiveNfcHintState(uiState, nfc, hasCardEmulation, isAmbient, isResting, isTagOffered),
+        nfcHint = receiveNfcHintState(
+            uiState = uiState,
+            nfc = nfc,
+            hasCardEmulation = hasCardEmulation,
+            isAmbient = isAmbient,
+            isResting = isResting,
+            isOffered = isTagOffered,
+            isReaderHeld = isReaderHeld,
+        ),
         onNfcSettingsClick = context::openNfcSettings,
         onQrTouch = { touches++ },
         onShowClick = { isResting = false },
@@ -232,12 +255,15 @@ private fun Qr(
                 .size(qrSize)
                 .testTag("WatchReceiveQr")
         )
-        // Centred in the strip between the QR's square, quiet zone included, and the bottom of the screen.
+        // Centred in the strip between the QR's square, quiet zone included, and the bottom of the screen. The
+        // disabled hint's touch area ends at the screen's edge below it; above it reaches into the QR's square, by
+        // about its quiet zone on the smallest screen, where a touch does nothing else.
         val strip = (screenSize - qrSize) / 2
         NfcHint(
             state = nfcHint,
             onDisabledClick = onNfcSettingsClick,
             size = NFC_HINT_SIZE,
+            disabledTouchBelow = (strip - NFC_HINT_SIZE) / 2,
             activeDescription = stringResource(R.string.receive__nfc_hint),
             activeTag = "WatchReceiveNfc",
             disabledTag = "WatchReceiveNfcOff",

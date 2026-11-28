@@ -1,4 +1,4 @@
-// Copied from app/src/test/java/to/bitkit/nfc/NfcTagEmitterTest.kt; keep both in sync.
+// Copied from app/src/test/java/to/bitkit/nfc/NfcTagEmitterTest.kt, with the revoke cases added; keep both in sync.
 package to.bitkit.wear.nfc
 
 import org.junit.After
@@ -31,6 +31,24 @@ class NfcTagEmitterTest {
         NfcTagEmitter.publish("lightning:lnbc2").also(tokens::add)
 
         assertFalse(NfcTagEmitter.clear(first))
+        assertArrayEquals(NdefCodec.encodeUriMessage("lightning:lnbc2"), NfcTagEmitter.currentMessage())
+    }
+
+    @Test
+    fun `a revoked request is served no more, whoever published it`() {
+        NfcTagEmitter.publish("lightning:lnbc1").also(tokens::add)
+
+        NfcTagEmitter.revoke("lightning:lnbc1")
+
+        assertNull(NfcTagEmitter.currentMessage())
+    }
+
+    @Test
+    fun `revoking another request leaves the published one`() {
+        NfcTagEmitter.publish("lightning:lnbc2").also(tokens::add)
+
+        NfcTagEmitter.revoke("lightning:lnbc1")
+
         assertArrayEquals(NdefCodec.encodeUriMessage("lightning:lnbc2"), NfcTagEmitter.currentMessage())
     }
 }

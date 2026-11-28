@@ -59,10 +59,15 @@
             tools:ignore="MissingClass"
             tools:node="remove" />
 
+        <!--
+            singleTask, as the phone's MainActivity: a payment link or a tapped tag always reaches the one running
+            activity in its own task (onNewIntent), also when its sender starts it without NEW_TASK, as Android's
+            NFC dispatch does. The empty task affinity is what Wear OS asks of an activity for its Recents.
+        -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/Theme.Wear.Splash">
             <intent-filter>
@@ -91,7 +96,9 @@
                 <data android:scheme="spark" />
             </intent-filter>
             <!-- A tapped NFC tag whose first record is a payment link, also while the app is not in front; the
-                 same schemes as above. LaunchRequest reads it as the phone reads a tag. -->
+                 same schemes as above. LaunchRequest reads it as the phone reads a tag. Android lowercases a
+                 tag record's scheme before it matches, so the uppercase entries only ever match an intent that
+                 another app or adb sends. -->
             <intent-filter>
                 <action android:name="android.nfc.action.NDEF_DISCOVERED" />
 
