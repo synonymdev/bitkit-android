@@ -196,9 +196,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   a payer who scanned the earlier QR gets the check too. An
   invoice shows for at least 30 s, also when the watch's clock runs ahead. Paid, the QR turns into a
   check with the amount (`WatchReceivePaid`, `WatchReceivePaidAmount`) and a firm click (the `LongPress` haptic), unlike
-  the confirm pattern that ends a send; a tap on the check shows a new invoice. In ambient mode the QR is replaced by
-  a dimmed QR icon (`WatchReceiveHidden`), and an invoice paid meanwhile shows the check dimmed and without the
-  amount, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
+  the confirm pattern that ends a send. The check is a status and takes no tap: the `EdgeButton` below it, "New
+  invoice" (`WatchReceiveNew`), shows a new invoice. In ambient mode the QR is replaced by
+  a dimmed QR icon (`WatchReceiveHidden`), and an invoice paid meanwhile shows the check dimmed, without the
+  amount and without the button, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
   journeys read it. While the QR shows, the watch also offers the invoice as an NFC tag, with the NFC hint below the
   QR (`WatchReceiveNfc`, or `WatchReceiveNfcOff` with NFC off): see NFC › Receive by tap.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
@@ -297,7 +298,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   import, or after the phone's backup was found missing or unreadable; it moves on every minute while the page is
   open), and a tap imports them now under the loading ring. An import from the tap that fails shows one line under
   the row (`WatchSettingsSyncFailed`). Tapping the balance still swaps which unit shows first, and the choice is kept across restarts until the
-  phone's own setting changes. Remove wallet asks with a one-line title and the two round ✕/✓ buttons.
+  phone's own setting changes. Remove wallet asks with a one-line title above one `EdgeButton` in the error colours
+  that says "Remove" (`WatchSettingsRemoveConfirm`); swiping the dialog away cancels.
 - **Loading.** Every wait shows `BezelLoading`: an indeterminate ring around the screen edge (test tag
   `BezelLoading`), with the screen's content readable inside it. It covers connecting and syncing on Balance, saving
   the restored wallet, removing the wallet, importing the phone's settings from the Settings page, making an
@@ -309,9 +311,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
 - **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter
   Tight; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
   clear; no stacked button lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's
-  button: a screen's confirm or dismiss action is a short text `EdgeButton` ("Match", "OK") or a watch gesture.
-  The two questions asked in a dialog (Remove wallet, Unpair phone) are the platform's alert dialog with its own
-  ✕/✓ pair. Icon and text buttons morph their shape on press and the theme uses the expressive
+  button, anywhere on the watch: a confirm action is a short text `EdgeButton` named by what it does ("Match",
+  "OK", "Remove", "Unpair", "New invoice"), and cancelling is the watch's swipe-to-dismiss.
+  The two questions asked in a dialog (Remove wallet, Unpair phone) are the platform's alert dialog with that one
+  button. Icon and text buttons morph their shape on press and the theme uses the expressive
   (spring) motion scheme. Icons are vector drawables in `res/drawable`, with no icon library.
 
 ## Payments
@@ -980,6 +983,7 @@ test.
 | The seed is encrypted to a key that exists only in the watch's Keystore | The watch's half of the key agreement is `KeystoreAgreementKey`: generated in StrongBox or the TEE, agreement-only, not extractable, deleted when the ceremony ends | The attestation check requires exactly that key; on-device behaviour is a manual test |
 | Never in the Data Layer's storage | The sessions can only send one-shot messages | `PairingTest`: "the seed never crosses the carrier in clear, and never as a stored document"; `WatchLinkSourcesTest` |
 | The app's PIN or biometric check first | `WatchSheetViewModel` decides to ask and only `onAuthSuccess` reports a pass; `WatchLinkRepo.confirmPairing` counts it only while a PIN is set; without it the session ends | `WatchSheetViewModelTest`: the check is asked before a wallet is sent, never for a watch that holds it, and a pass nothing asked for confirms nothing; `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed", "a check claimed on a phone whose PIN is gone sends no phrase" |
+| A confirmation counts only for the code the user saw | `PairingSession.confirm` takes the code and does nothing unless the session shows that code; `WatchLinkRepo.confirmPairing` and `PhoneLinkRepo.confirmPairing` pass the code their screen showed | `PairingTest`: "a confirmation made before the code shows, or of another code, sends no seed"; `WatchLinkRepoTest`: "a confirmation of another code than the one that shows confirms nothing" |
 | A phone without a PIN sends no seed | `PhonePairing`, before the reveal (`PhonePairingEnv.isPinSet`) | `PairingTest`: "a phone without a PIN sends no seed, and ends before it reveals its key"; `WatchLinkRepoTest`: "a phone without a PIN sends no phrase, and says a PIN is needed" |
 | Not in logs | `:wearlink` logs nothing; `SeedPayload.toString` prints nothing; the apps log event names | `WatchLinkSourcesTest` |
 | Stored through the seed store | `PhoneLinkRepo.storeSeed` calls `WalletRepo.restore` | `PhoneLinkRepoTest`: stored through the restore; invalid checksum, other network and insecure key refused |
@@ -1077,7 +1081,12 @@ associated data. One key per direction, so a message cannot be sent back to its 
   backup holds only when the phone wrote it after the last push the watch applied, by the phone's own clock on
   both, so an older backup never undoes a change that already arrived live. The push's time the watch keeps is
   never more than 5 minutes ahead of the watch's own clock: a push from a phone whose clock ran ahead is still
-  adopted, and does not shadow the backups that phone writes later, as it would once the phone lost the pairing. A backup that is missing or unreadable
+  adopted, and does not shadow the backups that phone writes later, as it would once the phone lost the pairing.
+  The limit of that cap: the watch cannot tell a phone that runs ahead from its own clock running behind. On a
+  watch whose clock is more than 5 minutes behind the phone's, a push is kept as older than it is, so a backup
+  the phone wrote in between, before the push, can pass as newer and bring the older settings back until the
+  next push or the phone's next backup. Watches take their time from the phone, so this needs a watch whose
+  clock is off. A backup that is missing or unreadable
   does not turn QuickPay off while a push holds. When the pairing ends, the import holds again.
 - **A seam for another source.** The Data Layer is how the phone's state reaches the watch today. The watch may one
   day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings now, and in
@@ -1092,10 +1101,12 @@ associated data. One key per direction, so a message cannot be sent back to its 
 - **Erase from the phone.** The phone publishes "erase" and keeps that command stored until the watch
   acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
   while its keys still exist, then runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which leaves the Wallet
-  removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished at the
-  next launch at the latest, so the phone is never told "erased" about a wallet that stays. A note that cannot be
+  removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished when the
+  app's process next starts at the latest, whatever starts it (`PhoneLinkRepo` runs `WalletRepo.recover` at its
+  start when the note exists, so a message from the phone, the tile or a tap on the app all do), so the phone is
+  never told "erased" about a wallet that stays. A note that cannot be
   written, or a watch that dies before it, acknowledges nothing: the command is still stored and is delivered
-  again. A watch that dies between the note and the acknowledgement finishes the wipe at its next launch, which
+  again. A watch that dies between the note and the acknowledgement finishes the wipe at its next process start, which
   takes the link keys with it, so the phone is not told and keeps showing the erase as waiting until the user
   stops waiting. The command is authenticated by the link key and its counter: one from an earlier pairing does
   nothing. It is best effort, and the phone says so: a watch that never reconnects keeps its wallet.
@@ -1116,8 +1127,9 @@ like Send and Receive, that holds the whole flow:
 - **Watch found.** One line about the connected watch (`PairedWatchStatus`): ready to pair, Bitkit missing on it,
   has Bitkit but is not reached directly ("Keep it nearby with Bluetooth on"), or none connected; and Pair Watch
   (`PairedWatchPair`), disabled unless a watch with Bitkit is nearby. Of several watches the one that can pair is
-  named, then one that has Bitkit. Each opening looks from scratch, and while the sheet shows this state it looks
-  again every 3 s, so a watch that connects later shows up.
+  named, then one that has Bitkit. Each opening looks from scratch, and while the sheet shows this state and the
+  app is on screen it looks again every 3 s, so a watch that connects later shows up. One look runs at a time,
+  and closing the sheet drops the one under way.
 - **Code.** The six digits (`PairedWatchCode`), the warning that confirming sends the wallet
   (`PairedWatchSendsWallet`), Cancel and Pair (`PairedWatchCodeCancel`, `PairedWatchCodeConfirm`), and "Confirm
   the code on your watch" once the phone confirmed (`PairedWatchPairWaiting`).
@@ -1136,7 +1148,7 @@ like Send and Receive, that holds the whole flow:
 
 Closing the sheet cancels a pairing under way, at any step, except while the wallet is on its way to the watch:
 that transfer is left to finish, so the two devices agree on how it ended, and the sheet shows it again when
-reopened.
+reopened: still sending, the line that says why it failed, or the paired watch.
 
 The phone's tags start with `PairedWatch` because the watch app's own start with `Watch`.
 
@@ -1147,11 +1159,14 @@ Watch:
   the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`). There is no cancel
   button: swiping the screen away cancels, at every step. The code and the button are hidden in ambient mode, and
   the code from screenshots. The pairing is cancelled when the screen closes or the app leaves the screen. A Pair
-  screen opened while a cancelled pairing is still ending waits anew and never shows that one's code.
+  screen opened while a cancelled pairing is still ending waits anew and never shows that one's code. The end of
+  a failed pairing shows for 3 s; when the phone starts another pairing meanwhile, the screen stays and waits
+  anew, so the phone's retry is answered.
 - **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
 - **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
-  (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" (`WatchPhoneUnpairConfirm`,
-  `WatchPhoneUnpairCancel`).
+  (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
+  says "Unpair" (`WatchPhoneUnpairConfirm`); swiping the dialog away cancels. An unpair that fails shows one line
+  under the row (`WatchPhoneUnpairFailed`).
 
 ### Checked where
 
