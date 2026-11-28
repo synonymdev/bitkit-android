@@ -183,7 +183,13 @@ interface WatchLinkListener {
     /** Adopts the phone's settings, by the same rules as the import of the phone's backup. */
     suspend fun applySettings(settings: SettingsDoc)
 
-    /** Deletes the wallet from the watch, as the phone asked; the existing wipe, which finishes after a crash. */
+    /**
+     * Notes durably that the wallet is to be deleted, so that from here on the deletion is finished even when the
+     * app dies first. Fails when the note cannot be written; the erase is then not acknowledged and not run.
+     */
+    suspend fun prepareErase()
+
+    /** Deletes the wallet from the watch, as the phone asked, after [prepareErase]. */
     suspend fun erase()
 
     /** The pairing ended; whatever the watch kept of the phone's pushes is dropped. */
@@ -232,8 +238,11 @@ class WatchLink(
                 }
                 ControlDoc.State.Revoked -> end(record, StatusDoc.State.Unpaired)
                 ControlDoc.State.Erase -> {
-                    // Acknowledged while the keys still exist. The wipe notes itself before it deletes anything, so
-                    // one that a crash cuts short is finished at the next launch; the record goes with it.
+                    // The phone withdraws the command once it is acknowledged, so the wipe is noted durably first:
+                    // from then on it is finished at the next launch at the latest. A note that cannot be written
+                    // ends this here, unacknowledged, and the command arrives again. The acknowledgement goes out
+                    // before the wipe because the wipe takes the pairing, and with it the keys to say so.
+                    listener.prepareErase()
                     runSuspendCatching { publishStatus(record, StatusDoc.State.Erased) }
                     listener.erase()
                     drop(record)

@@ -884,8 +884,10 @@
     <string name="settings__watch__error_different_wallet">Το ρολόι περιέχει διαφορετικό πορτοφόλι.</string>
     <string name="settings__watch__error_failed">Η σύζευξη απέτυχε. Δοκίμασε ξανά.</string>
     <string name="settings__watch__error_insecure">Αυτό το ρολόι δεν διαθέτει ασφαλές υλικό για τη φύλαξη πορτοφολιού.</string>
+    <string name="settings__watch__error_pin">Όρισε πρώτα ένα PIN στο Bitkit και μετά κάνε σύζευξη του ρολογιού.</string>
+    <string name="settings__watch__error_status">Δεν ήταν δυνατός ο έλεγχος του ασφαλούς υλικού του ρολογιού. Συνδέσου στο διαδίκτυο και δοκίμασε ξανά.</string>
     <string name="settings__watch__error_store">Το ρολόι δεν μπόρεσε να αποθηκεύσει το πορτοφόλι.</string>
-    <string name="settings__watch__error_throttled">Πάρα πολλές προσπάθειες. Δοκίμασε ξανά σε 10 λεπτά.</string>
+    <string name="settings__watch__error_throttled">Πάρα πολλές προσπάθειες. Δοκίμασε ξανά αργότερα.</string>
     <string name="settings__watch__error_timeout">Το χρονικό όριο της σύζευξης έληξε.</string>
     <string name="settings__watch__error_unreachable">Το ρολόι σου δεν είναι προσβάσιμο. Κράτησέ το κοντά με το Bluetooth ενεργό.</string>
     <string name="settings__watch__error_unverified">Το ασφαλές υλικό αυτού του ρολογιού δεν μπόρεσε να επαληθευτεί, οπότε το πορτοφόλι σου δεν στάλθηκε.</string>

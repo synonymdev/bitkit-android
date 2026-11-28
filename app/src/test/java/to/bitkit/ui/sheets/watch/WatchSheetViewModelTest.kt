@@ -4,9 +4,12 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.atLeast
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
@@ -39,7 +42,16 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(repo.record).thenReturn(record)
         whenever(repo.pairing).thenReturn(pairing)
+        whenever { repo.watches() }.thenReturn(Result.success(emptyList()))
     }
+
+    private val transferCode = PairingState.Code(
+        code = "048213",
+        mode = PairingMode.Transfer,
+        peerName = "Pixel Watch",
+        attestation = AttestationVerdict.Verified(KeyLevel.TrustedEnvironment),
+    )
+    private val proofCode = transferCode.copy(mode = PairingMode.Proof)
 
     private fun record(removal: Removal? = null, settingsSent: Long = 0) = LinkRecord(
         pairingId = "0102030405060708",
@@ -62,20 +74,82 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         sut.refresh()
 
-        assertEquals(ConnectedWatch("Pixel Watch", canPair = true), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Pixel Watch", hasApp = true, isNearby = true), sut.uiState.value.connected)
+        assertTrue(sut.uiState.value.connected?.canPair == true)
         assertFalse(sut.uiState.value.isLoading)
     }
 
     @Test
-    fun `a watch without bitkit, or reached through the cloud, cannot be paired`() = test {
+    fun `a watch without bitkit, or reached through the cloud, cannot be paired, and each says why`() = test {
         val sut = WatchSheetViewModel(repo)
         whenever { repo.watches() }.thenReturn(Result.success(listOf(LinkNode("n", "Watch", true, hasApp = false))))
         sut.refresh()
-        assertEquals(ConnectedWatch("Watch", canPair = false), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Watch", hasApp = false, isNearby = true), sut.uiState.value.connected)
+        assertFalse(sut.uiState.value.connected?.canPair == true)
 
         whenever { repo.watches() }.thenReturn(Result.success(listOf(LinkNode("n", "Watch", false, hasApp = true))))
         sut.refresh()
-        assertEquals(ConnectedWatch("Watch", canPair = false), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Watch", hasApp = true, isNearby = false), sut.uiState.value.connected)
+        assertFalse(sut.uiState.value.connected?.canPair == true)
+    }
+
+    @Test
+    fun `of several watches the one that can pair is named, then one that has bitkit`() = test {
+        val bare = LinkNode("a", "Bare", isNearby = true, hasApp = false)
+        val away = LinkNode("b", "Away", isNearby = false, hasApp = true)
+        val ready = LinkNode("c", "Ready", isNearby = true, hasApp = true)
+        val sut = WatchSheetViewModel(repo)
+
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(bare, away, ready)))
+        sut.refresh()
+        assertEquals("Ready", sut.uiState.value.connected?.name)
+
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(bare, away)))
+        sut.refresh()
+        assertEquals("Away", sut.uiState.value.connected?.name)
+    }
+
+    @Test
+    fun `opening the sheet again looks from scratch instead of showing the last watch found`() = test {
+        val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
+        val sut = WatchSheetViewModel(repo)
+        sut.onSheetOpen()
+        assertTrue(sut.uiState.value.connected?.canPair == true)
+        sut.onSheetClose()
+
+        whenever { repo.watches() }.thenReturn(Result.success(emptyList()))
+        sut.onSheetOpen()
+
+        assertNull(sut.uiState.value.connected)
+        assertFalse(sut.uiState.value.isLoading)
+    }
+
+    @Test
+    fun `a watch that connects while the sheet is open shows on the next look`() = test {
+        val sut = WatchSheetViewModel(repo)
+        sut.onSheetOpen()
+        assertNull(sut.uiState.value.connected)
+
+        val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
+        sut.refresh()
+
+        assertTrue(sut.uiState.value.connected?.canPair == true)
+    }
+
+    @Test
+    fun `closing the end of a failed pairing looks for the watch again`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onSheetOpen() }
+        sut.onPairClick()
+        pairing.update { WatchPairingStatus.Failed(LinkError.Timeout()) }
+        val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
+
+        sut.onPairClose()
+
+        assertNull(sut.uiState.value.pairing)
+        assertTrue(sut.uiState.value.connected?.canPair == true)
     }
 
     @Test
@@ -121,6 +195,30 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.onUnpairClick()
         sut.onDialogConfirm()
         verify(repo).remove(isErase = false)
+        assertNull(sut.uiState.value.dialog)
+    }
+
+    @Test
+    fun `a dialog stays open while the same watch reports, and closes when the watch is gone`() = test {
+        val sut = WatchSheetViewModel(repo)
+        record.update { record() }
+        sut.onEraseClick()
+
+        record.update { record(settingsSent = 4) }
+        assertEquals(WatchRemoveDialog.Erase, sut.uiState.value.dialog)
+
+        record.update { null }
+        assertNull(sut.uiState.value.dialog)
+    }
+
+    @Test
+    fun `a dialog closes when another watch takes the place of the one it was about`() = test {
+        val sut = WatchSheetViewModel(repo)
+        record.update { record() }
+        sut.onUnpairClick()
+
+        record.update { record().copy(pairingId = "0807060504030201") }
+
         assertNull(sut.uiState.value.dialog)
     }
 
@@ -197,12 +295,115 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the confirmation carries whether the phone's check was passed`() = test {
+    fun `confirming for a watch that is sent the wallet asks for the phone's check first`() = test {
         val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(transferCode))
 
-        sut.onPairConfirm(isAuthenticated = true)
+        sut.onPairConfirm()
+
+        assertTrue(sut.uiState.value.isAuthShown)
+        verify(repo, never()).confirmPairing(any())
+    }
+
+    @Test
+    fun `the wallet is confirmed as checked only once the check was passed`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(transferCode))
+        sut.onPairConfirm()
+
+        sut.onAuthSuccess()
 
         verify(repo).confirmPairing(true)
+        verify(repo, never()).confirmPairing(false)
+        assertFalse(sut.uiState.value.isAuthShown)
+    }
+
+    @Test
+    fun `leaving the check goes back to the code with nothing confirmed`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(transferCode))
+        sut.onPairConfirm()
+
+        sut.onAuthDismiss()
+
+        assertFalse(sut.uiState.value.isAuthShown)
+        assertEquals("048213", (sut.uiState.value.pairing as WatchPairStep.Code).code)
+        verify(repo, never()).confirmPairing(any())
+        verify(repo, times(1)).cancelPairing()
+    }
+
+    @Test
+    fun `a watch that already holds the wallet is confirmed without a check, and never as checked`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(proofCode))
+
+        sut.onPairConfirm()
+
+        assertFalse(sut.uiState.value.isAuthShown)
+        verify(repo).confirmPairing(false)
+        verify(repo, never()).confirmPairing(true)
+    }
+
+    @Test
+    fun `a passed check that nothing asked for confirms nothing`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+
+        sut.onAuthSuccess()
+        step(sut, WatchPairingStatus.Running(transferCode))
+        sut.onAuthSuccess()
+        step(sut, WatchPairingStatus.Running(proofCode))
+        sut.onAuthSuccess()
+
+        verify(repo, never()).confirmPairing(any())
+    }
+
+    @Test
+    fun `the check goes away when the pairing ends under it, and passing it then confirms nothing`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(transferCode))
+        sut.onPairConfirm()
+
+        step(sut, WatchPairingStatus.Failed(LinkError.PeerAborted(AbortReason.Cancelled)))
+
+        assertFalse(sut.uiState.value.isAuthShown)
+        sut.onAuthSuccess()
+        verify(repo, never()).confirmPairing(any())
+    }
+
+    @Test
+    fun `confirming without a code on screen does nothing`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+
+        sut.onPairConfirm()
+
+        assertFalse(sut.uiState.value.isAuthShown)
+        verify(repo, never()).confirmPairing(any())
+    }
+
+    @Test
+    fun `closing the sheet while the wallet is on its way lets the transfer finish`() = test {
+        val sut = WatchSheetViewModel(repo).apply { onPairClick() }
+        step(sut, WatchPairingStatus.Running(PairingState.Transferring))
+
+        sut.onSheetClose()
+
+        verify(repo, times(1)).cancelPairing()
+        assertNull(sut.uiState.value.pairing)
+
+        sut.onSheetOpen()
+        assertEquals(WatchPairStep.Sending, sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `tapping pair cancels what still runs before it starts, so a pairing that is ending is replaced`() = test {
+        val sut = WatchSheetViewModel(repo)
+
+        sut.onPairClick()
+
+        inOrder(repo) {
+            verify(repo).cancelPairing()
+            verify(repo).startPairing()
+        }
     }
 
     @Test
@@ -236,6 +437,15 @@ class WatchSheetViewModelTest : BaseUnitTest() {
             message(sut, LinkError.TransferFailed(StoreFailure.InvalidPhrase)),
         )
         assertEquals(R.string.settings__watch__error_failed, message(sut, LinkError.NotAuthorized()))
+        assertEquals(R.string.settings__watch__error_pin, message(sut, LinkError.PinRequired()))
+        assertEquals(
+            R.string.settings__watch__error_status,
+            message(sut, LinkError.AttestationFailed(AttestationFailure.StatusUnknown)),
+        )
+        assertEquals(
+            R.string.settings__watch__error_unverified,
+            message(sut, LinkError.AttestationFailed(AttestationFailure.Revoked)),
+        )
     }
 
     // endregion

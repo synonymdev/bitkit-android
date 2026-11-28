@@ -1,5 +1,6 @@
 package to.bitkit.wearlink
 
+import org.bouncycastle.asn1.x509.KeyUsage
 import java.security.KeyPairGenerator
 import java.security.SecureRandom
 import java.security.cert.CertificateFactory
@@ -128,6 +129,22 @@ class AttestationVerifierTest {
         )
 
         assertRefused(AttestationFailure.BrokenChain, listOf(forged) + genuine)
+    }
+
+    @Test
+    fun `an issuer that may not sign certificates breaks the chain`() {
+        val leaf = attestation.chain(key.public, challenge).first()
+        val issuers = attestation.authorities(intermediateUsage = KeyUsage.digitalSignature)
+
+        assertRefused(AttestationFailure.BrokenChain, listOf(leaf) + issuers)
+    }
+
+    @Test
+    fun `an issuer that names certificate signing as its use is accepted`() {
+        val leaf = attestation.chain(key.public, challenge).first()
+        val issuers = attestation.authorities(intermediateUsage = KeyUsage.keyCertSign or KeyUsage.cRLSign)
+
+        assertEquals(AttestationVerdict.Verified(KeyLevel.TrustedEnvironment), verify(listOf(leaf) + issuers))
     }
 
     @Test

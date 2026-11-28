@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -77,6 +78,7 @@ abstract class PairingSession internal constructor(
         var result: Result<PairedLink>? = null
         try {
             result = runSuspendCatching {
+                if (cancelled.isCompleted) throw LinkError.Cancelled()
                 withTimeoutOrNull(Handshake.TIMEOUT) { ceremony() } ?: throw LinkError.Timeout()
             }
         } finally {
@@ -119,6 +121,18 @@ abstract class PairingSession internal constructor(
             if (packet.path == LinkPaths.ABORT && peerNodeId != null) throw LinkError.PeerAborted(abortReason(packet))
             if (packet.path == path) return packet
             onOther(packet)
+        }
+    }
+
+    /** Runs [block], which waits for something outside the link, and gives up on it when the user cancels. */
+    protected suspend fun <T> unlessCancelled(block: suspend () -> T): T = coroutineScope {
+        val work = async { block() }
+        select {
+            cancelled.onAwait {
+                work.cancel()
+                throw LinkError.Cancelled()
+            }
+            work.onAwait { it }
         }
     }
 
@@ -167,6 +181,8 @@ abstract class PairingSession internal constructor(
             is LinkError.Cancelled -> AbortReason.Cancelled
             is LinkError.DifferentWallet -> AbortReason.DifferentWallet
             is LinkError.UpdateRequired -> AbortReason.UpdateRequired
+            // A status list that could not be read says nothing about the watch.
+            is LinkError.AttestationFailed if error.failure == AttestationFailure.StatusUnknown -> AbortReason.Failed
             is LinkError.AttestationFailed -> AbortReason.Unverified
             else -> AbortReason.Failed
         }

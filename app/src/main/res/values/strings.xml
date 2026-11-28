@@ -1238,8 +1238,10 @@
     <string name="settings__watch__error_different_wallet">The watch holds a different wallet.</string>
     <string name="settings__watch__error_failed">Pairing failed. Please try again.</string>
     <string name="settings__watch__error_insecure">This watch has no secure hardware to keep a wallet.</string>
+    <string name="settings__watch__error_pin">Set a PIN in Bitkit first, then pair your watch.</string>
+    <string name="settings__watch__error_status">Could not check the watch\'s secure hardware. Connect to the internet and try again.</string>
     <string name="settings__watch__error_store">The watch could not store the wallet.</string>
-    <string name="settings__watch__error_throttled">Too many attempts. Try again in 10 minutes.</string>
+    <string name="settings__watch__error_throttled">Too many attempts. Try again later.</string>
     <string name="settings__watch__error_timeout">Pairing timed out.</string>
     <string name="settings__watch__error_unreachable">Your watch is not reachable. Keep it nearby with Bluetooth on.</string>
     <string name="settings__watch__error_unverified">This watch\'s secure hardware could not be verified, so your wallet was not sent.</string>

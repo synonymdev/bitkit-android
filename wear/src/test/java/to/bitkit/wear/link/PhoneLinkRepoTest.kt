@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -41,6 +42,7 @@ import to.bitkit.wearlink.PairingThrottle
 import to.bitkit.wearlink.PhoneLink
 import to.bitkit.wearlink.PhonePairing
 import to.bitkit.wearlink.PhonePairingEnv
+import to.bitkit.wearlink.Removal
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SettingsDoc
 import to.bitkit.wearlink.StoreFailure
@@ -100,6 +102,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             Result.success(Unit)
         }
         whenever { walletRepo.eraseByPhone() }.thenReturn(Result.success(Unit))
+        whenever { walletRepo.noteEraseByPhone() }.thenReturn(Result.success(Unit))
         sut = PhoneLinkRepo(
             ioDispatcher = testDispatcher,
             transport = network.watch,
@@ -125,6 +128,10 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         override val keys = phoneKeys
 
         override suspend fun phoneId() = ByteArray(Handshake.ID_BYTES) { 1 }
+
+        override suspend fun isPinSet() = true
+
+        override suspend fun attestationStatus() = null
 
         override suspend fun walletSecret() = secret(MNEMONIC, PASSPHRASE)
 
@@ -267,9 +274,35 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         phoneLink.remove(isErase = true)
         runCurrent()
 
-        verify(walletRepo).eraseByPhone()
+        inOrder(walletRepo) {
+            verify(walletRepo).noteEraseByPhone()
+            verify(walletRepo).eraseByPhone()
+        }
         assertNull(store.load())
         assertTrue(watchKeys.keys.isEmpty())
+        assertNull(phoneStore.load())
+    }
+
+    @Test
+    fun `an erase that cannot be noted is not run and not acknowledged, and runs when it is delivered again`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+        whenever { walletRepo.noteEraseByPhone() }.thenReturn(Result.failure(SeedStoreError.Failed()))
+
+        phoneLink.remove(isErase = true)
+        runCurrent()
+
+        verify(walletRepo, never()).eraseByPhone()
+        assertNotNull(store.load())
+        assertEquals(Removal.Erase, assertNotNull(phoneStore.load()).removal)
+
+        whenever { walletRepo.noteEraseByPhone() }.thenReturn(Result.success(Unit))
+        network.reconnect()
+        runCurrent()
+
+        verify(walletRepo).eraseByPhone()
+        assertNull(store.load())
         assertNull(phoneStore.load())
     }
 
@@ -324,5 +357,28 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertIs<LinkError.PeerAborted>(phone.await().exceptionOrNull())
         val failed = sut.pairing.first { it is WatchPairingStatus.Failed } as WatchPairingStatus.Failed
         assertIs<LinkError.Cancelled>(failed.error)
+    }
+
+    @Test
+    fun `a pair screen opened while the last pairing ends waits anew, without the old code`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        sut.startPairing()
+        val first = PhonePairing(network.phone, phoneLink.pairingPackets, network.phone.nodes().single(), phoneEnv)
+        val firstPhone = async { runCatching { first.run() } }
+        sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+
+        // The screen closes and a new one opens before the session has ended.
+        sut.cancelPairing()
+        sut.startPairing()
+
+        assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
+        sut.confirmPairing()
+        assertIs<LinkError.PeerAborted>(firstPhone.await().exceptionOrNull())
+        runCurrent()
+        assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
+
+        assertTrue(pair().isSuccess)
+        assertNotNull(store.load())
     }
 }

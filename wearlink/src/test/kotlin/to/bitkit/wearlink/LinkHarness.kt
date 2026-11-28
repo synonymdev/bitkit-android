@@ -36,6 +36,13 @@ class LinkHarness(scope: CoroutineScope) {
         { pair, challenge -> attestation.chain(pair.public, challenge) }
     var isUnverifiedTransferAllowed = false
 
+    /** Whether the phone app has a PIN. */
+    var isPinSet = true
+
+    /** What reading Google's status list gives; by default a list that names no certificate. */
+    var attestationStatus: suspend () -> AttestationStatusList? = { AttestationStatusList.parse("""{"entries":{}}""") }
+    var statusReads = 0
+
     /** What the watch does with a seed it receives; by default it stores it. */
     var storeSeed: (SeedPayload) -> SeedStoreResult = {
         storedSeeds += it
@@ -53,6 +60,16 @@ class LinkHarness(scope: CoroutineScope) {
     var unpairs = 0
     var eraseFailure: Throwable? = null
 
+    /** How often the watch noted an erase, and what makes the note fail. */
+    var eraseNotes = 0
+    var noteFailure: Throwable? = null
+
+    /** Ends the watch's handling right after the note is written, as when the app dies there. */
+    var crashAfterNote: Throwable? = null
+
+    /** What the watch had sent when it noted an erase, to check nothing was acknowledged before the note. */
+    var sentAtNote = emptyList<FakeLinkNetwork.Sent>()
+
     /** What the watch had sent when its wallet was erased, to check the acknowledgement went out first. */
     var sentAtErase = emptyList<FakeLinkNetwork.Sent>()
 
@@ -65,6 +82,13 @@ class LinkHarness(scope: CoroutineScope) {
         listener = object : WatchLinkListener {
             override suspend fun applySettings(settings: SettingsDoc) {
                 appliedSettings += settings
+            }
+
+            override suspend fun prepareErase() {
+                sentAtNote = network.sent.toList()
+                noteFailure?.let { throw it }
+                eraseNotes++
+                crashAfterNote?.let { throw it }
             }
 
             override suspend fun erase() {
@@ -95,6 +119,13 @@ class LinkHarness(scope: CoroutineScope) {
         override val keys = phoneKeys
 
         override suspend fun phoneId() = ByteArray(Handshake.ID_BYTES) { 0x11 }
+
+        override suspend fun isPinSet() = this@LinkHarness.isPinSet
+
+        override suspend fun attestationStatus(): AttestationStatusList? {
+            statusReads++
+            return this@LinkHarness.attestationStatus()
+        }
 
         override suspend fun walletSecret() = WalletLink.secret(PHONE_SEED, NETWORK)
 

@@ -899,8 +899,10 @@
     <string name="settings__watch__error_different_wallet">Het horloge bevat een andere wallet.</string>
     <string name="settings__watch__error_failed">Koppelen mislukt. Probeer het opnieuw.</string>
     <string name="settings__watch__error_insecure">Dit horloge heeft geen veilige hardware om een wallet te bewaren.</string>
+    <string name="settings__watch__error_pin">Stel eerst een PIN in Bitkit in en koppel daarna je horloge.</string>
+    <string name="settings__watch__error_status">De veilige hardware van het horloge kon niet worden gecontroleerd. Maak verbinding met internet en probeer het opnieuw.</string>
     <string name="settings__watch__error_store">Het horloge kon de wallet niet opslaan.</string>
-    <string name="settings__watch__error_throttled">Te veel pogingen. Probeer het over 10 minuten opnieuw.</string>
+    <string name="settings__watch__error_throttled">Te veel pogingen. Probeer het later opnieuw.</string>
     <string name="settings__watch__error_timeout">Time-out bij het koppelen.</string>
     <string name="settings__watch__error_unreachable">Je horloge is niet bereikbaar. Houd het in de buurt met Bluetooth aan.</string>
     <string name="settings__watch__error_unverified">De veilige hardware van dit horloge kon niet worden geverifieerd, dus je wallet is niet verzonden.</string>

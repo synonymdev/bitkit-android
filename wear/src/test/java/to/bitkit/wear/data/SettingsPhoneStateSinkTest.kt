@@ -63,6 +63,28 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a push from a phone whose clock runs ahead is adopted, and does not shadow the backups after it`() = test {
+        val watchNow = 1_000_000L
+        val ahead = watchNow + 86_400_000L
+        sut.applySettings(ON, PhoneStateSource.Push(changedAtMs = ahead), syncedAtMs = watchNow)
+        assertEquals(ON.quickPay, quickPay())
+        assertEquals(watchNow + SettingsPhoneStateSink.MAX_PUSH_AHEAD.inWholeMilliseconds, store.pushedSettingsAtMs())
+
+        // The phone lost the pairing; its backup, written an hour later by its real clock, turns QuickPay off.
+        val isApplied = sut.applySettings(OFF, PhoneStateSource.Backup(watchNow + 3_600_000L), watchNow + 3_600_000L)
+
+        assertTrue(isApplied)
+        assertEquals(OFF.quickPay, quickPay())
+    }
+
+    @Test
+    fun `a push time within the allowed skew is kept as the phone gave it`() = test {
+        sut.applySettings(ON, PhoneStateSource.Push(changedAtMs = 1_060_000), syncedAtMs = 1_000_000)
+
+        assertEquals(1_060_000, store.pushedSettingsAtMs())
+    }
+
+    @Test
     fun `a backup written after the last push holds`() = test {
         sut.applySettings(OFF, PhoneStateSource.Push(changedAtMs = 2_000), syncedAtMs = 10)
 

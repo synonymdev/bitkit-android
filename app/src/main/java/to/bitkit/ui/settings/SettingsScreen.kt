@@ -81,7 +81,7 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
-    watchViewModel: WatchSheetViewModel = hiltViewModel(),
+    watchViewModel: WatchSheetViewModel? = if (Env.isWatchLinkEnabled) hiltViewModel() else null,
 ) {
     val app = appViewModel ?: return
     val settings = settingsViewModel ?: return
@@ -102,7 +102,7 @@ fun SettingsScreen(
     val isUsdtEnabled by settings.isUsdtEnabled.collectAsStateWithLifecycle()
     val isUpdatingUsdt by settings.isUpdatingUsdt.collectAsStateWithLifecycle()
     val hardwareWallets by hwWalletViewModel.wallets.collectAsStateWithLifecycle()
-    val watchState by watchViewModel.uiState.collectAsStateWithLifecycle()
+    val watchState = watchViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val languageUiState by languageViewModel.uiState.collectAsStateWithLifecycle()
 
     // Security tab state
@@ -140,7 +140,7 @@ fun SettingsScreen(
             notificationsGranted = notificationsGranted,
             isNearbyPaymentsEnabled = isNearbyPaymentsEnabled,
             hardwareWalletCount = hardwareWallets.size,
-            pairedWatchName = watchState.paired?.name,
+            pairedWatchName = watchState?.paired?.name,
             isUsdtEnabled = isUsdtEnabled,
             canDisableUsdt = canDisableUsdt,
             isUpdatingUsdt = isUpdatingUsdt,

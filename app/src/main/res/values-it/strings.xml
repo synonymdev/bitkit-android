@@ -901,8 +901,10 @@
     <string name="settings__watch__error_different_wallet">L\'orologio contiene un wallet diverso.</string>
     <string name="settings__watch__error_failed">Associazione non riuscita. Riprova.</string>
     <string name="settings__watch__error_insecure">Questo orologio non ha un hardware sicuro per custodire un wallet.</string>
+    <string name="settings__watch__error_pin">Imposta prima un PIN in Bitkit, poi associa l\'orologio.</string>
+    <string name="settings__watch__error_status">Non è stato possibile controllare l\'hardware sicuro dell\'orologio. Connettiti a internet e riprova.</string>
     <string name="settings__watch__error_store">L\'orologio non è riuscito a salvare il wallet.</string>
-    <string name="settings__watch__error_throttled">Troppi tentativi. Riprova tra 10 minuti.</string>
+    <string name="settings__watch__error_throttled">Troppi tentativi. Riprova più tardi.</string>
     <string name="settings__watch__error_timeout">Associazione scaduta.</string>
     <string name="settings__watch__error_unreachable">Il tuo orologio non è raggiungibile. Tienilo vicino con il Bluetooth attivo.</string>
     <string name="settings__watch__error_unverified">Non è stato possibile verificare l\'hardware sicuro di questo orologio, quindi il tuo wallet non è stato inviato.</string>

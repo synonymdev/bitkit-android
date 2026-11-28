@@ -3,6 +3,7 @@ package to.bitkit.wear.data
 import to.bitkit.wear.models.PhoneSettings
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.minutes
 
 /** How a piece of the phone's state reached the watch. */
 sealed interface PhoneStateSource {
@@ -41,14 +42,26 @@ interface PhoneStateSink {
  * refused replays, so the newest push is the phone's current state. A backup holds only when the phone wrote it
  * after the last push the watch applied, by the phone's own clock on both, so an older backup never undoes a
  * QuickPay change that already arrived live. A watch that was never pushed anything imports as before.
+ *
+ * A push's time is the phone's, and a phone whose clock ran ahead would leave a time that no later backup passes.
+ * So the time kept is never later than the watch's own clock plus [MAX_PUSH_AHEAD]: the settings of such a push are
+ * still adopted, and a backup the phone writes afterwards holds again.
  */
 @Singleton
 class SettingsPhoneStateSink @Inject constructor(
     private val settingsStore: SettingsStore,
 ) : PhoneStateSink {
+    companion object {
+        /** How far ahead of the watch's clock the phone's time of a push is still taken as it is. */
+        val MAX_PUSH_AHEAD = 5.minutes
+    }
+
     override suspend fun applySettings(settings: PhoneSettings, source: PhoneStateSource, syncedAtMs: Long): Boolean {
         when (source) {
-            is PhoneStateSource.Push -> settingsStore.applyPushedSettings(settings, syncedAtMs, source.changedAtMs)
+            is PhoneStateSource.Push -> {
+                val latestMs = syncedAtMs + MAX_PUSH_AHEAD.inWholeMilliseconds
+                settingsStore.applyPushedSettings(settings, syncedAtMs, source.changedAtMs.coerceAtMost(latestMs))
+            }
             is PhoneStateSource.Backup -> {
                 val pushedAtMs = settingsStore.pushedSettingsAtMs()
                 if (pushedAtMs != null && (source.createdAtMs ?: 0) <= pushedAtMs) return false

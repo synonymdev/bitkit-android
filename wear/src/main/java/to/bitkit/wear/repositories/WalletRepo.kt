@@ -465,6 +465,15 @@ class WalletRepo @Inject constructor(
      */
     suspend fun eraseByPhone(): Result<Unit> = wipe(isKeyLost = true, isNoteRequired = true)
 
+    /**
+     * Notes that the paired phone asked for the wallet to be removed, before the watch tells the phone so: once
+     * this has returned, [eraseByPhone] or, when the process dies first, [recover] at the next launch removes the
+     * wallet. Fails when the note cannot be written, even on a second try; nothing is promised to the phone then.
+     */
+    suspend fun noteEraseByPhone(): Result<Unit> = withContext(ioDispatcher + NonCancellable) {
+        walletMutex.withLock { noteWipe(isKeyLost = true) }
+    }
+
     private suspend fun wipe(isKeyLost: Boolean, isNoteRequired: Boolean): Result<Unit> =
         withContext(ioDispatcher + NonCancellable) {
             walletMutex.withLock { wipeLocked(isKeyLost, isNoteRequired) }

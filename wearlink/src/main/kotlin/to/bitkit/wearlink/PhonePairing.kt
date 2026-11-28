@@ -27,6 +27,18 @@ interface PhonePairingEnv {
 
     val throttle: PairingThrottle
 
+    /**
+     * Whether the phone app has a PIN. A seed is only sent after the phone's user passed the app's own check, and
+     * without a PIN there is none to pass, so such a phone sends no seed.
+     */
+    suspend fun isPinSet(): Boolean
+
+    /**
+     * Google's list of revoked attestation certificates, read now, or null when it cannot be read. Only asked for
+     * a chain that was verified.
+     */
+    suspend fun attestationStatus(): AttestationStatusList?
+
     val keys: LinkKeyStore
 
     /** [WalletLink.secret] of the phone's wallet. The session zeroes it. */
@@ -41,8 +53,10 @@ interface PhonePairingEnv {
  *
  * 1. Hello: the phone commits to a fresh P-256 key. Reply: the watch's key, generated in its Keystore for this
  *    handshake, with its attestation, and whether the watch holds a wallet.
- * 2. The attestation is verified. For a watch without a wallet, which is to receive the seed, a failed verification
- *    ends the pairing here, before the phone has revealed its key, and the try is counted by the throttle.
+ * 2. The attestation is verified, and a verified chain is looked up in Google's list of revoked certificates; a
+ *    listed chain, or a list that cannot be read, leaves the watch unverified. For a watch without a wallet, which
+ *    is to receive the seed, an unverified watch ends the pairing here, before the phone has revealed its key, and
+ *    so does a phone without a PIN. Otherwise the try is counted by the throttle.
  * 3. Reveal, key agreement, and the session keys from HKDF over the shared secret and the transcript. Both prove
  *    they hold the keys. A watch with a wallet must also prove it is this phone's wallet, and the phone proves the
  *    same to it.
@@ -84,8 +98,10 @@ class PhonePairing(
         val reply = Reply.decode(replyBytes)
         if (reply.version != Handshake.VERSION) throw LinkError.UpdateRequired()
         val watchKey = LinkCrypto.decodePublicKey(reply.publicKey)
-        val verdict = env.verifier.verify(reply.chain, Handshake.attestationChallenge(hello), reply.publicKey)
         val mode = if (reply.hasWallet) PairingMode.Proof else PairingMode.Transfer
+        if (mode == PairingMode.Transfer && !env.isPinSet()) throw LinkError.PinRequired()
+        val attested = env.verifier.verify(reply.chain, Handshake.attestationChallenge(hello), reply.publicKey)
+        val verdict = checkStatus(attested, reply.chain)
         if (mode == PairingMode.Transfer) {
             if (verdict is AttestationVerdict.Unverified && !env.isUnverifiedTransferAllowed) {
                 throw LinkError.AttestationFailed(verdict.failure)
@@ -119,6 +135,13 @@ class PhonePairing(
             attestation = verdict,
             isPeerLockSet = reply.isLockSet,
         )
+    }
+
+    private suspend fun checkStatus(verdict: AttestationVerdict, chain: List<ByteArray>): AttestationVerdict {
+        if (verdict !is AttestationVerdict.Verified) return verdict
+        val list = unlessCancelled { env.attestationStatus() }
+            ?: return AttestationVerdict.Unverified(AttestationFailure.StatusUnknown)
+        return if (list.lists(chain)) AttestationVerdict.Unverified(AttestationFailure.Revoked) else verdict
     }
 
     private suspend fun helloUntilReply(hello: ByteArray): ByteArray = coroutineScope {

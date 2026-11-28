@@ -29,6 +29,9 @@ sealed class LinkError(message: String, cause: Throwable? = null) : Exception(me
     /** Too many seed transfers were started and not finished; none starts before [untilMs]. */
     class Throttled(val untilMs: Long) : LinkError("Seed transfer is locked")
 
+    /** The phone app has no PIN, so its user cannot be checked before a seed is sent; none is. */
+    class PinRequired : LinkError("The phone has no PIN to authorize a seed transfer")
+
     /** The seed transfer was confirmed without this phone's own authentication. */
     class NotAuthorized : LinkError("The seed transfer was not authorized")
 

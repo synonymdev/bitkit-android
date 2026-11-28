@@ -5,9 +5,18 @@ import android.content.pm.PackageManager
 import android.os.Build
 import com.synonym.bitkitcore.mnemonicToSeed
 import dagger.hilt.android.qualifiers.ApplicationContext
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.timeout
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.isSuccess
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +40,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.wearlink.AttestationPolicy
+import to.bitkit.wearlink.AttestationStatusList
 import to.bitkit.wearlink.AttestationVerifier
 import to.bitkit.wearlink.LinkCrypto
 import to.bitkit.wearlink.LinkKeyStore
@@ -49,6 +59,7 @@ import to.bitkit.wearlink.WalletLink
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
 /**
@@ -57,9 +68,11 @@ import kotlin.time.ExperimentalTime
  * wallet, Keystore and stores. `docs/wear.md`, Pairing, describes the whole.
  *
  * A watch that already holds this wallet pairs by proving it. A watch without a wallet is sent the recovery phrase,
- * and only after every one of these: its key's attestation was verified (a debug build alone may skip that, for the
- * emulators), both users confirmed the same code, and the phone's user passed the phone's own check. The phrase is
- * read from the keychain at that point and not before.
+ * and only after every one of these: the app has a PIN, the watch's key attestation was verified and none of its
+ * certificates is on Google's list of revoked ones (a debug build alone may skip those two, for the emulators), both
+ * users confirmed the same code, and the phone's user passed the app's PIN or biometric check. The phrase is read
+ * from the keychain at that point and not before. A phone without a PIN still pairs with a watch that holds its
+ * wallet and pushes it the settings: nothing secret is sent then.
  *
  * The phone's settings are published to the paired watch when the pairing is made and whenever one of them changes.
  * This is the one place that feeds the watch: a later source of the same state, such as a backup both devices can
@@ -79,9 +92,25 @@ class WatchLinkRepo internal constructor(
     private val signingDigests: () -> Set<String>,
     private val isUnverifiedTransferAllowed: Boolean,
     private val toSeed: (String, String?) -> ByteArray,
+    private val fetchStatusList: suspend () -> String,
 ) {
     companion object {
         private const val TAG = "WatchLinkRepo"
+
+        /** How long reading Google's attestation status list may take. */
+        private val STATUS_TIMEOUT = 10.seconds
+
+        /**
+         * Reads Google's attestation status list: one GET of a public file that is the same for everyone. The
+         * request names no user, wallet or watch.
+         */
+        private suspend fun fetchStatusList(httpClient: HttpClient): String {
+            val response = httpClient.get(AttestationStatusList.URL) {
+                timeout { requestTimeoutMillis = STATUS_TIMEOUT.inWholeMilliseconds }
+            }
+            if (!response.status.isSuccess()) throw WatchLinkError.StatusList("Server returned '${response.status}'")
+            return response.bodyAsText()
+        }
 
         /** The SHA-256 digests of the certificates that signed this app, which also sign the watch app. */
         @OptIn(ExperimentalStdlibApi::class)
@@ -103,6 +132,7 @@ class WatchLinkRepo internal constructor(
         keychain: Keychain,
         settingsStore: SettingsStore,
         clock: Clock,
+        httpClient: HttpClient,
     ) : this(
         ioDispatcher = ioDispatcher,
         transport = transport,
@@ -113,8 +143,9 @@ class WatchLinkRepo internal constructor(
         clock = clock,
         appId = context.packageName,
         signingDigests = { signingDigests(context) },
-        isUnverifiedTransferAllowed = Env.isDebug,
+        isUnverifiedTransferAllowed = Env.isDebug && Env.isWatchLinkEnabled,
         toSeed = ::mnemonicToSeed,
+        fetchStatusList = { fetchStatusList(httpClient) },
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -133,8 +164,11 @@ class WatchLinkRepo internal constructor(
     private val _pairing = MutableStateFlow<WatchPairingStatus>(WatchPairingStatus.Idle)
     val pairing: StateFlow<WatchPairingStatus> = _pairing.asStateFlow()
 
-    @Volatile
+    private val lock = Any()
+    private var job: Job? = null
     private var session: PhonePairing? = null
+    private var isEnding = false
+    private var isRestartPending = false
 
     init {
         transport.attach(::onPacket)
@@ -149,43 +183,92 @@ class WatchLinkRepo internal constructor(
 
     /**
      * Starts a pairing with the connected watch that has Bitkit and is reached directly, never through the cloud.
-     * One pairing runs at a time; its progress and its end show in [pairing].
+     * One pairing runs at a time; its progress and its end show in [pairing]. While a cancelled one is still ending,
+     * the new one starts as soon as it has, and the cancelled one's end is not shown.
      */
-    fun startPairing() {
-        if (session != null || _pairing.value is WatchPairingStatus.Running) return
+    fun startPairing(): Unit = synchronized(lock) {
+        if (job != null && !isEnding) return
         _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
-        scope.launch {
-            val result = runSuspendCatching {
-                val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby } ?: throw WatchLinkError.NoWatch()
-                val pairing = PhonePairing(transport, link.pairingPackets, node, PairingEnv())
-                session = pairing
-                val progress = launch {
-                    pairing.state.collect { state -> _pairing.update { WatchPairingStatus.Running(state) } }
-                }
-                val paired = pairing.run()
-                progress.cancel()
-                link.onPaired(paired)
+        if (job != null) {
+            isRestartPending = true
+            return
+        }
+        // Started only once it is noted, so a cancel always finds it, also before it found the watch.
+        val pairing = scope.launch(start = CoroutineStart.LAZY) {
+            var status: WatchPairingStatus = WatchPairingStatus.Idle
+            try {
+                val result = runSuspendCatching { pair() }
+                result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
+                status = result.fold(
+                    onSuccess = { WatchPairingStatus.Paired },
+                    onFailure = { WatchPairingStatus.Failed(it) },
+                )
+            } finally {
+                onPairingEnd(status)
             }
-            session = null
-            result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
-            _pairing.update {
-                result.fold(onSuccess = { WatchPairingStatus.Paired }, onFailure = { WatchPairingStatus.Failed(it) })
-            }
+        }
+        job = pairing
+        pairing.start()
+    }
+
+    private suspend fun pair() = coroutineScope {
+        val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby } ?: throw WatchLinkError.NoWatch()
+        val pairing = synchronized(lock) {
+            ensureActive()
+            PhonePairing(transport, link.pairingPackets, node, PairingEnv()).also { session = it }
+        }
+        val progress = launch {
+            pairing.state.collect { state -> showProgress(pairing, state) }
+        }
+        try {
+            link.onPaired(pairing.run())
+        } finally {
+            progress.cancel()
         }
     }
 
-    /**
-     * The user says the code matches the watch's. [isAuthenticated] is whether the user just passed the phone's own
-     * PIN or biometric check; without it no wallet is sent.
-     */
-    fun confirmPairing(isAuthenticated: Boolean) {
-        session?.confirm(isAuthenticated)
+    private fun showProgress(pairing: PhonePairing, state: PairingState) = synchronized(lock) {
+        if (session === pairing && !isEnding) _pairing.update { WatchPairingStatus.Running(state) }
     }
 
-    /** Ends the pairing that runs, as when its screen goes away, and forgets the last one's end. */
-    fun cancelPairing() {
-        session?.cancel() ?: _pairing.update { WatchPairingStatus.Idle }
+    private fun onPairingEnd(status: WatchPairingStatus) = synchronized(lock) {
+        job = null
+        session = null
+        isEnding = false
+        if (!isRestartPending) {
+            _pairing.update { status }
+            return@synchronized
+        }
+        isRestartPending = false
+        startPairing()
     }
+
+    /**
+     * The user says the code matches the watch's. [isAuthenticated] is whether the user just passed the app's PIN
+     * or biometric check; without it no wallet is sent. It only counts on a phone that has a PIN, which is the
+     * one check there is to pass.
+     */
+    suspend fun confirmPairing(isAuthenticated: Boolean) {
+        val isChecked = isAuthenticated && isPinSet()
+        synchronized(lock) { session.takeUnless { isEnding } }?.confirm(isChecked)
+    }
+
+    /**
+     * Ends the pairing that runs, as when its screen goes away, and forgets the last one's end. A pairing that has
+     * not found the watch yet ends without opening anything on it.
+     */
+    fun cancelPairing(): Unit = synchronized(lock) {
+        isRestartPending = false
+        val running = job
+        if (running == null) {
+            _pairing.update { WatchPairingStatus.Idle }
+            return
+        }
+        isEnding = true
+        session?.cancel() ?: running.cancel()
+    }
+
+    private suspend fun isPinSet(): Boolean = settingsStore.data.first().isPinEnabled
 
     /**
      * Asks the watch to forget this phone, and with [isErase] to delete its wallet. The watch stays listed, marked,
@@ -246,6 +329,14 @@ class WatchLinkRepo internal constructor(
 
         override suspend fun phoneId(): ByteArray = store.installId()
 
+        override suspend fun isPinSet(): Boolean = this@WatchLinkRepo.isPinSet()
+
+        override suspend fun attestationStatus(): AttestationStatusList? = withContext(ioDispatcher) {
+            runSuspendCatching { AttestationStatusList.parse(fetchStatusList()) }
+                .onFailure { Logger.warn("Failed to read the attestation status list", it, context = TAG) }
+                .getOrNull()
+        }
+
         override suspend fun walletSecret(): ByteArray = withContext(ioDispatcher) {
             val seed = toSeed(mnemonic(), passphrase())
             WalletLink.secret(seed, Env.network.name).also { seed.fill(0) }
@@ -278,4 +369,7 @@ sealed class WatchLinkError(message: String) : AppError(message) {
     class NoWatch : WatchLinkError("No watch with Bitkit is connected nearby")
 
     class NoWallet : WatchLinkError("The phone holds no wallet")
+
+    /** Google's attestation status list was not served. */
+    class StatusList(message: String) : WatchLinkError(message)
 }

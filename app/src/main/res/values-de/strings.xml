@@ -741,8 +741,10 @@
     <string name="settings__watch__error_different_wallet">Auf der Uhr befindet sich ein anderes Wallet.</string>
     <string name="settings__watch__error_failed">Kopplung fehlgeschlagen. Bitte versuche es erneut.</string>
     <string name="settings__watch__error_insecure">Diese Uhr hat keine sichere Hardware, um ein Wallet aufzubewahren.</string>
+    <string name="settings__watch__error_pin">Lege zuerst eine PIN in Bitkit fest und kopple dann deine Uhr.</string>
+    <string name="settings__watch__error_status">Die sichere Hardware der Uhr konnte nicht geprüft werden. Verbinde dich mit dem Internet und versuche es erneut.</string>
     <string name="settings__watch__error_store">Die Uhr konnte das Wallet nicht speichern.</string>
-    <string name="settings__watch__error_throttled">Zu viele Versuche. Versuche es in 10 Minuten erneut.</string>
+    <string name="settings__watch__error_throttled">Zu viele Versuche. Versuche es später erneut.</string>
     <string name="settings__watch__error_timeout">Zeitüberschreitung bei der Kopplung.</string>
     <string name="settings__watch__error_unreachable">Deine Uhr ist nicht erreichbar. Halte sie in der Nähe und lasse Bluetooth eingeschaltet.</string>
     <string name="settings__watch__error_unverified">Die sichere Hardware dieser Uhr konnte nicht verifiziert werden, daher wurde dein Wallet nicht gesendet.</string>

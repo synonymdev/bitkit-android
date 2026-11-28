@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -23,6 +24,9 @@ import to.bitkit.test.InMemoryDataStore
 import to.bitkit.wearlink.AttestationFailure
 import to.bitkit.wearlink.Handshake
 import to.bitkit.wearlink.LinkError
+import to.bitkit.wearlink.LinkNode
+import to.bitkit.wearlink.LinkPaths
+import to.bitkit.wearlink.LinkTransport
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
 import to.bitkit.wearlink.Removal
@@ -72,7 +76,15 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private val watchStore = InMemoryRecordStore()
     private val keychain = mock<Keychain>()
     private val settingsStore = mock<SettingsStore>()
-    private val settings = MutableStateFlow(SettingsData(isQuickPayEnabled = true, quickPayAmount = 10))
+    private val settings =
+        MutableStateFlow(SettingsData(isQuickPayEnabled = true, quickPayAmount = 10, isPinEnabled = true))
+
+    /** What reading Google's status list gives, and how often it was read. */
+    private var statusList: suspend () -> String = { """{"entries":{}}""" }
+    private var statusReads = 0
+
+    /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
+    private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
     private val storedSeeds = mutableListOf<SeedPayload>()
     private var erases = 0
@@ -104,6 +116,8 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                     appliedSettings += settings
                 }
 
+                override suspend fun prepareErase() = Unit
+
                 override suspend fun erase() {
                     erases++
                 }
@@ -116,7 +130,12 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         network.watch.attach { packet -> runCatching { watchLink.onPacket(packet) } }
         sut = WatchLinkRepo(
             ioDispatcher = testDispatcher,
-            transport = network.phone,
+            transport = object : LinkTransport by network.phone {
+                override suspend fun nodes(): List<LinkNode> {
+                    nodesGate?.await()
+                    return network.phone.nodes()
+                }
+            },
             keys = phoneKeys,
             store = store,
             keychain = keychain,
@@ -126,8 +145,17 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             signingDigests = { setOf("00") },
             isUnverifiedTransferAllowed = isUnverifiedTransferAllowed,
             toSeed = ::toSeed,
+            fetchStatusList = {
+                statusReads++
+                statusList()
+            },
         )
     }
+
+    private fun watchSession() = WatchPairing(network.watch, watchLink.pairingPackets, watchEnv)
+
+    private suspend fun awaitCode() =
+        sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
 
     private val watchEnv = object : WatchPairingEnv {
         override val appId = APP_ID
@@ -150,12 +178,12 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     /** Runs a pairing from the repository against a watch, confirming on both sides. */
     private suspend fun TestScope.pair(isAuthenticated: Boolean = true): WatchPairingStatus {
-        val session = WatchPairing(network.watch, watchLink.pairingPackets, watchEnv)
+        val session = watchSession()
         val watch = async { runCatching { session.run() } }
         sut.startPairing()
         val confirming = async {
             session.state.first { it is PairingState.Code }
-            sut.pairing.first { (it as? WatchPairingStatus.Running)?.state is PairingState.Code }
+            awaitCode()
             session.confirm()
             sut.confirmPairing(isAuthenticated)
         }
@@ -305,6 +333,192 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
     }
+
+    @Test
+    fun `a phone without a PIN sends no phrase, and says a PIN is needed`() = test {
+        hasWatchWallet = false
+        setUp()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        assertIs<LinkError.PinRequired>(failure(pair()))
+
+        assertTrue(storedSeeds.isEmpty())
+        assertTrue(network.sent.none { it.path == LinkPaths.REVEAL || it.path == LinkPaths.SEED })
+        verify(keychain, never()).loadString(Keychain.Key.BIP39_MNEMONIC.name)
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `a phone without a PIN pairs with a watch that holds its wallet, and pushes its settings`() = test {
+        setUp()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        assertEquals(WatchPairingStatus.Paired, pair(isAuthenticated = false))
+
+        assertTrue(storedSeeds.isEmpty())
+        assertEquals(1, appliedSettings.size)
+    }
+
+    @Test
+    fun `a check claimed on a phone whose PIN is gone sends no phrase`() = test {
+        // The PIN is removed after the code came up: nothing was there to check, whatever the caller says.
+        hasWatchWallet = false
+        setUp()
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        awaitCode()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        session.confirm()
+        sut.confirmPairing(isAuthenticated = true)
+        watch.await()
+        runCurrent()
+
+        assertIs<LinkError.NotAuthorized>(failure(sut.pairing.value))
+        assertTrue(storedSeeds.isEmpty())
+    }
+
+    @Test
+    fun `the status list is not read for a watch whose key was not verified`() = test {
+        hasWatchWallet = false
+        setUp()
+
+        assertEquals(WatchPairingStatus.Paired, pair())
+
+        assertEquals(0, statusReads)
+    }
+
+    // region cancel
+
+    @Test
+    fun `a cancel before the watch was found starts no ceremony and opens nothing on the watch`() = test {
+        hasWatchWallet = false
+        setUp()
+        nodesGate = CompletableDeferred()
+        sut.startPairing()
+        runCurrent()
+        assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
+
+        sut.cancelPairing()
+        nodesGate?.complete(Unit)
+        runCurrent()
+
+        assertEquals(WatchPairingStatus.Idle, sut.pairing.value)
+        assertTrue(network.opened.isEmpty())
+        assertTrue(network.sent.isEmpty())
+        assertEquals(0, store.throttle.load().attempts)
+    }
+
+    @Test
+    fun `a cancel while the phone waits for the watch to answer ends the pairing`() = test {
+        setUp()
+        sut.startPairing()
+        runCurrent()
+        assertTrue(network.sent.any { it.path == LinkPaths.HELLO })
+
+        sut.cancelPairing()
+        runCurrent()
+
+        assertIs<LinkError.Cancelled>(failure(sut.pairing.value))
+        assertEquals(LinkPaths.ABORT, network.sent.last().path)
+    }
+
+    @Test
+    fun `a cancel at the code ends both sides and sends no phrase`() = test {
+        hasWatchWallet = false
+        setUp()
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        awaitCode()
+
+        sut.cancelPairing()
+
+        assertIs<LinkError.PeerAborted>(watch.await().exceptionOrNull())
+        runCurrent()
+        assertIs<LinkError.Cancelled>(failure(sut.pairing.value))
+        assertTrue(storedSeeds.isEmpty())
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `a cancel after the phone's user confirmed, while the watch has not, sends no phrase`() = test {
+        hasWatchWallet = false
+        setUp()
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        awaitCode()
+        sut.confirmPairing(isAuthenticated = true)
+        runCurrent()
+
+        sut.cancelPairing()
+
+        assertIs<LinkError.PeerAborted>(watch.await().exceptionOrNull())
+        runCurrent()
+        assertIs<LinkError.Cancelled>(failure(sut.pairing.value))
+        assertTrue(storedSeeds.isEmpty())
+    }
+
+    @Test
+    fun `a cancel with no pairing running forgets the last one's end`() = test {
+        setUp()
+        network.isWatchNearby = false
+        sut.startPairing()
+        runCurrent()
+        assertIs<WatchPairingStatus.Failed>(sut.pairing.value)
+
+        sut.cancelPairing()
+
+        assertEquals(WatchPairingStatus.Idle, sut.pairing.value)
+    }
+
+    @Test
+    fun `a watch pairs after an earlier pairing was cancelled`() = test {
+        setUp()
+        nodesGate = CompletableDeferred()
+        sut.startPairing()
+        runCurrent()
+        sut.cancelPairing()
+        nodesGate?.complete(Unit)
+        runCurrent()
+        nodesGate = null
+
+        assertEquals(WatchPairingStatus.Paired, pair())
+        assertNotNull(store.load())
+    }
+
+    @Test
+    fun `a pairing started while the cancelled one is still ending runs, and the old end never shows`() = test {
+        setUp()
+        val first = watchSession()
+        val firstWatch = async { runCatching { first.run() } }
+        sut.startPairing()
+        awaitCode()
+        val shown = mutableListOf<WatchPairingStatus>()
+        val collecting = async { sut.pairing.collect { shown += it } }
+
+        // The sheet's Pair tap: it cancels what runs, then starts.
+        sut.cancelPairing()
+        sut.startPairing()
+        assertEquals(WatchPairingStatus.Running(PairingState.Connecting), sut.pairing.value)
+        assertIs<LinkError.PeerAborted>(firstWatch.await().exceptionOrNull())
+        val second = watchSession()
+        val secondWatch = async { runCatching { second.run() } }
+        second.state.first { it is PairingState.Code }
+        awaitCode()
+        second.confirm()
+        sut.confirmPairing(isAuthenticated = false)
+        secondWatch.await().onSuccess { watchLink.onPaired(it) }
+        runCurrent()
+        collecting.cancel()
+
+        assertEquals(WatchPairingStatus.Paired, sut.pairing.value)
+        assertTrue(shown.none { it is WatchPairingStatus.Failed })
+    }
+
+    // endregion
 
     @Test
     fun `unpair waits for the watch and then forgets it`() = test {
