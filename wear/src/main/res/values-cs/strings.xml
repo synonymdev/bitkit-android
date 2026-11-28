@@ -21,8 +21,7 @@
     <string name="nfc__service_description">Žádost o platbu Bitkit</string>
     <string name="onboarding__from_phone">Z telefonu</string>
     <string name="onboarding__restore">Obnovit</string>
-    <string name="pair__cancel">Zrušit</string>
-    <string name="pair__confirm">Kódy se shodují</string>
+    <string name="pair__confirm">Shodují se</string>
     <string name="pair__done">Spárováno</string>
     <string name="pair__error_cancelled">Zrušeno</string>
     <string name="pair__error_different_wallet">Jiná peněženka</string>

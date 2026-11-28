@@ -21,8 +21,7 @@
     <string name="nfc__service_description">طلب دفع Bitkit</string>
     <string name="onboarding__from_phone">من الهاتف</string>
     <string name="onboarding__restore">استعادة</string>
-    <string name="pair__cancel">إلغاء</string>
-    <string name="pair__confirm">الرموز متطابقة</string>
+    <string name="pair__confirm">متطابقة</string>
     <string name="pair__done">تم الإقران</string>
     <string name="pair__error_cancelled">تم الإلغاء</string>
     <string name="pair__error_different_wallet">محفظة مختلفة</string>

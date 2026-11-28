@@ -5,6 +5,7 @@ import kotlinx.coroutines.flow.update
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.repositories.PhoneLinkRepo
@@ -73,12 +74,11 @@ class PairViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the buttons confirm and cancel the pairing`() = test {
+    fun `the button confirms the pairing`() = test {
         sut.onConfirmClick()
-        verify(repo).confirmPairing()
 
-        sut.onCancelClick()
-        verify(repo).cancelPairing()
+        verify(repo).confirmPairing()
+        verify(repo, never()).cancelPairing()
     }
 
     @Test

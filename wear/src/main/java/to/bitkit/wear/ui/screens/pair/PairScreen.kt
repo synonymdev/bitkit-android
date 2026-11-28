@@ -1,7 +1,5 @@
 package to.bitkit.wear.ui.screens.pair
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -15,8 +13,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.wear.compose.material3.FilledIconButton
-import androidx.wear.compose.material3.FilledTonalIconButton
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
@@ -36,7 +34,8 @@ private val RESULT_TIME = 3.seconds
 
 /**
  * The watch's side of a pairing with the phone. It waits for the phone, shows the confirmation code to compare with
- * the phone's, and ends on a check or one line. A watch without a wallet receives the phone's here and leaves through
+ * the phone's above the one button that says they match, and ends on a check or one line. Swiping the screen away
+ * cancels, at every step. A watch without a wallet receives the phone's here and leaves through
  * [onWalletReceive]; every other end leaves through [onClose]. The code is hidden in ambient mode and from
  * screenshots, like the restore screens.
  */
@@ -70,7 +69,6 @@ fun PairScreen(
         step = step,
         isAmbient = isAmbient(),
         onConfirmClick = viewModel::onConfirmClick,
-        onCancelClick = viewModel::onCancelClick,
         modifier = modifier
     )
 }
@@ -80,10 +78,11 @@ private fun Content(
     step: PairStep,
     isAmbient: Boolean,
     onConfirmClick: () -> Unit,
-    onCancelClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val code = (step as? PairStep.Code)?.takeUnless { isAmbient }
     CenteredScreen(
+        edgeButton = code?.let { { ConfirmButton(onConfirmClick) } },
         overlay = { if (step is PairStep.Waiting || step is PairStep.Working) BezelLoading() },
         modifier = modifier.testTag("WatchPairScreen")
     ) {
@@ -94,19 +93,13 @@ private fun Content(
             is PairStep.Failed -> if (step.failure != PairFailure.Dismissed) {
                 Message(R.drawable.ic_close, failureText(step.failure), "WatchPairError", isError = true)
             }
-            is PairStep.Code -> if (!isAmbient) {
-                Code(step = step, onConfirmClick = onConfirmClick, onCancelClick = onCancelClick)
-            }
+            is PairStep.Code -> code?.let { Code(it) }
         }
     }
 }
 
 @Composable
-private fun Code(
-    step: PairStep.Code,
-    onConfirmClick: () -> Unit,
-    onCancelClick: () -> Unit,
-) {
+private fun Code(step: PairStep.Code) {
     Text(
         text = step.phoneName,
         style = MaterialTheme.typography.bodySmall,
@@ -121,25 +114,16 @@ private fun Code(
         maxLines = 1,
         modifier = Modifier.testTag("WatchPairCode")
     )
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        FilledTonalIconButton(
-            onClick = onCancelClick,
-            modifier = Modifier.testTag("WatchPairCancel")
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_close),
-                contentDescription = stringResource(R.string.pair__cancel),
-            )
-        }
-        FilledIconButton(
-            onClick = onConfirmClick,
-            modifier = Modifier.testTag("WatchPairConfirm")
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = stringResource(R.string.pair__confirm),
-            )
-        }
+}
+
+@Composable
+private fun ConfirmButton(onClick: () -> Unit) {
+    EdgeButton(
+        onClick = onClick,
+        buttonSize = EdgeButtonSize.Small,
+        modifier = Modifier.testTag("WatchPairConfirm")
+    ) {
+        Text(text = stringResource(R.string.pair__confirm), maxLines = 1)
     }
 }
 
@@ -184,7 +168,6 @@ private fun PreviewCode() {
             step = PairStep.Code("048213", "Pixel 9"),
             isAmbient = false,
             onConfirmClick = {},
-            onCancelClick = {},
         )
     }
 }
@@ -197,7 +180,6 @@ private fun PreviewFailed() {
             step = PairStep.Failed(PairFailure.DifferentWallet),
             isAmbient = false,
             onConfirmClick = {},
-            onCancelClick = {},
         )
     }
 }

@@ -122,7 +122,7 @@ private fun Content(
                 val pairedPhone = uiState.pairedPhone
                 FilledTonalButton(
                     onClick = if (pairedPhone == null) onPairClick else onUnpairClick,
-                    enabled = !uiState.isRemoving,
+                    enabled = !uiState.isRemoving && !uiState.isUnpairing,
                     icon = { RowIcon(R.drawable.ic_phone) },
                     label = {
                         val label = if (pairedPhone == null) R.string.settings__pair else R.string.settings__phone

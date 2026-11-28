@@ -42,8 +42,6 @@ class PairViewModel @Inject constructor(
 
     fun onConfirmClick() = phoneLinkRepo.confirmPairing()
 
-    fun onCancelClick() = phoneLinkRepo.cancelPairing()
-
     override fun onCleared() {
         phoneLinkRepo.cancelPairing()
     }

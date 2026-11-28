@@ -21,14 +21,13 @@
     <string name="nfc__service_description">Pedido de pagamento Bitkit</string>
     <string name="onboarding__from_phone">Do telemóvel</string>
     <string name="onboarding__restore">Restaurar</string>
-    <string name="pair__cancel">Cancelar</string>
-    <string name="pair__confirm">Os códigos coincidem</string>
+    <string name="pair__confirm">Coincidem</string>
     <string name="pair__done">Emparelhado</string>
     <string name="pair__error_cancelled">Cancelado</string>
     <string name="pair__error_different_wallet">Carteira diferente</string>
     <string name="pair__error_failed">Falha ao emparelhar</string>
     <string name="pair__error_timeout">Tempo esgotado</string>
-    <string name="pair__error_unverified">Relógio não verificado</string>
+    <string name="pair__error_unverified">Não verificado</string>
     <string name="pair__error_update">Atualizar Bitkit</string>
     <string name="pair__waiting">Inicie no telemóvel</string>
     <string name="receive__error">Fatura não criada</string>

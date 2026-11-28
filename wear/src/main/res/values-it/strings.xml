@@ -21,14 +21,13 @@
     <string name="nfc__service_description">Richiesta di pagamento Bitkit</string>
     <string name="onboarding__from_phone">Dal telefono</string>
     <string name="onboarding__restore">Ripristina</string>
-    <string name="pair__cancel">Annulla</string>
-    <string name="pair__confirm">Codici uguali</string>
+    <string name="pair__confirm">Uguali</string>
     <string name="pair__done">Associato</string>
     <string name="pair__error_cancelled">Annullato</string>
     <string name="pair__error_different_wallet">Portafoglio diverso</string>
     <string name="pair__error_failed">Associazione fallita</string>
     <string name="pair__error_timeout">Tempo scaduto</string>
-    <string name="pair__error_unverified">Orologio non verificato</string>
+    <string name="pair__error_unverified">Non verificato</string>
     <string name="pair__error_update">Aggiorna Bitkit</string>
     <string name="pair__waiting">Avvia dal telefono</string>
     <string name="receive__error">Fattura non creata</string>

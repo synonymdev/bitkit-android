@@ -21,8 +21,7 @@
     <string name="nfc__service_description">Solicitud de pago de Bitkit</string>
     <string name="onboarding__from_phone">Desde el teléfono</string>
     <string name="onboarding__restore">Restaurar</string>
-    <string name="pair__cancel">Cancelar</string>
-    <string name="pair__confirm">Códigos coinciden</string>
+    <string name="pair__confirm">Coinciden</string>
     <string name="pair__done">Vinculado</string>
     <string name="pair__error_cancelled">Cancelado</string>
     <string name="pair__error_different_wallet">Otra cartera</string>
@@ -30,7 +29,7 @@
     <string name="pair__error_timeout">Tiempo agotado</string>
     <string name="pair__error_unverified">Reloj no verificado</string>
     <string name="pair__error_update">Actualizar Bitkit</string>
-    <string name="pair__waiting">Inicia en el teléfono</string>
+    <string name="pair__waiting">Ve al teléfono</string>
     <string name="receive__error">No se creó la factura</string>
     <string name="receive__hidden">QR oculto</string>
     <string name="receive__new">Nueva factura</string>

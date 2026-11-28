@@ -21,14 +21,13 @@
     <string name="nfc__service_description">Bitkit-Zahlungsanforderung</string>
     <string name="onboarding__from_phone">Vom Telefon</string>
     <string name="onboarding__restore">Wiederherstellen</string>
-    <string name="pair__cancel">Abbrechen</string>
-    <string name="pair__confirm">Codes stimmen überein</string>
+    <string name="pair__confirm">Stimmt</string>
     <string name="pair__done">Gekoppelt</string>
     <string name="pair__error_cancelled">Abgebrochen</string>
     <string name="pair__error_different_wallet">Anderes Wallet</string>
     <string name="pair__error_failed">Nicht gekoppelt</string>
     <string name="pair__error_timeout">Zeit abgelaufen</string>
-    <string name="pair__error_unverified">Uhr nicht verifiziert</string>
+    <string name="pair__error_unverified">Nicht verifiziert</string>
     <string name="pair__error_update">Bitkit aktualisieren</string>
     <string name="pair__waiting">Am Telefon starten</string>
     <string name="receive__error">Rechnung nicht erstellt</string>
