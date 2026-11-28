@@ -303,11 +303,16 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun lock() {
+        // Locked from before the disconnect on, which can take seconds, as a pause is not ready from before its
+        // own: nothing is priced or sent on a wallet that is going away.
+        val previous = _walletState.getAndUpdate {
+            if (it.status in disconnectedStatuses) it else it.copy(status = WalletStatus.Locked)
+        }
         // A disconnect that failed earlier left Spark connected under a disconnected status.
         val isDisconnected = disconnectQuietly()
-        if (_walletState.value.status in disconnectedStatuses) return
-        markLocked()
-        if (isDisconnected) Logger.info("Disconnected wallet because the watch locked", context = TAG)
+        if (isDisconnected && previous.status !in disconnectedStatuses) {
+            Logger.info("Disconnected wallet because the watch locked", context = TAG)
+        }
     }
 
     private fun markLocked() = _walletState.update {
