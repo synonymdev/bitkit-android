@@ -263,16 +263,16 @@ On-screen copy stays short: a title or one line of at most about six words per s
     outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
     arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
     or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
-    ambient mode, with the app off screen or with the flow's screen gone, the outcome is left to the outcome
-    overlay, as a later one is (see Pending payments). The result and failure line is one element that is
-    a polite live region, and the switch changes its text, so it is designed to be said by a screen reader;
-    `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is a
-    manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
-    the one Spark paid. A request that was not sent because another send still holds the wallet shows
-    "Wallet busy" as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending",
-    since that call may still pay. A refusal or a failure shows a cross, one line of at most four words and
-    an OK button (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or
-    unreadable invoice and an own invoice end there before any hold.
+    ambient mode, with the app off screen, with the watch locked or with the flow's screen gone, the outcome is
+    left to the outcome overlay, as a later one is (see Pending payments). The result and failure line is one
+    element that is a polite live region, and the switch changes its text, so it is designed to be said by a screen
+    reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is
+    a manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
+    the one Spark paid. A request that was not sent because another send still holds the wallet shows "Wallet busy"
+    as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending", since that
+    call may still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button
+    (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable
+    invoice and an own invoice end there before any hold.
 - **Activity.** The Activity page lists the newest 20 payments from Spark's local list: a direction icon (or a
   clock for pending, a cross for failed), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
   An amount too long for one line, as with eight decimals on a small screen, takes a second line.

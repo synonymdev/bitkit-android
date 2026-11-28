@@ -42,6 +42,7 @@ import to.bitkit.wear.repositories.SendOutcomeRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WalletState
 import to.bitkit.wear.repositories.WalletStatus
+import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeForegroundMonitor
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.LaunchRequest
@@ -64,6 +65,7 @@ class SendViewModelTest : BaseUnitTest() {
     private val ambientMonitor = AmbientMonitor()
     private val sendMonitor = SendMonitor()
     private val sendOutcomeRepo = mock<SendOutcomeRepo>()
+    private val deviceLock = FakeDeviceLock()
 
     /** What the pending result's wait for its payment's outcome ends with, once completed. */
     private val outcome = CompletableDeferred<SendOutcome>()
@@ -107,6 +109,7 @@ class SendViewModelTest : BaseUnitTest() {
         ambientMonitor,
         sendMonitor,
         sendOutcomeRepo,
+        deviceLock,
     ) { elapsedMs }
 
     @Test
@@ -597,6 +600,27 @@ class SendViewModelTest : BaseUnitTest() {
         outcome.complete(SendOutcome("send", 21_000uL, isSent = false))
 
         verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = false))
+        verify(sendOutcomeRepo, never()).consume(any())
+        assertEquals(SendResult.Pending, assertIs<SendStep.Done>(sut.uiState.value.step).result)
+    }
+
+    @Test
+    fun `an outcome that arrives under the lock screen is left to the overlay and the flow closes`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Pending)))
+        val sut = createSut()
+
+        sut.effects.test {
+            sut.onHoldComplete()
+            // The keyguard came up over "Pending", with the display awake and the app still in front.
+            deviceLock.isLocked.update { true }
+
+            outcome.complete(SendOutcome("send", 21_000uL, isSent = true))
+
+            assertEquals(SendEffect.Close, awaitItem())
+        }
+        verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = true))
         verify(sendOutcomeRepo, never()).consume(any())
         assertEquals(SendResult.Pending, assertIs<SendStep.Done>(sut.uiState.value.step).result)
     }

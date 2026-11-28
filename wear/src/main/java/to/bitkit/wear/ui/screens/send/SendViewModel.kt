@@ -37,6 +37,7 @@ import to.bitkit.wear.repositories.PaymentsRepo
 import to.bitkit.wear.repositories.SendOutcomeRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WalletStatus
+import to.bitkit.wear.security.DeviceLock
 import to.bitkit.wear.ui.Routes
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.screens.home.bitcoinAmount
@@ -80,6 +81,7 @@ class SendViewModel @Inject constructor(
     private val ambientMonitor: AmbientMonitor,
     private val sendMonitor: SendMonitor,
     private val sendOutcomeRepo: SendOutcomeRepo,
+    private val deviceLock: DeviceLock,
     private val clock: ElapsedClock,
 ) : ViewModel() {
     companion object {
@@ -410,8 +412,8 @@ class SendViewModel @Inject constructor(
      * Shows [result] with [amountSats] and then closes the flow. A result other than sent waits, while it shows,
      * for the outcome of the payment [paymentId]: sent replaces it, with the amount Spark paid, and so does failed,
      * which stays until the wearer closes it. An outcome nobody would read here, in ambient mode, with the app off
-     * screen or with this flow's screen no longer shown, is left to the app's overlay, which shows it once the
-     * wearer is back.
+     * screen, with the watch locked or with this flow's screen no longer shown, is left to the app's overlay, which
+     * shows it once the wearer is back.
      */
     private suspend fun finish(result: SendResult, amountSats: ULong?, paymentId: String? = null) {
         showDone(result, amountSats)
@@ -423,7 +425,8 @@ class SendViewModel @Inject constructor(
         val outcome = withTimeoutOrNull(PENDING_CLOSE_DELAY) {
             if (paymentId == null) awaitCancellation() else sendOutcomeRepo.awaitLive(paymentId)
         }
-        val isRead = isShown && foregroundMonitor.isForeground.value && !ambientMonitor.isAmbient.value
+        val isRead = isShown && foregroundMonitor.isForeground.value && !ambientMonitor.isAmbient.value &&
+            !deviceLock.isLocked.value
         when {
             outcome == null -> Unit
             !isRead -> sendOutcomeRepo.enqueue(outcome)
