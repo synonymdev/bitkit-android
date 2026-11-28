@@ -81,13 +81,16 @@
     <string name="send__waiting">À espera da rede</string>
     <string name="settings__pair">Emparelhar telemóvel</string>
     <string name="settings__phone">Telemóvel</string>
-    <string name="settings__unpair_confirm_title">Desemparelhar telemóvel?</string>
     <string name="settings__phone_settings">Ajustes do telemóvel</string>
     <string name="settings__phone_settings_failed">Não foi possível importar</string>
     <string name="settings__remove_wallet">Remover carteira</string>
+    <string name="settings__remove_wallet_confirm">Remover</string>
     <string name="settings__remove_wallet_confirm_title">Remover carteira?</string>
     <string name="settings__remove_wallet_failed">Não foi possível remover a carteira</string>
     <string name="settings__title">Ajustes</string>
+    <string name="settings__unpair_confirm">Desemparelhar</string>
+    <string name="settings__unpair_confirm_title">Desemparelhar telemóvel?</string>
+    <string name="settings__unpair_failed">Não desemparelhado</string>
     <string name="unsupported__text">Sem Spark nesta rede</string>
     <string name="unsupported__text_mainnet">Ainda não na mainnet</string>
     <string name="unsupported__title">Não suportado</string>

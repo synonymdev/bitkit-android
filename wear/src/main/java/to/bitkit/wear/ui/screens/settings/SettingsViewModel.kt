@@ -41,7 +41,7 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun onUnpairClick() {
-        _uiState.update { it.copy(isUnpairDialogVisible = true) }
+        _uiState.update { it.copy(isUnpairDialogVisible = true, isUnpairFailed = false) }
     }
 
     fun onUnpairDismiss() {
@@ -51,9 +51,9 @@ class SettingsViewModel @Inject constructor(
     /** Forgets the paired phone, after telling it. The wallet stays on the watch. */
     fun onUnpairConfirm() {
         if (_uiState.value.isUnpairing) return
-        _uiState.update { it.copy(isUnpairDialogVisible = false, isUnpairing = true) }
+        _uiState.update { it.copy(isUnpairDialogVisible = false, isUnpairing = true, isUnpairFailed = false) }
         viewModelScope.launch {
-            phoneLinkRepo.unpair()
+            phoneLinkRepo.unpair().onFailure { _uiState.update { it.copy(isUnpairFailed = true) } }
             _uiState.update { it.copy(isUnpairing = false) }
         }
     }
@@ -108,4 +108,5 @@ data class SettingsUiState(
     val pairedPhone: String? = null,
     val isUnpairDialogVisible: Boolean = false,
     val isUnpairing: Boolean = false,
+    val isUnpairFailed: Boolean = false,
 )

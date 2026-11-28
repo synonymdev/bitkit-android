@@ -41,7 +41,7 @@
     <string name="restore__checksum_review">Sprawdź</string>
     <string name="restore__checksum_title">Nieprawidłowa fraza</string>
     <string name="restore__error_failed">Nie udało się zapisać portfela</string>
-    <string name="restore__error_insecure">Brak bezpiecznego sprzętu</string>
+    <string name="restore__error_insecure">Sprzęt niechroniony</string>
     <plurals name="restore__length_words">
         <item quantity="one">%1$d słowo</item>
         <item quantity="few">%1$d słowa</item>
@@ -82,13 +82,16 @@
     <string name="send__waiting">Czekam na sieć</string>
     <string name="settings__pair">Sparuj telefon</string>
     <string name="settings__phone">Telefon</string>
-    <string name="settings__unpair_confirm_title">Anulować sparowanie?</string>
     <string name="settings__phone_settings">Ustawienia telefonu</string>
     <string name="settings__phone_settings_failed">Import nie powiódł się</string>
     <string name="settings__remove_wallet">Usuń portfel</string>
+    <string name="settings__remove_wallet_confirm">Usuń</string>
     <string name="settings__remove_wallet_confirm_title">Usunąć portfel?</string>
     <string name="settings__remove_wallet_failed">Nie udało się usunąć portfela</string>
     <string name="settings__title">Ustawienia</string>
+    <string name="settings__unpair_confirm">Rozłącz</string>
+    <string name="settings__unpair_confirm_title">Anulować sparowanie?</string>
+    <string name="settings__unpair_failed">Błąd rozłączania</string>
     <string name="unsupported__text">Brak Spark w tej sieci</string>
     <string name="unsupported__text_mainnet">Jeszcze nie w mainnecie</string>
     <string name="unsupported__title">Nieobsługiwane</string>

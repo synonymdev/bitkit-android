@@ -84,13 +84,16 @@
     <string name="send__waiting">في انتظار الشبكة</string>
     <string name="settings__pair">إقران الهاتف</string>
     <string name="settings__phone">الهاتف</string>
-    <string name="settings__unpair_confirm_title">إلغاء إقران الهاتف؟</string>
     <string name="settings__phone_settings">إعدادات الهاتف</string>
     <string name="settings__phone_settings_failed">تعذّر الاستيراد</string>
     <string name="settings__remove_wallet">إزالة المحفظة</string>
+    <string name="settings__remove_wallet_confirm">إزالة</string>
     <string name="settings__remove_wallet_confirm_title">إزالة المحفظة؟</string>
     <string name="settings__remove_wallet_failed">تعذّرت إزالة المحفظة</string>
     <string name="settings__title">الإعدادات</string>
+    <string name="settings__unpair_confirm">إلغاء الإقران</string>
+    <string name="settings__unpair_confirm_title">إلغاء إقران الهاتف؟</string>
+    <string name="settings__unpair_failed">تعذّر إلغاء الإقران</string>
     <string name="unsupported__text">لا يتوفر Spark على هذه الشبكة</string>
     <string name="unsupported__text_mainnet">غير متاح على الشبكة الرئيسية بعد</string>
     <string name="unsupported__title">غير مدعوم</string>

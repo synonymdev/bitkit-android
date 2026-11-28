@@ -41,7 +41,7 @@
     <string name="restore__checksum_review">Zkontrolovat</string>
     <string name="restore__checksum_title">Neplatná fráze</string>
     <string name="restore__error_failed">Peněženku nelze uložit</string>
-    <string name="restore__error_insecure">Chybí bezpečný hardware</string>
+    <string name="restore__error_insecure">Chybí bezpečný čip</string>
     <plurals name="restore__length_words">
         <item quantity="one">%1$d slovo</item>
         <item quantity="few">%1$d slova</item>
@@ -82,13 +82,16 @@
     <string name="send__waiting">Čekání na síť</string>
     <string name="settings__pair">Spárovat telefon</string>
     <string name="settings__phone">Telefon</string>
-    <string name="settings__unpair_confirm_title">Zrušit spárování?</string>
     <string name="settings__phone_settings">Nastavení telefonu</string>
     <string name="settings__phone_settings_failed">Import se nezdařil</string>
     <string name="settings__remove_wallet">Odebrat peněženku</string>
+    <string name="settings__remove_wallet_confirm">Odebrat</string>
     <string name="settings__remove_wallet_confirm_title">Odebrat peněženku?</string>
     <string name="settings__remove_wallet_failed">Peněženku nelze odebrat</string>
     <string name="settings__title">Nastavení</string>
+    <string name="settings__unpair_confirm">Odpárovat</string>
+    <string name="settings__unpair_confirm_title">Zrušit spárování?</string>
+    <string name="settings__unpair_failed">Odpárování selhalo</string>
     <string name="unsupported__text">Spark v této síti není</string>
     <string name="unsupported__text_mainnet">Na mainnetu zatím ne</string>
     <string name="unsupported__title">Nepodporováno</string>

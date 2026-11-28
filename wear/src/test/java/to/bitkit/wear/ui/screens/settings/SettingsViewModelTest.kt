@@ -136,5 +136,21 @@ class SettingsViewModelTest : BaseUnitTest() {
 
         verify(phoneLinkRepo).unpair()
         assertFalse(sut.uiState.value.isUnpairDialogVisible)
+        assertFalse(sut.uiState.value.isUnpairFailed)
+    }
+
+    @Test
+    fun `an unpair that fails shows the failure until the next try`() = test {
+        linkRecord.update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", pairedAtMs = 1) }
+        whenever { phoneLinkRepo.unpair() }.thenReturn(Result.failure(IllegalStateException("no store")))
+        sut.onUnpairClick()
+
+        sut.onUnpairConfirm()
+
+        assertTrue(sut.uiState.value.isUnpairFailed)
+        assertFalse(sut.uiState.value.isUnpairing)
+
+        sut.onUnpairClick()
+        assertFalse(sut.uiState.value.isUnpairFailed)
     }
 }

@@ -41,7 +41,7 @@
     <string name="restore__checksum_review">Проверить</string>
     <string name="restore__checksum_title">Неверная фраза</string>
     <string name="restore__error_failed">Не удалось сохранить кошелёк</string>
-    <string name="restore__error_insecure">Нет защищённого модуля</string>
+    <string name="restore__error_insecure">Нет защищённого чипа</string>
     <plurals name="restore__length_words">
         <item quantity="one">%1$d слово</item>
         <item quantity="few">%1$d слова</item>
@@ -82,13 +82,16 @@
     <string name="send__waiting">Ожидание сети</string>
     <string name="settings__pair">Сопрячь телефон</string>
     <string name="settings__phone">Телефон</string>
-    <string name="settings__unpair_confirm_title">Отменить сопряжение?</string>
     <string name="settings__phone_settings">Настройки телефона</string>
     <string name="settings__phone_settings_failed">Не удалось импортировать</string>
     <string name="settings__remove_wallet">Удалить кошелёк</string>
+    <string name="settings__remove_wallet_confirm">Удалить</string>
     <string name="settings__remove_wallet_confirm_title">Удалить кошелёк?</string>
     <string name="settings__remove_wallet_failed">Не удалось удалить кошелёк</string>
     <string name="settings__title">Настройки</string>
+    <string name="settings__unpair_confirm">Отключить</string>
+    <string name="settings__unpair_confirm_title">Отменить сопряжение?</string>
+    <string name="settings__unpair_failed">Не удалось отключить</string>
     <string name="unsupported__text">Нет Spark в этой сети</string>
     <string name="unsupported__text_mainnet">Пока нет в основной сети</string>
     <string name="unsupported__title">Не поддерживается</string>
