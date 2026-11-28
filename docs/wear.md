@@ -267,8 +267,11 @@ On-screen copy stays short: a title or one line of at most about six words per s
     arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
     or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
     ambient mode, with the app off screen or with the flow's screen gone, the outcome is left to the outcome
-    overlay, as a later one is (see Pending payments). A screen reader says each result and failure line as it
-    appears (a polite live region), so the switch is announced too. The amount is the one Spark paid. A request that was not sent because another send still holds the wallet shows
+    overlay, as a later one is (see Pending payments). The result and failure line is one element that is
+    a polite live region, and the switch changes its text, so it is designed to be said by a screen reader;
+    `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is a
+    manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
+    the one Spark paid. A request that was not sent because another send still holds the wallet shows
     "Wallet busy" as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending",
     since that call may still pay. A refusal or a failure shows a cross, one line of at most four words and
     an OK button (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or
@@ -357,9 +360,10 @@ in any other state.
     with the retry's taken out, or none when it failed.
   - Told once. The outcome shows for 2 s, with a haptic: a check in Brand orange for sent (`WatchOutcomeSent`)
     or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
-    (`SendOutcomeOverlay`), not a screen and not a button: touches and Back wait until it is gone (turning the
-    crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app on
-    screen and out of ambient mode: until then it waits, and one that was cut short shows again in full. Only an
+    (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
+    the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
+    on screen, out of ambient mode and with the watch unlocked (the lock screen covers the app without stopping
+    it): until then it waits, and one that was cut short shows again in full. Only an
     outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
     takes the outcome in place of the overlay while it is on screen. There is no system notification and nothing
     runs in the background, so an outcome that arrives while the app is closed is told at the next open.
@@ -369,14 +373,16 @@ in any other state.
     flow in turn waits at its start, under the loading ring and before it reads its request, until the wearer
     was shown every outcome known by then (`SendOutcomeRepo.awaitTold`, which compares Spark's list first), and
     the overlay may show over that ring. So the end of an earlier payment always comes before the next one's
-    review or result, also under QuickPay, which pays only after it: a cross for a payment that failed never
-    follows the check of the retry that paid. An outcome that arrives once the flow is past its start waits for
-    the flow to close.
+    review or result, also under QuickPay, which pays only after it: a cross for a payment known to have failed
+    by then does not follow the check of the retry that paid. A wallet that stopped being ready during that wait
+    is waited for again before the request is read. An outcome that arrives once the flow is past its start
+    waits for the flow to close, so an earlier payment that ends in those seconds is told after the new result.
   - Screen readers. The overlay is one element whose description is the status and the amount, such as "Sent,
-    ₿ 1 000" (`send__outcome_description`), and a polite live region, so TalkBack says it when it appears; the
-    haptic alone would tell a blind wearer nothing. While it shows, the screen beneath is taken out of the
-    accessibility tree, so its buttons cannot be reached or run unseen. `SendOutcomeOverlayTest` checks the
-    description and the live region; TalkBack on a watch has not been tried on a device.
+    ₿ 1 000" (`send__outcome_description`), and a pane with that title, which is designed to have TalkBack say
+    it when it appears (a live region is announced only on an element that was already there); the haptic alone
+    would tell a blind wearer nothing. While it shows, the screen beneath is taken out of the accessibility
+    tree, so its buttons cannot be reached or run unseen. `SendOutcomeOverlayTest` checks the description and
+    the pane title; that TalkBack on a watch says it, and says it once, is a manual test, not tried yet.
   - Connected while it settles. Spark stays connected for a payment it took from this watch until the payment
     settles, for 3 minutes after the send at most (`SendOutcomeRepo.SETTLE_HOLD`), also when the wearer leaves
     the app; the SDK itself checks a Lightning payment for about that long. After that the usual 10 s pause
@@ -868,7 +874,9 @@ The watch holds the full recovery phrase and passphrase, because Breez needs the
   lock that happens while the screen is already off is noticed at the next of these moments. A lock that lands while
   the wallet is starting wins: the start ends locked and disconnected, never ready. The wallet reads locked from
   before that disconnect starts, as a pause stops it being ready before its own, so nothing is priced or sent on a
-  wallet that is going away while Spark takes its seconds to disconnect.
+  wallet that is going away while Spark takes its seconds to disconnect, and it is marked locked again once the
+  disconnect is over: a start that an unlock began meanwhile, which found Spark still connected, is not left
+  ready on a disconnected wallet, and the unlock then starts the wallet fresh.
 - **Plaintext in memory.** The store encodes and decrypts through byte arrays that it zeroes after use. The phrase
   and passphrase themselves are JVM strings, which Compose text input, bitkit-core and Breez all require; they cannot
   be zeroed and live until garbage collection. The restore screens keep the words only in their view model, never in

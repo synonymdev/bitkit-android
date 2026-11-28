@@ -506,7 +506,8 @@ two, once. Keep the three values until the journey is over: a payment that is ne
 pending on the watch, with its amount out of the balance, until the invoice's hold runs out.
 
 `send-hold-invoice-pending.xml` makes the pending payment, and each of the other hold invoice journeys starts from
-the payment it leaves, so run it again before each of them and hand its values on.
+the payment it leaves, so run it again before each of them and hand its values on. The one chain is
+`send-pending-reopen.xml`, which leaves the payment pending: `send-paid-reopen.xml` can follow it directly.
 
 The watch reports such a payment as "Pending" (`WatchSendPending`) about 10 s after the hold to pay and shows it
 for 5 s. How it ended shows for 2 s as one element, `WatchOutcomeSent` or `WatchOutcomeFailed`, whose content-desc
@@ -752,3 +753,9 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
    blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
    - Expected: "Can't pay own invoice" with OK, and no hold to pay.
+7. **TalkBack says how a pending payment ended.** Needs no NFC, only TalkBack, which the journey environment
+   cannot hear: turn TalkBack on and run `send-hold-invoice-pending.xml` by hand twice. The first time claim the
+   payment while "Pending" still shows, the second time after it closed, from the Balance page.
+   - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
+     once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
+     claiming gives "Payment failed" and "Payment failed, ₿ 1 000". Not run yet.
