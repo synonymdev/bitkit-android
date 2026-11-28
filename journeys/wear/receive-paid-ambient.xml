@@ -16,8 +16,9 @@
     <action>Wait up to 5 s until "WatchReceiveHidden" is listed</action>
     <action>Run `../bitkit-docker/spark pay &lt;invoice&gt; 1000` from this repo's parent checkout</action>
     <action>Wait up to 20 s until "WatchReceivePaid" is listed</action>
-    <action>Verify "WatchReceivePaidAmount" is not listed</action>
+    <action>Verify neither "WatchReceivePaidAmount" nor "WatchReceiveNew" is listed</action>
     <action>Run `adb shell input keyevent KEYCODE_WAKEUP`</action>
     <action>Wait up to 5 s until "WatchReceivePaidAmount" reads "1 000"</action>
+    <action>Verify "WatchReceiveNew" is listed</action>
   </actions>
 </journey>

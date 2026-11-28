@@ -14,7 +14,8 @@
     <action>Run `adb shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists one file, the encrypted seed</action>
     <action>Swipe the pager left: on a 454 px screen `adb shell input swipe 400 227 60 227 300`, on a 384 px screen `adb shell input swipe 340 192 50 192 300`</action>
     <action>Tap Remove wallet (tag "WatchSettingsRemoveWallet")</action>
-    <action>Tap ✓ (tag "WatchSettingsRemoveConfirm")</action>
+    <action>Verify the dialog: the text "Remove wallet?" above one button that reads "Remove" (tag "WatchSettingsRemoveConfirm"), and no "WatchSettingsRemoveCancel"</action>
+    <action>Tap Remove (tag "WatchSettingsRemoveConfirm")</action>
     <action>Verify onboarding: "WatchOnboardingRestore" is listed</action>
     <action>Restart the app (README › Restart)</action>
     <action>Verify onboarding again: "WatchOnboardingRestore" is listed</action>

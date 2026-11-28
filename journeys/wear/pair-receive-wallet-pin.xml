@@ -5,7 +5,12 @@
     and stays without a wallet. Entering the PIN sends it. Two emulators over the debug socket.
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket. Phone: a dev build with a wallet
-    and the PIN 1111 set (Settings › Security › PIN Code), on Home. Watch: Fresh app, on onboarding.
+    and the PIN 1111 set with biometrics off (Settings › Security › PIN Code), so the check is the PIN pad and not
+    the fingerprint prompt, on Home. Watch: Fresh app, on onboarding.
+
+    Timing: a pairing lasts at most 90 s from the phone's Pair Watch tap, and everything up to the PIN entry runs
+    inside one. Read each screen once and move on; a run that was too slow ends on "Pairing timed out."
+    (`PairedWatchPairError`) and is started again from a Fresh app on the watch.
   </description>
   <actions>
     <action>On the watch, tap From phone (tag "WatchOnboardingFromPhone")</action>
