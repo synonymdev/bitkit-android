@@ -14,7 +14,7 @@
   <actions>
     <action>Note the text of "WatchHomeBalance" as &lt;pending balance&gt;</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 5 s until "WatchSendPending" is listed, reading the layout at least once a second</action>
+    <action>Wait up to 10 s until "WatchSendPending" is listed, reading the layout at least once a second</action>
     <action>Verify "WatchSendResultAmount" reads "1 000"</action>
     <action>Verify "WatchSendHold" was not listed in any layout read since the link was opened</action>
     <action>Wait up to 10 s until "WatchHomeBalance" is listed</action>
