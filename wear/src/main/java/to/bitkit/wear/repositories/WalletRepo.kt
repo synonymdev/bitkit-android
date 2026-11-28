@@ -436,6 +436,12 @@ class WalletRepo @Inject constructor(
      */
     suspend fun wipe(): Result<Unit> = wipe(isKeyLost = false, isNoteRequired = true)
 
+    /**
+     * Removes the wallet because the paired phone asked for it, as [wipe] does, and ends in [WalletStatus.Removed]
+     * with the removed notice left for the wearer, as after a lost seed key: the wearer did not ask for this.
+     */
+    suspend fun eraseByPhone(): Result<Unit> = wipe(isKeyLost = true, isNoteRequired = true)
+
     private suspend fun wipe(isKeyLost: Boolean, isNoteRequired: Boolean): Result<Unit> =
         withContext(ioDispatcher + NonCancellable) {
             walletMutex.withLock { wipeLocked(isKeyLost, isNoteRequired) }

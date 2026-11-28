@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -21,6 +22,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SettingsPhoneStateSink
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
@@ -88,6 +90,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
             seedStore,
             reader,
             settingsStore,
+            SettingsPhoneStateSink(settingsStore),
             sparkService,
             walletRepo,
             { elapsedMs },
@@ -101,6 +104,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertEquals(listOf(SEED to "SETTINGS"), reads)
         verify(settingsStore).applyPhoneSettings(SETTINGS, NOW)
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -111,6 +115,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         sut.sync().getOrThrow()
 
         verify(settingsStore).clearQuickPay()
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -123,6 +128,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         }
 
         verify(settingsStore, times(2)).clearQuickPay()
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -133,6 +139,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         assertTrue(sut.sync().isSuccess)
 
         verify(settingsStore).clearQuickPay()
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -206,6 +213,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
             assertIs<SettingsSyncError.NotReady>(result.await().exceptionOrNull(), "$status")
             assertTrue(isReadEnded, "$status")
         }
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -215,6 +223,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertIs<IOException>(sut.sync().exceptionOrNull())
 
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -234,6 +243,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertIs<SettingsSyncError.Timeout>(result.await().exceptionOrNull())
         assertTrue(isReadEnded)
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -252,6 +262,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
                 BACKUP
             },
             settingsStore,
+            SettingsPhoneStateSink(settingsStore),
             sparkService,
             walletRepo,
             { elapsedMs },
@@ -289,6 +300,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         }
 
         assertTrue(reads.isEmpty())
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -302,6 +314,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         assertIs<SeedStoreError.NotFound>(sut.sync().exceptionOrNull())
 
         assertTrue(reads.isEmpty())
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -333,6 +346,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         val result = async { sut.sync() }
         result.cancel()
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
         val next = async { sut.sync() }
         gate.complete(Unit)
@@ -340,6 +354,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         assertTrue(next.await().isSuccess)
         assertEquals(1, reads.size)
         verify(settingsStore).applyPhoneSettings(SETTINGS, NOW)
+        verify(settingsStore, atLeast(0)).pushedSettingsAtMs()
         verifyNoMoreInteractions(settingsStore)
     }
 

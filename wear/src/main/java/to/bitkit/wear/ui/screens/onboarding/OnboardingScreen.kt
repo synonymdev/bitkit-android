@@ -16,6 +16,8 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
+import androidx.wear.compose.material3.ButtonDefaults
+import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
@@ -33,13 +35,14 @@ import to.bitkit.wear.ui.components.WearPreviewDevices
 import javax.inject.Inject
 
 /**
- * The Bitkit mark and the one way in for now: restoring a recovery phrase. Each time it comes on screen it checks
- * for a stored wallet and leaves through [onWalletFind] when there is one, as after a restore whose save finished
- * while the wearer was away.
+ * The Bitkit mark and the two ways in: restoring a recovery phrase, or receiving the wallet from the phone. Each
+ * time it comes on screen it checks for a stored wallet and leaves through [onWalletFind] when there is one, as after
+ * a restore whose save finished while the wearer was away.
  */
 @Composable
 fun OnboardingScreen(
     onRestoreClick: () -> Unit,
+    onPairClick: () -> Unit,
     onWalletFind: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: OnboardingViewModel = hiltViewModel(),
@@ -54,6 +57,7 @@ fun OnboardingScreen(
     }
     Content(
         onRestoreClick = onRestoreClick,
+        onPairClick = onPairClick,
         modifier = modifier
     )
 }
@@ -61,6 +65,7 @@ fun OnboardingScreen(
 @Composable
 private fun Content(
     onRestoreClick: () -> Unit,
+    onPairClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     CenteredScreen(
@@ -87,6 +92,13 @@ private fun Content(
                 .fillMaxWidth(0.7f)
                 .testTag("WatchOnboardingLogo")
         )
+        CompactButton(
+            onClick = onPairClick,
+            icon = { Icon(painter = painterResource(R.drawable.ic_phone), contentDescription = null) },
+            label = { Text(stringResource(R.string.onboarding__from_phone)) },
+            colors = ButtonDefaults.filledTonalButtonColors(),
+            modifier = Modifier.testTag("WatchOnboardingFromPhone")
+        )
     }
 }
 
@@ -112,6 +124,6 @@ sealed interface OnboardingEffect {
 @Composable
 private fun Preview() {
     WearPreview {
-        Content(onRestoreClick = {})
+        Content(onRestoreClick = {}, onPairClick = {})
     }
 }

@@ -1,0 +1,285 @@
+package to.bitkit.wear.repositories
+
+import android.content.Context
+import android.os.Build
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import to.bitkit.wear.data.PhoneStateSink
+import to.bitkit.wear.data.PhoneStateSource
+import to.bitkit.wear.di.IoDispatcher
+import to.bitkit.wear.env.Env
+import to.bitkit.wear.ext.runSuspendCatching
+import to.bitkit.wear.link.WatchLinkStore
+import to.bitkit.wear.models.PhoneSettingsParser
+import to.bitkit.wear.security.Bip39
+import to.bitkit.wear.security.Bip39Validation
+import to.bitkit.wear.security.DeviceLock
+import to.bitkit.wear.security.SeedStore
+import to.bitkit.wear.security.SeedStoreError
+import to.bitkit.wear.security.WalletSeed
+import to.bitkit.wear.utils.Logger
+import to.bitkit.wearlink.LinkKeyStore
+import to.bitkit.wearlink.LinkPacket
+import to.bitkit.wearlink.LinkRecord
+import to.bitkit.wearlink.LinkTransport
+import to.bitkit.wearlink.PairingMode
+import to.bitkit.wearlink.PairingState
+import to.bitkit.wearlink.SeedPayload
+import to.bitkit.wearlink.SeedStoreResult
+import to.bitkit.wearlink.SettingsDoc
+import to.bitkit.wearlink.StoreFailure
+import to.bitkit.wearlink.WalletLink
+import to.bitkit.wearlink.WatchAgreementKey
+import to.bitkit.wearlink.WatchInfo
+import to.bitkit.wearlink.WatchLink
+import to.bitkit.wearlink.WatchLinkListener
+import to.bitkit.wearlink.WatchPairing
+import to.bitkit.wearlink.WatchPairingEnv
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * The watch's link to the phone: the pairing ceremony's watch side, and what the paired phone sends afterwards.
+ * The protocol itself is in `:wearlink`; this class gives it the watch's wallet, Keystore and stores.
+ *
+ * A pairing runs only while the Pair screen asks for it, in this repo's own scope: once a seed has arrived it is
+ * stored and answered even if the screen went away meanwhile. The phone's settings go to the [PhoneStateSink], as
+ * the backup import's do. The phone's erase command runs the wallet's own wipe.
+ */
+@Singleton
+class PhoneLinkRepo internal constructor(
+    private val ioDispatcher: CoroutineDispatcher,
+    private val transport: LinkTransport,
+    private val keys: LinkKeyStore,
+    private val agreementKey: WatchAgreementKey,
+    private val store: WatchLinkStore,
+    private val walletRepo: WalletRepo,
+    private val seedStore: SeedStore,
+    private val bip39: Bip39,
+    private val sink: PhoneStateSink,
+    private val deviceLock: DeviceLock,
+    private val appId: String,
+    private val nowMs: () -> Long,
+) {
+    companion object {
+        private const val TAG = "PhoneLinkRepo"
+    }
+
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        @IoDispatcher ioDispatcher: CoroutineDispatcher,
+        transport: LinkTransport,
+        keys: LinkKeyStore,
+        agreementKey: WatchAgreementKey,
+        store: WatchLinkStore,
+        walletRepo: WalletRepo,
+        seedStore: SeedStore,
+        bip39: Bip39,
+        sink: PhoneStateSink,
+        deviceLock: DeviceLock,
+    ) : this(
+        ioDispatcher = ioDispatcher,
+        transport = transport,
+        keys = keys,
+        agreementKey = agreementKey,
+        store = store,
+        walletRepo = walletRepo,
+        seedStore = seedStore,
+        bip39 = bip39,
+        sink = sink,
+        deviceLock = deviceLock,
+        appId = context.packageName,
+        nowMs = System::currentTimeMillis,
+    )
+
+    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+
+    private val listener = object : WatchLinkListener {
+        override suspend fun applySettings(settings: SettingsDoc) {
+            val parsed = PhoneSettingsParser.fromPush(
+                primaryDisplay = settings.primaryDisplay,
+                displayUnit = settings.displayUnit,
+                selectedCurrency = settings.selectedCurrency,
+                isQuickPayEnabled = settings.isQuickPayEnabled,
+                quickPayAmount = settings.quickPayAmount,
+                quickPayDailyLimitMultiplier = settings.quickPayDailyLimitMultiplier,
+            )
+            sink.applySettings(parsed, PhoneStateSource.Push(settings.changedAtMs), nowMs())
+            Logger.info("Applied the settings the phone pushed", context = TAG)
+        }
+
+        override suspend fun erase() {
+            Logger.warn("Erasing the wallet as the paired phone asked", context = TAG)
+            walletRepo.eraseByPhone().getOrThrow()
+        }
+
+        override suspend fun onUnpaired() {
+            sink.onPushSourceGone()
+            Logger.info("Ended the pairing with the phone", context = TAG)
+        }
+    }
+
+    private val link = WatchLink(
+        transport = transport,
+        keys = keys,
+        store = store,
+        listener = listener,
+        info = { WatchInfo(Env.version, deviceLock.isSecure) },
+        nowMs = nowMs,
+    )
+
+    /** The paired phone, or null. */
+    val record: Flow<LinkRecord?> = store.record
+
+    private val _pairing = MutableStateFlow<WatchPairingStatus>(WatchPairingStatus.Idle)
+    val pairing: StateFlow<WatchPairingStatus> = _pairing.asStateFlow()
+
+    private val lock = Any()
+
+    @Volatile
+    private var session: WatchPairing? = null
+    private var isRestartPending = false
+
+    init {
+        transport.attach(::onPacket)
+        scope.launch {
+            // Keys that no record owns belong to a pairing that a wallet wipe took with the settings.
+            runSuspendCatching { if (store.load() == null) keys.clear() }
+                .onFailure { Logger.warn("Failed to delete link keys without a pairing", it, context = TAG) }
+        }
+    }
+
+    /**
+     * Starts waiting for the phone's hello, as the Pair screen comes up. One pairing runs at a time; its progress and
+     * its end show in [pairing]. While an earlier one is still ending, the new one starts as soon as it has.
+     */
+    fun startPairing(): Unit = synchronized(lock) {
+        if (session != null) {
+            isRestartPending = true
+            return
+        }
+        val pairing = WatchPairing(transport, link.pairingPackets, PairingEnv())
+        session = pairing
+        _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
+        val progress = scope.launch {
+            pairing.state.collect { state -> _pairing.update { WatchPairingStatus.Running(state) } }
+        }
+        scope.launch {
+            val result = runSuspendCatching { pairing.run().also { link.onPaired(it) } }
+            progress.cancel()
+            result.onFailure { Logger.warn("Failed to pair with the phone", it, context = TAG) }
+            val status = result.fold(
+                onSuccess = { WatchPairingStatus.Paired(isWalletReceived = it.mode == PairingMode.Transfer) },
+                onFailure = { WatchPairingStatus.Failed(it) },
+            )
+            onPairingEnd(status)
+        }
+    }
+
+    /** The wearer says the code matches the phone's. */
+    fun confirmPairing() {
+        session?.confirm()
+    }
+
+    /** Ends the pairing that runs, as when the Pair screen goes away, and forgets the last one's end. */
+    fun cancelPairing(): Unit = synchronized(lock) {
+        isRestartPending = false
+        session?.cancel() ?: _pairing.update { WatchPairingStatus.Idle }
+    }
+
+    private fun onPairingEnd(status: WatchPairingStatus) {
+        val isRestarting = synchronized(lock) {
+            session = null
+            isRestartPending.also { isRestartPending = false }
+        }
+        if (isRestarting) startPairing() else _pairing.update { status }
+    }
+
+    /** Tells the phone and forgets it. The wallet stays; also run before the wallet is removed from the watch. */
+    suspend fun unpair(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { link.unpair() }
+            .onFailure { Logger.warn("Failed to unpair from the phone", it, context = TAG) }
+    }
+
+    private suspend fun onPacket(packet: LinkPacket) {
+        runSuspendCatching { link.onPacket(packet) }
+            .onFailure { Logger.debug("Dropped a packet at '${packet.path}': '${it.message}'", context = TAG) }
+    }
+
+    private suspend fun walletSecret(): ByteArray? = withContext(ioDispatcher) {
+        if (!seedStore.exists()) return@withContext null
+        linkSecret(seedStore.load().getOrThrow())
+    }
+
+    private fun linkSecret(seed: WalletSeed): ByteArray {
+        val bytes = bip39.toSeed(seed.mnemonic, seed.passphrase)
+        return WalletLink.secret(bytes, Env.network.name).also { bytes.fill(0) }
+    }
+
+    /**
+     * Stores a wallet the phone sent, through the same door as a typed recovery phrase: the phrase must pass the
+     * BIP39 checksum, be for this build's network, and find no wallet on the watch; the seed store then refuses a
+     * key outside secure hardware in a release build.
+     */
+    private suspend fun storeSeed(payload: SeedPayload): SeedStoreResult = withContext(ioDispatcher) {
+        if (!payload.network.equals(Env.network.name, ignoreCase = true)) {
+            return@withContext SeedStoreResult.Refused(StoreFailure.WrongNetwork)
+        }
+        if (bip39.validate(payload.mnemonic.split(" ")) != Bip39Validation.Valid) {
+            return@withContext SeedStoreResult.Refused(StoreFailure.InvalidPhrase)
+        }
+        if (seedStore.exists()) return@withContext SeedStoreResult.Refused(StoreFailure.HasWallet)
+        val seed = WalletSeed(payload.mnemonic, payload.passphrase)
+        walletRepo.restore(seed).fold(
+            onSuccess = {
+                Logger.info("Stored the wallet the phone sent", context = TAG)
+                SeedStoreResult.Stored(linkSecret(seed))
+            },
+            onFailure = {
+                val failure = when (it) {
+                    is SeedStoreError.InsecureKey -> StoreFailure.InsecureKey
+                    is SeedStoreError.AlreadyExists -> StoreFailure.HasWallet
+                    else -> StoreFailure.Failed
+                }
+                SeedStoreResult.Refused(failure)
+            },
+        )
+    }
+
+    private inner class PairingEnv : WatchPairingEnv {
+        override val appId: String = this@PhoneLinkRepo.appId
+        override val name: String = Build.MODEL.orEmpty()
+        override val agreementKey: WatchAgreementKey = this@PhoneLinkRepo.agreementKey
+        override val keys: LinkKeyStore = this@PhoneLinkRepo.keys
+
+        override suspend fun watchId(): ByteArray = store.installId()
+
+        override suspend fun isLockSet(): Boolean = deviceLock.isSecure
+
+        override suspend fun walletSecret(): ByteArray? = this@PhoneLinkRepo.walletSecret()
+
+        override suspend fun storeSeed(seed: SeedPayload): SeedStoreResult = this@PhoneLinkRepo.storeSeed(seed)
+    }
+}
+
+/** Where the watch's side of a pairing stands. */
+sealed interface WatchPairingStatus {
+    data object Idle : WatchPairingStatus
+
+    data class Running(val state: PairingState) : WatchPairingStatus
+
+    /** Paired; [isWalletReceived] when the phone sent this watch its wallet. */
+    data class Paired(val isWalletReceived: Boolean) : WatchPairingStatus
+
+    data class Failed(val error: Throwable) : WatchPairingStatus
+}

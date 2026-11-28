@@ -6,6 +6,7 @@ import android.nfc.NfcAdapter
 import androidx.core.content.IntentCompat
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentRequest
+import to.bitkit.wearlink.LinkPaths
 
 /** What an intent that opened the app asks for, beyond showing it. */
 sealed interface LaunchRequest {
@@ -17,6 +18,9 @@ sealed interface LaunchRequest {
 
     /** Show the receive QR, as from the tile. */
     data object Receive : LaunchRequest
+
+    /** Show the Pair screen, as when the phone starts a pairing; it only shows a screen, so any app may ask. */
+    data object Pair : LaunchRequest
 
     /** Say that the tapped NFC tag holds no payment request the watch takes; never made from a link. */
     data object TagRefused : LaunchRequest
@@ -36,6 +40,7 @@ sealed interface LaunchRequest {
          */
         fun from(action: String?, data: String?, open: String?, tagTexts: List<String>? = null): LaunchRequest? {
             if (open == OPEN_RECEIVE) return Receive
+            if (action == Intent.ACTION_VIEW && data?.lowercase()?.startsWith(LinkPaths.PAIR_URI) == true) return Pair
             val input = when (action) {
                 Intent.ACTION_VIEW -> data
                 NfcAdapter.ACTION_NDEF_DISCOVERED -> tagInput(data, tagTexts)

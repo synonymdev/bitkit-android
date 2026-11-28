@@ -36,6 +36,7 @@ import to.bitkit.wear.ui.screens.activity.rememberNowSecs
 @Composable
 fun SettingsScreen(
     onAboutClick: () -> Unit,
+    onPairClick: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
@@ -46,6 +47,10 @@ fun SettingsScreen(
         uiState = uiState,
         nowMs = rememberNowSecs(loadedSecs = syncedSecs) * DateUtils.SECOND_IN_MILLIS,
         onAboutClick = onAboutClick,
+        onPairClick = onPairClick,
+        onUnpairClick = viewModel::onUnpairClick,
+        onUnpairConfirm = viewModel::onUnpairConfirm,
+        onUnpairDismiss = viewModel::onUnpairDismiss,
         onSyncClick = viewModel::onSyncClick,
         onRemoveClick = viewModel::onRemoveClick,
         onRemoveConfirm = viewModel::onRemoveConfirm,
@@ -59,6 +64,10 @@ private fun Content(
     uiState: SettingsUiState,
     nowMs: Long,
     onAboutClick: () -> Unit,
+    onPairClick: () -> Unit,
+    onUnpairClick: () -> Unit,
+    onUnpairConfirm: () -> Unit,
+    onUnpairDismiss: () -> Unit,
     onSyncClick: () -> Unit,
     onRemoveClick: () -> Unit,
     onRemoveConfirm: () -> Unit,
@@ -107,6 +116,28 @@ private fun Content(
                         .fillMaxWidth()
                         .transformedHeight(this, spec)
                         .testTag("WatchSettingsSync")
+                )
+            }
+            item {
+                val pairedPhone = uiState.pairedPhone
+                FilledTonalButton(
+                    onClick = if (pairedPhone == null) onPairClick else onUnpairClick,
+                    enabled = !uiState.isRemoving,
+                    icon = { RowIcon(R.drawable.ic_phone) },
+                    label = {
+                        val label = if (pairedPhone == null) R.string.settings__pair else R.string.settings__phone
+                        Text(stringResource(label))
+                    },
+                    secondaryLabel = pairedPhone?.let { name ->
+                        {
+                            Text(text = name, maxLines = 1, modifier = Modifier.testTag("WatchSettingsPairedName"))
+                        }
+                    },
+                    transformation = SurfaceTransformation(spec),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, spec)
+                        .testTag(if (pairedPhone == null) "WatchSettingsPair" else "WatchSettingsPaired")
                 )
             }
             if (uiState.isSyncFailed) {
@@ -175,6 +206,37 @@ private fun Content(
         },
         modifier = Modifier.semantics { testTagsAsResourceId = true }
     )
+    UnpairDialog(
+        isVisible = uiState.isUnpairDialogVisible,
+        onConfirm = onUnpairConfirm,
+        onDismiss = onUnpairDismiss,
+    )
+}
+
+@Composable
+private fun UnpairDialog(
+    isVisible: Boolean,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        visible = isVisible,
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.settings__unpair_confirm_title)) },
+        confirmButton = {
+            AlertDialogDefaults.ConfirmButton(
+                onClick = onConfirm,
+                modifier = Modifier.testTag("WatchPhoneUnpairConfirm")
+            )
+        },
+        dismissButton = {
+            AlertDialogDefaults.DismissButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("WatchPhoneUnpairCancel")
+            )
+        },
+        modifier = Modifier.semantics { testTagsAsResourceId = true }
+    )
 }
 
 /** How long before [nowMs] the phone's settings were imported; a time ahead of it counts as now. */
@@ -201,6 +263,10 @@ private fun Preview() {
             uiState = SettingsUiState(phoneSyncedAtMs = 0, isSyncFailed = true),
             nowMs = 120_000,
             onAboutClick = {},
+            onPairClick = {},
+            onUnpairClick = {},
+            onUnpairConfirm = {},
+            onUnpairDismiss = {},
             onSyncClick = {},
             onRemoveClick = {},
             onRemoveConfirm = {},
@@ -217,6 +283,10 @@ private fun PreviewRemoveConfirm() {
             uiState = SettingsUiState(isRemoveDialogVisible = true),
             nowMs = 0,
             onAboutClick = {},
+            onPairClick = {},
+            onUnpairClick = {},
+            onUnpairConfirm = {},
+            onUnpairDismiss = {},
             onSyncClick = {},
             onRemoveClick = {},
             onRemoveConfirm = {},
