@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
@@ -90,6 +91,11 @@ fun SendScreen(
                 SendEffect.Close -> currentOnClose()
             }
         }
+    }
+    // A flow that left the back stack, as for a new link or tap, is stopped at once and pays nothing under QuickPay.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onShownChange(true)
+        onStopOrDispose { viewModel.onShownChange(false) }
     }
     LaunchedEffect(uiState.isBusy) { currentOnBusyChange(uiState.isBusy) }
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
@@ -610,6 +616,14 @@ private fun PreviewFailed() {
             onHoldComplete = {},
             onCloseClick = {},
         )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewTagRefused() {
+    WearPreview {
+        TagRefusedScreen(onClose = {})
     }
 }
 

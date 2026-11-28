@@ -179,7 +179,10 @@ fun ReceiveQrScreen(
         ),
         onNfcSettingsClick = context::openNfcSettings,
         onQrTouch = { touches++ },
-        onShowClick = { isResting = false },
+        onShowClick = {
+            isResting = false
+            viewModel.onShow()
+        },
         onRefreshClick = viewModel::onRefreshClick,
         modifier = modifier
     )

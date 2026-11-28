@@ -45,7 +45,7 @@ class ReceiveViewModelTest : BaseUnitTest() {
 
     /** The watch's wall clock, which the tests move apart from the scheduler's time, as a sleeping watch does. */
     private var now = NOW
-    private val revoked = mutableListOf<String>()
+    private var revocations = 0
 
     @Before
     fun setUp() {
@@ -58,7 +58,7 @@ class ReceiveViewModelTest : BaseUnitTest() {
     private val nfcMonitor = FakeNfcMonitor()
 
     private fun createSut() =
-        ReceiveViewModel(paymentsRepo, walletRepo, settingsStore, nfcMonitor, { now }, revoked::add)
+        ReceiveViewModel(paymentsRepo, walletRepo, settingsStore, nfcMonitor, { now }, { revocations++ })
             .also { created += it }
 
     /** An unpaid invoice is replaced forever, so the view models stop before the test drains its scheduler. */
@@ -407,11 +407,38 @@ class ReceiveViewModelTest : BaseUnitTest() {
         whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
         whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { paid.await() }
         createSut()
-        assertTrue(revoked.isEmpty())
+        assertEquals(0, revocations)
 
         paid.complete(payment(21_000uL))
 
-        assertEquals(listOf("lightning:$BOLT11"), revoked)
+        assertEquals(1, revocations)
+    }
+
+    @Test
+    fun `a payment takes whatever the nfc service holds, also when the invoice on screen has no tag request`() = test {
+        val paid = CompletableDeferred<WatchPayment>()
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { paid.await() }
+        val sut = createSut()
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        assertNull(sut.uiState.value.nfcUri)
+
+        paid.complete(payment(21_000uL))
+
+        assertEquals(1, revocations)
+    }
+
+    @Test
+    fun `an invoice without a tag request is not current for the tag, though it has not expired`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        assertTrue(sut.isTagCurrent())
+
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+
+        assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
+        assertFalse(sut.isTagCurrent())
     }
 
     @Test
@@ -477,6 +504,55 @@ class ReceiveViewModelTest : BaseUnitTest() {
 
         assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
         verify(paymentsRepo, times(1)).createInvoice()
+    }
+
+    @Test
+    fun `a screen that shows again after a sleep has the invoice replaced on time by the wall clock`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        // Half the invoice's life passes in sleep, where the timers stand still, and the watch stays awake after.
+        now += LIFETIME / 2
+        sut.onShow()
+        verify(paymentsRepo, times(1)).createInvoice()
+
+        val left = LIFETIME / 2 - ReceiveViewModel.EXPIRY_MARGIN.inWholeSeconds
+        now += left - 1
+        testScheduler.advanceTimeBy((left - 1).seconds)
+        verify(paymentsRepo, times(1)).createInvoice()
+
+        now += 2
+        testScheduler.advanceTimeBy(2.seconds)
+        verify(paymentsRepo, times(2)).createInvoice()
+    }
+
+    @Test
+    fun `a screen that shows again after a sleep ends the tag request at the wall clock's expiry`() = test {
+        whenever(paymentsRepo.createInvoice())
+            .thenReturn(Result.success(invoice()))
+            .thenReturn(Result.failure(ReceiveError.NotReady()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        // The replacement is under way, and fails for as long as it is tried.
+        val awake = LIFETIME - ReceiveViewModel.EXPIRY_MARGIN.inWholeSeconds + 1
+        now += awake
+        testScheduler.advanceTimeBy(awake.seconds)
+
+        // Half a minute of sleep, then awake again with less than that left on the invoice.
+        now += 30
+        sut.onShow()
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+
+        now += 28
+        testScheduler.advanceTimeBy(28.seconds)
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+
+        // The replacement's own timer runs half a minute late, so the QR is still there; the tag is not.
+        now += 2
+        testScheduler.advanceTimeBy(2.seconds)
+        assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
+        assertNull(sut.uiState.value.nfcUri)
     }
 
     @Test
