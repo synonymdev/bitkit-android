@@ -310,6 +310,9 @@ class WalletRepo @Inject constructor(
         }
         // A disconnect that failed earlier left Spark connected under a disconnected status.
         val isDisconnected = disconnectQuietly()
+        // Locked again: a start that an unlock began while the disconnect waited, as for a send to end, found Spark
+        // still connected and may have reached ready. The unlock, handled after this, then starts the wallet fresh.
+        _walletState.update { if (it.status in disconnectedStatuses) it else it.copy(status = WalletStatus.Locked) }
         if (isDisconnected && previous.status !in disconnectedStatuses) {
             Logger.info("Disconnected wallet because the watch locked", context = TAG)
         }

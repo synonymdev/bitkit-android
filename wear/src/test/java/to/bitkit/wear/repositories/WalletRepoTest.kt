@@ -1014,6 +1014,34 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that an unlock began while the lock still disconnects never leaves a disconnected wallet ready`() =
+        test {
+            whenever(seedStore.load()).thenReturn(Result.success(seed))
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            var isConnected = false
+            whenever(sparkService.connect(seed, 0)).doSuspendableAnswer {
+                isConnected = true
+                true
+            }
+            sut.start()
+            // The disconnect waits, as for a send that is still inside Spark.
+            val disconnected = CompletableDeferred<Unit>()
+            whenever(sparkService.disconnect()).doSuspendableAnswer {
+                disconnected.await()
+                isConnected = false
+            }
+            deviceLock.isLocked.update { true }
+
+            // The window regains focus after an unlock: this start finds Spark still connected.
+            deviceLock.pendingIsLocked = false
+            sut.refreshLock()
+            disconnected.complete(Unit)
+
+            assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+            assertTrue(isConnected)
+        }
+
+    @Test
     fun `a lock leaves a paused wallet paused and a removed one removed, and still disconnects`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
