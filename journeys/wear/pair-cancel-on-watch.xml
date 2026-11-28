@@ -1,0 +1,18 @@
+<journey name="wear pair cancel on watch">
+  <description>
+    The wearer cancels at the code: the watch's Pair screen closes, the phone says the pairing was cancelled on the
+    watch, and nothing is paired. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket. The watch holds the phone's
+    wallet and is not paired, as for pair-same-wallet.xml. Watch: on the Settings page. Phone: on Home.
+  </description>
+  <actions>
+    <action>On the watch, tap Pair phone (tag "WatchSettingsPair")</action>
+    <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 15 s until the watch lists "WatchPairCode"</action>
+    <action>On the watch, tap ✕ (tag "WatchPairCancel")</action>
+    <action>Verify the watch lists "WatchSettingsPair" within 5 s</action>
+    <action>Wait up to 5 s until the phone lists "PairedWatchPairError" reading "Pairing was cancelled on the watch."</action>
+    <action>On the phone, tap OK (tag "PairedWatchPairClose") and verify "PairedWatchPair" is listed</action>
+  </actions>
+</journey>

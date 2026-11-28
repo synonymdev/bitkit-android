@@ -1,0 +1,15 @@
+<journey name="wear pair unpair from watch">
+  <description>
+    Unpair on the watch asks first, then ends the pairing on both devices. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired. Watch: on the Settings
+    page. Phone: Settings › Watch open, listing "PairedWatchName".
+  </description>
+  <actions>
+    <action>On the watch, tap Phone (tag "WatchSettingsPaired")</action>
+    <action>Tap ✕ (tag "WatchPhoneUnpairCancel") and verify "WatchSettingsPaired" is still listed</action>
+    <action>Tap Phone (tag "WatchSettingsPaired") again, then ✓ (tag "WatchPhoneUnpairConfirm")</action>
+    <action>Verify the watch lists "WatchSettingsPair" within 5 s</action>
+    <action>Wait up to 10 s until the phone lists "PairedWatchPair" and no "PairedWatchName"</action>
+  </actions>
+</journey>
