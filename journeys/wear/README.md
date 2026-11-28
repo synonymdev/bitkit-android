@@ -752,8 +752,10 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
    blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
    - Expected: "Can't pay own invoice" with OK, and no hold to pay.
-7. **TalkBack says how a pending payment ended.** Needs no NFC, only TalkBack, which the journey environment
-   cannot hear: turn TalkBack on and run `send-hold-invoice-pending.xml` by hand twice. The first time claim the
+7. **TalkBack says how a pending payment ended.** Its setup is not this section's: it needs the local `./spark`
+   stack, for Alice's hold invoice ([Hold invoices](#hold-invoices)), with the watch's wallet funded on it, and no
+   phone and no NFC, so the emulator works too. It is a manual test only because the journey environment cannot
+   hear TalkBack: turn TalkBack on and run `send-hold-invoice-pending.xml` by hand twice. The first time claim the
    payment while "Pending" still shows, the second time after it closed, from the Balance page.
    - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
      once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
