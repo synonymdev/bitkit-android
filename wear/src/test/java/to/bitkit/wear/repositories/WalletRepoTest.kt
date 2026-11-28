@@ -837,6 +837,82 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start whose sync reaches Spark without a network ends offline, and ready once the network returns`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        networkMonitor.isOnline.update { false }
+
+        sut.start()
+
+        // A local stack is reached over adb's loopback, which airplane mode leaves up.
+        assertEquals(WalletState(WalletStatus.Offline, 21_000uL, hasSynced = true), sut.walletState.value)
+
+        networkMonitor.isOnline.update { true }
+
+        verify(sparkService, times(2)).syncWallet()
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a wallet paused when the network went is offline when the app returns, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        networkMonitor.isOnline.update { false }
+        val seen = mutableListOf<WalletStatus>()
+        val collector = launch { sut.walletState.collect { seen += it.status } }
+
+        foregroundMonitor.isForeground.update { true }
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+        assertFalse(WalletStatus.Ready in seen)
+        collector.cancel()
+    }
+
+    @Test
+    fun `a wallet locked when the network went is offline after the unlock, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        deviceLock.isLocked.update { true }
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        networkMonitor.isOnline.update { false }
+
+        deviceLock.isLocked.update { false }
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `the network going while the wallet syncs ends offline, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        whenever(sparkService.syncWallet()).doSuspendableAnswer {
+            networkMonitor.isOnline.update { false }
+            synced
+        }
+
+        sut.start()
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `the retry of an offline wallet without a network stays offline`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        networkMonitor.isOnline.update { false }
+
+        sut.start()
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
     fun `the network returning leaves an error for the wearer to retry`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.syncWallet()).thenReturn(offline)

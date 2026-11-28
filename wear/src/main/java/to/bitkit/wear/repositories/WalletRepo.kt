@@ -161,7 +161,9 @@ class WalletRepo @Inject constructor(
      * watch with a screen lock ever is. A wipe that did not complete is finished first, and nothing connects while
      * one runs. When the seed key is certainly lost, the wallet is wiped and [WalletStatus.Removed] reported. A sync
      * that does not reach Spark fails the start: [WalletStatus.Offline] once this session has synced,
-     * [WalletStatus.Error] before. A start that a wipe, a lock or the background overtook connects nothing and leaves
+     * [WalletStatus.Error] before. A sync that reaches Spark while the watch has no network ends in
+     * [WalletStatus.Offline] too, never ready.
+     * A start that a wipe, a lock or the background overtook connects nothing and leaves
      * the state to them. When a wipe ran or began before the start's second token check, the start puts back the
      * status it found; a wipe that begins later reports its own status when it ends. When the network, an
      * unlock or the app came back while a start that then failed was running, the start runs once more. Its caller
@@ -241,10 +243,16 @@ class WalletRepo @Inject constructor(
     private fun markReady(wipeToken: Int) {
         if (!sparkService.isCurrent(wipeToken)) throw SparkError.WipeInProgress()
         checkStillStarting()
+        // A sync can reach Spark without a network, as over a local stack or a link the system does not count: the
+        // watch pays only online, so such a wallet is offline with its balance confirmed, never ready.
+        val status = if (networkMonitor.isOnline.value) WalletStatus.Ready else WalletStatus.Offline
         val previous = _walletState.getAndUpdate {
-            if (it.status == WalletStatus.Connecting) it.copy(status = WalletStatus.Ready, hasSynced = true) else it
+            if (it.status == WalletStatus.Connecting) it.copy(status = status, hasSynced = true) else it
         }
         if (previous.status != WalletStatus.Connecting) throw WalletError.Overtaken()
+        if (status == WalletStatus.Offline) Logger.info("Kept synced wallet offline without a network", context = TAG)
+        // The network can go between the read above and the status: its loss found nothing ready to mark.
+        if (!networkMonitor.isOnline.value) onNetworkLoss()
     }
 
     private suspend fun onStartFailure(error: Throwable) {
@@ -481,7 +489,10 @@ enum class WalletStatus {
     Connecting,
     Ready,
 
-    /** This session synced, but the last sync did not reach Spark, so the balance shown is the last one known. */
+    /**
+     * This session synced, but the last sync did not reach Spark, so the balance shown is the last one known, or the
+     * watch has no network.
+     */
     Offline,
 
     /** The wallet could not be loaded, and no sync reached Spark this session. */
