@@ -16,10 +16,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -37,8 +36,9 @@ private val OUTCOME_ICON_SIZE = 48.dp
 /**
  * Tells, over whatever screen is up, how a payment ended that the watch had reported as pending or unknown: a check
  * for one that was sent or a cross for one that failed, with its amount and a haptic, for a moment. It is no screen
- * and takes no action: touches and Back wait until it is gone. A screen reader is told it as one line, such as
- * "Sent, ₿ 1 000", when it appears; the caller hides the screen beneath from it meanwhile. Nothing shows in ambient
+ * and takes no action: touches and Back do nothing until it is gone. To a screen reader it is one line, such
+ * as "Sent, ₿ 1 000", and a pane with that title, so that it is said when it appears (not tried with TalkBack on a
+ * watch yet); the caller hides the screen beneath from it meanwhile. Nothing shows in ambient
  * mode, where the outcome waits for the watch to wake.
  */
 @Composable
@@ -79,12 +79,14 @@ internal fun OutcomeContent(
                     while (true) awaitPointerEvent().changes.forEach { it.consume() }
                 }
             }
-            // One node that is announced as it appears: the status and the amount, which the icon alone would not
-            // say. The tag sits here too, as the children's own semantics are dropped.
+            // One node with the status and the amount, which the icon alone would not say. It is a pane with that
+            // title, as a screen reader is told of a pane that appears and of its title changing, while a live
+            // region is announced only on a node that was already there. The tag sits here too, as the children's
+            // own semantics are dropped.
             .clearAndSetSemantics {
                 testTag = tag
                 contentDescription = description
-                liveRegion = LiveRegionMode.Polite
+                paneTitle = description
             }
     ) {
         Icon(
