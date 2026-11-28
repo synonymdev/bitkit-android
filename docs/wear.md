@@ -1031,7 +1031,7 @@ holders the verdict is shown and stored, and refuses nothing: a seed holder is t
 
 | What | Phone | Watch |
 |---|---|---|
-| Two AES-256-GCM link keys | AndroidKeyStore, imported, not extractable; StrongBox when it takes them, else the TEE | The same |
+| Two AES-256-GCM link keys | AndroidKeyStore, imported, not extractable; StrongBox when it takes them (Android 12 and later), else the TEE | AndroidKeyStore, imported, not extractable; StrongBox when it takes them, else the TEE |
 | Pairing record | `watch_link.json`, device-local, in no backup: a restored phone pairs again | The settings file, which the wallet's wipe clears |
 | Install id | The same file | The settings file |
 | Count of unfinished transfers | The same file | — |

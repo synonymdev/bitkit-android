@@ -3,6 +3,7 @@ package to.bitkit.watch
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.core.net.toUri
 import androidx.wear.remote.interactions.RemoteActivityHelper
 import com.google.android.gms.tasks.Task
 import com.google.android.gms.wearable.CapabilityClient
@@ -69,7 +70,7 @@ class WatchDataLayerTransport @Inject constructor(
 
     /** Brings the watch app to the front with [uri]; a listener service on the watch may not start an activity. */
     override suspend fun open(nodeId: String, uri: String): Unit = suspendCancellableCoroutine { continuation ->
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri)).addCategory(Intent.CATEGORY_BROWSABLE)
+        val intent = Intent(Intent.ACTION_VIEW, uri.toUri()).addCategory(Intent.CATEGORY_BROWSABLE)
         val future = remoteActivityHelper.startRemoteActivity(intent, nodeId)
         future.addListener(
             {

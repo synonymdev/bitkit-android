@@ -2,6 +2,7 @@ package to.bitkit.watch
 
 import android.content.Context
 import android.content.pm.PackageManager
+import android.os.Build
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -18,9 +19,10 @@ import javax.inject.Singleton
 
 /**
  * The link keys as AES-256-GCM keys imported into AndroidKeyStore: StrongBox when the phone has one that takes the
- * key, else the trusted execution environment. Once imported a key cannot be read back. Unlike the seed key they are
- * not bound to an unlocked phone, so the watch's status can be read while it is locked; they protect settings
- * and commands, never funds. The watch app's `KeystoreLinkKeys` is the same class.
+ * key (Android 12 and later), else the trusted execution environment. Once imported a key cannot be read back.
+ * Unlike the seed key they are not bound to an unlocked phone, so the watch's status can be read while it is locked;
+ * they protect settings and commands, never funds. The watch app's `KeystoreLinkKeys` is the same class but for
+ * that API check.
  */
 @Singleton
 class KeystoreLinkKeys @Inject constructor(
@@ -38,7 +40,9 @@ class KeystoreLinkKeys @Inject constructor(
 
     override fun import(alias: String, key: ByteArray) = guarded {
         val entry = KeyStore.SecretKeyEntry(SecretKeySpec(key, KeyProperties.KEY_ALGORITHM_AES))
-        val hasStrongBox = context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
+        // Importing into StrongBox needs API 31; an older phone keeps the keys in the trusted environment.
+        val hasStrongBox = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_STRONGBOX_KEYSTORE)
         if (hasStrongBox && runCatching { keyStore.setEntry(alias, entry, protection(isStrongBox = true)) }.isSuccess) {
             return@guarded
         }
@@ -76,7 +80,7 @@ class KeystoreLinkKeys @Inject constructor(
             .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
             .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
             .setRandomizedEncryptionRequired(true)
-            .setIsStrongBoxBacked(isStrongBox)
+            .apply { if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) setIsStrongBoxBacked(isStrongBox) }
             .build()
 
     private inline fun <T> guarded(block: () -> T): T = runCatching(block).getOrElse {

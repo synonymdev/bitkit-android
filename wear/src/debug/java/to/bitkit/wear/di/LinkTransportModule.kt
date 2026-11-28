@@ -1,9 +1,10 @@
 package to.bitkit.wear.di
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.StrictMode
+import androidx.core.net.toUri
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -44,13 +45,20 @@ object LinkTransportModule {
         return SocketLinkTransport(
             isServer = true,
             scope = CoroutineScope(SupervisorJob() + ioDispatcher),
-            onOpen = { uri ->
-                val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri), context, MainActivity::class.java)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                runCatching { context.startActivity(intent) }
-                    .onFailure { Logger.warn("Failed to open '$uri' for the debug socket", it, context = TAG) }
-            },
+            onOpen = { uri -> open(context, uri) },
         )
+    }
+
+    /**
+     * Stands in for the phone's remote launch of the Pair screen. It starts from the application context, which
+     * needs its own task flag; the activity is `singleTask`, so Recents still shows the app once.
+     */
+    @SuppressLint("WearRecents")
+    private fun open(context: Context, uri: String) {
+        val intent = Intent(Intent.ACTION_VIEW, uri.toUri(), context, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { Logger.warn("Failed to open '$uri' for the debug socket", it, context = TAG) }
     }
 
     /** Looks for the marker file where it is asked, which may be the main thread at launch: one `stat`. */

@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <!-- What the watch app looks for to find this phone app. Play services reads this array by name, so nothing in
-         the code refers to it. -->
-    <string-array name="android_wear_capabilities" translatable="false">
+         the code refers to it. The phone's release build does not shrink resources; if it ever does, this array
+         needs a keep rule, as the watch app's has (wear/src/main/res/raw/keep.xml). -->
+    <string-array name="android_wear_capabilities" translatable="false" tools:ignore="UnusedResources">
         <item>bitkit_phone_v1</item>
     </string-array>
 </resources>
