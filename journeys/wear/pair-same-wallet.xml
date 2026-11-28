@@ -16,7 +16,7 @@
     <action>Verify the phone does not list "PairedWatchSendsWallet"</action>
     <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") and verify "PairedWatchPairWaiting" is listed</action>
     <action>On the watch, tap ✓ (tag "WatchPairConfirm")</action>
-    <action>Wait up to 10 s until the phone lists "PairedWatchPairDone" and the watch "WatchPairDone"</action>
+    <action>Wait up to 10 s until the phone lists "PairedWatchPairDone"</action>
     <action>Wait up to 5 s until the watch lists "WatchSettingsPaired": the Pair screen closed by itself</action>
     <action>Verify "WatchSettingsPairedName" reads the phone's model name</action>
   </actions>

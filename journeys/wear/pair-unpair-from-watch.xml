@@ -3,7 +3,7 @@
     Unpair on the watch asks first, then ends the pairing on both devices. Two emulators over the debug socket.
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired. Watch: on the Settings
-    page. Phone: Settings › Watch open, listing "PairedWatchName".
+    page. Phone: the Watch sheet open (Settings › General › Watch), listing "PairedWatchName".
   </description>
   <actions>
     <action>On the watch, tap Phone (tag "WatchSettingsPaired")</action>
