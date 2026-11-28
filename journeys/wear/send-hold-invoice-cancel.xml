@@ -1,34 +1,25 @@
 <journey name="wear send hold invoice cancel">
   <description>
-    A hold invoice whose receiver cancels it fails after the watch reported it as pending. The watch tells the
-    wearer: a cross with the amount shows over the current screen for 2 s, the balance is back to what it was and
-    Activity shows the payment as failed. Emulator and physical watch.
+    A payment the watch reported as pending fails when its receiver cancels it, and the watch tells the wearer: a
+    cross shows over the current screen for 2 s, read by a screen reader as "Payment failed" with the amount, the
+    balance is back to what it was and Activity shows the payment as failed. Emulator and physical watch.
 
-    Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
-    see journeys/wear/README.md › Local ./spark stack, with the app open on the Balance page and the loading ring
-    stopped. README › Hold invoices has the commands, README › Holding to pay the hold gesture. The pending result
-    shows for 5 s and the outcome for 2 s, so read the layout at least once a second while waiting for them. The
-    app stays on screen for the whole journey.
+    Precondition: send-hold-invoice-pending.xml was run just before, on the same emulator or watch, and its payment
+    is still pending: keep its &lt;balance&gt; and &lt;hash&gt;. The app is still open on the Balance page. README ›
+    Hold invoices has the cancel command. The outcome shows for 2 s, so read the layout at least once a second while
+    waiting for it. The app stays on screen for the whole journey.
   </description>
   <actions>
-    <action>Note the text of "WatchHomeBalance" as &lt;balance&gt;</action>
-    <action>Make a hold invoice of 1 000 sats as in README › Hold invoices and note &lt;hash&gt; and &lt;invoice&gt;</action>
+    <action>Verify "WatchHomeBalance" does not read &lt;balance&gt;: the amount and its fee are held while pending</action>
     <action>Run `adb logcat -c`</action>
-    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 10 s until "WatchSendHold" is listed</action>
-    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 20 s until "WatchSendPending" is listed</action>
-    <action>Verify "WatchSendResultAmount" reads "1 000"</action>
-    <action>Wait up to 10 s until "WatchHomeBalance" is listed and "WatchSendPending" is not</action>
-    <action>Verify "WatchHomeBalance" no longer reads &lt;balance&gt;: the amount and its fee are held while pending</action>
     <action>Cancel the payment as in README › Hold invoices, with &lt;hash&gt;</action>
     <action>Wait up to 20 s until "WatchOutcomeFailed" is listed</action>
-    <action>Verify "WatchOutcomeAmount" reads "1 000"</action>
+    <action>Verify "WatchOutcomeFailed" has the content-desc "Payment failed, ₿ 1 000"</action>
     <action>Wait 3 s</action>
-    <action>Verify "WatchOutcomeFailed" is not listed</action>
     <action>Verify "WatchHomeBalance" reads &lt;balance&gt; again</action>
     <action>Verify `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` prints 1</action>
-    <action>Swipe the pager left twice to Activity: `adb shell input swipe 400 227 60 227 300`, twice</action>
+    <action>Swipe the pager left to Settings: `adb shell input swipe 400 227 60 227 300`</action>
+    <action>Swipe the pager left again, to Activity: `adb shell input swipe 400 227 60 227 300`</action>
     <action>Tap "WatchActivityItem-0"</action>
     <action>Verify "WatchActivityDetailStatus" reads "Failed"</action>
   </actions>

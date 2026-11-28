@@ -1,36 +1,23 @@
 <journey name="wear send pending reopen">
   <description>
     An invoice whose payment is still pending, opened again, is not offered for a second hold to pay: the watch
-    shows "Pending" with the amount straight away, without the review, and closes by itself. Once the payment
-    settled, the same link ends on "Already paid". Emulator and physical watch.
+    shows "Pending" with the amount straight away, without the review, and closes by itself. Emulator and physical
+    watch.
 
-    Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
-    see journeys/wear/README.md › Local ./spark stack, with the app open on the Balance page and the loading ring
-    stopped. README › Hold invoices has the commands, README › Holding to pay the hold gesture. The pending result
-    shows for 5 s and the outcome for 2 s, so read the layout at least once a second while waiting for them. The
-    app stays on screen for the whole journey.
+    The payment is still pending at the end: run send-paid-reopen.xml next, or cancel the payment as in README ›
+    Hold invoices.
+
+    Precondition: send-hold-invoice-pending.xml was run just before, on the same emulator or watch, and its payment
+    is still pending: keep its &lt;invoice&gt;. The app is still open on the Balance page. The pending result shows
+    for 5 s, so read the layout at least once a second while waiting for it.
   </description>
   <actions>
-    <action>Make a hold invoice of 1 000 sats as in README › Hold invoices and note &lt;preimage&gt;, &lt;hash&gt; and &lt;invoice&gt;</action>
+    <action>Note the text of "WatchHomeBalance" as &lt;pending balance&gt;</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 10 s until "WatchSendHold" is listed</action>
-    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 20 s until "WatchSendPending" is listed</action>
-    <action>Wait up to 10 s until "WatchHomeBalance" is listed and "WatchSendPending" is not</action>
-    <action>Note the text of "WatchHomeBalance" as &lt;balance&gt;</action>
-    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev` again</action>
     <action>Wait up to 5 s until "WatchSendPending" is listed, reading the layout at least once a second</action>
     <action>Verify "WatchSendResultAmount" reads "1 000"</action>
-    <action>Verify "WatchSendHold" was not listed in any layout read since the link was opened again</action>
-    <action>Wait up to 10 s until "WatchHomeBalance" is listed and "WatchSendPending" is not</action>
-    <action>Verify "WatchHomeBalance" still reads &lt;balance&gt;: nothing was paid a second time</action>
-    <action>Claim the payment as in README › Hold invoices, with &lt;preimage&gt; and &lt;hash&gt;</action>
-    <action>Wait up to 20 s until "WatchOutcomeSent" is listed</action>
-    <action>Wait 3 s</action>
-    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev` once more</action>
-    <action>Wait up to 10 s until "WatchSendError" is listed</action>
-    <action>Verify "WatchSendError" reads "Already paid" and "WatchSendHold" is not listed</action>
-    <action>Tap "WatchSendClose"</action>
-    <action>Verify "WatchHomeBalance" still reads &lt;balance&gt;</action>
+    <action>Verify "WatchSendHold" was not listed in any layout read since the link was opened</action>
+    <action>Wait up to 10 s until "WatchHomeBalance" is listed</action>
+    <action>Verify "WatchHomeBalance" still reads &lt;pending balance&gt;: nothing was paid a second time</action>
   </actions>
 </journey>
