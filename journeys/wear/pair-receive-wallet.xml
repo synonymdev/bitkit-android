@@ -3,21 +3,24 @@
     A watch without a wallet is set up from the phone: both screens show one code, each confirms it, and the phone
     sends the watch its wallet. The watch then opens Home and holds an encrypted seed. Two emulators over the debug
     socket, whose Keystore cannot be attested, so the phone's Watch sheet says the watch is not verified; a release
-    build refuses here (manual test 3 in journeys/wear/README.md › Manual tests for pairing). The phone has no PIN
-    in this journey; pair-receive-wallet-pin.xml covers the phone's check.
+    build refuses here (manual test 3 in journeys/wear/README.md › Manual tests for pairing). The phone needs a
+    PIN to send its wallet: pair-receive-wallet-pin.xml covers leaving that check, and
+    pair-receive-wallet-no-pin.xml a phone without one.
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket. Phone: a dev build with a wallet
-    and no PIN, on Home. Watch: Fresh app, on onboarding. PHONE and WATCH are the two serials.
+    and the PIN 1111 set (Settings › Security › PIN Code), biometrics off, on Home. Watch: Fresh app, on onboarding.
+    PHONE and WATCH are the two serials.
   </description>
   <actions>
     <action>On the watch, tap From phone (tag "WatchOnboardingFromPhone") and verify "WatchPairWaiting" is listed</action>
     <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
-    <action>Wait up to 10 s until "PairedWatchStatus" names the watch as ready to pair, then tap "PairedWatchPair"</action>
+    <action>Wait up to 10 s until "PairedWatchStatus" names the watch as ready to pair (the sheet looks again every 3 s), then tap "PairedWatchPair"</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
     <action>Verify the watch lists "WatchPairCode" with the same six digits</action>
     <action>Verify the phone lists "PairedWatchSendsWallet" and "PairedWatchUnverified"</action>
-    <action>On the watch, tap ✓ (tag "WatchPairConfirm")</action>
-    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm")</action>
+    <action>On the watch, tap Match (tag "WatchPairConfirm")</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") and verify the PIN pad is listed (tag "N1")</action>
+    <action>Enter the PIN: tap "N1" four times</action>
     <action>Wait up to 20 s until the phone lists "PairedWatchPairDone"</action>
     <action>Wait up to 15 s until the watch lists "WatchHomePager"</action>
     <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists one file, the encrypted seed</action>

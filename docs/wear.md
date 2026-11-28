@@ -320,7 +320,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   rings, such as hold-to-pay.
 - **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter
   Tight; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
-  clear; no stacked button lists. Icon and text buttons morph their shape on press and the theme uses the expressive
+  clear; no stacked button lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's
+  button: a screen's confirm or dismiss action is a short text `EdgeButton` ("Match", "OK") or a watch gesture.
+  The two questions asked in a dialog (Remove wallet, Unpair phone) are the platform's alert dialog with its own
+  ✕/✓ pair. Icon and text buttons morph their shape on press and the theme uses the expressive
   (spring) motion scheme. Icons are vector drawables in `res/drawable`, with no icon library.
 
 ## Payments
@@ -874,8 +877,10 @@ This is part 1 of the pairing work. Parts 2 and 3 are later PRs and are named wh
 self-send guard's invoice hashes, the QuickPay counts and the send records; part 3 adds watch-specific limits, a
 payment handed from the phone to the watch and the prompt to install the watch app.
 
-- **Off on mainnet.** The phone's Watch row and its listener are behind `Env.isWatchLinkEnabled`, which is false on
-  mainnet for as long as the watch app is (#2152). The watch's own switch is `Env.IS_MAINNET_ENABLED`.
+- **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
+  phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
+  listener service, which is in every flavor's manifest, drops every packet it is handed. A debug build on mainnet
+  sends no wallet to an unverified watch either. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
 - **One watch.** The phone keeps one paired watch and the watch one paired phone. Pairing again replaces the
   earlier pairing and deletes its keys.
 
@@ -943,9 +948,11 @@ it holds a wallet.
 2. **Reply** (watch to phone, in clear). The watch's Keystore generates a P-256 key for this handshake whose only
    purpose is a key agreement, attested with a challenge that is the hash of the hello. The watch sends its
    install id, a nonce, its model name, whether it holds a wallet, the key and the attestation's certificate chain.
-3. **Attestation check.** The phone verifies the chain (see Key attestation). For a watch without a wallet, which
-   is to receive the seed, a failed check ends the pairing here: before the phone has revealed its key, and long
-   before any seed is read. A debug build alone goes on, and says so in the sheet.
+3. **Attestation check.** The phone verifies the chain and, for a chain that passes, reads Google's list of
+   revoked attestation certificates (see Key attestation). For a watch without a wallet, which is to receive the
+   seed, a failed check, a listed certificate or a list that cannot be read ends the pairing here: before the
+   phone has revealed its key, and long before any seed is read. A debug build alone goes on, and says so in the
+   sheet. A phone whose app has no PIN ends here too, for such a watch: see The phone's check.
 4. **Reveal** (phone to watch, in clear). The phone sends the public key it committed to. The watch checks the
    commitment, so a relay cannot have picked the phone's key after seeing the watch's.
 5. **Keys.** Both run the key agreement and derive, with HKDF-SHA256 over the shared secret, salted with the hash
@@ -958,7 +965,7 @@ it holds a wallet.
    "Different wallet" on both screens.
 7. **The code on both screens.** Each user confirms that the two codes match, and each confirmation sends an
    encrypted accept. Nothing more happens until both arrived.
-8. **Only for a watch without a wallet: the seed.** The phone's Pair button first runs the phone's own PIN or
+8. **Only for a watch without a wallet: the seed.** The phone's Pair button first runs the app's PIN or
    biometric check. Then the phone reads the recovery phrase and passphrase from its keychain, encrypts them with
    AES-256-GCM under its handshake key with the transcript as associated data, and sends that one message. The
    watch decrypts it, checks the network and the BIP39 checksum, stores it through `WalletRepo.restore`, which is
@@ -967,7 +974,11 @@ it holds a wallet.
 9. **Stored.** Both import the two link keys into their Keystore and write their record. The phone pushes its
    settings at once.
 
-A ceremony lasts at most 90 s. Either side can cancel, which tells the other; the other shows one line.
+A ceremony lasts at most 90 s. Either side can cancel at any step, which tells the other; the other shows one line.
+On the phone a cancel also ends a pairing that is still looking for the watch, before anything was opened or sent
+on it, and one that waits for Google's list. A pairing started while the cancelled one is still ending (its abort
+is on its way) starts as soon as that has ended, and the cancelled one's end is never shown; `WatchLinkRepo` and
+`PhoneLinkRepo` both keep this under one lock.
 
 **What the code is for.** Between two holders of one wallet (step 6) the code is not what keeps a stranger out:
 without the seed nobody passes the proof. It tells each user which device answered. For a watch without a wallet
@@ -975,7 +986,8 @@ the code is what tells the watch from a relay in the middle: a relay that runs i
 side makes the two screens show different codes, except by a chance of one in a million per try.
 
 **Tries are counted.** `PairingThrottle` counts every seed transfer when it starts, before the reveal, and only a
-finished transfer clears the count. After three unfinished ones nothing starts for 10 minutes. The count is in
+finished transfer clears the count. After three unfinished ones nothing starts for 10 minutes; the sheet says to
+try again later. The count is in
 the phone's link store, so a restart does not clear it.
 
 ### Seed transfer: the controls
@@ -987,10 +999,12 @@ test.
 |---|---|---|
 | Both users confirm one code before anything is sent | `PairingSession.exchangeAccepts`; the phone reads the seed only after both accepts | `PairingTest`: "no seed is read or sent before the watch confirmed", "…before the phone's user confirmed" |
 | The watch's key is attested before any seed leaves | `PhonePairing`, before the reveal | `PairingTest`: "an unverified attestation refuses the transfer before the phone reveals its key", and one test per reason; `AttestationVerifierTest` |
-| A release build never sends to an unverified watch | `WatchLinkRepo` passes `Env.isDebug` as the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…" |
+| No certificate of the chain is revoked | `PhonePairing.checkStatus`, before the reveal, against `AttestationStatusList` read by `WatchLinkRepo` | `PairingTest`: revoked, suspended, a status this version does not know, and a list that cannot be read each refuse the transfer; `AttestationStatusListTest` |
+| A release build never sends to an unverified watch | `WatchLinkRepo` passes a debug build off mainnet as the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…" |
 | The seed is encrypted to a key that exists only in the watch's Keystore | The watch's half of the key agreement is `KeystoreAgreementKey`: generated in StrongBox or the TEE, agreement-only, not extractable, deleted when the ceremony ends | The attestation check requires exactly that key; on-device behaviour is a manual test |
 | Never in the Data Layer's storage | The sessions can only send one-shot messages | `PairingTest`: "the seed never crosses the carrier in clear, and never as a stored document"; `WatchLinkSourcesTest` |
-| The phone's own PIN or biometric check first | `WatchSheet`, then `confirm(isAuthenticated)`; without it the session ends | `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed" |
+| The app's PIN or biometric check first | `WatchSheetViewModel` decides to ask and only `onAuthSuccess` reports a pass; `WatchLinkRepo.confirmPairing` counts it only while a PIN is set; without it the session ends | `WatchSheetViewModelTest`: the check is asked before a wallet is sent, never for a watch that holds it, and a pass nothing asked for confirms nothing; `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed", "a check claimed on a phone whose PIN is gone sends no phrase" |
+| A phone without a PIN sends no seed | `PhonePairing`, before the reveal (`PhonePairingEnv.isPinSet`) | `PairingTest`: "a phone without a PIN sends no seed, and ends before it reveals its key"; `WatchLinkRepoTest`: "a phone without a PIN sends no phrase, and says a PIN is needed" |
 | Not in logs | `:wearlink` logs nothing; `SeedPayload.toString` prints nothing; the apps log event names | `WatchLinkSourcesTest` |
 | Stored through the seed store | `PhoneLinkRepo.storeSeed` calls `WalletRepo.restore` | `PhoneLinkRepoTest`: stored through the restore; invalid checksum, other network and insecure key refused |
 | One use | Keys are per handshake; a seed message of another handshake does not open | `PairingTest`: "a seed message of an earlier transfer is not taken by a later one" |
@@ -999,8 +1013,13 @@ test.
 Everything fails closed: a message that is malformed, altered, early, repeated or from another device ends the
 ceremony or is dropped, and no partial pairing is kept.
 
-**The phone's check.** The phone asks for its PIN when one is set, else for biometrics when they are on. A phone
-with neither has no check to run and sends after the code alone, as it shows the recovery phrase without one.
+**The phone's check.** Sending the wallet needs the app's PIN to be set. The sheet's view model asks for the check
+the app's other protected actions use (`AuthCheckView`: biometrics when they are on and available, else the PIN
+pad) and tells the repository the check was passed only from its success. A phone without a PIN has no check to
+run, so it sends no wallet: the pairing with a watch that holds none ends before the reveal with "Set a PIN in
+Bitkit first, then pair your watch." Such a phone still pairs with a watch that already holds its wallet, and
+pushes it the settings, since neither sends anything secret: the wallet proof shows the watch has the seed
+already, and the settings are display values and the QuickPay limits.
 
 **Zeroing.** The shared secret, the session keys, the link secret and the encoded seed are byte arrays and are
 zeroed after use. The recovery phrase itself is a `String` on both sides, as in the rest of both apps (#2179).
@@ -1010,9 +1029,9 @@ zeroed after use. The recovery phrase itself is a `String` on both sides, as in 
 The phone accepts the watch's key agreement key as hardware-held only when all of this holds
 (`AttestationVerifier`):
 
-- each certificate of the chain is valid now and signed by the next, every certificate but the first is a CA, and
-  none but the first carries an attestation record, so a key attested for signing cannot issue a forged record
-  below itself;
+- each certificate of the chain is valid now and signed by the next, every certificate but the first is a CA whose
+  key usage, when it names one, allows signing certificates, and none but the first carries an attestation
+  record, so a key attested for signing cannot issue a forged record below itself;
 - the last certificate's public key is one of Google's two hardware attestation roots, pinned by key hash (the RSA
   root and the P-384 root that replaces it; read from Google's published list on 2026-11-28, and kept equal to it
   by a test over the two published certificates);
@@ -1023,9 +1042,21 @@ The phone accepts the watch's key agreement key as hardware-held only when all o
 - the device is locked with a verified boot state;
 - the app is Bitkit's package, signed with the certificate that signed the phone app.
 
-**Limits.** Revocation is not checked: Google's status list needs a network call the pairing does not make. An
-emulator's Keystore attests with a software root, so a release build never sends a seed to one. Between two wallet
-holders the verdict is shown and stored, and refuses nothing: a seed holder is trusted already.
+**Revocation.** Attestation keys leak from devices, and a leaked one attests anything. Google lists the serial
+numbers of the certificates it has revoked or suspended at `https://android.googleapis.com/attestation/status`.
+For a chain that passed the checks above, the phone reads that list (`WatchLinkRepo`, with the app's own HTTP
+client, at most 10 s; `AttestationStatusList` in `:wearlink` parses it) and looks up every certificate of the
+chain. A listed certificate, whatever its status, makes the watch unverified. So does a list that cannot be
+fetched or read, since a response that is not the list is never taken for an empty one: a release build then
+sends no wallet and says "Could not check the watch's secure hardware. Connect to the internet and try again.",
+and a debug build goes on, logs it and shows the watch as unverified. The request is one GET of a public file that
+is the same for everyone and names no user, wallet or watch. The list is read once per pairing and not kept; no
+snapshot is bundled, as it would be out of date by the first release.
+
+**Limits.** An emulator's Keystore attests with a software root, so a release build never sends a seed to one, and
+the list is not read for it. Between two wallet holders the verdict is shown and stored, and refuses nothing: a
+seed holder is trusted already. A watch whose list could not be read then shows as "secure hardware not
+verified".
 
 ### Keys and records
 
@@ -1068,7 +1099,9 @@ associated data. One key per direction, so a message cannot be sent back to its 
 - The phone's Watch sheet shows "Settings not on watch yet" until that report covers the last push.
 - **Push against import.** Both feed `PhoneStateSink`. A push always holds: the link has put pushes in order. A
   backup holds only when the phone wrote it after the last push the watch applied, by the phone's own clock on
-  both, so an older backup never undoes a change that already arrived live. A backup that is missing or unreadable
+  both, so an older backup never undoes a change that already arrived live. The push's time the watch keeps is
+  never more than 5 minutes ahead of the watch's own clock: a push from a phone whose clock ran ahead is still
+  adopted, and does not shadow the backups that phone writes later, as it would once the phone lost the pairing. A backup that is missing or unreadable
   does not turn QuickPay off while a push holds. When the pairing ends, the import holds again.
 - **A seam for another source.** The Data Layer is how the phone's state reaches the watch today. The watch may one
   day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings now, and in
@@ -1080,11 +1113,16 @@ associated data. One key per direction, so a message cannot be sent back to its 
 
 - **Unpair from the phone.** The phone publishes "revoked" and marks its record. The watch forgets the phone,
   deletes its link keys and answers; the phone then deletes its record and keys. The wallet stays on the watch.
-- **Erase from the phone.** The phone publishes "erase". The watch acknowledges while its keys still exist, then
-  runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which notes itself before it deletes anything and so
-  finishes after a crash, leaves the Wallet removed notice, and takes the pairing's record with the settings. The
-  command is authenticated by the link key and its counter: one from an earlier pairing does nothing. It is best
-  effort, and the phone says so: a watch that never reconnects keeps its wallet.
+- **Erase from the phone.** The phone publishes "erase" and keeps that command stored until the watch
+  acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
+  while its keys still exist, then runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which leaves the Wallet
+  removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished at the
+  next launch at the latest, so the phone is never told "erased" about a wallet that stays. A note that cannot be
+  written, or a watch that dies before it, acknowledges nothing: the command is still stored and is delivered
+  again. A watch that dies between the note and the acknowledgement finishes the wipe at its next launch, which
+  takes the link keys with it, so the phone is not told and keeps showing the erase as waiting until the user
+  stops waiting. The command is authenticated by the link key and its counter: one from an earlier pairing does
+  nothing. It is best effort, and the phone says so: a watch that never reconnects keeps its wallet.
 - **Stop waiting.** A removal the watch never acknowledged stays listed with "Stop Waiting", which drops the
   record and keys on the phone. The stored command stays, so a watch that returns later still reads it.
 - **Unpair from the watch**, from the Phone row in its settings: it tells the phone and forgets it.
@@ -1100,30 +1138,40 @@ text, so `android layout` does not list it), in the app's sheet host
 like Send and Receive, that holds the whole flow:
 
 - **Watch found.** One line about the connected watch (`PairedWatchStatus`): ready to pair, Bitkit missing on it,
-  or none connected; and Pair Watch (`PairedWatchPair`), disabled unless a watch with Bitkit is nearby.
+  has Bitkit but is not reached directly ("Keep it nearby with Bluetooth on"), or none connected; and Pair Watch
+  (`PairedWatchPair`), disabled unless a watch with Bitkit is nearby. Of several watches the one that can pair is
+  named, then one that has Bitkit. Each opening looks from scratch, and while the sheet shows this state it looks
+  again every 3 s, so a watch that connects later shows up.
 - **Code.** The six digits (`PairedWatchCode`), the warning that confirming sends the wallet
   (`PairedWatchSendsWallet`), Cancel and Pair (`PairedWatchCodeCancel`, `PairedWatchCodeConfirm`), and "Confirm
   the code on your watch" once the phone confirmed (`PairedWatchPairWaiting`).
-- **Authenticate.** When confirming sends the wallet, the phone's PIN pad or biometric prompt covers the sheet
-  first; leaving it returns to the code with nothing sent.
+- **Authenticate.** When confirming sends the wallet, the app's PIN pad or biometric prompt covers the sheet
+  first. Leaving it, by its back arrow or the system Back, returns to the code with nothing sent and the pairing
+  still running. It goes away by itself when the pairing ends under it.
 - **Transfer and end.** "Sending your wallet…" (`PairedWatchPairSending`), then `PairedWatchPairDone` or one line
-  (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state.
+  (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state. A phone
+  without a PIN gets its line here: "Set a PIN in Bitkit first, then pair your watch."
 - **Paired watch.** Its name (`PairedWatchName`), "holds your full wallet" (`PairedWatchFullWallet`), its key's
   verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`), Unpair (`PairedWatchUnpair`),
   OK (`PairedWatchClose`) and Unpair and Erase Watch (`PairedWatchErase`), each removal behind a dialog
   (`DialogConfirm`, `DialogCancel`); or a pending removal (`PairedWatchRemovePending`, `PairedWatchStopWaiting`).
+  A watch whose secure hardware was not verified shows a plain shield instead of the checked one. A dialog stays
+  open while the watch's reports rewrite its record, and closes when that watch is gone.
 
-Closing the sheet cancels a pairing under way.
+Closing the sheet cancels a pairing under way, at any step, except while the wallet is on its way to the watch:
+that transfer is left to finish, so the two devices agree on how it ended, and the sheet shows it again when
+reopened.
 
 The phone's tags start with `PairedWatch` because the watch app's own start with `Watch`.
 
 Watch:
 
 - **Pair** (`PairScreen`, `WatchPairScreen`): "Start on phone" (`WatchPairWaiting`), then the phone's name
-  (`WatchPairPhone`), the code (`WatchPairCode`) and the two round buttons (`WatchPairCancel`,
-  `WatchPairConfirm`), then the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`).
-  The code is hidden in ambient mode and from screenshots. The pairing is cancelled when the screen closes or the
-  app leaves the screen.
+  (`WatchPairPhone`), the code (`WatchPairCode`) and one `EdgeButton` that says "Match" (`WatchPairConfirm`), then
+  the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`). There is no cancel
+  button: swiping the screen away cancels, at every step. The code and the button are hidden in ambient mode, and
+  the code from screenshots. The pairing is cancelled when the screen closes or the app leaves the screen. A Pair
+  screen opened while a cancelled pairing is still ending waits anew and never shows that one's code.
 - **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
 - **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
   (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" (`WatchPhoneUnpairConfirm`,
@@ -1148,12 +1196,14 @@ Watch:
 
 ### Known gaps
 
-- Key attestation revocation is not checked.
+- Key attestation revocation needs the internet on the phone: without it a release build sends no wallet. The
+  list is Google's alone; a leaked key Google has not listed yet still passes.
+- A watch that dies between noting an erase and acknowledging it erases at its next launch without telling the
+  phone, which shows the erase as waiting until the user stops waiting.
 - An abort tells the other side why in clear, and nothing authenticates it: a relay can end a ceremony or change
   the line shown, and nothing else.
 - When the watch stored the seed and its answer is lost, the phone reports a failure while the watch holds the
   wallet. Pairing again then succeeds by proof.
-- A phone without a PIN or biometrics sends the seed after the code alone.
 - The phone publishes its settings to the watch; the wearer's own unit swap still lasts only until the phone's
   setting changes, as for the import.
 - Not in this part: the shared invoice hashes, QuickPay counts and send records (part 2); watch-specific limits,
@@ -1376,8 +1426,6 @@ Measured on the emulator (Wear OS 7, API 37, 454×454 round, x86_64) unless note
 - Pairing on physical devices: whether `isNearby` excludes a cloud-routed node, whether a Wear OS Keystore makes an
   attested key-agreement key in StrongBox or only in the TEE, how long a Data Layer state document waits for a watch
   that is away, and whether the listener service is started on a locked watch.
-- Whether a phone without a PIN or biometrics should be allowed to send its wallet to a watch at all.
-- Whether to check Google's attestation revocation list when the phone is online.
 - Whether the phone should keep more than one paired watch.
 - Whether bitkit-ios writes all three QuickPay keys into its settings backup: the watch needs all three and leaves
   QuickPay off when one is missing.
