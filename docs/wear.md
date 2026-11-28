@@ -146,7 +146,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   start ends in the error with its retry (`WatchHomeError`, `WatchHomeRetry`). Once a sync of this session has
   reached Spark, losing the network, or a later sync that does not reach Spark, keeps the last balance with a small
   no-network icon (`WatchHomeOffline`, no text). `NetworkMonitor` counts a network as online only once the system
-  validated that it reaches the internet. When it reports the network back and the app is on screen, the wallet
+  validated that it reaches the internet. A sync that reaches Spark while `NetworkMonitor` reports no network, as
+  over the local stack's `adb reverse` ports, which airplane mode leaves up, ends offline too, with its balance:
+  the wallet is ready only with a network, whatever it was when the network went (ready, paused, locked or
+  starting). When it reports the network back and the app is on screen, the wallet
   syncs again under the loading ring. A wallet that stays offline although the watch has a network tries again by
   itself while the app is on screen: after 5 s, then 15 s, then every 60 s, starting over once a sync succeeds. A
   tap on the offline icon tries at once. The error does not retry by itself; the wearer taps retry.
@@ -346,7 +349,9 @@ in any other state.
     QuickPay counted for it. `SendOutcomeRepo` learns how it ended when Spark shows it completed or failed: by
     the SDK's payment event while the app is open, or by Spark's list, which is compared after every sync and
     whenever the wallet becomes ready. The list is what covers a reopen: the SDK's first sync after a reconnect
-    updates it without an event. The outcome is written beside the payment's id and stays there until the wearer
+    updates it without an event. With the outcome the wallet syncs once more and loads its balance
+    (`WalletRepo.syncBalance`): Spark's stored balance gives a failed payment's amount back only with its next
+    sync, after the event. The outcome is written beside the payment's id and stays there until the wearer
     was shown it; only then is the payment forgotten. So an outcome found while the app was off screen, in
     ambient mode or behind another screen is still told when Android stops the process first: the next run reads
     it from the file, with no wallet connected. Its QuickPay count is taken out when the outcome is found, once.
