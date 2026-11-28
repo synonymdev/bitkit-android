@@ -112,6 +112,7 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `offline-keeps-last-balance.xml` | hosted | yes |
 | `background-disconnects-spark.xml` | hosted | yes |
 | `nfc-hint-states.xml` | hosted, physical watch only | yes |
+| `nfc-pay-background.xml` | local | yes, 2 000 sats |
 | `screenshot-blocked.xml` | none | no |
 | `receive-qr.xml` | local | no |
 | `receive-qr-rests.xml` | local | no |
@@ -599,3 +600,67 @@ build tools installed:
 ```bash
 AAPT2="$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/ | sort -V | tail -n 1)aapt2"
 ```
+
+### Tags and taps
+
+The emulators read no tag and offer none, so two things stand in for a tap there:
+
+- **A tapped tag.** `nfc-pay-background.xml` sends the intent Android's tag dispatch would send, with the request as
+  its data. The real intent also carries the tag (`EXTRA_TAG`) and its message (`EXTRA_NDEF_MESSAGES`), which `adb`
+  cannot build; the app reads the message when it is there and the data otherwise, and unit tests cover the message
+  (`LaunchRequestTest`). Verified on the API 37 emulator: the intent reaches the app in the background.
+
+  ```bash
+  adb shell am start -a android.nfc.action.NDEF_DISCOVERED -d "lightning:<invoice>" to.bitkit.dev
+  ```
+
+- **The receive tag and its hint.** Without an NFC adapter the receive QR never offers its tag and shows no hint
+  (`WatchReceiveNfc` and `WatchReceiveNfcOff` are not listed). The offer's lifecycle and the hint are covered by unit
+  tests and by the `PreviewNfc` and `PreviewNfcOff` previews of `ReceiveQrScreen`; see docs/wear.md › NFC › Checked
+  where.
+
+### Manual tests on a physical watch
+
+These need a capability the journey environment lacks: an NFC radio on the watch, and a second NFC device to tap.
+Run them on a physical watch with NFC on, unlocked and on the wrist, with a dev build
+([On a physical watch](#on-a-physical-watch)) and a funded wallet on hosted regtest, and a phone with a dev build of
+the phone app on **another** wallet: the two apps do not know each other's invoices before pairing, and with the
+same wallet the phone's invoice would be the watch's own. Debug builds log the tag's offer under `BitkitWear`
+(`Started the NFC tag`, `Stopped the NFC tag`).
+
+1. **Tap pays from the background.** On the phone open Receive with an amount of 1 000 sats, so that it offers its
+   NFC tag. On the watch leave Bitkit (press the crown) and keep the screen on. Hold the watch to the back of the
+   phone.
+   - Expected: Bitkit opens on the watch on the review with "1 000" and the hold to pay; nothing is paid before the
+     hold. Holding pays, and the phone shows the payment as received.
+   - 1a. Keep the watch on the phone for 10 s after the review shows: the review stays, and no second review or
+     chooser opens.
+   - 1b. With Bitkit open on the Balance page instead of in the background: the same review opens.
+   - 1c. With the watch's screen off: nothing opens until the screen is on.
+   - 1d. A printed or written NFC tag with one URI record `lightning:<invoice>` gives the same result as 1.
+2. **QuickPay on a tap.** With QuickPay on in the phone settings the watch imported and an amount within its limit
+   (the private settings wallet, see [Phone settings on VSS](#phone-settings-on-vss)), repeat 1 with a tag of
+   another wallet.
+   - Expected: the send goes out without the review and ends on "Sent"; the log lists "Skipped the hold to pay
+     under QuickPay".
+3. **Offline tap.** Turn the watch's Wi-Fi and Bluetooth off, wait for the offline icon on the Balance page, then
+   tap as in 1.
+   - Expected: "Can't pay offline" with OK; nothing is paid when the network returns.
+4. **The phone pays the watch's receive QR.** On the watch open Receive and the QR. On the phone open Send and its
+   NFC scanner, and hold the phone to the watch.
+   - Expected: below the QR the NFC hint animates (`WatchReceiveNfc`); the phone reads the watch's invoice and
+     opens its amount entry (the invoice is amountless); after the phone pays, the watch shows the check with the
+     amount.
+   - 4a. The hint is clear of the QR's white square, and the phone's camera still scans the QR.
+   - 4b. `adb shell svc nfc disable`: the hint turns dimmed and slashed (`WatchReceiveNfcOff`), the phone reads
+     nothing, and a tap on the hint opens the NFC settings. `adb shell svc nfc enable` and return: it animates again.
+5. **The tag stops with the QR.** With the QR showing, check with the phone's scanner that each of these ends the
+   tag (the phone reads nothing, and the log lists "Stopped the NFC tag"): swiping back to the Receive page;
+   pressing the crown; covering the watch until it goes ambient; waiting 2 min until the QR rests; after a payment,
+   while the check shows.
+   - Expected: nothing is read in any of them, and tapping the resting screen, waking the watch or tapping the
+     check for a new invoice brings the tag back with the QR.
+6. **The watch's own tag.** Read the invoice of the watch's receive QR from the log
+   ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
+   blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
+   - Expected: "Can't pay own invoice" with OK, and no hold to pay.

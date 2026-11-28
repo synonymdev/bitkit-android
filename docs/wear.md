@@ -26,8 +26,8 @@ settings by reading the phone's backup (see Settings sync).
   2 100 000 000.
 - **NFC required.** The manifest requires `android.hardware.nfc` (`android:required="true"`), so Play offers the
   app only to watches with NFC. It is a store filter only: `pm install` ignores it, so `just wear-install` still
-  installs on the NFC-less emulators. Host card emulation (`android.hardware.nfc.hce`) is not required yet; PR 4
-  decides that with the tap-to-pay work.
+  installs on the NFC-less emulators. Host card emulation (`android.hardware.nfc.hce`) is declared but not required
+  (`android:required="false"`), as on the phone: see NFC › Manifest.
 - **SDK levels.** `minSdk` 34 (Wear OS 5), `targetSdk` 36, `compileSdk` 37. Wear OS 6+ keeps apps targeting 36
   always-on, so the home screen hides the balance and stops its animations in ambient mode.
 - **ABIs.** Debug builds split `arm64-v8a`, `armeabi-v7a` and `x86_64` (emulator); release builds ship the two ARM
@@ -47,8 +47,8 @@ settings by reading the phone's backup (see Settings sync).
 - **Play services components.** The Breez SDK's dependencies bring Play services' sign-in and credential
   components into the manifest: three activities and two services, one of them exported
   (`RevocationBoundService`). The watch app uses none of them, so its manifest removes them
-  (`tools:node="remove"`), and the merged manifest lists only `MainActivity`, the balance tile's service and the
-  androidx startup and profile components. The libraries themselves stay on the classpath, since Breez's classes load them.
+  (`tools:node="remove"`), and the merged manifest lists only `MainActivity`, the balance tile's service, the NFC
+  tag service and the androidx startup and profile components. The libraries themselves stay on the classpath, since Breez's classes load them.
 - **Main thread.** Nothing reads the disk, the network or a system service on the main thread at launch or while
   a screen composes. `NetworkMonitor`, `DeviceLock` and `NfcMonitor` are created empty and register with the system
   on the IO dispatcher; the HTTP client, the settings file and the seed directory are opened on first use there.
@@ -57,8 +57,8 @@ settings by reading the phone's backup (see Settings sync).
 - **Backups.** `allowBackup` is off and both backup rule files exclude every domain, so neither the seed nor the Spark
   state leaves the watch.
 - **Copied code.** The currency formatting, the colour tokens and text styles, the balance swap animations and
-  `clickableAlpha` are copies of the phone's, each naming its source file. Keep them in sync until a shared module
-  replaces them.
+  `clickableAlpha` are copies of the phone's, each naming its source file. So is the NFC code in the `nfc` package
+  (see NFC). Keep them in sync until a shared module replaces them.
 
 ### Packages
 
@@ -77,16 +77,19 @@ settings by reading the phone's backup (see Settings sync).
   `WipeMarker` for the note itself), `OwnInvoiceStore` (the invoices this wallet created, in the settings file),
   `QuickPaySpendStore` (the day's QuickPay spend, in the settings file), the rates
   client, `NetworkMonitor` (`ConnectivityManager`'s default network, online once the system validated it),
-  `NfcMonitor` (the NFC adapter's state), `ForegroundMonitor` (the process lifecycle: whether the app is on
+  `NfcMonitor` (the NFC adapter's state and whether the watch has host card emulation), `ForegroundMonitor` (the process lifecycle: whether the app is on
   screen), `AmbientMonitor` (whether the activity is in ambient mode) and `ElapsedClock` (the time since boot,
   sleep included, for ages).
+- `nfc`: the NDEF codec, the Type 4 tag emulator with its service (`NdefTagService`), `NfcTagOffer` (the tag's
+  offer, from start to stop), the rewrite of a request read from a tag, `NfcTapFilter` and `NfcRepeatGuard` (one
+  tap, one request). See NFC below.
 - `tile`: `BalanceTileService` (the balance tile), `TileState` (what it shows) and `TileUpdates` (asks the system
   to draw it again). See Tile below.
 - `models`: among others `PhoneSettingsParser`, the reader of the phone's settings backup.
 - `ui`: one `MainActivity` with `testTagsAsResourceId`, a `SwipeDismissableNavHost` with the routes Onboarding,
   the Restore graph, Wallet removed, Home, About, Receive QR, Send, Activity detail and Not supported, and the M3
   Expressive theme (black background, Brand orange, Inter Tight). `LaunchRequest` reads what an intent asks for
-  beyond opening the app: a payment link or the tile's Receive. The splash screen stays while the first screen is picked, for at most about a second;
+  beyond opening the app: a payment link, a tapped NFC tag or the tile's Receive. The splash screen stays while the first screen is picked, for at most about a second;
   after that the loading ring shows until it is. When the wallet storage cannot be recovered at launch, the start
   error (`WatchStartError` with `WatchStartRetry`) shows instead of a first screen.
 
@@ -100,7 +103,7 @@ On-screen copy stays short: a title or one line of at most about six words per s
 - **Home pager.** Home is a horizontal pager (`HorizontalPagerScaffold` with a page indicator) that opens on the
   Balance page; Receive, Activity and Settings follow, in that order. `HOME_PAGES` in `HomePage.kt` lists the pages in swipe order, so a page
   is added in one line. The pager leaves the left edge of the first page to swipe-to-dismiss, which leaves the app.
-  There is no Send page or button: a send starts from outside the app (phone handoff, NFC or a payment link).
+  There is no Send page or button: a send starts from outside the app (a tapped NFC tag or a payment link).
   The pager composes only the page on screen, so Home itself, above the pager, leaves for onboarding or the Wallet
   removed notice when the wallet's state says the wallet is gone. A removal therefore reaches the wearer on any
   page, also when the Settings page that asked for it was swiped away meanwhile.
@@ -178,7 +181,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   the confirm pattern that ends a send; a tap on the check shows a new invoice. In ambient mode the QR is replaced by
   a dimmed QR icon (`WatchReceiveHidden`), and an invoice paid meanwhile shows the check dimmed and without the
   amount, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
-  journeys read it.
+  journeys read it. While the QR shows, the watch also offers the invoice as an NFC tag, with the NFC hint below the
+  QR (`WatchReceiveNfc`, or `WatchReceiveNfcOff` with NFC off): see NFC › Receive by tap.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
   layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin,
   in the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round Brand orange
@@ -200,7 +204,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   - The tile picker shows `tile_preview` (a drawing of the balance and the Receive button, no real amount).
     `tile_logo` and `tile_logo_dim` are the mark's letters and dot without its black outline, the dim one at 40%
     opacity baked into its colours, since a tile image cannot be drawn half transparent or tinted per path.
-- **Send.** There is no Send page or button. A `bitcoin:`, `BITCOIN:`, `lightning:`, `LIGHTNING:`, `lnurl:`,
+- **Send.** There is no Send page or button. A tapped NFC tag with a payment link opens the same flow as the link
+  itself (see NFC › Pay by tap). A `bitcoin:`, `BITCOIN:`, `lightning:`, `LIGHTNING:`, `lnurl:`,
   `lnurlp:` or `spark:` link opens the app, as on the phone (Android matches schemes case-sensitively, and QR codes
   often use the uppercase ones). `lnurlw:` and `lnurlc:` (LNURL withdraw and channel) are not taken: the watch only
   pays. `PaymentsRepo.parse` drops `lightning:`, `lnurl:` and `lnurlp:` before decoding, as the phone's scanner
@@ -337,7 +342,7 @@ in any other state.
   invoice expired.
 - **Known gap: the phone's attempts.** The phone picks an invoice's attempt number from its own record of sends
   plus Spark's list; the watch has Spark's list alone and cannot read the phone's record until the two are paired
-  (PR 4). The two agree whenever the watch's synced list shows the phone's sends, which is why a send needs a sync
+  (a later PR). The two agree whenever the watch's synced list shows the phone's sends, which is why a send needs a sync
   that reached Spark. Should Spark's operators not report an attempt of the phone, the watch can derive another
   attempt number than the phone: when the phone's attempt failed before it reached the operators and its next
   attempt is in flight, unseen by the watch's sync, the watch's send under the first key is a second payment of
@@ -419,18 +424,147 @@ or a count that cannot be read.
   backup, as without a network, and a phone that could not upload it, leave the old settings in force. The Phone
   settings row shows when they were last imported.
 - **Known gap: two counts.** The phone keeps its own count of the day's QuickPay payments and the watch cannot read
-  it, so the phone and the watch each allow the daily limit: together up to twice the limit a day. Pairing (PR 4)
+  it, so the phone and the watch each allow the daily limit: together up to twice the limit a day. Pairing (a later PR)
   is where the two can share one count.
 - **Known limit: a link sent from the phone.** Being there is measured as the watch unlocked, the app on screen
   and out of ambient mode. It is not measured as a look or a touch: the watch has no sensor it could ask. An app on
   the paired phone can open a `lightning:` link on the watch (`RemoteActivityHelper`) while the wearer looks at the
-  phone. With the watch on the wrist and unlocked, and the screen lit by the launch, that send counts as attended
+  phone. A tapped NFC tag is measured the same way: the tap itself is the wearer's act, and Android reads a tag
+  only with the screen on and the watch unlocked. With the watch on the wrist and unlocked, and the screen lit by the launch, that send counts as attended
   and goes out under QuickPay with no touch on the watch, as a link from another app on the watch does. It is
   bounded by the phone's QuickPay amount per payment and by the daily limit, and by the two counts above. Whether
   a remote launch lights the screen was not tried on a device. Nothing in V1 tells such a launch from a tap on
   the watch; turning QuickPay off on the phone is the wearer's way to rule it out.
 - **Known gap: the phone's payment PIN.** The phone can ask for its PIN before a QuickPay limit is raised; the
   watch has no PIN and adopts whatever the phone saved.
+
+## NFC
+
+The watch pays by a tap on a payment tag and is paid by a tap on its receive QR. Both follow the phone's NFC code
+([nearby-payments.md](nearby-payments.md)), copied into `to.bitkit.wear.nfc` with a note naming each source file
+rather than shared through a module. Bluetooth ("nearby") is not on the watch.
+
+| Watch (`wear/src/main/java/to/bitkit/wear/…`) | Phone (`app/src/main/java/to/bitkit/…`) | |
+| --- | --- | --- |
+| `nfc/NdefCodec.kt` | `nfc/NdefCodec.kt` | copy |
+| `nfc/Type4TagEmulator.kt` | `nfc/Type4TagEmulator.kt` | copy |
+| `nfc/NfcTagEmitter.kt` | `nfc/NfcTagEmitter.kt` | copy |
+| `nfc/NfcPaymentUri.kt` | `nfc/NfcPaymentUri.kt` | copy |
+| `nfc/NdefTagService.kt` | `androidServices/NdefTagService.kt` | the same service |
+| `nfc/NfcRepeatGuard.kt` | `nfc/NfcRepeatGuard.kt` | copy, without the hand-over to a scanner screen |
+| `nfc/NfcTagOffer.kt`, `nfc/CardEmulationTagRoute.kt`, `ui/components/NfcTagEffect.kt` | `NfcEmitterEffect` in `ui/shared/effects/NfcEffects.kt` | the same steps, split so the offer is tested without a screen |
+| `nfc/NfcTapFilter.kt` | the repeat window of `nfc/NfcReadDispatcher.kt` | adapted, see One tap, one request |
+| `res/xml/ndef_tag_service.xml` | `res/xml/ndef_tag_service.xml` | the same |
+
+The copied unit tests (`NdefCodecTest`, `Type4TagEmulatorTest`, `NfcTagEmitterTest`, `NfcPaymentUriTest`, with
+`PosNfcFixtures`) run in the watch module too.
+
+### Receive by tap
+
+While the receive QR shows an invoice, the watch is an NFC Forum Type 4 tag that carries it, exactly as the phone's
+Receive is, so the phone's Send by NFC and any wallet or terminal that reads Bitkit's tag pays it.
+
+- **The tag.** The NDEF tag application `D2760000850101`, served by `NdefTagService` (a `HostApduService` that only
+  the NFC stack may bind, `BIND_NFC_SERVICE`) through `Type4TagEmulator`: capability container `E103`, NDEF file
+  `E104`, read-only. The message is one well-known URI record (`U`) without an abbreviation prefix, holding
+  `lightning:` and the invoice in lowercase (`nfcPaymentUri`), the same bytes the phone writes for the same
+  invoice. `ndef_tag_service.xml` declares no application id and asks for an unlocked device
+  (`requireDeviceUnlock`), as on the phone: the id is registered at runtime only while the tag is offered, and the
+  service is made the preferred one meanwhile, so the watch answers no reader at any other time and no other app
+  with the same id answers in its place.
+- **When it is offered.** Only while all of these hold, and it stops at the first that ends:
+  - the receive QR screen is the screen in front and the app is resumed (`NfcTagEffect` follows the screen's
+    lifecycle, so leaving the screen, the app or the activity stops it);
+  - the QR itself shows: not in ambient mode, not while it rests after 2 min, not once paid (`receiveTagUri`);
+  - the wallet is connected and synced (`WalletStatus.Ready`);
+  - the invoice is the one on screen and has not expired by the watch's clock (`ReceiveViewModel` keeps
+    `ReceiveUiState.nfcUri` only meanwhile). A replaced invoice's tag ends before the new QR shows. An invoice that
+    the QR still shows past its expiry, as when its replacement keeps failing or the watch's clock runs ahead, is
+    not offered. A paid invoice is taken off the tag before the check shows;
+  - NFC is on and the watch has host card emulation.
+- **Stopping.** `NfcTagOffer.stop` first clears the request in `NfcTagEmitter`, then takes the application id
+  away. With no request the emulator reports the tag application as not found, also to a reader in the middle of a
+  tap, so nothing is served from the moment the offer stops, whatever the NFC stack still routes. A process that
+  died holds no request at all.
+- **Failing closed.** A tag that cannot be registered, or made the preferred service, is not offered and the hint
+  stays hidden. An invoice Spark could not remember as the wallet's own is never shown, so never offered either.
+- **The hint.** Below the QR, centred in the strip between the QR's square, quiet zone included, and the bottom of
+  the screen, so it never covers the quiet zone: the Balance page's `NfcHint` at 20dp. While the tag is offered it
+  is the animated broadcast icon (`WatchReceiveNfc`, "Tap to receive" to accessibility services). With NFC off it
+  is the dimmed, slashed, still icon (`WatchReceiveNfcOff`, "NFC off"), and a tap opens the NFC settings. It is
+  hidden without NFC hardware or host card emulation, in ambient mode, while the QR rests, and whenever the tag is
+  not offered. No text shows.
+- **Paid.** The payer's wallet pays the invoice over Lightning; the watch learns it as for a scanned QR, and the QR
+  turns into the check.
+
+### Pay by tap
+
+A tap on a tag whose first record is a payment link opens the send flow, also while Bitkit is not in front.
+
+- **Dispatch: the manifest, as on the phone.** `MainActivity` has an `NDEF_DISCOVERED` intent filter for the
+  schemes the watch pays: `bitcoin`, `lightning` (both also in uppercase), `lnurl`, `lnurlp` and `spark`. Android's
+  tag dispatch starts the activity for such a tag whatever app is in front, with the screen on and the watch
+  unlocked; `MainActivity` is `singleTop`, so an open app gets it in `onNewIntent`. Foreground dispatch and reader
+  mode were considered and left out. The phone turns reader mode on only on its scanner screens, and the watch has
+  none. Reader mode switches the watch's own card emulation off while it is on, so it must never be on while the
+  receive QR offers its tag. And neither works while the app is in the background, which is the case asked for.
+  The cost: while Bitkit is in front, another app that registered the same scheme leads to Android's chooser, as it
+  does in the background.
+- **Reading.** `LaunchRequest` reads the tag as the phone's reader does. When the intent carries the tag's message
+  (`EXTRA_NDEF_MESSAGES`), `NdefCodec` decodes its URI, Text and absolute-URI records and takes the one request they
+  hold; a tag with several different requests asks for nothing. Without the message, as for an intent sent with
+  `adb`, the intent's data is the request. Then the phone's `nfcPaymentRequest`: `bitcoin:?lightning=<invoice>`
+  becomes `lightning:<invoice>`, and a `bitcoin:` request with a required (`req-`) parameter is refused. A refused
+  tag opens the app and nothing else: the watch has no toast for it. `lnurlw:` and `lnurlc:` tags are not taken.
+- **The send flow.** The request opens the same flow as a link: it waits for the wallet, runs the self-send guard,
+  prices the send and ends on Review with the hold to pay. The offline refusal, the QuickPay rules and "the wearer
+  has to be there" apply unchanged; the tap is the arrival from which QuickPay's 30 s count, so a tap on an
+  unlocked watch whose wallet is ready in time is paid under QuickPay without the hold, within the phone's amount
+  and daily limit. A tap during a send is dropped; one during the restore or without a wallet opens nothing.
+- **Own tag.** A tag that carries the watch's own receive invoice ends on "Can't pay own invoice": the invoice's
+  payment hash is in `OwnInvoiceStore`. The phone's invoices are not, until pairing shares them (see Self-send
+  guard).
+- **One tap, one request.** Android dispatches every activation of a tag again, and a phone emulating a tag
+  activates again whenever the field drops. Two things keep one tap from opening the flow twice. `NfcRepeatGuard`,
+  the phone's, holds reader mode from the next resume until the tag left the field. `NfcTapFilter` drops a request
+  equal to the last one until 3 s passed without it, so it also holds where reader mode does not. Should a repeat
+  get through, the flow opens again and Spark's idempotency key pays the invoice once (see Paying once).
+- **A launch from Recents** is no tap: `isReplayedLaunch` takes it as a plain launch, as for a link.
+
+### Manifest
+
+- `android.permission.NFC`, for reader mode in the repeat guard and for registering the tag.
+- `android.hardware.nfc` stays required (see Module overview).
+- `android.hardware.nfc.hce` is `required="false"`, as on the phone. Requiring it would have Play hide the app from
+  a watch with NFC and without host card emulation, which could still pay by tap, the app's purpose; the receive
+  tag is an extra there, and the app checks the feature at runtime (`NfcMonitor.hasCardEmulation`) and hides the
+  hint without it.
+
+### Checked where
+
+The emulators have no NFC adapter, so no tag is read or offered there and the hint is hidden.
+
+- **Emulator.** `nfc-pay-background.xml`: an `NDEF_DISCOVERED` intent sent with `adb`, carrying the request as its
+  data and no tag, reaches the manifest filter with the app in the background and opens Review. It checks the
+  filter, `onNewIntent`, the reading of the intent's data and the send flow; it cannot check that the watch's NFC
+  stack reads a tag and dispatches it.
+- **Unit tests.** The tag's bytes and the read sequence (`Type4TagEmulatorTest`, `NdefCodecTest`,
+  `NfcTagOfferTest`), the offer's lifecycle (`NfcTagEffectTest`, `ReceiveTagTest`, `ReceiveViewModelTest`), the
+  hint's place (`ReceiveQrContentTest`), the reading of a tag and the repeat filter (`LaunchRequestTest`,
+  `NfcTapFilterTest`), the tap's send flow with QuickPay and the own tag (`SendViewModelTest`, `PaymentsRepoTest`).
+- **Previews.** `ReceiveQrScreen`'s `PreviewNfc` and `PreviewNfcOff`.
+- **Physical watch.** The manual tests in [journeys/wear/README.md](../journeys/wear/README.md#nfc). Not run yet:
+  no physical watch was at hand.
+
+### Open questions
+
+- **Does the watch read tags at all?** Wear OS watches ship NFC for card emulation; whether a given watch polls for
+  tags and dispatches `NDEF_DISCOVERED` with the screen on is the vendor's choice and was not tried. On a watch that
+  does not, Pay by tap needs reader mode on a screen of the app, which reads only while Bitkit is in front.
+- **`requireDeviceUnlock` on a watch.** A watch counts as unlocked while it stays on the wrist. Whether the NFC
+  stack of a watch without a screen lock, or one just put on, serves the tag was not tried.
+- **Observe mode and the wallet app.** Whether a watch's default wallet app answers a reader before the preferred
+  service of the app in front was not tried; the phone relies on the same preference.
 
 ## Settings sync
 
@@ -518,7 +652,7 @@ from VSS and never writes there.
   settings backup of its restored wallet 1.8 s after the wallet synced (2026-11-28).
 - **Known gap: a stale backup.** The watch sees a change only once the phone uploaded it. A phone that is offline,
   or whose backup fails, leaves the old settings on VSS, and the watch keeps following them.
-- **Later.** Pairing (PR 4) adds a live push from the phone over the Data Layer and the watch-specific limits.
+- **Later.** Pairing (a later PR) adds a live push from the phone over the Data Layer and the watch-specific limits.
 
 ### Self-send guard
 
@@ -544,7 +678,7 @@ own invoice without complaint.
 
 **Known gap.** A device does not know the invoices the other one created: the watch pays an invoice the phone made,
 and the phone one the watch made, until the two share their hashes. Both stores take hashes from outside
-(`OwnInvoiceStore.add`, `CacheStore.addSparkOwnInvoice`), which the pairing work (PR 4) uses to merge them. An
+(`OwnInvoiceStore.add`, `CacheStore.addSparkOwnInvoice`), which the pairing work (a later PR) uses to merge them. An
 unpaired watch has no way to learn the phone's invoices. The watch runs the guard when an input is read, if the
 wallet is ready then, and always before a send is priced, also on the invoice an LNURL service returns; a guard
 that cannot tell refuses the send.
@@ -756,5 +890,7 @@ Measured on the emulator (Wear OS 7, API 37, 454×454 round, x86_64) unless note
 - bitkit-core costs the watch 47.5 MB per ABI for BIP39 alone; `Bip39` keeps a later swap to one file.
 - Whether the watch's count of the day's QuickPay payments should be shared with the phone's before pairing
   exists.
+- Whether Wear OS watches read NFC tags and dispatch them with the screen on, which Pay by tap counts on: see NFC ›
+  Open questions.
 - Whether bitkit-ios writes all three QuickPay keys into its settings backup: the watch needs all three and leaves
   QuickPay off when one is missing.
