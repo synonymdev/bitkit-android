@@ -124,6 +124,9 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `send-insufficient.xml` | local | yes, less than 10 000 000 sats |
 | `send-own-invoice-guard.xml` | local | yes, any balance above 0 |
 | `send-offline-error.xml` | local | yes, any balance above 0 |
+| `send-hold-invoice-settle.xml` | local | yes, 2 000 sats |
+| `send-hold-invoice-cancel.xml` | local | yes, 2 000 sats |
+| `send-pending-reopen.xml` | local | yes, 2 000 sats |
 | `activity-list.xml` | local | yes, after `receive-paid.xml` and `send-deeplink-bolt11.xml` |
 | `receive-paid-ambient.xml` | local | no, it funds the wallet with 1 000 sats |
 | `tile-balance.xml` | hosted or local | no |
@@ -472,6 +475,33 @@ watch's invoices are amountless). Hand an invoice to the watch as a link, never 
 ```bash
 adb shell am start -a android.intent.action.VIEW -d "lightning:<invoice>" to.bitkit.dev
 ```
+
+### Hold invoices
+
+A hold invoice stays unpaid until its receiver claims or cancels it, which is how a journey makes a payment stay
+pending for as long as it needs. Alice's node makes one for a payment hash whose preimage you keep. From the
+bitkit-docker checkout:
+
+```bash
+ALICE="docker compose --profile spark exec -T spark-ldk-alice ldk-server-cli --config /local/ldk-alice.toml --base-url localhost:3536"
+PREIMAGE="$(openssl rand -hex 32)"
+HASH="$(printf %s "$PREIMAGE" | xxd -r -p | sha256sum | cut -d ' ' -f 1)"
+$ALICE bolt11-receive-for-hash "$HASH" 1000sat | jq -r .invoice     # the hold invoice of 1 000 sats
+$ALICE bolt11-claim-for-hash "$PREIMAGE" -p "$HASH"                 # claim: the payment settles
+$ALICE bolt11-fail-for-hash "$HASH"                                 # cancel: the payment fails
+```
+
+Claim or cancel only after the watch paid: before that there is nothing to claim. Each invoice takes one of the
+two, once. Keep the three values until the journey is over: a payment that is neither claimed nor cancelled stays
+pending on the watch, with its amount out of the balance, until the invoice's hold runs out.
+
+The watch reports such a payment as "Pending" (`WatchSendPending`) about 10 s after the hold to pay and shows it
+for 5 s. How it ended shows for 2 s over whatever screen is up, as `WatchOutcomeSent` or `WatchOutcomeFailed`
+with `WatchOutcomeAmount`, or on the pending result itself while that is still on screen (`WatchSendSent`, or
+`WatchSendError`). Both are short, so read the layout at least once a second while waiting for them; the log line
+`Resolved watched payment '<id>' as 'COMPLETED'` (or `'FAILED'`) under the `BitkitWear` tag stays as evidence.
+The watch stays connected for a pending payment for up to 3 minutes after the send, also off screen; an outcome
+that arrives after the app paused shows when the app is next opened and synced.
 
 ## Tiles
 
