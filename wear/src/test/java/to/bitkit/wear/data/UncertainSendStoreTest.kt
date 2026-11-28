@@ -46,8 +46,17 @@ class FakeUncertainSendStore : UncertainSendStore {
         return watchedSends.values.reversed()
     }
 
-    override suspend fun unwatch(id: String): Boolean {
+    override suspend fun resolve(id: String, outcome: WatchedOutcome): Boolean {
         watchFailure?.let { throw it }
+        val send = watchedSends[id]?.takeIf { it.outcome == null } ?: return false
+        watchedSends[id] = send.copy(outcome = outcome)
+        return true
+    }
+
+    var unwatchFailure: Throwable? = null
+
+    override suspend fun unwatch(id: String): Boolean {
+        (unwatchFailure ?: watchFailure)?.let { throw it }
         return watchedSends.remove(id) != null
     }
 }
@@ -174,6 +183,31 @@ class UncertainSendStoreTest : BaseUnitTest() {
         assertTrue(sut.unwatch("key-0"))
         assertFalse(sut.unwatch("key-0"))
         assertEquals(listOf(WatchedSend("key-a")), sut.watched())
+        close()
+    }
+
+    @Test
+    fun `a watched send keeps its outcome and its count across a restart, until it is forgotten`() = test {
+        val first = open().first
+        first.watch(WatchedSend("key-0", quickPayDay = "2026-11-28", quickPayCents = 50))
+        first.watch(WatchedSend("key-1"))
+        assertTrue(first.resolve("key-0", WatchedOutcome(isSent = true, amountSats = 1_000uL)))
+        assertTrue(first.resolve("key-1", WatchedOutcome(isSent = false, amountSats = 21uL)))
+        // An outcome is noted once, and only for a send that is remembered.
+        assertFalse(first.resolve("key-0", WatchedOutcome(isSent = false, amountSats = 1_000uL)))
+        assertFalse(first.resolve("unknown", WatchedOutcome(isSent = true, amountSats = 1uL)))
+        close()
+        val sut = open().first
+
+        assertEquals(
+            setOf(
+                WatchedSend("key-0", "2026-11-28", 50, WatchedOutcome(isSent = true, amountSats = 1_000uL)),
+                WatchedSend("key-1", outcome = WatchedOutcome(isSent = false, amountSats = 21uL)),
+            ),
+            sut.watched().toSet(),
+        )
+        assertTrue(sut.unwatch("key-0"))
+        assertEquals(listOf("key-1"), sut.watched().map { it.id })
         close()
     }
 

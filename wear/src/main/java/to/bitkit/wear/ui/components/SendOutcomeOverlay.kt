@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui.components
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -13,9 +14,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -32,8 +37,9 @@ private val OUTCOME_ICON_SIZE = 48.dp
 /**
  * Tells, over whatever screen is up, how a payment ended that the watch had reported as pending or unknown: a check
  * for one that was sent or a cross for one that failed, with its amount and a haptic, for a moment. It is no screen
- * and takes no action: touches wait until it is gone. Nothing shows in ambient mode, where the outcome waits for
- * the watch to wake.
+ * and takes no action: touches and Back wait until it is gone. A screen reader is told it as one line, such as
+ * "Sent, ₿ 1 000", when it appears; the caller hides the screen beneath from it meanwhile. Nothing shows in ambient
+ * mode, where the outcome waits for the watch to wake.
  */
 @Composable
 fun SendOutcomeOverlay(
@@ -47,14 +53,21 @@ fun SendOutcomeOverlay(
     LaunchedEffect(outcome.id) {
         haptic.performHapticFeedback(if (outcome.isSent) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
     }
-    Content(outcome = outcome, modifier = modifier)
+    BackHandler {}
+    OutcomeContent(outcome = outcome, modifier = modifier)
 }
 
 @Composable
-private fun Content(
+internal fun OutcomeContent(
     outcome: ShownOutcome,
     modifier: Modifier = Modifier,
 ) {
+    val description = stringResource(
+        R.string.send__outcome_description,
+        stringResource(if (outcome.isSent) R.string.send__sent else R.string.send__error_failed),
+        "${outcome.amount.symbol} ${outcome.amount.text}",
+    )
+    val tag = if (outcome.isSent) "WatchOutcomeSent" else "WatchOutcomeFailed"
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
@@ -66,16 +79,19 @@ private fun Content(
                     while (true) awaitPointerEvent().changes.forEach { it.consume() }
                 }
             }
+            // One node that is announced as it appears: the status and the amount, which the icon alone would not
+            // say. The tag sits here too, as the children's own semantics are dropped.
+            .clearAndSetSemantics {
+                testTag = tag
+                contentDescription = description
+                liveRegion = LiveRegionMode.Polite
+            }
     ) {
         Icon(
             painter = painterResource(if (outcome.isSent) R.drawable.ic_check else R.drawable.ic_close),
-            contentDescription = stringResource(
-                if (outcome.isSent) R.string.send__sent else R.string.send__error_failed,
-            ),
+            contentDescription = null,
             tint = if (outcome.isSent) Colors.Brand else MaterialTheme.colorScheme.error,
-            modifier = Modifier
-                .size(OUTCOME_ICON_SIZE)
-                .testTag(if (outcome.isSent) "WatchOutcomeSent" else "WatchOutcomeFailed")
+            modifier = Modifier.size(OUTCOME_ICON_SIZE)
         )
         SmallAmountRow(amount = outcome.amount, amountTag = "WatchOutcomeAmount")
     }
@@ -85,7 +101,7 @@ private fun Content(
 @Composable
 private fun PreviewSent() {
     WearPreview {
-        Content(outcome = ShownOutcome("id", isSent = true, DisplayAmount(symbol = "₿", text = "21 000")))
+        OutcomeContent(outcome = ShownOutcome("id", isSent = true, DisplayAmount(symbol = "₿", text = "21 000")))
     }
 }
 
@@ -93,6 +109,6 @@ private fun PreviewSent() {
 @Composable
 private fun PreviewFailed() {
     WearPreview {
-        Content(outcome = ShownOutcome("id", isSent = false, DisplayAmount(symbol = "₿", text = "21 000")))
+        OutcomeContent(outcome = ShownOutcome("id", isSent = false, DisplayAmount(symbol = "₿", text = "21 000")))
     }
 }

@@ -38,6 +38,7 @@ import to.bitkit.wear.data.FakeOwnInvoiceStore
 import to.bitkit.wear.data.FakeUncertainSendStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
+import to.bitkit.wear.data.WatchedOutcome
 import to.bitkit.wear.models.PaymentState
 import to.bitkit.wear.models.PreparedSend
 import to.bitkit.wear.models.ReceiveError
@@ -1138,7 +1139,56 @@ class PaymentsRepoTest : BaseUnitTest() {
         events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED, amountSats = 500)))
 
         assertEquals(listOf(SendOutcome("key-0", 500uL, isSent = true)), sendOutcomeRepo.outcomes.value)
+        // Remembered with its outcome until it was shown.
+        assertEquals(WatchedOutcome(isSent = true, amountSats = 500uL), uncertainSends.watchedSends["key-0"]?.outcome)
+        sendOutcomeRepo.consume("key-0")
         assertTrue(uncertainSends.watchedSends.isEmpty())
+    }
+
+    @Test
+    fun `a retry of a watched send that is paid in time is told once, by its own result, and counted once`() = test {
+        val retried = QuickPayReservation("2026-11-28", cents = 51)
+        whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION, retried)
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+        val prepared = preparedSend()
+        sut.skipConfirmation(prepared) { true }
+        assertIs<SendError.Unknown>(sut.send(prepared).exceptionOrNull())
+        assertEquals(listOf("key-0"), uncertainSends.watchedSends.keys.toList())
+
+        whenever(sparkService.send(any(), eq("key-0"))).doSuspendableAnswer {
+            events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED)))
+            payment("key-0", PaymentStatus.COMPLETED)
+        }
+        val retry = preparedSend()
+        sut.skipConfirmation(retry) { true }
+        assertEquals(PaymentState.Completed, sut.send(retry).getOrThrow().state)
+        events.emit(SdkEvent.PaymentSucceeded(payment("key-0", PaymentStatus.COMPLETED)))
+
+        assertTrue(sendOutcomeRepo.outcomes.value.isEmpty())
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+        verify(quickPayRepo, times(1)).release(retried)
+        verify(quickPayRepo, never()).release(RESERVATION)
+    }
+
+    @Test
+    fun `a retry of a watched send that fails in time is told once, and both counts are taken out once`() = test {
+        val retried = QuickPayReservation("2026-11-28", cents = 51)
+        whenever(quickPayRepo.reserve(any())).thenReturn(RESERVATION, retried)
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+        val prepared = preparedSend()
+        sut.skipConfirmation(prepared) { true }
+        assertIs<SendError.Unknown>(sut.send(prepared).exceptionOrNull())
+
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.FAILED))
+        val retry = preparedSend()
+        sut.skipConfirmation(retry) { true }
+        assertEquals("key-0", assertIs<SendError.Failed>(sut.send(retry).exceptionOrNull()).paymentId)
+        events.emit(SdkEvent.PaymentFailed(payment("key-0", PaymentStatus.FAILED)))
+
+        assertTrue(sendOutcomeRepo.outcomes.value.isEmpty())
+        assertTrue(uncertainSends.watchedSends.isEmpty())
+        verify(quickPayRepo, times(1)).release(RESERVATION)
+        verify(quickPayRepo, times(1)).release(retried)
     }
 
     @Test

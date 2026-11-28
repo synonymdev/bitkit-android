@@ -64,6 +64,7 @@
     <string name="send__error_unsupported">Nepodporováno</string>
     <string name="send__fee">Poplatek %1$s</string>
     <string name="send__hold">Podržte pro platbu</string>
+    <string name="send__outcome_description">%1$s, %2$s</string>
     <string name="send__pay">Zaplatit</string>
     <string name="send__pending">Zpracovávání</string>
     <string name="send__sent">Odesláno</string>

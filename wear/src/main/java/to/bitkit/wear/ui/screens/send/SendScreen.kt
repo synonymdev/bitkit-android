@@ -29,7 +29,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
@@ -418,7 +420,9 @@ private fun Done(
                 Text(
                     text = stringResource(R.string.send__sent),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.testTag("WatchSendSent")
+                    modifier = Modifier
+                        .testTag("WatchSendSent")
+                        .announced()
                 )
                 amount?.let { SmallAmountRow(amount = it, amountTag = "WatchSendResultAmount") }
             }
@@ -427,7 +431,9 @@ private fun Done(
                 Text(
                     text = stringResource(R.string.send__pending),
                     style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.testTag("WatchSendPending")
+                    modifier = Modifier
+                        .testTag("WatchSendPending")
+                        .announced()
                 )
                 amount?.let { SmallAmountRow(amount = it, amountTag = "WatchSendResultAmount") }
             }
@@ -437,7 +443,9 @@ private fun Done(
                     text = stringResource(R.string.send__unknown),
                     style = MaterialTheme.typography.titleMedium,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("WatchSendUnknown")
+                    modifier = Modifier
+                        .testTag("WatchSendUnknown")
+                        .announced()
                 )
             }
         }
@@ -470,10 +478,18 @@ private fun Refusal(
             text = text,
             style = MaterialTheme.typography.titleSmall,
             textAlign = TextAlign.Center,
-            modifier = Modifier.testTag(textTag)
+            modifier = Modifier
+                .testTag(textTag)
+                .announced()
         )
     }
 }
+
+/**
+ * Has a screen reader say the line when it appears or changes, as a result that nothing else would tell its
+ * wearer: a pending payment that turns sent or failed changes the screen under them without a touch.
+ */
+private fun Modifier.announced(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 private fun StatusIcon(

@@ -44,7 +44,7 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(sendOutcomeRepo.outcomes).thenReturn(outcomes)
-        whenever(sendOutcomeRepo.consume(any())).doAnswer { call ->
+        whenever { sendOutcomeRepo.consume(any()) }.doAnswer { call ->
             outcomes.update { queue -> queue.filter { it.id != call.arguments[0] } }
         }
         whenever(settingsStore.data).thenReturn(flowOf(WatchSettings()))
@@ -118,6 +118,36 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
         verify(sendOutcomeRepo, never()).consume(any())
 
         foregroundMonitor.isForeground.update { true }
+
+        assertEquals(SHOWN_FAILED, sut.uiState.value.outcome)
+    }
+
+    @Test
+    fun `an outcome waits while a screen it must not cover is up, and shows once that screen is left`() = test {
+        sendMonitor.holdOutcomes()
+        val sut = createSut()
+        outcomes.update { listOf(SENT) }
+        testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR + 1.seconds)
+        assertNull(sut.uiState.value.outcome)
+        verify(sendOutcomeRepo, never()).consume(any())
+
+        sendMonitor.releaseOutcomes()
+
+        assertEquals(SHOWN_SENT, sut.uiState.value.outcome)
+        testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR + 1.seconds)
+        verify(sendOutcomeRepo).consume("key-0")
+    }
+
+    @Test
+    fun `an outcome a second screen holds back waits for both`() = test {
+        sendMonitor.holdOutcomes()
+        sendMonitor.holdOutcomes()
+        val sut = createSut()
+        outcomes.update { listOf(FAILED) }
+
+        sendMonitor.releaseOutcomes()
+        assertNull(sut.uiState.value.outcome)
+        sendMonitor.releaseOutcomes()
 
         assertEquals(SHOWN_FAILED, sut.uiState.value.outcome)
     }

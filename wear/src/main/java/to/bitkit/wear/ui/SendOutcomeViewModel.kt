@@ -29,8 +29,9 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Shows, one at a time and for [SHOWN_FOR] each, how the payments ended that the watch reported as pending or
  * unknown ([SendOutcomeRepo.outcomes]). An outcome shows only to a wearer who can see it: with the app on screen
- * and out of ambient mode, and not over a send that is under way. Until then it waits, and one that was cut short
- * shows again in full.
+ * and out of ambient mode. It never shows over a send that is under way, nor over a screen it must not cover
+ * ([SendMonitor.isOutcomeHeld]): a send flow past its start, or the receive QR. Until then it waits, and one that
+ * was cut short shows again in full. Only an outcome that showed for its whole time is forgotten.
  */
 @HiltViewModel
 class SendOutcomeViewModel @Inject constructor(
@@ -55,8 +56,9 @@ class SendOutcomeViewModel @Inject constructor(
                 foregroundMonitor.isForeground,
                 ambientMonitor.isAmbient,
                 sendMonitor.isSending,
-            ) { outcomes, isForeground, isAmbient, isSending ->
-                outcomes.firstOrNull().takeIf { isForeground && !isAmbient && !isSending }
+                sendMonitor.isOutcomeHeld,
+            ) { outcomes, isForeground, isAmbient, isSending, isHeld ->
+                outcomes.firstOrNull().takeIf { isForeground && !isAmbient && !isSending && !isHeld }
             }.distinctUntilChanged().collectLatest { outcome ->
                 if (outcome == null) {
                     _uiState.update { it.copy(outcome = null) }
