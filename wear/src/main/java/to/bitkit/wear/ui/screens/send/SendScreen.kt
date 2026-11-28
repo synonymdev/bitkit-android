@@ -41,9 +41,7 @@ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
-import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
-import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import to.bitkit.wear.R
@@ -419,7 +417,18 @@ private fun Refusal(
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    CenteredScreen(modifier = modifier) {
+    CenteredScreen(
+        edgeButton = {
+            EdgeButton(
+                onClick = onCloseClick,
+                buttonSize = EdgeButtonSize.Medium,
+                modifier = Modifier.testTag("WatchSendClose")
+            ) {
+                Text(stringResource(R.string.common__ok))
+            }
+        },
+        modifier = modifier
+    ) {
         StatusIcon(icon = icon, tint = MaterialTheme.colorScheme.error)
         Text(
             text = text,
@@ -427,16 +436,6 @@ private fun Refusal(
             textAlign = TextAlign.Center,
             modifier = Modifier.testTag(textTag)
         )
-        FilledTonalIconButton(
-            onClick = onCloseClick,
-            shapes = IconButtonDefaults.animatedShapes(),
-            modifier = Modifier.testTag("WatchSendClose")
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = stringResource(R.string.common__ok),
-            )
-        }
     }
 }
 
