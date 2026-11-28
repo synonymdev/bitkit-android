@@ -67,9 +67,11 @@ class WatchSheetViewModel @Inject constructor(
      * wallet from before the sheet was closed.
      */
     fun onSheetOpen() {
-        val running = watchLinkRepo.pairing.value as? WatchPairingStatus.Running
+        // Only a transfer outlives the sheet; whatever else still shows there was cancelled and is ending.
+        val sending = (watchLinkRepo.pairing.value as? WatchPairingStatus.Running)
+            ?.takeIf { it.state == PairingState.Transferring }
         _uiState.update {
-            it.copy(isLoading = true, connected = null, pairing = running?.let(::step), isAuthShown = false)
+            it.copy(isLoading = true, connected = null, pairing = sending?.let(::step), isAuthShown = false)
         }
         refresh()
     }
