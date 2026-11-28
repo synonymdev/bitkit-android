@@ -61,10 +61,7 @@ private fun Content(
                 buttonSize = EdgeButtonSize.Medium,
                 modifier = Modifier.testTag("WalletRemovedConfirm")
             ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_check),
-                    contentDescription = stringResource(R.string.common__ok),
-                )
+                Text(stringResource(R.string.common__ok))
             }
         },
         modifier = modifier
