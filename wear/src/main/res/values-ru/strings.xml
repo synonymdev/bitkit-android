@@ -21,8 +21,7 @@
     <string name="nfc__service_description">Запрос на оплату Bitkit</string>
     <string name="onboarding__from_phone">С телефона</string>
     <string name="onboarding__restore">Восстановить</string>
-    <string name="pair__cancel">Отмена</string>
-    <string name="pair__confirm">Коды совпадают</string>
+    <string name="pair__confirm">Совпадают</string>
     <string name="pair__done">Сопряжено</string>
     <string name="pair__error_cancelled">Отменено</string>
     <string name="pair__error_different_wallet">Другой кошелёк</string>

@@ -21,8 +21,7 @@
     <string name="nfc__service_description">Bitkit payment request</string>
     <string name="onboarding__from_phone">From phone</string>
     <string name="onboarding__restore">Restore</string>
-    <string name="pair__cancel">Cancel</string>
-    <string name="pair__confirm">Codes match</string>
+    <string name="pair__confirm">Match</string>
     <string name="pair__done">Paired</string>
     <string name="pair__error_cancelled">Cancelled</string>
     <string name="pair__error_different_wallet">Different wallet</string>

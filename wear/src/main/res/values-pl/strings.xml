@@ -21,14 +21,13 @@
     <string name="nfc__service_description">Żądanie płatności Bitkit</string>
     <string name="onboarding__from_phone">Z telefonu</string>
     <string name="onboarding__restore">Odzyskaj</string>
-    <string name="pair__cancel">Anuluj</string>
-    <string name="pair__confirm">Kody są zgodne</string>
+    <string name="pair__confirm">Zgodne</string>
     <string name="pair__done">Sparowano</string>
     <string name="pair__error_cancelled">Anulowano</string>
     <string name="pair__error_different_wallet">Inny portfel</string>
     <string name="pair__error_failed">Błąd parowania</string>
     <string name="pair__error_timeout">Upłynął czas</string>
-    <string name="pair__error_unverified">Zegarek niezweryfikowany</string>
+    <string name="pair__error_unverified">Niezweryfikowany</string>
     <string name="pair__error_update">Zaktualizuj Bitkit</string>
     <string name="pair__waiting">Zacznij na telefonie</string>
     <string name="receive__error">Nie utworzono faktury</string>

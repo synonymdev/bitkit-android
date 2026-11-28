@@ -21,14 +21,13 @@
     <string name="nfc__service_description">Bitkit-betaalverzoek</string>
     <string name="onboarding__from_phone">Vanaf telefoon</string>
     <string name="onboarding__restore">Herstellen</string>
-    <string name="pair__cancel">Annuleren</string>
-    <string name="pair__confirm">Codes komen overeen</string>
+    <string name="pair__confirm">Gelijk</string>
     <string name="pair__done">Gekoppeld</string>
     <string name="pair__error_cancelled">Geannuleerd</string>
     <string name="pair__error_different_wallet">Andere wallet</string>
     <string name="pair__error_failed">Koppelen mislukt</string>
     <string name="pair__error_timeout">Time-out</string>
-    <string name="pair__error_unverified">Horloge niet geverifieerd</string>
+    <string name="pair__error_unverified">Niet geverifieerd</string>
     <string name="pair__error_update">Bitkit bijwerken</string>
     <string name="pair__waiting">Start op telefoon</string>
     <string name="receive__error">Factuur niet gemaakt</string>

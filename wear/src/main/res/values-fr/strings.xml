@@ -21,8 +21,7 @@
     <string name="nfc__service_description">Demande de paiement Bitkit</string>
     <string name="onboarding__from_phone">Depuis le téléphone</string>
     <string name="onboarding__restore">Restaurer</string>
-    <string name="pair__cancel">Annuler</string>
-    <string name="pair__confirm">Codes identiques</string>
+    <string name="pair__confirm">Identiques</string>
     <string name="pair__done">Associée</string>
     <string name="pair__error_cancelled">Annulé</string>
     <string name="pair__error_different_wallet">Autre wallet</string>
@@ -30,7 +29,7 @@
     <string name="pair__error_timeout">Délai dépassé</string>
     <string name="pair__error_unverified">Montre non vérifiée</string>
     <string name="pair__error_update">Mettre à jour Bitkit</string>
-    <string name="pair__waiting">Démarrez sur le téléphone</string>
+    <string name="pair__waiting">Lancez du téléphone</string>
     <string name="receive__error">Facture non créée</string>
     <string name="receive__hidden">QR masqué</string>
     <string name="receive__new">Nouvelle facture</string>
