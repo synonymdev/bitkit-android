@@ -17,10 +17,12 @@
     <string name="home__nfc_off">NFC desactivado</string>
     <string name="home__offline">Sin conexión</string>
     <string name="home__toggle_unit">Cambiar unidad</string>
+    <string name="nfc__service_description">Solicitud de pago de Bitkit</string>
     <string name="onboarding__restore">Restaurar</string>
     <string name="receive__error">No se creó la factura</string>
     <string name="receive__hidden">QR oculto</string>
     <string name="receive__new">Nueva factura</string>
+    <string name="receive__nfc_hint">Toca para recibir</string>
     <string name="receive__paid">Pagado</string>
     <string name="receive__show">Mostrar QR</string>
     <string name="receive__title">Recibir</string>

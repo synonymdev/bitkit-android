@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.nfc.NfcAdapter
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -30,6 +31,9 @@ enum class NfcState { Unknown, Unavailable, Off, On }
 /** The watch's NFC state, updated as NFC is turned on or off. */
 interface NfcMonitor {
     val state: StateFlow<NfcState>
+
+    /** Whether the watch can act as an NFC tag (host card emulation); false until it was read. */
+    val hasCardEmulation: StateFlow<Boolean>
 }
 
 /**
@@ -51,11 +55,17 @@ class AdapterNfcMonitor @Inject constructor(
 
     override val state: StateFlow<NfcState> = _state.asStateFlow()
 
+    private val _hasCardEmulation = MutableStateFlow(false)
+    override val hasCardEmulation: StateFlow<Boolean> = _hasCardEmulation.asStateFlow()
+
     init {
         scope.launch {
             runCatching {
                 refresh()
                 if (adapter == null) return@runCatching
+                _hasCardEmulation.update {
+                    context.packageManager.hasSystemFeature(PackageManager.FEATURE_NFC_HOST_CARD_EMULATION)
+                }
                 val receiver = object : BroadcastReceiver() {
                     override fun onReceive(context: Context, intent: Intent) {
                         scope.launch { refresh() }

@@ -17,10 +17,12 @@
     <string name="home__nfc_off">NFC выключен</string>
     <string name="home__offline">Нет сети</string>
     <string name="home__toggle_unit">Сменить единицу</string>
+    <string name="nfc__service_description">Запрос на оплату Bitkit</string>
     <string name="onboarding__restore">Восстановить</string>
     <string name="receive__error">Счёт не создан</string>
     <string name="receive__hidden">QR скрыт</string>
     <string name="receive__new">Новый счёт</string>
+    <string name="receive__nfc_hint">Коснитесь для получения</string>
     <string name="receive__paid">Оплачено</string>
     <string name="receive__show">Показать QR</string>
     <string name="receive__title">Получить</string>

@@ -17,10 +17,12 @@
     <string name="home__nfc_off">NFC متوقف</string>
     <string name="home__offline">غير متصل</string>
     <string name="home__toggle_unit">تبديل الوحدة</string>
+    <string name="nfc__service_description">طلب دفع Bitkit</string>
     <string name="onboarding__restore">استعادة</string>
     <string name="receive__error">تعذّر إنشاء الفاتورة</string>
     <string name="receive__hidden">رمز QR مخفي</string>
     <string name="receive__new">فاتورة جديدة</string>
+    <string name="receive__nfc_hint">انقر للاستلام</string>
     <string name="receive__paid">مدفوع</string>
     <string name="receive__show">إظهار رمز QR</string>
     <string name="receive__title">استلام</string>

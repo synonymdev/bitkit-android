@@ -17,10 +17,12 @@
     <string name="home__nfc_off">NFC desactivat</string>
     <string name="home__offline">Sense connexió</string>
     <string name="home__toggle_unit">Canvia la unitat</string>
+    <string name="nfc__service_description">Sol·licitud de pagament de Bitkit</string>
     <string name="onboarding__restore">Restaurar</string>
     <string name="receive__error">No s\'ha creat la factura</string>
     <string name="receive__hidden">QR amagat</string>
     <string name="receive__new">Nova factura</string>
+    <string name="receive__nfc_hint">Toca per rebre</string>
     <string name="receive__paid">Pagat</string>
     <string name="receive__show">Mostra el QR</string>
     <string name="receive__title">Rebre</string>

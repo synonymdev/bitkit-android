@@ -8,7 +8,13 @@
         android:name="android.hardware.nfc"
         android:required="true"
         tools:ignore="UnnecessaryRequiredFeature" />
+    <!-- Offering the receive invoice as a tag needs host card emulation; a watch without it still pays by tap. -->
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
 
+    <!-- NFC payments: the repeat guard after a tapped tag and offering the receive invoice as a tag. -->
+    <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -84,7 +90,39 @@
                 <data android:scheme="lnurlp" />
                 <data android:scheme="spark" />
             </intent-filter>
+            <!-- A tapped NFC tag whose first record is a payment link, also while the app is not in front; the
+                 same schemes as above. LaunchRequest reads it as the phone reads a tag. -->
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:scheme="bitcoin" />
+                <data
+                    android:scheme="BITCOIN"
+                    tools:ignore="AppLinkUrlError" />
+                <data android:scheme="lightning" />
+                <data
+                    android:scheme="LIGHTNING"
+                    tools:ignore="AppLinkUrlError" />
+                <data android:scheme="lnurl" />
+                <data android:scheme="lnurlp" />
+                <data android:scheme="spark" />
+            </intent-filter>
         </activity>
+
+        <!-- Offers the receive invoice as an NFC tag while the receive QR shows; only the NFC stack may bind it. -->
+        <service
+            android:name=".nfc.NdefTagService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/ndef_tag_service" />
+        </service>
 
         <!-- The balance tile; only the system's tile host may bind it. -->
         <service

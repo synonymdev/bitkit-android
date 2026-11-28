@@ -7,6 +7,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -27,6 +28,7 @@ import to.bitkit.wear.repositories.PaymentsRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WalletState
 import to.bitkit.wear.repositories.WalletStatus
+import to.bitkit.wear.security.FakeNfcMonitor
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -48,7 +50,10 @@ class ReceiveViewModelTest : BaseUnitTest() {
 
     private val created = mutableListOf<ReceiveViewModel>()
 
-    private fun createSut() = ReceiveViewModel(paymentsRepo, walletRepo, settingsStore) { NOW }.also { created += it }
+    private val nfcMonitor = FakeNfcMonitor()
+
+    private fun createSut() =
+        ReceiveViewModel(paymentsRepo, walletRepo, settingsStore, nfcMonitor) { NOW }.also { created += it }
 
     /** An unpaid invoice is replaced forever, so the view models stop before the test drains its scheduler. */
     override fun onTestEnd() = created.forEach { it.viewModelScope.cancel() }
@@ -255,6 +260,143 @@ class ReceiveViewModelTest : BaseUnitTest() {
         assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
     }
 
+    // region nfc tag
+
+    @Test
+    fun `the invoice on screen is the tag's request, as a lowercase lightning uri`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+
+        val sut = createSut()
+
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `no tag request exists while the invoice is made or failed`() = test {
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.failure(ReceiveError.NotReady()))
+        val sut = createSut()
+        assertNull(sut.uiState.value.nfcUri)
+
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        assertTrue(sut.uiState.value.isError)
+        assertNull(sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `the tag request is taken away whenever the wallet stops being ready, and comes back with it`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        for (status in WalletStatus.entries - WalletStatus.Ready) {
+            walletState.update { it.copy(status = status) }
+            assertNull(sut.uiState.value.nfcUri, "$status")
+            assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent, "$status")
+
+            walletState.update { it.copy(status = WalletStatus.Ready) }
+            assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri, "$status")
+        }
+    }
+
+    @Test
+    fun `a paid invoice is no longer the tag's request`() = test {
+        val paid = CompletableDeferred<WatchPayment>()
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { paid.await() }
+        val sut = createSut()
+        val states = mutableListOf<ReceiveUiState>()
+        val collector = backgroundScope.launch { sut.uiState.collect { states += it } }
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+
+        paid.complete(payment(21_000uL))
+
+        assertNull(sut.uiState.value.nfcUri)
+        assertEquals(DisplayAmount("₿", "21 000"), sut.uiState.value.paidAmount)
+        // Nor in any state between the payment and the check.
+        val afterPaid = states.dropWhile { it.nfcUri == null }.dropWhile { it.nfcUri != null }
+        assertTrue(afterPaid.isNotEmpty())
+        assertTrue(afterPaid.all { it.nfcUri == null })
+        collector.cancel()
+
+        // The wallet's status moving afterwards brings nothing back.
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+        assertNull(sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `the replacement becomes the tag's request, and the replaced invoice never returns`() = test {
+        whenever(paymentsRepo.createInvoice())
+            .thenReturn(Result.success(invoice()))
+            .thenReturn(Result.success(invoice("lnbcrt1next", hash = "cd34")))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        testScheduler.advanceTimeBy(LIFETIME.seconds - ReceiveViewModel.EXPIRY_MARGIN - 1.seconds)
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+
+        testScheduler.advanceTimeBy(2.seconds)
+        assertEquals("LNBCRT1NEXT", sut.uiState.value.qrContent)
+        assertEquals("lightning:lnbcrt1next", sut.uiState.value.nfcUri)
+
+        // Past the first invoice's expiry, and across a wallet that reconnects, the tag stays on the new invoice.
+        testScheduler.advanceTimeBy(EXPIRY_MARGIN_AND_MORE)
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        assertNull(sut.uiState.value.nfcUri)
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+        assertEquals("lightning:lnbcrt1next", sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `an invoice still on screen at its expiry is no longer the tag's request`() = test {
+        whenever(paymentsRepo.createInvoice())
+            .thenReturn(Result.success(invoice()))
+            .thenReturn(Result.failure(ReceiveError.NotReady()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        testScheduler.advanceTimeBy(LIFETIME.seconds - 1.seconds)
+        assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
+        assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+
+        testScheduler.advanceTimeBy(2.seconds)
+        assertNull(sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `an invoice the watch's clock takes for expired shows as a qr but is never the tag's request`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice(lifetime = 0)))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+
+        val sut = createSut()
+
+        assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
+        assertNull(sut.uiState.value.nfcUri)
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+        assertNull(sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `asking for a new invoice drops the old tag request before the new invoice exists`() = test {
+        val next = CompletableDeferred<Result<ReceiveInvoice>>()
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+        whenever(paymentsRepo.createInvoice()).doSuspendableAnswer { next.await() }
+
+        sut.onRefreshClick()
+
+        assertNull(sut.uiState.value.nfcUri)
+        next.complete(Result.success(invoice("lnbcrt1next", hash = "cd34")))
+        assertEquals("lightning:lnbcrt1next", sut.uiState.value.nfcUri)
+    }
+
+    // endregion
+
     private fun invoice(bolt11: String = BOLT11, lifetime: Long = LIFETIME, hash: String = PAYMENT_HASH) =
         ReceiveInvoice(bolt11, hash, (NOW + lifetime).toULong())
 
@@ -272,5 +414,6 @@ class ReceiveViewModelTest : BaseUnitTest() {
         const val PAYMENT_HASH = "ab12"
         const val NOW = 1_800_000_000L
         const val LIFETIME = 3_600L
+        val EXPIRY_MARGIN_AND_MORE = ReceiveViewModel.EXPIRY_MARGIN + 10.seconds
     }
 }
