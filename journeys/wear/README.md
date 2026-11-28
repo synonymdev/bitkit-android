@@ -611,9 +611,11 @@ The emulators read no tag and offer none, so two things stand in for a tap there
   real tap takes, and only unit tests cover the message (`LaunchRequestTest`). `adb` also adds
   `FLAG_ACTIVITY_NEW_TASK` and names the package; the NFC stack starts the activity without that flag and by the
   filter alone, so the journey shows neither where a real tap arrives (`MainActivity` is `singleTask` for that,
-  manual tests 1e to 1g) nor Android's chooser. The filter's uppercase `BITCOIN` and `LIGHTNING` entries match
-  only such an `adb` or app intent: Android lowercases a tag record's scheme. Verified on the API 37 emulator,
-  with `MainActivity` still `singleTop`: the intent reaches the app in the background.
+  manual tests 1e to 1h) nor Android's chooser. The filter's uppercase `BITCOIN` and `LIGHTNING` entries match
+  only such an `adb` or app intent: Android lowercases a tag record's scheme. The journey passed on the API 37
+  emulator while `MainActivity` was `singleTop`. The activity is `singleTask` now, which changes how every wear
+  journey that starts it arrives (`onNewIntent`), so the journeys must be re-run under `singleTask`.
+  Re-run under `singleTask`: pending.
 
   ```bash
   adb shell am start -a android.nfc.action.NDEF_DISCOVERED -d "lightning:<invoice>" to.bitkit.dev
@@ -648,16 +650,20 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    - 1e. One activity, one task: after 1 and again after 1b, run
      `adb shell dumpsys activity activities | grep -c 'Hist.*to.bitkit.wear.ui.MainActivity'`. Expected: it prints
      1, and the watch's Recents show Bitkit once: the tap reached the running activity and made no second one.
-   - 1f. Tap again during Sending: start a payment as in 1 with a second tag at hand (another invoice), hold to
-     pay, and tap the second tag while the bolt and ring show. Expected: the sending screen stays and ends on
-     "Sent"; the log lists "Dropped launch request 'Send' during a send"; no second review opens. Lifting and
-     tapping the second tag after the flow closed opens its review.
+   - 1f. Tap again during Sending: start a payment as in 1 with a second tag at hand (another invoice). Lift the
+     watch off the phone when the review shows and wait 3 s, so the watch reads tags again, then hold to pay and
+     tap the second tag while the bolt and ring show. Expected: the sending screen stays and ends on "Sent", and
+     no second review opens; the log lists "Dropped launch request 'Send' during a send", unless the tap came
+     while the watch still held off repeats of the first tag, when Android sends nothing and nothing is logged.
+     If "Sent" shows before the second tap, run it again. Lifting and tapping the second tag after the flow
+     closed opens its review.
    - 1g. Tap with Bitkit open from the launcher: open Bitkit from the launcher, open a payment link from the
      phone or `adb` so a review shows, then tap a tag with another invoice. Expected: the tag's review replaces
      the first in the same activity; Recents shows Bitkit once, and nothing of the first link is paid.
-   - 1h. A link from another app's task: with Bitkit running, open a `lightning:` link from an app that starts it
-     without a new task (a notes or browser app on the watch). Expected: the review opens in Bitkit's own task,
-     and Recents shows Bitkit once.
+   - 1h. A link from another app's task, where the watch has an app that opens a `lightning:` link without a new
+     task, as a notes or browser app that shows links; skip it otherwise, since `adb` always adds a new task.
+     With Bitkit running, open the link from that app. Expected: the review opens in Bitkit's own task, and
+     Recents shows Bitkit once.
    - 1i. A tag the watch refuses: write `bitcoin:<address>?req-foo=1` as one URI record to a tag and tap it.
      Expected: "Not supported" with OK (`WatchTagRefused`), once, however long the watch stays on the tag; OK
      returns to Home.
@@ -679,8 +685,10 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
      nothing, and a tap on the hint opens the NFC settings. Run `adb shell svc nfc enable` and swipe back from the
      NFC settings to the QR: the hint animates again and the phone reads the invoice.
    - 4c. Leave the QR showing until the watch's screen is off, and wait until the invoice expired (1 h; the log's
-     "Showing invoice" line dates it). Wake the watch and open the QR. Expected: the loading ring and then a new
-     QR; the phone's scanner never reads the old invoice.
+     "Showing invoice" line dates it). Wake the watch, and open Bitkit if the watch face shows: it returns on the
+     receive screen. Expected: the loading ring, then a new QR, or the QR-hidden icon that shows the new QR on a
+     tap (a screen that went off without ambient mode keeps the QR resting); the log lists a second "Showing
+     invoice" with another invoice; the phone's scanner never reads the old one.
 5. **The tag stops with the QR.** With the QR showing, check with the phone's scanner that each of these ends the
    tag (the phone reads nothing, and the log lists "Stopped the NFC tag"): swiping back to the Receive page;
    pressing the crown; covering the watch until it goes ambient; waiting 2 min until the QR rests; after a payment,
