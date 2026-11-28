@@ -733,6 +733,31 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a flow whose wallet left while it waited for an outcome waits for the wallet again`() = test {
+        stubInvoice(prepared())
+        outcomes.update { listOf(SendOutcome("earlier", 1_000uL, isSent = false)) }
+        val sut = createSut()
+
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        outcomes.update { emptyList() }
+
+        assertEquals(SendStep.Loading, sut.uiState.value.step)
+        verify(paymentsRepo, never()).parse(any())
+        // Still at its start, so an outcome that arrives now is shown before the flow goes on.
+        assertFalse(sendMonitor.isOutcomeHeld.value)
+        outcomes.update { listOf(SendOutcome("later", 500uL, isSent = true)) }
+
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        verify(paymentsRepo, never()).parse(any())
+
+        outcomes.update { emptyList() }
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertTrue(sendMonitor.isOutcomeHeld.value)
+    }
+
+    @Test
     fun `quickpay pays only after an earlier payment's outcome was shown`() = test {
         val prepared = prepared()
         stubInvoice(prepared)

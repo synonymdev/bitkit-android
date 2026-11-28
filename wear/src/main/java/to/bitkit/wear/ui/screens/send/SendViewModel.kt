@@ -277,8 +277,15 @@ class SendViewModel @Inject constructor(
     }
 
     private suspend fun start() {
-        walletRepo.walletState.first { it.status == WalletStatus.Ready }
-        awaitOutcomesTold()
+        // The wait for the outcomes can outlast the wallet, as when the watch is turned away meanwhile: nothing is
+        // read or priced until both hold at once.
+        while (true) {
+            walletRepo.walletState.first { it.status == WalletStatus.Ready }
+            awaitOutcomesTold()
+            if (walletRepo.walletState.value.status == WalletStatus.Ready) break
+            isPastStart = false
+            updateOutcomeHold()
+        }
         val parsed = paymentsRepo.parse(input).getOrElse {
             fail(it)
             return

@@ -18,6 +18,7 @@ import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.data.WatchSettings
 import to.bitkit.wear.repositories.SendOutcome
 import to.bitkit.wear.repositories.SendOutcomeRepo
+import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeForegroundMonitor
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.screens.home.DisplayAmount
@@ -39,6 +40,7 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
     private val outcomes = MutableStateFlow<List<SendOutcome>>(emptyList())
     private val foregroundMonitor = FakeForegroundMonitor()
     private val ambientMonitor = AmbientMonitor()
+    private val deviceLock = FakeDeviceLock()
     private val sendMonitor = SendMonitor()
 
     @Before
@@ -50,8 +52,14 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(flowOf(WatchSettings()))
     }
 
-    private fun createSut() =
-        SendOutcomeViewModel(sendOutcomeRepo, settingsStore, foregroundMonitor, ambientMonitor, sendMonitor)
+    private fun createSut() = SendOutcomeViewModel(
+        sendOutcomeRepo,
+        settingsStore,
+        foregroundMonitor,
+        ambientMonitor,
+        deviceLock,
+        sendMonitor,
+    )
 
     @Test
     fun `an outcome shows with its amount for a moment and is then taken out`() = test {
@@ -150,6 +158,26 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
         sendMonitor.releaseOutcomes()
 
         assertEquals(SHOWN_FAILED, sut.uiState.value.outcome)
+    }
+
+    @Test
+    fun `an outcome waits under the lock screen and shows in full once the watch is unlocked`() = test {
+        val sut = createSut()
+        outcomes.update { listOf(SENT) }
+        testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR - 1.seconds)
+
+        deviceLock.isLocked.update { true }
+        assertNull(sut.uiState.value.outcome)
+        testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR + 1.seconds)
+        verify(sendOutcomeRepo, never()).consume(any())
+
+        deviceLock.isLocked.update { false }
+
+        assertEquals(SHOWN_SENT, sut.uiState.value.outcome)
+        testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR - 1.seconds)
+        verify(sendOutcomeRepo, never()).consume(any())
+        testScheduler.advanceTimeBy(2.seconds)
+        verify(sendOutcomeRepo).consume("key-0")
     }
 
     @Test
