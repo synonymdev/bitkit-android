@@ -288,11 +288,15 @@ On-screen copy stays short: a title or one line of at most about six words per s
     invoice and an own invoice end there before any hold.
 - **Activity.** The Activity page lists the newest 20 payments from Spark's local list: the phone's activity icon
   of a Lightning payment (`ActivityIcon`, copied from the phone's: the up or down arrow of its direction, an
-  hourglass for pending, a cross for failed, in the spending purple on its 16 % circle), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
+  hourglass for pending, a cross for failed, in the spending purple on its 16 % circle), the amount with its sign and when it was made (`WatchActivityItem-0` onwards), as the phone's
+  activity list writes it (`uiDateText` with `uiDateStyleFor`, copied to `ext/DateTime.kt`): the time alone for a
+  payment of today ("9:05 AM", or "09:05" in 24 hours, as the watch is set), the day and time earlier this year
+  ("March 3, 6:40 PM") and the year too before that.
   An amount too long for one line, as with eight decimals on a small screen, takes a second line.
   It is read when Spark connects and after every payment or sync, and the last list stays while Spark is
-  disconnected, with its times counted again every minute; a list just read counts from its own time. A tap opens the detail: the amount, the fee of a send, the
-  date and time and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`); Spark's list carries no payee or description. With no
+  disconnected; the clock its times are written by is read again every minute, so a payment of today reads as a
+  day once midnight passed, and a list just read counts from its own time. A tap opens the detail: the amount, the
+  fee of a send, the day and time as the phone's detail writes them ("March 3, 6:40 PM", no year) and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`); Spark's list carries no payee or description. With no
   payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A detail whose payment the list does not
   hold, while it loads or after newer payments pushed it out, shows the dimmed icon (`WatchActivityDetailMissing`).
   Ambient mode hides the amounts.
