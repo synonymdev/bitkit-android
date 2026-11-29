@@ -21,8 +21,9 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
   text node at the same `center`. A chip below the screen edge is not listed until the screen scrolls.
 - **The keyboard.** The Wear OS keyboard is a full-screen window that `android layout` does not show. It lists the
   app's screen underneath, so a tap you aim at a tag lands on a key instead. See [Typing](#typing).
-- **Screens with `FLAG_SECURE`.** The word and passphrase screens come out black in a screenshot and a screen
-  recording. `android layout` still lists their tags, so check them there.
+- **Screens with `FLAG_SECURE`.** The word, passphrase and Pair screens block screenshots and screen recordings in
+  release builds only, as on the phone; debug builds capture them. Never capture the word or passphrase screens with
+  a recovery phrase on them.
 
 ## Emulators
 
@@ -113,7 +114,6 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `background-disconnects-spark.xml` | hosted | yes |
 | `nfc-hint-states.xml` | hosted, physical watch only | yes |
 | `nfc-pay-background.xml` | local | yes, 2 000 sats |
-| `screenshot-blocked.xml` | none | no |
 | `receive-qr.xml` | local | no |
 | `receive-qr-rests.xml` | local | no |
 | `receive-paid.xml` | local | no, it funds the wallet with 50 000 sats |
@@ -637,8 +637,8 @@ adb shell rm /sdcard/<name>.mp4
 grep -q moov <name>.mp4 || echo "<name>.mp4 has no moov atom: record it again"
 ```
 
-The word and passphrase screens record as black frames (`FLAG_SECURE`), which is what `screenshot-blocked.xml`
-checks.
+Debug builds record every screen. Release builds record the word, passphrase and Pair screens as black frames
+(`FLAG_SECURE`); manual test 8 under [Manual tests on a physical watch](#manual-tests-on-a-physical-watch) checks it.
 
 ## On a physical watch
 
@@ -674,8 +674,8 @@ Every journey here runs on a real watch; none needs an emulator-only command.
   screen lock.
 - **Network.** An LTE watch reaches hosted regtest without Wi-Fi or the phone; one without LTE goes through Wi-Fi or
   the phone's Bluetooth proxy, which makes the first sync slower.
-- **Screenshots and screen recordings** work over adb as on the emulator, and the secure screens come out black the
-  same way.
+- **Screenshots and screen recordings** work over adb as on the emulator. In a release build the secure screens
+  come out black.
 
 ## Offline
 
@@ -809,6 +809,11 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
      once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
      claiming gives "Payment failed" and "Payment failed, ₿ 1 000". Not run yet.
+8. **Release builds block screenshots.** It needs a release build, which is built for ARM only, so a physical watch:
+   install a release-signed build, tap Restore, then 12, and take a screenshot of the word entry screen. Swipe back
+   and take another.
+   - Expected: the first is entirely black, and `android layout` still lists `RestoreWordInput`; the second shows
+     "How many words?". The Pair screen's code is black the same way. A debug build captures all three.
 
 ## Manual tests for pairing
 
