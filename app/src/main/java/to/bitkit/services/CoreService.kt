@@ -1682,21 +1682,21 @@ class ActivityService(
         withReceiptOperation { receipt ->
             ServiceQueue.CORE.background {
                 receipt.requireCurrent()
-                runCatching {
+                runSuspendCatching {
                     val coreDetails = mapToCoreTransactionDetails(txid, details)
                     invalidatePaykitContactBackfill()
                     receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
 
                     val payments = lightningService.listPayments() ?: run {
                         Logger.warn("No payments available for transaction $txid", context = TAG)
-                        return@background
+                        return@runSuspendCatching
                     }
 
                     val payment = payments.firstOrNull { payment ->
                         (payment.kind as? PaymentKind.Onchain)?.txid == txid
                     } ?: run {
                         Logger.warn("Payment not found for transaction $txid", context = TAG)
-                        return@background
+                        return@runSuspendCatching
                     }
 
                     processOnchainPayment(
@@ -1717,21 +1717,21 @@ class ActivityService(
         withReceiptOperation { receipt ->
             ServiceQueue.CORE.background {
                 receipt.requireCurrent()
-                runCatching {
+                runSuspendCatching {
                     val coreDetails = mapToCoreTransactionDetails(txid, details)
                     invalidatePaykitContactBackfill()
                     receipt.commit { upsertTransactionDetails(listOf(coreDetails)) }
 
                     val payments = lightningService.listPayments() ?: run {
                         Logger.warn("No payments available for transaction $txid", context = TAG)
-                        return@background
+                        return@runSuspendCatching
                     }
 
                     val payment = payments.firstOrNull { payment ->
                         (payment.kind as? PaymentKind.Onchain)?.txid == txid
                     } ?: run {
                         Logger.warn("Payment not found for transaction $txid", context = TAG)
-                        return@background
+                        return@runSuspendCatching
                     }
 
                     processOnchainPayment(
