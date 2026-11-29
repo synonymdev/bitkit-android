@@ -362,7 +362,8 @@ names this precondition:
      `PairedWatchQuickPay`, then the switch (`PairedWatchQuickPayToggle`), the amount and the daily limit by their
      stops (`PairedWatchQuickPayAmountStop-<dollars>`, `PairedWatchQuickPayLimitStop-<multiplier>`). The row is
      there with or without a paired watch, since the backup carries the values. Turning it on or raising a limit
-     asks for the phone's PIN when the app has one. The QuickPay journeys set it to the phone's own values unless
+     asks for the phone's PIN only while payments need it (Settings › Security › Require PIN for payments,
+     `EnablePinForPayments`), as the phone's own QuickPay settings do. The QuickPay journeys set it to the phone's own values unless
      they say otherwise.
 4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
    Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.

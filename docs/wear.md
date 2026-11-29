@@ -562,8 +562,9 @@ or a count that cannot be read.
   a remote launch lights the screen was not tried on a device. Nothing in V1 tells such a launch from a tap on
   the watch; QuickPay on Watch is off until the user turns it on, and turning it off is the way to rule it out.
 - **The phone's PIN guards the watch's limits.** The watch has no PIN. Turning QuickPay on for the watch or raising
-  its amount or daily limit asks for the phone app's PIN or biometric check whenever the app has a PIN, also while
-  payments need no PIN on the phone; turning it off or lowering a limit never asks (Pairing › Watch limits).
+  its amount or daily limit asks for the phone app's PIN or biometric check by the rule of the phone's own QuickPay
+  settings: while payments need the PIN on the phone (a PIN is set and PIN for payments is on). Turning it off or
+  lowering a limit never asks (Pairing › Watch limits).
 
 ## NFC
 
@@ -1248,10 +1249,10 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   and bitkit-ios do with them. Pushed to a paired watch in `p2w/settings`, three more fields of `SettingsDoc` whose
   defaults, as from a phone that predates them, keep QuickPay off on the watch.
 - **The PIN.** Turning QuickPay on for the watch or raising one of its limits asks for the phone app's PIN or
-  biometric check whenever the app has a PIN (`QuickPayChange.needsAuth`), through the queue of the phone's own
-  QuickPay settings (`QuickPayRepo.requestSettingsChange`): the check opens over the sheet and only its success
-  saves the change. Turning it off or lowering a limit saves at once. The phone's own QuickPay asks only while
-  payments need the PIN, as before.
+  biometric check while payments need the PIN (`SettingsData.requiresPaymentAuth`: a PIN is set and PIN for payments
+  is on), the same rule as the phone's own QuickPay settings and through their queue
+  (`QuickPayRepo.requestSettingsChange`): the check opens over the sheet and only its success saves the change.
+  Turning it off or lowering a limit saves at once, and so does any change while payments need no PIN.
 - **On the watch** (`QuickPayRepo`): QuickPay holds only while it is on for the watch and on the phone; one payment
   is held to the lower of the watch's amount and the phone's, and the day's payments to the watch's own daily limit for its own count and to the
   phone's daily limit for its count with the phone's (`QuickPaySpendStore.reserve`, `ownCapCents`).

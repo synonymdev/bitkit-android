@@ -223,12 +223,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `turning on or raising the watch's quickpay asks for the pin whenever the app has one`() = test {
+    fun `turning on or raising the watch's quickpay asks for the pin while payments need it`() = test {
         stubSettingsUpdate()
-        listOf(
-            pinSettings(isBiometricEnabled = true),
-            SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = false),
-        ).forEach { start ->
+        listOf(pinSettings(isBiometricEnabled = true), pinSettings()).forEach { start ->
             settingsData.value = start
             listOf(
                 QuickPayChange.WatchEnabled(true),
@@ -245,7 +242,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `turning off or lowering the watch's quickpay saves at once, and so does a raise without a pin`() = test {
+    fun `turning off or lowering the watch's quickpay saves at once`() = test {
         stubSettingsUpdate()
         val gated = pinSettings().copy(
             isWatchQuickPayEnabled = true,
@@ -264,14 +261,36 @@ class QuickPayRepoTest : BaseUnitTest() {
             settingsData.value,
         )
 
-        settingsData.value = SettingsData(isPinEnabled = false)
-        sut.requestSettingsChange(QuickPayChange.WatchEnabled(true)).await().getOrThrow()
-        sut.requestSettingsChange(QuickPayChange.WatchAmount(50)).await().getOrThrow()
-
-        assertNull(sut.pendingSettingsChange.value)
-        assertTrue(settingsData.value.isWatchQuickPayEnabled)
-        assertEquals(50, settingsData.value.watchQuickPayAmount)
     }
+
+    @Test
+    fun `a raise of the watch's quickpay follows the phone's own rule and saves at once without pin for payments`() =
+        test {
+            stubSettingsUpdate()
+            listOf(
+                SettingsData(isPinEnabled = false),
+                SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = false),
+                SettingsData(isPinEnabled = false, isPinForPaymentsEnabled = true),
+            ).forEach { start ->
+                settingsData.value = start
+                // The phone's own switch and the watch's are decided alike.
+                sut.requestSettingsChange(QuickPayChange.Enabled(true)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchEnabled(true)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchAmount(50)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchDailyLimitMultiplier(50)).await().getOrThrow()
+
+                assertNull(sut.pendingSettingsChange.value)
+                assertEquals(
+                    start.copy(
+                        isQuickPayEnabled = true,
+                        isWatchQuickPayEnabled = true,
+                        watchQuickPayAmount = 50,
+                        watchQuickPayDailyLimitMultiplier = 50,
+                    ),
+                    settingsData.value,
+                )
+            }
+        }
 
     @Test
     fun `an authorized watch change saves only that change`() = test {
