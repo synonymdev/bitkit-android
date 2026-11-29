@@ -11,6 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -47,6 +48,7 @@ class WatchSheetViewModel @Inject constructor(
 
     private var refreshJob: Job? = null
     private var isTransferLeft = false
+    private var takenPairNodeId: String? = null
 
     init {
         viewModelScope.launch {
@@ -72,10 +74,14 @@ class WatchSheetViewModel @Inject constructor(
     /**
      * The sheet came up: looks for a connected watch from scratch, and shows a pairing that is still sending the
      * wallet from before the sheet was closed, or how that one failed meanwhile. One that paired shows as the
-     * paired watch. With [startsPairing], as from the prompt to pair, it then starts a pairing as Pair does, unless
-     * a transfer still shows; the code on both screens and the check before a wallet is sent stay as they are.
+     * paired watch. With [pairNodeId], as from the prompt to pair, it then starts a pairing with that watch as Pair
+     * does, unless a transfer still shows or a watch is paired; the code on both screens and the check before a
+     * wallet is sent stay as they are. Each prompt's request is taken once, so a sheet composed again, as after the
+     * activity was recreated, starts nothing.
      */
-    fun onSheetOpen(startsPairing: Boolean = false) {
+    fun onSheetOpen(pairNodeId: String? = null) {
+        val isPairRequested = pairNodeId != null && pairNodeId != takenPairNodeId
+        if (isPairRequested) takenPairNodeId = pairNodeId
         // Only a transfer outlives the sheet; whatever else still shows there was cancelled and is ending.
         val shown = when (val status = watchLinkRepo.pairing.value) {
             is WatchPairingStatus.Running if status.state == PairingState.Transferring -> step(status)
@@ -87,7 +93,10 @@ class WatchSheetViewModel @Inject constructor(
             it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false, isQuickPayShown = false)
         }
         lookForWatch()
-        if (startsPairing && shown == null) onPairClick()
+        if (!isPairRequested || shown != null) return
+        viewModelScope.launch {
+            if (watchLinkRepo.record.first() == null) startPairing(pairNodeId)
+        }
     }
 
     /** Looks for a connected watch again, as while the sheet waits for one, unless a look is still under way. */
@@ -111,10 +120,12 @@ class WatchSheetViewModel @Inject constructor(
     }
 
     /** Starts a pairing with the connected watch. */
-    fun onPairClick() {
+    fun onPairClick() = startPairing(nodeId = null)
+
+    private fun startPairing(nodeId: String?) {
         watchLinkRepo.cancelPairing()
         _uiState.update { it.copy(pairing = WatchPairStep.Connecting, isAuthShown = false, isQuickPayShown = false) }
-        watchLinkRepo.startPairing()
+        watchLinkRepo.startPairing(nodeId)
     }
 
     /**

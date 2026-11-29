@@ -67,6 +67,16 @@ class WatchPairTimedSheetTest : BaseUnitTest() {
     }
 
     @Test
+    fun `pair hands over the watch it was shown for, and leaves noting it to the pairing`() = test {
+        assertTrue(sut.shouldShow())
+
+        assertEquals("node", sut.takeOfferedNodeId())
+        sut.onDismissed()
+
+        verify(watchLinkRepo, never()).notePairPrompt(any())
+    }
+
+    @Test
     fun `closing it without a watch found notes nothing`() = test {
         whenever(watchLinkRepo.watchToOfferPairing()).thenReturn(null)
         sut.shouldShow()

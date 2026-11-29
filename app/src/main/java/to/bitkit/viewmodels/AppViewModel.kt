@@ -11226,6 +11226,12 @@ class AppViewModel @Inject constructor(
 
     fun dismissTimedSheet() = timedSheetManager.dismissCurrentSheet()
 
+    /**
+     * Pair on the prompt to pair a watch: opens the Watch sheet on a pairing with the watch the prompt offered, which
+     * is noted as offered only once that pairing succeeded.
+     */
+    fun pairPromptedWatch() = showSheet(Sheet.Watch(pairNodeId = watchPairSheet.takeOfferedNodeId()))
+
     @VisibleForTesting
     internal suspend fun checkCriticalAppUpdate(isDebug: Boolean = Env.isDebug) = withContext(bgDispatcher) {
         if (isDebug) return@withContext

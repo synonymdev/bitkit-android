@@ -258,6 +258,7 @@ class WatchLinkRepo internal constructor(
     private var session: PhonePairing? = null
     private var isEnding = false
     private var isRestartPending = false
+    private var restartNodeId: String? = null
 
     init {
         transport.attach(::onPacket)
@@ -274,21 +275,23 @@ class WatchLinkRepo internal constructor(
     }
 
     /**
-     * Starts a pairing with the connected watch that has Bitkit and is reached directly, never through the cloud.
-     * One pairing runs at a time; its progress and its end show in [pairing]. While a cancelled one is still ending,
+     * Starts a pairing with the connected watch that has Bitkit and is reached directly, never through the cloud:
+     * the watch [nodeId] when given, as the one the prompt to pair offered, otherwise the first such watch. One
+     * pairing runs at a time; its progress and its end show in [pairing]. While a cancelled one is still ending,
      * the new one starts as soon as it has, and the cancelled one's end is not shown.
      */
-    fun startPairing(): Unit = synchronized(lock) {
+    fun startPairing(nodeId: String? = null): Unit = synchronized(lock) {
         if (job != null && !isEnding) return
         _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
         if (job != null) {
             isRestartPending = true
+            restartNodeId = nodeId
             return
         }
         var status: WatchPairingStatus = WatchPairingStatus.Idle
         // Started only once it is noted, so a cancel always finds it, also before it found the watch.
         val pairing = scope.launch(start = CoroutineStart.LAZY) {
-            val result = runSuspendCatching { pair() }
+            val result = runSuspendCatching { pair(nodeId) }
             result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
             status = result.fold(
                 onSuccess = { WatchPairingStatus.Paired },
@@ -301,8 +304,9 @@ class WatchLinkRepo internal constructor(
         pairing.start()
     }
 
-    private suspend fun pair() = coroutineScope {
-        val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby } ?: throw WatchLinkError.NoWatch()
+    private suspend fun pair(nodeId: String?) = coroutineScope {
+        val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby && (nodeId == null || it.id == nodeId) }
+            ?: throw WatchLinkError.NoWatch()
         val pairing = synchronized(lock) {
             ensureActive()
             PhonePairing(transport, link.pairingPackets, node, PairingEnv()).also { session = it }
@@ -333,7 +337,7 @@ class WatchLinkRepo internal constructor(
             return@synchronized
         }
         isRestartPending = false
-        startPairing()
+        startPairing(restartNodeId)
     }
 
     /**

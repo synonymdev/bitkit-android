@@ -11,6 +11,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -312,13 +313,36 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `opened from the prompt to pair, the sheet starts a pairing as pair does`() = test {
+    fun `opened from the prompt to pair, the sheet starts a pairing with the watch it offered`() = test {
         val sut = WatchSheetViewModel(context, repo)
 
-        sut.onSheetOpen(startsPairing = true)
+        sut.onSheetOpen(pairNodeId = "node")
 
-        verify(repo).startPairing()
+        verify(repo).startPairing("node")
         assertEquals(WatchPairStep.Connecting, sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `the prompt's request starts one pairing, not another when the sheet is composed again`() = test {
+        val sut = WatchSheetViewModel(context, repo)
+        sut.onSheetOpen(pairNodeId = "node")
+        sut.onSheetClose()
+
+        sut.onSheetOpen(pairNodeId = "node")
+
+        verify(repo, times(1)).startPairing("node")
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `opened from the prompt while a watch is paired, the sheet starts no pairing`() = test {
+        record.update { record() }
+        val sut = WatchSheetViewModel(context, repo)
+
+        sut.onSheetOpen(pairNodeId = "node")
+
+        verify(repo, never()).startPairing(anyOrNull())
+        assertNull(sut.uiState.value.pairing)
     }
 
     @Test
@@ -336,9 +360,9 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         val sut = WatchSheetViewModel(context, repo)
         pairing.update { WatchPairingStatus.Running(PairingState.Transferring) }
 
-        sut.onSheetOpen(startsPairing = true)
+        sut.onSheetOpen(pairNodeId = "node")
 
-        verify(repo, never()).startPairing()
+        verify(repo, never()).startPairing(anyOrNull())
         assertEquals(WatchPairStep.Sending, sut.uiState.value.pairing)
     }
 
