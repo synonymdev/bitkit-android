@@ -46,7 +46,9 @@ class WatchInstallViewModelTest : BaseUnitTest() {
 
     private fun TestScope.toasts(): MutableList<Toast> {
         val toasts = mutableListOf<Toast>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { ToastEventBus.events.collect { toasts += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            ToastEventBus.events.collect { toasts += it }
+        }
         return toasts
     }
 
