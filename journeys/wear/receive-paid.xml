@@ -18,8 +18,10 @@
     <action>Read the invoice from the log as in README › Reading the receive invoice and note it as &lt;invoice&gt;</action>
     <action>Run `../bitkit-docker/spark pay &lt;invoice&gt; 50000` from this repo's parent checkout</action>
     <action>Wait up to 20 s until "WatchReceivePaid" is listed</action>
+    <action>Verify at once that `adb shell uiautomator dump` lists "WatchConfetti" (README, top): the confetti falls for under 2 s</action>
     <action>Verify "WatchReceivePaidAmount" reads "50 000"</action>
-    <action>Verify from a screenshot taken at once that the check is purple and purple confetti falls over the screen, and from one taken 3 s later that the confetti is gone and the check stays</action>
+    <action>Wait 3 s, then verify `adb shell uiautomator dump` no longer lists "WatchConfetti" and still lists "WatchReceivePaid"</action>
+    <action>Verify from a screenshot that the check is purple</action>
     <action>Verify the button below the check reads "New invoice" (tag "WatchReceiveNew")</action>
     <action>Tap the check (tag "WatchReceivePaid") and verify "WatchReceivePaid" is still listed 2 s later: the check is no button</action>
     <action>Tap New invoice (tag "WatchReceiveNew")</action>
