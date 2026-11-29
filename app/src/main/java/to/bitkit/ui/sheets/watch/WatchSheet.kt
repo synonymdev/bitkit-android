@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -38,6 +39,7 @@ import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.SHEET_INTRO_ICON_SIZE
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SheetSize
 import to.bitkit.ui.components.Title
@@ -194,7 +196,7 @@ private fun ColumnScope.Unpaired(
         color = Colors.White64,
         modifier = Modifier.testTag("PairedWatchStatus")
     )
-    Illustration(R.drawable.phone)
+    WatchIllustration()
     if (connected != null && !connected.hasApp) {
         PrimaryButton(
             text = stringResource(R.string.settings__watch__install_on_watch),
@@ -285,7 +287,7 @@ private fun ColumnScope.Pairing(
     when (step) {
         WatchPairStep.Connecting -> {
             Message(R.string.settings__watch__pair_connecting, "PairedWatchPairConnecting")
-            Illustration(R.drawable.phone)
+            WatchIllustration()
             SecondaryButton(
                 text = stringResource(R.string.common__cancel),
                 onClick = onClose,
@@ -410,6 +412,24 @@ private fun ColumnScope.Illustration(@DrawableRes image: Int) {
             contentDescription = null,
             contentScale = ContentScale.Fit,
             modifier = Modifier.size(200.dp)
+        )
+    }
+}
+
+/** The watch, as the phone's other watch sheets show it: no 3D watch illustration exists, so the icon, enlarged. */
+@Composable
+private fun ColumnScope.WatchIllustration() {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+    ) {
+        Icon(
+            painter = painterResource(R.drawable.ic_watch),
+            contentDescription = null,
+            tint = Colors.Brand,
+            modifier = Modifier.size(SHEET_INTRO_ICON_SIZE)
         )
     }
 }

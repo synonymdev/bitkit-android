@@ -11,9 +11,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -25,6 +28,9 @@ import to.bitkit.ui.theme.Colors
 
 /** Width fraction used by intro sheet artwork. */
 const val SHEET_INTRO_IMAGE_WIDTH_FRACTION = 0.8f
+
+/** The size of a one-colour icon that stands in for intro sheet artwork, centred in the artwork's slot. */
+val SHEET_INTRO_ICON_SIZE = 160.dp
 
 @Composable
 fun SheetIntro(
@@ -42,6 +48,7 @@ fun SheetIntro(
     testTag: String = "SheetIntro",
     cancelTestTag: String = "${testTag}Cancel",
     continueTestTag: String = "${testTag}Continue",
+    imageTint: Color? = null,
 ) {
     Column(
         modifier = modifier
@@ -56,7 +63,8 @@ fun SheetIntro(
             modifier = Modifier.padding(horizontal = 32.dp),
         ) {
             Box(
-                contentAlignment = Alignment.BottomCenter,
+                // A tinted icon is centred, where artwork sits on the slot's bottom.
+                contentAlignment = if (imageTint == null) Alignment.BottomCenter else Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
@@ -65,9 +73,17 @@ fun SheetIntro(
                     painter = painterResource(image),
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
+                    colorFilter = imageTint?.let { ColorFilter.tint(it) },
                     modifier = Modifier
-                        .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
-                        .heightIn(max = 320.dp)
+                        .then(
+                            if (imageTint == null) {
+                                Modifier
+                                    .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
+                                    .heightIn(max = 320.dp)
+                            } else {
+                                Modifier.size(SHEET_INTRO_ICON_SIZE)
+                            }
+                        )
                         .testTag("${testTag}Image")
                 )
             }
