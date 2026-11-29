@@ -368,7 +368,7 @@ Amount entry stays in dollars with a BTC equivalent; QR and shared payment amoun
 
 ### Watch pairing
 
-`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch, shows the paired one and sets the watch's own QuickPay limits; see `docs/wear.md`, Pairing. `WatchInstallSheet.kt`, a timed sheet, offers to install Bitkit on a connected watch without it. `PayOnWatch.kt` adds Pay on Watch to the send review (`SendConfirmScreen.kt`). No design exists for any of them yet. Covered by `journeys/settings/watch-no-watch-connected.xml`, `journeys/wear/pair-*.xml`, `journeys/wear/quickpay-watch-limit.xml` and `journeys/wear/pay-request-from-phone.xml`.
+`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch, shows the paired one and sets the watch's own QuickPay limits; see `docs/wear.md`, Pairing. `WatchInstallSheet.kt`, a timed sheet, offers to install Bitkit on a connected watch without it. `PayOnWatch.kt` adds Pay on Watch to the send review (`SendConfirmScreen.kt`). No design exists for any of them yet. Covered by `journeys/settings/watch-no-watch-connected.xml`, `journeys/settings/watch-quickpay-pin.xml`, `journeys/wear/pair-*.xml`, `journeys/wear/quickpay-watch-limit.xml` and `journeys/wear/pay-request-from-phone.xml`.
 
 ## Wear OS
 
