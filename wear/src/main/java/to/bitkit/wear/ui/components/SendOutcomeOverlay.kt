@@ -61,7 +61,11 @@ internal fun OutcomeOverlay(
 ) {
     // Decided above the returns, as the outcome is first shown awake, so that neither waking the watch while it still
     // shows nor the outcome cut short and shown again plays its haptic or its confetti again.
-    val celebration = rememberCelebration(key = outcome?.id?.takeUnless { isAmbient }, isAmbient = isAmbient)
+    val celebration = rememberCelebration(
+        key = outcome?.id?.takeUnless { isAmbient },
+        isAmbient = isAmbient,
+        isSuccess = outcome?.isSent == true,
+    )
     if (outcome == null || isAmbient) return
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(outcome.id) {

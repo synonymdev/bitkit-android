@@ -104,10 +104,11 @@ data class Celebration(val isFirstShown: Boolean, val isCelebrated: Boolean)
  * an outcome cut short, it is over, so neither waking the watch nor the same success shown again plays it or its
  * haptic again. The decision outlives the screen being made again, so a success is first shown and celebrated at most
  * once. A null [key] is no success; a caller whose success does not show in ambient mode passes null meanwhile.
- * A celebration logs one debug line as it starts, which journeys read since a screen dump misses the moving confetti.
+ * A celebration logs one debug line as it starts, for an [isSuccess] only, which journeys read since a screen dump
+ * misses the moving confetti.
  */
 @Composable
-fun rememberCelebration(key: String?, isAmbient: Boolean): Celebration {
+fun rememberCelebration(key: String?, isAmbient: Boolean, isSuccess: Boolean = true): Celebration {
     var shownKey by rememberSaveable { mutableStateOf<String?>(null) }
     var celebratedKey by remember { mutableStateOf<String?>(null) }
     val isNew = key != null && key != shownKey
@@ -116,7 +117,7 @@ fun rememberCelebration(key: String?, isAmbient: Boolean): Celebration {
             shownKey = key
             if (!isAmbient) {
                 celebratedKey = key
-                Logger.debug("Showed the success celebration for '$key'", context = TAG)
+                if (isSuccess) Logger.debug("Showed the success celebration for '$key'", context = TAG)
             }
         }
         if (isAmbient || key == null) celebratedKey = null
