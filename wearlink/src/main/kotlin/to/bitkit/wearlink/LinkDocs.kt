@@ -1,7 +1,15 @@
 package to.bitkit.wearlink
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.PrimitiveKind
+import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.descriptors.nullable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
 
 /** The state documents of a pairing. Each has one writer and is a full snapshot, so applying one twice is harmless. */
@@ -59,8 +67,28 @@ data class StatusDoc(
     }
 }
 
-/** A removal the phone asked for and the watch has not acknowledged: the phone only ever asks for an erase. */
+/**
+ * A removal the phone asked for and the watch has not acknowledged: the phone only ever asks for an erase. A record
+ * reads a removal this build does not know, as the `Unpair` of an earlier build, as none, so that the rest of the
+ * record and its store are kept, and the watch's wallet is not erased for a request that did not ask for it.
+ */
 enum class Removal { Erase }
+
+@OptIn(ExperimentalSerializationApi::class)
+private object LenientRemovalSerializer : KSerializer<Removal?> {
+    override val descriptor: SerialDescriptor =
+        PrimitiveSerialDescriptor("to.bitkit.wearlink.Removal", PrimitiveKind.STRING).nullable
+
+    override fun serialize(encoder: Encoder, value: Removal?) {
+        if (value == null) encoder.encodeNull() else encoder.encodeString(value.name)
+    }
+
+    override fun deserialize(decoder: Decoder): Removal? {
+        if (!decoder.decodeNotNullMark()) return decoder.decodeNull()
+        val name = decoder.decodeString()
+        return Removal.entries.firstOrNull { it.name == name }
+    }
+}
 
 /**
  * One device's note of its pairing. It holds nothing secret: the keys are in the key store, under [pairingId].
@@ -81,6 +109,7 @@ data class LinkRecord(
     val isPeerLockSet: Boolean = false,
     val sendCounter: Long = 0,
     val received: Map<String, Long> = emptyMap(),
+    @Serializable(with = LenientRemovalSerializer::class)
     val removal: Removal? = null,
     val settingsSent: Long = 0,
     val settingsApplied: Long = 0,
