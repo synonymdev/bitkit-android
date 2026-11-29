@@ -1188,9 +1188,10 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   sends on both devices, and withdraws the documents from the carrier; a new pairing clears them again before its
   first document. A clear that fails is logged and does not stop the pairing's end: the record, the published
   documents and the keys still go, and the watch still lets the backup import hold again. Each device reads what
-  the other said only while it has a pairing, so what a failed clear left holds nothing, and the next pairing's
-  documents replace it. Once unpaired, a device that still holds the wallet can pay the other's invoices again,
-  at a fee, as for any unpaired pair (Self-send guard). The watch's wipe clears all of it with the settings file;
+  the other said only while it has a pairing. After an unpair, what a failed clear left is not read. After a
+  re-pair, it holds until the new peer's documents replace it, which they do as the pairing is noted, a count
+  included, and until then it only refuses more. Once unpaired, a device that still holds the wallet can pay the
+  other's invoices again, at a fee, as for any unpaired pair (Self-send guard). The watch's wipe clears all of it with the settings file;
   the phone's reset forgets the watch, which clears the link store's.
 - **Size on the watch.** The phone's up to 1 000 invoices are one string set of about 75 KB in the watch's
   settings file, which every settings write rewrites. They stay there, so the one wipe note covers them; a file of
