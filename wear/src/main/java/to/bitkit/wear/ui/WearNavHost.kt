@@ -104,7 +104,13 @@ fun WearNavHost(
         }
         composable(
             route = Routes.SEND,
-            arguments = listOf(navArgument(Routes.SEND_INPUT) { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument(Routes.SEND_INPUT) { type = NavType.StringType },
+                navArgument(Routes.SEND_HANDOFF) {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
         ) {
             SendScreen(
                 onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
@@ -215,10 +221,11 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
     }
     popBackStack(Routes.HOME, inclusive = false)
     when (request) {
-        is LaunchRequest.Send -> navigateTo(Routes.send(request.input))
+        is LaunchRequest.Send -> navigateTo(Routes.send(request.input, request.isHandoff))
         LaunchRequest.Receive -> navigateTo(Routes.RECEIVE_QR)
         LaunchRequest.TagRefused -> navigateTo(Routes.TAG_REFUSED)
-        LaunchRequest.Pair -> Unit
+        // The launch gate turns a handoff into its send, or drops it.
+        LaunchRequest.Pair, is LaunchRequest.Handoff -> Unit
     }
 }
 

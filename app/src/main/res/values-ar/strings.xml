@@ -925,6 +925,11 @@
     <string name="settings__watch__pair_sends_wallet">لا توجد محفظة على هذه الساعة. الإقران يرسل إليها عبارة الاسترداد الخاصة بك، فتصبح حاملة لمحفظتك الكاملة.</string>
     <string name="settings__watch__pair_title">إقران الساعة</string>
     <string name="settings__watch__pair_waiting">أكّد الرمز على ساعتك.</string>
+    <string name="settings__watch__quickpay">QuickPay على الساعة</string>
+    <string name="settings__watch__quickpay_daily_text">تدفع ساعتك بهذه الطريقة حتى ${limit} يوميًا. ومع هذا الهاتف تبقى ضمن حد QuickPay اليومي لهذا الهاتف.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay متوقف على هذا الهاتف، لذا فهو متوقف على ساعتك أيضًا.</string>
+    <string name="settings__watch__quickpay_spent">المُنفق اليوم عبر QuickPay على ساعتك: ${spent}</string>
+    <string name="settings__watch__quickpay_text">المدفوعات حتى ${amount} على ساعتك لا تحتاج إلى الضغط المطوّل للدفع. لا يوجد رمز PIN على ساعتك، لذا اجعل هذا المبلغ منخفضًا.</string>
     <string name="settings__watch__ready">{name} جاهزة للإقران.</string>
     <string name="settings__watch__settings_pending">الإعدادات ليست على الساعة بعد.</string>
     <string name="settings__watch__settings_synced">إعدادات الساعة محدّثة.</string>

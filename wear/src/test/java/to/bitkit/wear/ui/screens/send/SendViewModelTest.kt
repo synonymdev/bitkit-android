@@ -187,6 +187,25 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request the phone handed over is reviewed and held, never paid under quickpay`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Completed)))
+
+        val sut = createSut(SavedStateHandle(mapOf(Routes.SEND_INPUT to INPUT, Routes.SEND_HANDOFF to true)))
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertTrue(sut.uiState.value.isHoldEnabled)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+
+        sut.onHoldComplete()
+
+        verify(paymentsRepo, times(1)).send(prepared)
+    }
+
+    @Test
     fun `quickpay still applies to a link that opened the app and waited a moment for the wallet`() = test {
         for (status in listOf(WalletStatus.Idle, WalletStatus.Paused, WalletStatus.Connecting)) {
             walletState.update { it.copy(status = status) }

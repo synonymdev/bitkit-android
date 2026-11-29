@@ -1,16 +1,25 @@
 package to.bitkit.wear.ui
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runTest
 import org.junit.Test
+import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.nfc.NfcTapFilter
+import to.bitkit.wearlink.HandoffInbox
+import to.bitkit.wearlink.PayRequestDoc
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
 /** What a link or a tapped tag may open, decided for the process and not for one activity. */
+@OptIn(ExperimentalCoroutinesApi::class)
 class LaunchGateTest {
     private var time = 0L
     private val sendMonitor = SendMonitor()
-    private val sut = LaunchGate(NfcTapFilter { time }, sendMonitor)
+    private val handoffs = HandoffStore { time }
+    private val sut = LaunchGate(NfcTapFilter { time }, sendMonitor, handoffs)
 
     @Test
     fun `a link and the tile's request pass`() {
@@ -89,8 +98,51 @@ class LaunchGateTest {
         assertEquals(LaunchRequest.TagRefused, sut.admit(LaunchRequest.Receive, isTap = true))
     }
 
+    @Test
+    fun `a handed-off request opens its send once, never under quickpay`() {
+        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+
+        assertEquals(SEND.copy(isHandoff = true), sut.admit(LaunchRequest.Handoff(ID)))
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+    }
+
+    @Test
+    fun `a handoff link with an id nothing arrived under opens nothing`() {
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+    }
+
+    @Test
+    fun `a handed-off request is not opened a minute after it arrived`() {
+        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+        time += HandoffInbox.WINDOW_MS + 1
+
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+    }
+
+    @Test
+    fun `a handed-off request during a send is dropped and reported busy`() = runTest {
+        val dropped = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { handoffs.dropped.collect { dropped += it } }
+        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+        sendMonitor.begin()
+
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+
+        assertEquals(listOf(ID), dropped)
+        sendMonitor.end()
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+    }
+
+    @Test
+    fun `a handed-off request that is no lightning request opens nothing`() {
+        handoffs.put(PayRequestDoc(ID, "bitcoin:bcrt1qexample"))
+
+        assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+    }
+
     private companion object {
         val SEND = LaunchRequest.Send("lightning:lnbcrt1invoice")
         val OTHER = LaunchRequest.Send("lightning:lnbcrt1other")
+        val ID = "ab".repeat(16)
     }
 }

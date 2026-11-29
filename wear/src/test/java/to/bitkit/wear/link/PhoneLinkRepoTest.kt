@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.emptyPreferences
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -19,13 +20,16 @@ import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
 import to.bitkit.wear.data.FakeQuickPaySpendStore
 import to.bitkit.wear.data.FakeUncertainSendStore
+import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.data.PhoneStateSink
 import to.bitkit.wear.data.PhoneStateSource
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
+import to.bitkit.wear.models.WatchQuickPayLimits
 import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WatchPairingStatus
@@ -48,6 +52,8 @@ import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairedLink
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PayResult
+import to.bitkit.wearlink.PayResultDoc
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.PeerStateListener
 import to.bitkit.wearlink.PhoneLink
@@ -81,6 +87,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         const val NOW = 1_800_000_000_000L
         const val MNEMONIC = "abandon ability able about"
         val HASH = "ab".repeat(32)
+        val REQUEST_ID = "cd".repeat(16)
         const val PASSPHRASE = "pass"
         val bip39 = FakeBip39()
 
@@ -101,6 +108,8 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private val ownInvoices = FakeOwnInvoiceStore()
     private val spend = FakeQuickPaySpendStore()
     private val uncertainSends = FakeUncertainSendStore()
+    private val handoffs = HandoffStore { NOW }
+    private val sendMonitor = SendMonitor()
 
     /** What the phone's side holds of the watch's guard documents. */
     private val phonePeer = object : PeerStateListener {
@@ -157,6 +166,8 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             uncertainSendStore = uncertainSends,
             appId = APP_ID,
             nowMs = { NOW },
+            handoffs = handoffs,
+            sendMonitor = sendMonitor,
         )
     }
 
@@ -557,4 +568,101 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(pair().isSuccess)
         assertNotNull(store.load())
     }
+
+    // region watch limits and the payment handoff
+
+    @Test
+    fun `the watch's own quickpay limits the phone pushed go to the sink`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+
+        val settings = SettingsDoc(
+            primaryDisplay = "fiat",
+            isQuickPayEnabled = true,
+            quickPayAmount = 10,
+            quickPayDailyLimitMultiplier = 3,
+            changedAtMs = 500,
+            isWatchQuickPayEnabled = true,
+            watchQuickPayAmount = 1,
+            watchQuickPayDailyLimitMultiplier = 5,
+        )
+        phoneLink.publishSettings(settings)
+        runCurrent()
+
+        val expected = PhoneSettings(
+            primaryDisplay = PrimaryDisplay.FIAT,
+            displayUnit = null,
+            selectedCurrency = null,
+            quickPay = QuickPayLimits(true, 10, 3, WatchQuickPayLimits(true, 1, 5)),
+        )
+        verify(sink).applySettings(expected, PhoneStateSource.Push(500), NOW)
+    }
+
+    private fun TestScope.payResults(): MutableList<PayResultDoc> {
+        val results = mutableListOf<PayResultDoc>()
+        backgroundScope.launch { phoneLink.payResults.collect { results += it } }
+        runCurrent()
+        return results
+    }
+
+    @Test
+    fun `a handed-off lightning request is kept for its link and answered received`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+        val results = payResults()
+
+        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        runCurrent()
+
+        assertEquals(listOf(PayResultDoc(REQUEST_ID, PayResult.Received)), results)
+        assertEquals("lnbcrt1invoice", handoffs.take(REQUEST_ID))
+    }
+
+    @Test
+    fun `a handed-off request during a send is answered busy and not kept`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+        val results = payResults()
+        sendMonitor.begin()
+
+        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        runCurrent()
+
+        assertEquals(listOf(PayResult.Busy), results.map { it.result })
+        assertNull(handoffs.take(REQUEST_ID))
+    }
+
+    @Test
+    fun `a handed-off request that is no lightning request is refused`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+        val results = payResults()
+
+        phoneLink.requestPay(REQUEST_ID, "bitcoin:bcrt1qexample")
+        runCurrent()
+
+        assertEquals(listOf(PayResult.Refused), results.map { it.result })
+        assertNull(handoffs.take(REQUEST_ID))
+    }
+
+    @Test
+    fun `a request the app dropped later for a send under way is answered busy then`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        pair().getOrThrow()
+        val results = payResults()
+        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        runCurrent()
+
+        handoffs.onDropped(REQUEST_ID)
+        runCurrent()
+
+        assertEquals(listOf(PayResult.Received, PayResult.Busy), results.map { it.result })
+    }
+
+    // endregion
 }

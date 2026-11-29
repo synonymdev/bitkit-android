@@ -925,6 +925,11 @@
     <string name="settings__watch__pair_sends_wallet">Αυτό το ρολόι δεν έχει πορτοφόλι. Η σύζευξη του στέλνει τη φράση ανάκτησής σου, οπότε θα περιέχει ολόκληρο το πορτοφόλι σου.</string>
     <string name="settings__watch__pair_title">Σύζευξη ρολογιού</string>
     <string name="settings__watch__pair_waiting">Επιβεβαίωσε τον κωδικό στο ρολόι σου.</string>
+    <string name="settings__watch__quickpay">QuickPay στο ρολόι</string>
+    <string name="settings__watch__quickpay_daily_text">Το ρολόι σας πληρώνει έτσι έως ${limit} την ημέρα. Μαζί με αυτό το τηλέφωνο μένει εντός του ημερήσιου ορίου QuickPay αυτού του τηλεφώνου.</string>
+    <string name="settings__watch__quickpay_phone_off">Το QuickPay είναι απενεργοποιημένο σε αυτό το τηλέφωνο, άρα και στο ρολόι σας.</string>
+    <string name="settings__watch__quickpay_spent">Δαπανήθηκαν σήμερα με QuickPay στο ρολόι σας: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Οι πληρωμές έως ${amount} στο ρολόι σας δεν χρειάζονται παρατεταμένο πάτημα. Το ρολόι σας δεν έχει PIN, οπότε κρατήστε το ποσό χαμηλό.</string>
     <string name="settings__watch__ready">Το {name} είναι έτοιμο για σύζευξη.</string>
     <string name="settings__watch__settings_pending">Οι ρυθμίσεις δεν είναι ακόμη στο ρολόι.</string>
     <string name="settings__watch__settings_synced">Οι ρυθμίσεις του ρολογιού είναι ενημερωμένες.</string>

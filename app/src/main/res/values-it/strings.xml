@@ -942,6 +942,11 @@
     <string name="settings__watch__pair_sends_wallet">Questo orologio non ha un wallet. L\'associazione gli invia la tua frase di ripristino, quindi conterrà il tuo wallet completo.</string>
     <string name="settings__watch__pair_title">Associa Orologio</string>
     <string name="settings__watch__pair_waiting">Conferma il codice sul tuo orologio.</string>
+    <string name="settings__watch__quickpay">QuickPay sull\'orologio</string>
+    <string name="settings__watch__quickpay_daily_text">L\'orologio paga così fino a ${limit} al giorno. Insieme a questo telefono resta entro il limite giornaliero QuickPay di questo telefono.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay è disattivato su questo telefono, quindi anche sull\'orologio.</string>
+    <string name="settings__watch__quickpay_spent">Speso oggi con QuickPay sull\'orologio: ${spent}</string>
+    <string name="settings__watch__quickpay_text">I pagamenti fino a ${amount} sull\'orologio non richiedono di tenere premuto per pagare. L\'orologio non ha un PIN, quindi tieni basso questo importo.</string>
     <string name="settings__watch__ready">{name} è pronto per l\'associazione.</string>
     <string name="settings__watch__settings_pending">Impostazioni non ancora sull\'orologio.</string>
     <string name="settings__watch__settings_synced">Impostazioni dell\'orologio aggiornate.</string>

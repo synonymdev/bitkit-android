@@ -20,6 +20,7 @@ import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
 import to.bitkit.wear.models.USD
+import to.bitkit.wear.models.WatchQuickPayLimits
 import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -52,6 +53,9 @@ class SettingsStore @Inject constructor(
     private val quickPayEnabledKey = booleanPreferencesKey("quickpay_enabled")
     private val quickPayAmountKey = intPreferencesKey("quickpay_amount_usd")
     private val quickPayMultiplierKey = intPreferencesKey("quickpay_daily_multiplier")
+    private val watchQuickPayEnabledKey = booleanPreferencesKey("watch_quickpay_enabled")
+    private val watchQuickPayAmountKey = intPreferencesKey("watch_quickpay_amount_usd")
+    private val watchQuickPayMultiplierKey = intPreferencesKey("watch_quickpay_daily_multiplier")
     private val phoneSyncedAtKey = longPreferencesKey("phone_settings_synced_at")
     private val phonePushedAtKey = longPreferencesKey("phone_settings_pushed_at")
 
@@ -72,7 +76,13 @@ class SettingsStore @Inject constructor(
     private fun quickPay(prefs: Preferences): QuickPayLimits? {
         val amountUsd = prefs[quickPayAmountKey] ?: return null
         val multiplier = prefs[quickPayMultiplierKey] ?: return null
-        return QuickPayLimits(prefs[quickPayEnabledKey] == true, amountUsd, multiplier)
+        return QuickPayLimits(prefs[quickPayEnabledKey] == true, amountUsd, multiplier, watchQuickPay(prefs))
+    }
+
+    private fun watchQuickPay(prefs: Preferences): WatchQuickPayLimits? {
+        val amountUsd = prefs[watchQuickPayAmountKey] ?: return null
+        val multiplier = prefs[watchQuickPayMultiplierKey] ?: return null
+        return WatchQuickPayLimits(prefs[watchQuickPayEnabledKey] == true, amountUsd, multiplier)
     }
 
     /**
@@ -118,6 +128,7 @@ class SettingsStore @Inject constructor(
             this[quickPayEnabledKey] = quickPay.isEnabled
             this[quickPayAmountKey] = quickPay.amountUsd
             this[quickPayMultiplierKey] = quickPay.dailyMultiplier
+            adoptWatchQuickPay(quickPay.watch)
         }
         this[phoneSyncedAtKey] = syncedAtMs
     }
@@ -133,10 +144,27 @@ class SettingsStore @Inject constructor(
         }
     }
 
+    private fun MutablePreferences.adoptWatchQuickPay(watch: WatchQuickPayLimits?) {
+        if (watch == null) {
+            clearWatchQuickPay()
+            return
+        }
+        this[watchQuickPayEnabledKey] = watch.isEnabled
+        this[watchQuickPayAmountKey] = watch.amountUsd
+        this[watchQuickPayMultiplierKey] = watch.dailyMultiplier
+    }
+
     private fun MutablePreferences.clearQuickPay() {
         remove(quickPayEnabledKey)
         remove(quickPayAmountKey)
         remove(quickPayMultiplierKey)
+        clearWatchQuickPay()
+    }
+
+    private fun MutablePreferences.clearWatchQuickPay() {
+        remove(watchQuickPayEnabledKey)
+        remove(watchQuickPayAmountKey)
+        remove(watchQuickPayMultiplierKey)
     }
 
     /** Forgets everything imported from the phone, back to the watch's defaults: an import that a wipe overtook. */
@@ -189,7 +217,8 @@ class SettingsStore @Inject constructor(
 }
 
 /**
- * [quickPay] is the phone's QuickPay as last imported, or null when none was. [phoneSyncedAtMs] is when the phone's
+ * [quickPay] is the phone's QuickPay as last imported, with the watch's own limits the phone set, or null when none
+ * was. [phoneSyncedAtMs] is when the phone's
  * settings were last read, in epoch milliseconds, or null when they never were or the last read found none.
  */
 data class WatchSettings(

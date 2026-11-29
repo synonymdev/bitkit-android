@@ -145,4 +145,30 @@ class LaunchRequestTest {
         assertNull(LaunchRequest.from(Intent.ACTION_VIEW, "bitkitwear://other", open = null))
         assertNull(LaunchRequest.from(Intent.ACTION_MAIN, "bitkitwear://pair", open = null))
     }
+
+    @Test
+    fun `the phone's handoff link names its request by id alone`() {
+        val id = "ab".repeat(16)
+
+        assertEquals(LaunchRequest.Handoff(id), view("bitkitwear://pay?id=$id"))
+        assertEquals(LaunchRequest.Handoff(id), view("bitkitwear://pay?x=1&id=$id"))
+        assertNull(view("bitkitwear://pay?id=nope"))
+        assertNull(view("bitkitwear://pay?id=${id.uppercase()}"))
+        assertNull(view("bitkitwear://pay"))
+        assertNull(LaunchRequest.from(Intent.ACTION_MAIN, "bitkitwear://pay?id=$id", open = null))
+    }
+
+    @Test
+    fun `a handed-off input is a lightning send that never goes out under quickpay`() {
+        assertEquals(LaunchRequest.Send("lightning:lnbcrt1x", isHandoff = true), LaunchRequest.handedOff("lnbcrt1x"))
+        assertEquals(
+            LaunchRequest.Send("lightning:lnbcrt1x", isHandoff = true),
+            LaunchRequest.handedOff("lightning:lnbcrt1x"),
+        )
+        assertNull(LaunchRequest.handedOff("bitcoin:bcrt1qexample"))
+        assertNull(LaunchRequest.handedOff("bitkitwear://pay?id=${"ab".repeat(16)}"))
+        assertNull(LaunchRequest.handedOff(" "))
+    }
+
+    private fun view(data: String) = LaunchRequest.from(Intent.ACTION_VIEW, data, open = null)
 }

@@ -1283,6 +1283,11 @@
     <string name="settings__watch__pair_sends_wallet">This watch has no wallet. Pairing sends it your recovery phrase, so it will hold your full wallet.</string>
     <string name="settings__watch__pair_title">Pair Watch</string>
     <string name="settings__watch__pair_waiting">Confirm the code on your watch.</string>
+    <string name="settings__watch__quickpay">QuickPay on Watch</string>
+    <string name="settings__watch__quickpay_daily_text">Your watch pays up to ${limit} a day this way. Together with this phone it stays within this phone\'s daily QuickPay limit.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay is off on this phone, so it is off on your watch too.</string>
+    <string name="settings__watch__quickpay_spent">Spent with QuickPay on your watch today: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Payments up to ${amount} on your watch skip the hold to pay. Your watch has no PIN, so keep this low.</string>
     <string name="settings__watch__ready">{name} is ready to pair.</string>
     <string name="settings__watch__settings_pending">Settings not on watch yet.</string>
     <string name="settings__watch__settings_synced">Watch settings up to date.</string>
