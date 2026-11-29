@@ -1253,6 +1253,7 @@
     <string name="settings__watch__full_wallet">This watch holds your full wallet and can spend from it.</string>
     <string name="settings__watch__install_button">Install</string>
     <string name="settings__watch__install_on_watch">Install on Watch</string>
+    <string name="settings__watch__install_opened">Continue on your watch.</string>
     <string name="settings__watch__install_text">{name} has no Bitkit yet. Install it to pay from your wrist.</string>
     <string name="settings__watch__install_title">Bitkit on Your Watch</string>
     <string name="settings__watch__key_strongbox">Watch keys verified in StrongBox.</string>

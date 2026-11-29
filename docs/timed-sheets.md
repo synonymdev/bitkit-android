@@ -80,7 +80,7 @@ The sheet can appear at most three times while the balance remains above the thr
 
 The Watch Install sheet (`WatchInstallSheet`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, `watchInstallPromptSeen` is false, and a Wear OS watch connected to the phone has no Bitkit (`WatchLinkRepo.watchWithoutApp`).
 
-- `Install` opens Bitkit's Play listing on that watch (`market://details?id=<application id>` through `RemoteActivityHelper`) and dismisses the sheet.
+- `Install` opens Bitkit's Play listing on that watch (`market://details?id=<application id>` through `RemoteActivityHelper`), shows the toast "Continue on your watch." and dismisses the sheet. When the watch is gone or the listing cannot be opened, it shows the "not reachable" error toast and the sheet stays, not marked seen.
 - `Later` dismisses the sheet.
 - Any dismissal records `watchInstallPromptSeen = true`, so the sheet shows once. The Watch sheet in Settings › General › Watch still offers Install on Watch for such a watch.
 

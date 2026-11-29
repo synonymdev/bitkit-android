@@ -895,6 +895,7 @@
     <string name="settings__watch__full_wallet">Αυτό το ρολόι περιέχει ολόκληρο το πορτοφόλι σου και μπορεί να ξοδέψει από αυτό.</string>
     <string name="settings__watch__install_button">Εγκατάσταση</string>
     <string name="settings__watch__install_on_watch">Εγκατάσταση στο ρολόι</string>
+    <string name="settings__watch__install_opened">Συνεχίστε στο ρολόι σας.</string>
     <string name="settings__watch__install_text">Το {name} δεν έχει ακόμη Bitkit. Εγκαταστήστε το για να πληρώνετε από τον καρπό σας.</string>
     <string name="settings__watch__install_title">Το Bitkit στο ρολόι σας</string>
     <string name="settings__watch__key_strongbox">Τα κλειδιά του ρολογιού επαληθεύτηκαν στο StrongBox.</string>

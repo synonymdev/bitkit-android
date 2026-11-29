@@ -895,6 +895,7 @@
     <string name="settings__watch__full_wallet">هذه الساعة تحتوي على محفظتك الكاملة ويمكنها الإنفاق منها.</string>
     <string name="settings__watch__install_button">تثبيت</string>
     <string name="settings__watch__install_on_watch">ثبّت على الساعة</string>
+    <string name="settings__watch__install_opened">تابع على ساعتك.</string>
     <string name="settings__watch__install_text">لا يوجد Bitkit على {name} بعد. ثبّته للدفع من معصمك.</string>
     <string name="settings__watch__install_title">Bitkit على ساعتك</string>
     <string name="settings__watch__key_strongbox">تم التحقق من مفاتيح الساعة في StrongBox.</string>

@@ -915,6 +915,7 @@
     <string name="settings__watch__full_wallet">Tyto hodinky obsahují vaši celou peněženku a mohou z ní utrácet.</string>
     <string name="settings__watch__install_button">Instalovat</string>
     <string name="settings__watch__install_on_watch">Instalovat na hodinky</string>
+    <string name="settings__watch__install_opened">Pokračujte na hodinkách.</string>
     <string name="settings__watch__install_text">{name} zatím nemá Bitkit. Nainstalujte ho a plaťte ze zápěstí.</string>
     <string name="settings__watch__install_title">Bitkit na vašich hodinkách</string>
     <string name="settings__watch__key_strongbox">Klíče hodinek ověřeny ve StrongBox.</string>

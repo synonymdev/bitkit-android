@@ -752,6 +752,7 @@
     <string name="settings__watch__full_wallet">Cette montre contient votre portefeuille complet et peut dépenser vos fonds.</string>
     <string name="settings__watch__install_button">Installer</string>
     <string name="settings__watch__install_on_watch">Installer sur la montre</string>
+    <string name="settings__watch__install_opened">Continuez sur votre montre.</string>
     <string name="settings__watch__install_text">Bitkit n\'est pas encore installé sur {name}. Installez-le pour payer depuis votre poignet.</string>
     <string name="settings__watch__install_title">Bitkit sur votre montre</string>
     <string name="settings__watch__key_strongbox">Clés de la montre vérifiées dans StrongBox.</string>

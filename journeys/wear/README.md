@@ -938,7 +938,8 @@ builds (`assembleDevRelease` of both apps with a local keystore).
 12. **Install prompt.** A phone with a wallet and a connected watch without Bitkit, whose listing has a watch build
     (internal testing at least; none exists until #2152 is resolved). Open the phone app on Home.
     - Expected: within a few seconds "Bitkit on Your Watch" (`WatchInstallSheet`); Install opens Bitkit's Play
-      listing on the watch; the sheet never shows again, also after Later. The Watch sheet then offers Install on
+      listing on the watch and the phone toasts "Continue on your watch." (with the watch out of reach it toasts
+      that the watch is not reachable and the sheet stays); the sheet never shows again, also after Later. The Watch sheet then offers Install on
       Watch (`PairedWatchInstall`), which opens the same listing.
     - 12a. A watch with Bitkit, or no watch: no sheet. A mainnet build: no sheet.
     - Not run yet.

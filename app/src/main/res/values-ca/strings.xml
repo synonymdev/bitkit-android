@@ -910,6 +910,7 @@
     <string name="settings__watch__full_wallet">Aquest rellotge conté la teva cartera completa i en pot gastar els fons.</string>
     <string name="settings__watch__install_button">Instal·la</string>
     <string name="settings__watch__install_on_watch">Instal·la al rellotge</string>
+    <string name="settings__watch__install_opened">Continua al rellotge.</string>
     <string name="settings__watch__install_text">{name} encara no té Bitkit. Instal·la\'l per pagar des del canell.</string>
     <string name="settings__watch__install_title">Bitkit al teu rellotge</string>
     <string name="settings__watch__key_strongbox">Claus del rellotge verificades a StrongBox.</string>
