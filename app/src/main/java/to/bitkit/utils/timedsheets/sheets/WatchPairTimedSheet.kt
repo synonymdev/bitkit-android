@@ -11,8 +11,9 @@ import javax.inject.Provider
 
 /**
  * Offers to pair a connected Wear OS watch that has Bitkit, when the phone holds a wallet and no watch is paired
- * (`docs/wear.md`, Pairing › Pair prompt). It shows once per watch: closing it, by Pair, Later or any other
- * dismissal, notes that watch, and unpairing does not offer it again. Only while the watch link is enabled, so never
+ * (`docs/wear.md`, Pairing › Pair prompt). Later or any other dismissal notes that watch, so it is not offered
+ * again. Pair notes it only once the pairing succeeded, so a pairing that failed, as without a PIN, lets the prompt
+ * return on the next app start; unpairing does not offer it again. Only while the watch link is enabled, so never
  * on mainnet; the link repository is not created otherwise.
  */
 class WatchPairTimedSheet @Inject constructor(
@@ -35,6 +36,12 @@ class WatchPairTimedSheet @Inject constructor(
         offeredNodeId = watchLinkRepo.get().watchToOfferPairing()?.id
         return offeredNodeId != null
     }
+
+    /**
+     * The user tapped Pair: hands over the watch the sheet offered, for the pairing to start with, and leaves it to
+     * the pairing to note it, so the dismissal that follows does not.
+     */
+    fun takeOfferedNodeId(): String? = offeredNodeId.also { offeredNodeId = null }
 
     override suspend fun onShown() {
         Logger.debug("Watch pair sheet shown", context = TAG)

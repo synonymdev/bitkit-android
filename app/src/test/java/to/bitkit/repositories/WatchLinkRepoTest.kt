@@ -229,10 +229,10 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     /** Runs a pairing from the repository against a watch, confirming on both sides. */
-    private suspend fun TestScope.pair(isAuthenticated: Boolean = true): WatchPairingStatus {
+    private suspend fun TestScope.pair(isAuthenticated: Boolean = true, nodeId: String? = null): WatchPairingStatus {
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
-        sut.startPairing()
+        sut.startPairing(nodeId)
         val confirming = async {
             session.confirmShown()
             sut.confirmPairing(awaitCode(), isAuthenticated)
@@ -1033,6 +1033,29 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertNull(store.load())
         assertEquals(listOf(network.watch.nodeId), store.pairPromptNodeIds())
         assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a pairing for the watch the prompt offered pairs that watch, and no other`() = test {
+        setUp()
+
+        sut.startPairing("another-watch")
+        runCurrent()
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+        sut.cancelPairing()
+
+        assertEquals(WatchPairingStatus.Paired, pair(nodeId = network.watch.nodeId))
+    }
+
+    @Test
+    fun `a pairing that fails leaves the watch to be offered again`() = test {
+        hasWatchWallet = false
+        setUp()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        assertIs<LinkError.PinRequired>(failure(pair(nodeId = network.watch.nodeId)))
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
     }
 
     @Test

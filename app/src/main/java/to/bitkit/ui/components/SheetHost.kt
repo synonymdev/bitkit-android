@@ -101,10 +101,10 @@ sealed interface Sheet {
     data object TransferUnavailable : Sheet
 
     /**
-     * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [startsPairing] the sheet opens on a
-     * pairing with the connected watch, as from the prompt to pair it.
+     * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [pairNodeId] the sheet opens on a
+     * pairing with that connected watch, as from the prompt to pair it.
      */
-    data class Watch(val startsPairing: Boolean = false) : Sheet
+    data class Watch(val pairNodeId: String? = null) : Sheet
     data class BTCPayConnection(
         val setup: SamRockSetupRequest,
         val isConnecting: Boolean = false,

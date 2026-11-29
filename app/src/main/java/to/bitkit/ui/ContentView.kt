@@ -734,7 +734,7 @@ fun ContentView(
                             viewModel = hiltViewModel(),
                             onDismiss = { appViewModel.hideSheet() },
                         )
-                        is Sheet.Watch -> WatchSheet(appViewModel, startsPairing = sheet.startsPairing)
+                        is Sheet.Watch -> WatchSheet(appViewModel, pairNodeId = sheet.pairNodeId)
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
@@ -840,7 +840,7 @@ fun ContentView(
                                 )
 
                                 TimedSheetType.WATCH_PAIR -> WatchPairSheet(
-                                    onPair = { appViewModel.showSheet(Sheet.Watch(startsPairing = true)) },
+                                    onPair = appViewModel::pairPromptedWatch,
                                     onLater = { appViewModel.dismissTimedSheet() },
                                 )
 
