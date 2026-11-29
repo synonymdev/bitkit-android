@@ -438,13 +438,6 @@ class LightningRepo @Inject constructor(
             val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
             val isConfigChange = customServerUrl != null || customRgsServerUrl != null
 
-            // Spark needs no node, so it starts alongside it and stays up while the node stops in background. Neither
-            // Spark nor the caller's handler joins a wallet that a pending reset keeps out.
-            if (!isWiping && walletAdmissionError() == null) {
-                scope.launch { sparkRepo.start(walletIndex) }
-                eventHandler?.let { _eventHandlers.add(it) }
-            }
-
             // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
             var shouldRetryStart = false
             var shouldRestartForGraphReset = false
@@ -452,6 +445,10 @@ class LightningRepo @Inject constructor(
 
             val result = lifecycleMutex.withLock {
                 startRefusal(stopRequestsSeen)?.let { return@withLock Result.failure(it) }
+                // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
+                // Neither Spark nor the caller's handler joins a wallet that a pending reset keeps out.
+                scope.launch { sparkRepo.start(walletIndex) }
+                eventHandler?.let { _eventHandlers.add(it) }
                 initialLifecycleState = _lightningState.value.nodeLifecycleState
                 if (initialLifecycleState.isRunningOrStarting()) {
                     return@withLock skipStartForRunningNode(
@@ -629,7 +626,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Why a start must not run once it holds the lifecycle lock, or null when it may. */
     private suspend fun startRefusal(stopRequestsSeen: Long?): Throwable? {
         if (isWiping) return WipeInProgressError()
         // A stop that ran since the caller checked wins, including one that found the node already stopped.
@@ -637,11 +633,8 @@ class LightningRepo @Inject constructor(
             Logger.info("Skipped start because a stop was requested", context = TAG)
             return NodeStartYieldedToStopError(null)
         }
-        return walletAdmissionError()
+        return runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.exceptionOrNull()
     }
-
-    private suspend fun walletAdmissionError(): Throwable? =
-        runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.exceptionOrNull()
 
     private suspend fun releaseUnsavedConfigNode() {
         runSuspendCatching { lightningService.stop() }
