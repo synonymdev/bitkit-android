@@ -110,7 +110,7 @@ abstract class LinkEndpoint internal constructor(
     }
 
     /** Deletes the record, then the documents [staleStates] this device published, then the keys. */
-    protected suspend fun drop(record: LinkRecord, vararg staleStates: String) {
+    protected suspend fun drop(record: LinkRecord, staleStates: List<String> = emptyList()) {
         store.update { if (it?.pairingId == record.pairingId) null else it }
         peer.clearPeerState()
         staleStates.forEach { name ->
@@ -193,14 +193,14 @@ class PhoneLink(
         if (record.removal == null) {
             runSuspendCatching { publish(record, LinkPaths.CONTROL, encode(ControlDoc(ControlDoc.State.Revoked))) }
         }
-        drop(record, LinkPaths.SETTINGS, *guardStates(LinkRole.Phone))
+        drop(record, listOf(LinkPaths.SETTINGS) + guardStates(LinkRole.Phone))
     }
 
     override suspend fun apply(record: LinkRecord, name: String, body: ByteArray, counter: Long) {
         if (name != LinkPaths.STATUS) throw LinkError.Rejected("unknown document")
         val status = decode<StatusDoc>(body)
         if (status.state != StatusDoc.State.Paired) {
-            drop(record, LinkPaths.SETTINGS, LinkPaths.CONTROL, *guardStates(LinkRole.Phone))
+            drop(record, listOf(LinkPaths.SETTINGS, LinkPaths.CONTROL) + guardStates(LinkRole.Phone))
             return
         }
         store.update {
@@ -290,7 +290,7 @@ class WatchLink(
                     listener.prepareErase()
                     runSuspendCatching { publishStatus(record, StatusDoc.State.Erased) }
                     listener.erase()
-                    drop(record, *guardStates(LinkRole.Watch))
+                    drop(record, guardStates(LinkRole.Watch))
                 }
             }
             else -> throw LinkError.Rejected("unknown document")
@@ -299,7 +299,7 @@ class WatchLink(
 
     private suspend fun end(record: LinkRecord, state: StatusDoc.State) {
         runSuspendCatching { publishStatus(record, state) }
-        drop(record, *guardStates(LinkRole.Watch))
+        drop(record, guardStates(LinkRole.Watch))
         listener.onUnpaired()
     }
 
@@ -311,8 +311,7 @@ class WatchLink(
 }
 
 /** The names of the guard documents [writer] publishes, which are withdrawn when the pairing ends. */
-private fun guardStates(writer: LinkRole): Array<String> =
-    LinkGuards.KINDS.map { LinkPaths.guard(writer, it) }.toTypedArray()
+private fun guardStates(writer: LinkRole): List<String> = LinkGuards.KINDS.map { LinkPaths.guard(writer, it) }
 
 private inline fun <reified T> encode(value: T): ByteArray = linkJson.encodeToString(value).encodeToByteArray()
 

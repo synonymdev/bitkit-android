@@ -3809,7 +3809,7 @@ class SparkRepoTest : BaseUnitTest() {
         test {
             whenever(sparkService.isConnected).thenReturn(true)
             val prepared = prepared(feeSats = 0uL)
-        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+            whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
             whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
             val sut = createSut()
             val dayAgo = now.epochSeconds - LinkGuards.EXPIRED_KEPT_SECS
