@@ -854,7 +854,7 @@ that cannot tell refuses the send.
 
 The phone app and the watch app can be linked. Pairing does three things: it lets the phone set a watch up by
 sending it the wallet, it gives the phone a live, authenticated way to push its settings to the watch, and it lets
-the phone unpair the watch or erase its wallet. The watch still works without it, by the backup import above.
+the phone unpair the watch, which erases its wallet. The watch still works without it, by the backup import above.
 
 Part 2 of the pairing work adds the shared guards: the self-send guard's invoice hashes, the QuickPay counts and
 the open sends travel both ways (Shared guards, below). Part 3 adds the prompt to install the watch app (Install
@@ -1256,10 +1256,10 @@ When it shows again:
 
 ### Unpair, erase and wipe
 
-- **Unpair from the phone.** The phone publishes "revoked" and marks its record. The watch forgets the phone,
-  deletes its link keys and answers; the phone then deletes its record and keys. The wallet stays on the watch.
-- **Erase from the phone.** The phone publishes "erase" and keeps that command stored until the watch
-  acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
+- **Unpair from the phone** unpairs the watch and erases its wallet: the phone's Watch sheet offers no unpair that
+  leaves the wallet on the watch, so a watch handed on or lost does not keep a wallet the phone forgot. It asks first
+  (`PairedWatchUnpair`, then the dialog's Unpair). The phone publishes "erase" and keeps that command stored until
+  the watch acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
   while its keys still exist, then runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which leaves the Wallet
   removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished when the
   app's process next starts at the latest, whatever starts it (`PhoneLinkRepo` runs `WalletRepo.recover` at its
@@ -1302,8 +1302,8 @@ with the watch it offered, as if Pair Watch had been tapped:
   without a PIN gets its line here: "Set a PIN in Bitkit first, then pair your watch."
 - **Install.** A watch without Bitkit gets Install on Watch (`PairedWatchInstall`) instead of Pair.
 - **Paired watch.** Its name (`PairedWatchName`), "holds your full wallet" (`PairedWatchFullWallet`), its key's
-  verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`), Unpair (`PairedWatchUnpair`),
-  OK (`PairedWatchClose`) and Unpair and Erase Watch (`PairedWatchErase`), each removal behind a dialog
+  verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`) and one button, Unpair
+  (`PairedWatchUnpair`), which unpairs the watch and erases its wallet, behind a dialog that says so
   (`DialogConfirm`, `DialogCancel`); or a pending removal (`PairedWatchRemovePending`, `PairedWatchStopWaiting`).
   A watch whose secure hardware was not verified shows a plain shield instead of the checked one. A dialog stays
   open while the watch's reports rewrite its record, and closes when that watch is gone.

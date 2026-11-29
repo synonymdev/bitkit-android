@@ -889,11 +889,7 @@
     <string name="settings__support__title_unsuccess">فشل الإرسال</string>
     <string name="settings__support__copyright">Bitkit من تصميم Synonym Software, S.A. DE C.V. ©2025. جميع الحقوق محفوظة.</string>
     <string name="settings__support_title">الدعم</string>
-    <string name="settings__watch__erase">إلغاء الإقران ومسح الساعة</string>
-    <string name="settings__watch__erase_confirm">مسح</string>
     <string name="settings__watch__erase_pending">في انتظار أن تمسح الساعة محفظتها. الساعة التي لا تعاود الاتصال أبدًا تحتفظ بها.</string>
-    <string name="settings__watch__erase_text">ستنسى الساعة هذا الهاتف وتحذف محفظتها عند اتصالها في المرة القادمة. الساعة التي لا تعاود الاتصال أبدًا تحتفظ بالمحفظة، لذا انقل أموالك إلى محفظة جديدة إذا فُقدت الساعة.</string>
-    <string name="settings__watch__erase_title">مسح الساعة؟</string>
     <string name="settings__watch__error_cancelled">تم إلغاء الإقران.</string>
     <string name="settings__watch__error_cancelled_watch">تم إلغاء الإقران من الساعة.</string>
     <string name="settings__watch__error_different_wallet">الساعة تحتوي على محفظة مختلفة.</string>
@@ -937,8 +933,7 @@
     <string name="settings__watch__settings_synced">إعدادات الساعة محدّثة.</string>
     <string name="settings__watch__stop_waiting">إيقاف الانتظار</string>
     <string name="settings__watch__unpair">إلغاء الإقران</string>
-    <string name="settings__watch__unpair_pending">في انتظار إلغاء إقران الساعة.</string>
-    <string name="settings__watch__unpair_text">ستنسى الساعة هذا الهاتف. تبقى المحفظة على الساعة.</string>
+    <string name="settings__watch__unpair_text">ستنسى الساعة هذا الهاتف وتحذف محفظتها عند اتصالها في المرة القادمة. الساعة التي لا تعاود الاتصال أبدًا تحتفظ بالمحفظة، لذا انقل أموالك إلى محفظة جديدة إذا فُقدت الساعة.</string>
     <string name="settings__watch__unpair_title">إلغاء إقران الساعة؟</string>
     <string name="settings__widgets__nav_title">الأدوات</string>
     <string name="settings__widgets__showWidgets">الأدوات</string>

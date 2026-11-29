@@ -607,33 +607,21 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     // endregion
 
     @Test
-    fun `unpair waits for the watch and then forgets it`() = test {
+    fun `unpair waits for the watch, which deletes its wallet, and then forgets it`() = test {
         setUp()
         pair()
         network.isConnected = false
 
-        sut.remove(isErase = false).getOrThrow()
-        assertEquals(Removal.Unpair, assertNotNull(store.load()).removal)
+        sut.unpair().getOrThrow()
+        assertEquals(Removal.Erase, assertNotNull(store.load()).removal)
 
         network.reconnect()
         runCurrent()
 
         assertNull(store.load())
         assertNull(watchStore.load())
-        assertEquals(0, erases)
-        assertTrue(phoneKeys.keys.isEmpty())
-    }
-
-    @Test
-    fun `erase deletes the wallet on the watch and forgets it once acknowledged`() = test {
-        setUp()
-        pair()
-
-        sut.remove(isErase = true).getOrThrow()
-        runCurrent()
-
         assertEquals(1, erases)
-        assertNull(store.load())
+        assertTrue(phoneKeys.keys.isEmpty())
     }
 
     @Test
@@ -775,7 +763,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         watchLink.publishSends(listOf(OpenSend("key-0", paymentHash = HASH)))
         runCurrent()
 
-        sut.remove(isErase = false).getOrThrow()
+        sut.unpair().getOrThrow()
         runCurrent()
 
         assertNull(store.load())

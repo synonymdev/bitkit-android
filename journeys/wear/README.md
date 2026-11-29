@@ -475,7 +475,7 @@ keep:
   wallet: `../bitkit-docker/spark down`, then `up`, and [Fresh app](#fresh-app) on both devices.
 
 The pairing these journeys need is one wallet on both devices, paired: `pair-receive-wallet.xml` alone leaves
-that, and so does `pair-same-wallet.xml` after it and `pair-unpair-from-phone.xml`.
+that, and so does `pair-same-wallet.xml` after it and `pair-unpair-from-watch.xml`.
 
 ### Restart
 
@@ -901,8 +901,8 @@ builds (`assembleDevRelease` of both apps with a local keystore).
    - 3g. With the watch app closed and the watch on onboarding before tapping Pair: the watch app opens on its Pair
      screen above onboarding.
 4. **Different wallet.** Restore another wallet on the watch and pair: both say "different wallet".
-5. **Erase a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair and
-   Erase Watch.
+5. **Unpair a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair, which
+   also erases the watch's wallet.
    - Expected: within seconds the watch's wallet is gone; opening the app shows Wallet removed; the phone's row
      reads Not paired.
    - 5a. With the watch switched off: the phone shows the pending removal; switch the watch on and it erases

@@ -225,38 +225,34 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `unpair and erase each ask first and act only on confirm`() = test {
-        whenever { repo.remove(isErase = true) }.thenReturn(Result.success(Unit))
-        whenever { repo.remove(isErase = false) }.thenReturn(Result.success(Unit))
+    fun `unpair asks first and unpairs and erases only on confirm`() = test {
+        whenever { repo.unpair() }.thenReturn(Result.success(Unit))
         val sut = WatchSheetViewModel(context, repo)
         record.update { record() }
 
-        sut.onEraseClick()
-        assertEquals(WatchRemoveDialog.Erase, sut.uiState.value.dialog)
-        sut.onDialogDismiss()
-        verify(repo, never()).remove(isErase = true)
-
-        sut.onEraseClick()
-        sut.onDialogConfirm()
-        verify(repo).remove(isErase = true)
+        sut.onUnpairClick()
+        assertTrue(sut.uiState.value.isUnpairDialogShown)
+        sut.onUnpairDismiss()
+        sut.onUnpairConfirm()
+        verify(repo, never()).unpair()
 
         sut.onUnpairClick()
-        sut.onDialogConfirm()
-        verify(repo).remove(isErase = false)
-        assertNull(sut.uiState.value.dialog)
+        sut.onUnpairConfirm()
+        verify(repo).unpair()
+        assertFalse(sut.uiState.value.isUnpairDialogShown)
     }
 
     @Test
     fun `a dialog stays open while the same watch reports, and closes when the watch is gone`() = test {
         val sut = WatchSheetViewModel(context, repo)
         record.update { record() }
-        sut.onEraseClick()
+        sut.onUnpairClick()
 
         record.update { record(settingsSent = 4) }
-        assertEquals(WatchRemoveDialog.Erase, sut.uiState.value.dialog)
+        assertTrue(sut.uiState.value.isUnpairDialogShown)
 
         record.update { null }
-        assertNull(sut.uiState.value.dialog)
+        assertFalse(sut.uiState.value.isUnpairDialogShown)
     }
 
     @Test
@@ -267,7 +263,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         record.update { record().copy(pairingId = "0807060504030201") }
 
-        assertNull(sut.uiState.value.dialog)
+        assertFalse(sut.uiState.value.isUnpairDialogShown)
     }
 
     @Test
@@ -277,7 +273,6 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         record.update { record(removal = Removal.Erase) }
 
         assertTrue(sut.uiState.value.paired?.isRemoving == true)
-        assertTrue(sut.uiState.value.paired?.isErasing == true)
 
         sut.onStopWaitingClick()
 

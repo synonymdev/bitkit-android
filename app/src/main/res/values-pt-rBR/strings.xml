@@ -911,11 +911,7 @@
     <string name="settings__support__title_unsuccess">Falha no Envio</string>
     <string name="settings__support__copyright">Bitkit foi criado pela Synonym Software, S.A. DE C.V. ©2025. Todos os direitos reservados.</string>
     <string name="settings__support_title">Suporte</string>
-    <string name="settings__watch__erase">Desparear e Apagar Relógio</string>
-    <string name="settings__watch__erase_confirm">Apagar</string>
     <string name="settings__watch__erase_pending">Aguardando o relógio apagar a carteira. Um relógio que nunca se reconectar continuará com ela.</string>
-    <string name="settings__watch__erase_text">O relógio vai esquecer este telefone e excluir a carteira na próxima vez que se conectar. Um relógio que nunca se reconectar continuará com a carteira, então mova seus fundos para uma nova carteira se o relógio for perdido.</string>
-    <string name="settings__watch__erase_title">Apagar Relógio?</string>
     <string name="settings__watch__error_cancelled">Pareamento cancelado.</string>
     <string name="settings__watch__error_cancelled_watch">O pareamento foi cancelado no relógio.</string>
     <string name="settings__watch__error_different_wallet">O relógio contém uma carteira diferente.</string>
@@ -959,8 +955,7 @@
     <string name="settings__watch__settings_synced">Ajustes do relógio atualizados.</string>
     <string name="settings__watch__stop_waiting">Parar de Esperar</string>
     <string name="settings__watch__unpair">Desparear</string>
-    <string name="settings__watch__unpair_pending">Aguardando o relógio ser despareado.</string>
-    <string name="settings__watch__unpair_text">O relógio vai esquecer este telefone. A carteira permanece no relógio.</string>
+    <string name="settings__watch__unpair_text">O relógio vai esquecer este telefone e excluir a carteira na próxima vez que se conectar. Um relógio que nunca se reconectar continuará com a carteira, então mova seus fundos para uma nova carteira se o relógio for perdido.</string>
     <string name="settings__watch__unpair_title">Desparear Relógio?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

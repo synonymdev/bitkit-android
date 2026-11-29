@@ -746,11 +746,7 @@
     <string name="settings__general__tags_previously">Früher verwendete Tags</string>
     <string name="settings__general__section_interface">Oberfläche</string>
     <string name="settings__general__section_payments">Zahlungen</string>
-    <string name="settings__watch__erase">Entkoppeln und Uhr löschen</string>
-    <string name="settings__watch__erase_confirm">Löschen</string>
     <string name="settings__watch__erase_pending">Warte darauf, dass die Uhr ihr Wallet löscht. Eine Uhr, die sich nie wieder verbindet, behält es.</string>
-    <string name="settings__watch__erase_text">Die Uhr vergisst dieses Telefon und löscht ihr Wallet, sobald sie sich das nächste Mal verbindet. Eine Uhr, die sich nie wieder verbindet, behält das Wallet. Verschiebe dein Guthaben daher in ein neues Wallet, falls die Uhr verloren geht.</string>
-    <string name="settings__watch__erase_title">Uhr löschen?</string>
     <string name="settings__watch__error_cancelled">Kopplung abgebrochen.</string>
     <string name="settings__watch__error_cancelled_watch">Die Kopplung wurde auf der Uhr abgebrochen.</string>
     <string name="settings__watch__error_different_wallet">Auf der Uhr befindet sich ein anderes Wallet.</string>
@@ -794,8 +790,7 @@
     <string name="settings__watch__settings_synced">Einstellungen der Uhr sind aktuell.</string>
     <string name="settings__watch__stop_waiting">Nicht mehr warten</string>
     <string name="settings__watch__unpair">Entkoppeln</string>
-    <string name="settings__watch__unpair_pending">Warte darauf, dass die Uhr entkoppelt wird.</string>
-    <string name="settings__watch__unpair_text">Die Uhr vergisst dieses Telefon. Das Wallet bleibt auf der Uhr.</string>
+    <string name="settings__watch__unpair_text">Die Uhr vergisst dieses Telefon und löscht ihr Wallet, sobald sie sich das nächste Mal verbindet. Eine Uhr, die sich nie wieder verbindet, behält das Wallet. Verschiebe dein Guthaben daher in ein neues Wallet, falls die Uhr verloren geht.</string>
     <string name="settings__watch__unpair_title">Uhr entkoppeln?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

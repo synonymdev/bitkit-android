@@ -889,11 +889,7 @@
     <string name="settings__support__title_unsuccess">Αποτυχία αποστολής</string>
     <string name="settings__support__copyright">Το Bitkit δημιουργήθηκε από τη Synonym Software, S.A. DE C.V. ©2025. Με επιφύλαξη παντός δικαιώματος.</string>
     <string name="settings__support_title">Υποστήριξη</string>
-    <string name="settings__watch__erase">Αποσύζευξη και διαγραφή ρολογιού</string>
-    <string name="settings__watch__erase_confirm">Διαγραφή</string>
     <string name="settings__watch__erase_pending">Αναμονή για τη διαγραφή του πορτοφολιού από το ρολόι. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά το διατηρεί.</string>
-    <string name="settings__watch__erase_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο και θα διαγράψει το πορτοφόλι του την επόμενη φορά που θα συνδεθεί. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά διατηρεί το πορτοφόλι, γι\' αυτό μετάφερε τα χρήματά σου σε νέο πορτοφόλι αν το ρολόι χαθεί.</string>
-    <string name="settings__watch__erase_title">Διαγραφή ρολογιού;</string>
     <string name="settings__watch__error_cancelled">Η σύζευξη ακυρώθηκε.</string>
     <string name="settings__watch__error_cancelled_watch">Η σύζευξη ακυρώθηκε στο ρολόι.</string>
     <string name="settings__watch__error_different_wallet">Το ρολόι περιέχει διαφορετικό πορτοφόλι.</string>
@@ -937,8 +933,7 @@
     <string name="settings__watch__settings_synced">Οι ρυθμίσεις του ρολογιού είναι ενημερωμένες.</string>
     <string name="settings__watch__stop_waiting">Διακοπή αναμονής</string>
     <string name="settings__watch__unpair">Αποσύζευξη</string>
-    <string name="settings__watch__unpair_pending">Αναμονή για την αποσύζευξη του ρολογιού.</string>
-    <string name="settings__watch__unpair_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο. Το πορτοφόλι παραμένει στο ρολόι.</string>
+    <string name="settings__watch__unpair_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο και θα διαγράψει το πορτοφόλι του την επόμενη φορά που θα συνδεθεί. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά διατηρεί το πορτοφόλι, γι\' αυτό μετάφερε τα χρήματά σου σε νέο πορτοφόλι αν το ρολόι χαθεί.</string>
     <string name="settings__watch__unpair_title">Αποσύζευξη ρολογιού;</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

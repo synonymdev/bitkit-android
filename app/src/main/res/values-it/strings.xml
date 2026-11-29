@@ -906,11 +906,7 @@
     <string name="settings__support__title_unsuccess">Impossibile inviare</string>
     <string name="settings__support__copyright">Bitkit è stato realizzato da Synonym Software, S.A. DE C.V. ©2025. Tutti i diritti riservati.</string>
     <string name="settings__support_title">Supporto</string>
-    <string name="settings__watch__erase">Dissocia e Cancella Orologio</string>
-    <string name="settings__watch__erase_confirm">Cancella</string>
     <string name="settings__watch__erase_pending">In attesa che l\'orologio cancelli il suo wallet. Un orologio che non si riconnette mai lo conserva.</string>
-    <string name="settings__watch__erase_text">L\'orologio dimenticherà questo telefono ed eliminerà il suo wallet alla prossima connessione. Un orologio che non si riconnette mai conserva il wallet, quindi sposta i tuoi fondi su un nuovo wallet se l\'orologio viene smarrito.</string>
-    <string name="settings__watch__erase_title">Cancellare l\'Orologio?</string>
     <string name="settings__watch__error_cancelled">Associazione annullata.</string>
     <string name="settings__watch__error_cancelled_watch">L\'associazione è stata annullata sull\'orologio.</string>
     <string name="settings__watch__error_different_wallet">L\'orologio contiene un wallet diverso.</string>
@@ -954,8 +950,7 @@
     <string name="settings__watch__settings_synced">Impostazioni dell\'orologio aggiornate.</string>
     <string name="settings__watch__stop_waiting">Smetti di Attendere</string>
     <string name="settings__watch__unpair">Dissocia</string>
-    <string name="settings__watch__unpair_pending">In attesa che l\'orologio venga dissociato.</string>
-    <string name="settings__watch__unpair_text">L\'orologio dimenticherà questo telefono. Il wallet resta sull\'orologio.</string>
+    <string name="settings__watch__unpair_text">L\'orologio dimenticherà questo telefono ed eliminerà il suo wallet alla prossima connessione. Un orologio che non si riconnette mai conserva il wallet, quindi sposta i tuoi fondi su un nuovo wallet se l\'orologio viene smarrito.</string>
     <string name="settings__watch__unpair_title">Dissociare l\'Orologio?</string>
     <string name="settings__widgets__nav_title">Widget</string>
     <string name="settings__widgets__showWidgets">Widget</string>

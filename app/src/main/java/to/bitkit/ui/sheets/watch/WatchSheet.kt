@@ -60,7 +60,8 @@ private val REFRESH_INTERVAL = 3.seconds
  * Everything about the Wear OS watch in one sheet, opened from Settings › General › Watch. It shows the connected
  * watch with Pair, or what is missing; then the pairing: one code on both screens, the app's PIN or biometric check
  * when confirming sends the watch this phone's wallet, the transfer, and its end; and for a paired watch its state
- * with Unpair and Erase. A phone without a PIN sends no wallet: that pairing ends on a line that says to set one.
+ * with Unpair, which also erases the watch's wallet, behind a dialog. A phone without a PIN sends no wallet: that
+ * pairing ends on a line that says to set one.
  * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way. With
  * [pairNodeId], as from the prompt to pair, the sheet opens on a pairing with that watch as if Pair were tapped.
  */
@@ -98,11 +99,9 @@ fun WatchSheet(
             onPairClose = viewModel::onPairClose,
             onPairConfirm = viewModel::onPairConfirm,
             onUnpairClick = viewModel::onUnpairClick,
-            onEraseClick = viewModel::onEraseClick,
             onStopWaitingClick = viewModel::onStopWaitingClick,
-            onDialogConfirm = viewModel::onDialogConfirm,
-            onDialogDismiss = viewModel::onDialogDismiss,
-            onDismiss = { app.hideSheet() },
+            onUnpairConfirm = viewModel::onUnpairConfirm,
+            onUnpairDismiss = viewModel::onUnpairDismiss,
         )
         if (uiState.isAuthShown) {
             AuthCheckView(
@@ -127,11 +126,9 @@ private fun Content(
     onPairClose: () -> Unit = {},
     onPairConfirm: () -> Unit = {},
     onUnpairClick: () -> Unit = {},
-    onEraseClick: () -> Unit = {},
     onStopWaitingClick: () -> Unit = {},
-    onDialogConfirm: () -> Unit = {},
-    onDialogDismiss: () -> Unit = {},
-    onDismiss: () -> Unit = {},
+    onUnpairConfirm: () -> Unit = {},
+    onUnpairDismiss: () -> Unit = {},
 ) {
     val pairing = uiState.pairing
     val paired = uiState.paired
@@ -154,9 +151,7 @@ private fun Content(
             paired != null -> Paired(
                 watch = paired,
                 onUnpairClick = onUnpairClick,
-                onEraseClick = onEraseClick,
                 onStopWaitingClick = onStopWaitingClick,
-                onDismiss = onDismiss,
             )
             else -> Unpaired(
                 uiState = uiState,
@@ -167,21 +162,14 @@ private fun Content(
         VerticalSpacer(16.dp)
     }
 
-    uiState.dialog?.let { dialog ->
-        val isErase = dialog == WatchRemoveDialog.Erase
+    if (uiState.isUnpairDialogShown) {
         AppAlertDialog(
-            title = stringResource(
-                if (isErase) R.string.settings__watch__erase_title else R.string.settings__watch__unpair_title,
-            ),
-            text = stringResource(
-                if (isErase) R.string.settings__watch__erase_text else R.string.settings__watch__unpair_text,
-            ),
-            confirmText = stringResource(
-                if (isErase) R.string.settings__watch__erase_confirm else R.string.settings__watch__unpair,
-            ),
-            confirmTextColor = if (isErase) Colors.Red else Colors.Brand,
-            onConfirm = onDialogConfirm,
-            onDismiss = onDialogDismiss,
+            title = stringResource(R.string.settings__watch__unpair_title),
+            text = stringResource(R.string.settings__watch__unpair_text),
+            confirmText = stringResource(R.string.settings__watch__unpair),
+            confirmTextColor = Colors.Red,
+            onConfirm = onUnpairConfirm,
+            onDismiss = onUnpairDismiss,
             modifier = Modifier.testTag("PairedWatchRemoveDialog")
         )
     }
@@ -231,9 +219,7 @@ private fun ColumnScope.Unpaired(
 private fun ColumnScope.Paired(
     watch: PairedWatch,
     onUnpairClick: () -> Unit,
-    onEraseClick: () -> Unit,
     onStopWaitingClick: () -> Unit,
-    onDismiss: () -> Unit,
 ) {
     Title(text = watch.name, modifier = Modifier.testTag("PairedWatchName"))
     VerticalSpacer(16.dp)
@@ -268,13 +254,7 @@ private fun ColumnScope.Paired(
     if (watch.isRemoving) {
         VerticalSpacer(16.dp)
         BodyM(
-            text = stringResource(
-                if (watch.isErasing) {
-                    R.string.settings__watch__erase_pending
-                } else {
-                    R.string.settings__watch__unpair_pending
-                },
-            ),
+            text = stringResource(R.string.settings__watch__erase_pending),
             color = Colors.White64,
             modifier = Modifier.testTag("PairedWatchRemovePending")
         )
@@ -288,29 +268,11 @@ private fun ColumnScope.Paired(
         return
     }
     Illustration(if (watch.keyLevel == null) R.drawable.shield else R.drawable.shield_check)
-    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        SecondaryButton(
-            text = stringResource(R.string.settings__watch__unpair),
-            onClick = onUnpairClick,
-            fullWidth = false,
-            modifier = Modifier.weight(1f),
-            testTag = "PairedWatchUnpair",
-        )
-        PrimaryButton(
-            text = stringResource(R.string.common__ok),
-            onClick = onDismiss,
-            fullWidth = false,
-            modifier = Modifier
-                .weight(1f)
-                .testTag("PairedWatchClose")
-        )
-    }
-    VerticalSpacer(16.dp)
     SecondaryButton(
-        text = stringResource(R.string.settings__watch__erase),
-        onClick = onEraseClick,
+        text = stringResource(R.string.settings__watch__unpair),
+        onClick = onUnpairClick,
         modifier = Modifier.fillMaxWidth(),
-        testTag = "PairedWatchErase",
+        testTag = "PairedWatchUnpair",
     )
 }
 
@@ -503,7 +465,6 @@ private fun PreviewPaired() {
                         keyLevel = KeyLevel.StrongBox,
                         isSettingsUpToDate = false,
                         isRemoving = false,
-                        isErasing = false,
                     ),
                 ),
                 modifier = Modifier.sheetHeight(),

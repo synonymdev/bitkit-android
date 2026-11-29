@@ -26,7 +26,6 @@ import to.bitkit.wearlink.LinkError
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.PairingMode
 import to.bitkit.wearlink.PairingState
-import to.bitkit.wearlink.Removal
 import to.bitkit.wearlink.StoreFailure
 import javax.inject.Inject
 
@@ -60,7 +59,7 @@ class WatchSheetViewModel @Inject constructor(
                     it.copy(
                         paired = record?.toPairedWatch(),
                         pairingId = record?.pairingId,
-                        dialog = it.dialog.takeIf { isSameWatch },
+                        isUnpairDialogShown = it.isUnpairDialogShown && isSameWatch,
                     )
                 }
             }
@@ -170,7 +169,7 @@ class WatchSheetViewModel @Inject constructor(
         pairRequestJob?.cancel()
         isTransferLeft = _uiState.value.pairing == WatchPairStep.Sending
         if (!isTransferLeft) watchLinkRepo.cancelPairing()
-        _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null) }
+        _uiState.update { it.copy(pairing = null, isAuthShown = false, isUnpairDialogShown = false) }
     }
 
     /** Opens Bitkit's Play listing on the connected watch that has no Bitkit, and says whether it opened. */
@@ -182,16 +181,16 @@ class WatchSheetViewModel @Inject constructor(
         }
     }
 
-    fun onUnpairClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Unpair) }
+    /** Asks first: Unpair also erases the watch's wallet. */
+    fun onUnpairClick() = _uiState.update { it.copy(isUnpairDialogShown = true) }
 
-    fun onEraseClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Erase) }
+    fun onUnpairDismiss() = _uiState.update { it.copy(isUnpairDialogShown = false) }
 
-    fun onDialogDismiss() = _uiState.update { it.copy(dialog = null) }
-
-    fun onDialogConfirm() {
-        val dialog = _uiState.value.dialog ?: return
-        _uiState.update { it.copy(dialog = null) }
-        viewModelScope.launch { watchLinkRepo.remove(isErase = dialog == WatchRemoveDialog.Erase) }
+    /** Unpairs the watch and erases its wallet. */
+    fun onUnpairConfirm() {
+        if (!_uiState.value.isUnpairDialogShown) return
+        _uiState.update { it.copy(isUnpairDialogShown = false) }
+        viewModelScope.launch { watchLinkRepo.unpair() }
     }
 
     /** Drops a watch whose removal was never acknowledged. */
@@ -204,7 +203,6 @@ class WatchSheetViewModel @Inject constructor(
         keyLevel = keyLevel,
         isSettingsUpToDate = isSettingsUpToDate,
         isRemoving = removal != null,
-        isErasing = removal == Removal.Erase,
     )
 
     private fun WatchSheetUiState.withStep(step: WatchPairStep) =
@@ -256,6 +254,7 @@ class WatchSheetViewModel @Inject constructor(
 /**
  * [pairing] is the step of the pairing the user started from the sheet, or null while none shows. [isAuthShown]
  * while the app's PIN or biometric check covers the code, before a confirmation that sends the wallet.
+ * [isUnpairDialogShown] while Unpair asks first, since it also erases the watch's wallet.
  */
 @Immutable
 data class WatchSheetUiState(
@@ -265,7 +264,7 @@ data class WatchSheetUiState(
     val pairingId: String? = null,
     val pairing: WatchPairStep? = null,
     val isAuthShown: Boolean = false,
-    val dialog: WatchRemoveDialog? = null,
+    val isUnpairDialogShown: Boolean = false,
 )
 
 /** A watch connected to this phone, with whether it has Bitkit and whether it is reached directly. */
@@ -281,10 +280,7 @@ data class PairedWatch(
     val keyLevel: KeyLevel?,
     val isSettingsUpToDate: Boolean,
     val isRemoving: Boolean,
-    val isErasing: Boolean,
 )
-
-enum class WatchRemoveDialog { Unpair, Erase }
 
 sealed interface WatchPairStep {
     /** Waiting for the watch to answer. */
