@@ -186,7 +186,7 @@ On the local stack, `receive-paid.xml` funds the watch through its own receive Q
 deposit, take the deposit address or invoice from the phone app with the same recovery phrase: restore [the test wallet](#the-test-wallet) in a phone dev build on the same Spark network (and change none of its settings there, see [Private settings wallet](#private-settings-wallet)), read the
 Spark deposit address at Settings › Advanced › Lightning Connections › Spark (`SparkDepositAddress`), fund it, then
 close the phone app before you start the watch again. Two live Spark instances on one seed are unsafe (#2152), so never
-keep both open on a wallet you keep; [Two apps on one wallet](#two-apps-on-one-wallet) has the one exception.
+keep both open on a wallet you keep; [Two apps on one wallet](#two-apps-on-one-wallet) has the exceptions.
 
 - **Hosted regtest:** send to the deposit address from https://app.lightspark.com/regtest-faucet (up to 50,000 sats per
   deposit). Lightspark mines about once a minute and Spark claims it after 3 confirmations.
@@ -359,8 +359,8 @@ names this precondition:
 4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
    Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.
 5. Close the phone app (`adb shell am force-stop to.bitkit.dev` on the phone). The phone and the watch must never be
-   open on the same Spark network with this recovery phrase at the same time (#2152); the one exception, which is
-   never this wallet, is in [Two apps on one wallet](#two-apps-on-one-wallet).
+   open on the same Spark network with this recovery phrase at the same time (#2152); the exceptions, which are
+   never this wallet, are in [Two apps on one wallet](#two-apps-on-one-wallet).
 6. Start the watch again. It imports the settings when its wallet is ready, at every start and every 5 minutes, but
    not within a minute of the last import and not in ambient mode; a tap on `WatchSettingsSync` on the Settings page
    imports at once, and shows `WatchSettingsSyncFailed` when it could not. Debug builds log
