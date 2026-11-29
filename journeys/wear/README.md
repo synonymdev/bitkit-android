@@ -140,8 +140,8 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `quickpay-on-app-start.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
 | `quickpay-over-limit-holds.xml` | local, the private settings wallet, and a phone that wrote its settings | yes, 12 000 sats |
 | `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
-| `send-phone-invoice-guard.xml` | local, phone and watch paired over the debug socket | yes, any balance above 0 |
-| `quickpay-shared-daily-limit.xml` | local, phone and watch paired over the debug socket | yes, 20 000 sats |
+| `send-phone-invoice-guard.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | no |
+| `quickpay-shared-daily-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 20 000 sats |
 
 The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
 build uses whatever its Spark network is: a watch on the local `./spark` stack reads the same backup as one on hosted
@@ -186,7 +186,7 @@ On the local stack, `receive-paid.xml` funds the watch through its own receive Q
 deposit, take the deposit address or invoice from the phone app with the same recovery phrase: restore [the test wallet](#the-test-wallet) in a phone dev build on the same Spark network (and change none of its settings there, see [Private settings wallet](#private-settings-wallet)), read the
 Spark deposit address at Settings › Advanced › Lightning Connections › Spark (`SparkDepositAddress`), fund it, then
 close the phone app before you start the watch again. Two live Spark instances on one seed are unsafe (#2152), so never
-keep both open.
+keep both open on a wallet you keep; [Two apps on one wallet](#two-apps-on-one-wallet) has the one exception.
 
 - **Hosted regtest:** send to the deposit address from https://app.lightspark.com/regtest-faucet (up to 50,000 sats per
   deposit). Lightspark mines about once a minute and Spark claims it after 3 confirmations.
@@ -359,7 +359,8 @@ names this precondition:
 4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
    Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.
 5. Close the phone app (`adb shell am force-stop to.bitkit.dev` on the phone). The phone and the watch must never be
-   open on the same Spark network with one recovery phrase at the same time (#2152).
+   open on the same Spark network with this recovery phrase at the same time (#2152); the one exception, which is
+   never this wallet, is in [Two apps on one wallet](#two-apps-on-one-wallet).
 6. Start the watch again. It imports the settings when its wallet is ready, at every start and every 5 minutes, but
    not within a minute of the last import and not in ambient mode; a tap on `WatchSettingsSync` on the Settings page
    imports at once, and shows `WatchSettingsSyncFailed` when it could not. Debug builds log
@@ -434,11 +435,30 @@ Notes:
 - The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
   keys of each emulator.
 - To go back to the Data Layer, delete the file on both devices and restart both apps.
-- The two shared-guard journeys (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`) also pay, so
-  both apps run on the local `./spark` stack: the watch as in [Local ./spark stack](#local-spark-stack), the phone
-  as in the `spark-regtest` skill (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Both
-  hold one wallet (pair by `pair-same-wallet.xml`), so they share one Spark balance; fund it once. Run each `adb
+
+#### Two apps on one wallet
+
+Two live Spark instances on one seed are unsafe until #2152 is resolved, so everywhere else in this file the phone
+app is closed before the watch app opens on the same wallet. The journeys of this section cannot keep that rule:
+after a pairing both apps are open on one wallet. They are allowed under these conditions only, and never with
+[the test wallet](#the-test-wallet), the [private settings wallet](#private-settings-wallet) or any wallet you
+keep:
+
+- **The `pair-*.xml` journeys** use a wallet created in the phone's onboarding for the run, with no funds, and make
+  no payment. Wipe both apps when the run is over ([Fresh app](#fresh-app)).
+- **The two shared-guard journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`) receive and
+  pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
+  [Local ./spark stack](#local-spark-stack), the phone as in the `spark-regtest` skill
+  (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Never run them on hosted regtest or
+  any other Spark network. Build both apps for the local stack before the first pairing journey of the chain, so
+  the wallet never exists on a hosted network. The two share one Spark balance; fund it once. Run each `adb
   reverse` of the stack's ports on both devices, with `-s`.
+- **Afterwards**, compare the Spark balance on the two devices once both have synced. If they differ, or a send
+  ends in an error no step expects, note it against #2152 with the journey and step, and start over from a new
+  wallet: `../bitkit-docker/spark down`, then `up`, and [Fresh app](#fresh-app) on both devices.
+
+The pairing these two journeys need is one wallet on both devices, paired: `pair-receive-wallet.xml` alone leaves
+that, and so does `pair-same-wallet.xml` after it and `pair-unpair-from-phone.xml`.
 
 ### Restart
 
@@ -882,8 +902,9 @@ builds (`assembleDevRelease` of both apps with a local keystore).
 8. **Wipe the phone's wallet** (Settings › Reset): the watch shows not paired and keeps its wallet.
 9. **Release build has no socket.** With the `wearlink-socket` file created by hand in a release-signed build's
    data (rooted device or emulator): the app still uses the Data Layer, and nothing listens on port 47115.
-10. **Shared guards over the Data Layer.** Paired over the system's Data Layer as in test 2, both on the same
-    network's Spark.
+10. **Shared guards over the Data Layer.** Paired over the system's Data Layer as in test 2, with both builds on
+    the local `./spark` stack and throwaway funds, never on hosted regtest
+    ([Two apps on one wallet](#two-apps-on-one-wallet)); both devices reach the stack through `adb reverse`.
     - 10a. Make an invoice on the phone's Receive and open it on the watch (an NFC tag or the phone's share sheet):
       "Can't pay own invoice". The same the other way round: the phone's toast "Cannot Pay Own Invoice".
     - 10b. With QuickPay at $5 and 1×, pay $3 by QuickPay on the phone, then a $3 invoice on the watch: the watch

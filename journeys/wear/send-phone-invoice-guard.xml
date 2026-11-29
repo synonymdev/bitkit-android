@@ -5,13 +5,19 @@
     `lightning:` link on the watch, ends on "Can't pay own invoice" before any hold; the watch's Receive invoice,
     opened on the phone, ends on the phone's "Cannot Pay Own Invoice" toast. Two emulators over the debug socket.
 
-    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired by pair-same-wallet.xml,
-    with both apps on the local ./spark stack (README › Local ./spark stack) and a Spark balance above 0. The phone
-    has no Lightning channel, so its Receive invoice is made on Spark. Phone: on Home. Watch: on the Balance page
-    with the loading ring stopped. The toast never reaches `android layout`: take a screenshot within 2 s.
+    Both apps are open on one wallet, which is unsafe on a wallet you keep (#2152): run this only on the local
+    ./spark stack with throwaway funds, never on hosted regtest (journeys/wear/README.md › Two apps on one wallet).
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, with both apps built for the
+    local ./spark stack from the start and one wallet on both, paired: after pair-receive-wallet.xml, or after
+    pair-same-wallet.xml. No balance is needed: both refusals come before any balance check. The phone has no
+    Lightning channel, so its Receive invoice is made on Spark, without an amount. Phone: on Home. Watch: on the
+    Balance page with the loading ring stopped. The toast never reaches `android layout`: take a screenshot within
+    2 s.
   </description>
   <actions>
-    <action>On the phone, tap Receive (tag "Receive"), tap QR Code (tag "ShowQrReceive"), read the unified `bitcoin:` URI from the QR element's content-desc and note its `lightning=` value as &lt;phone invoice&gt;; never type it</action>
+    <action>On the phone, tap Receive (tag "Receive") and wait up to 15 s until the QR code (tag "QRCode") is listed and "ReceiveLightningLoading" is not</action>
+    <action>Read the unified `bitcoin:` URI from the content-desc of "QRCode" in `android layout` and note its `lightning=` value as &lt;phone invoice&gt;; never type it</action>
     <action>Wait 5 s for the phone's invoices to reach the watch</action>
     <action>Run `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;phone invoice&gt;" to.bitkit.dev`</action>
     <action>Wait up to 10 s until "WatchSendError" is listed on the watch, and verify it reads "Can't pay own invoice" and "WatchSendHold" is not listed</action>
