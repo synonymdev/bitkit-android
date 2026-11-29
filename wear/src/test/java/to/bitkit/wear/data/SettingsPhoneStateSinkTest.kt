@@ -138,7 +138,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the phone's guard documents land in the peer store, and the pairing's end clears its count and sends`() =
+    fun `the phone's guard documents land in the peer store, and the pairing's end clears them`() =
         test {
             val send = OpenSend("key-0", paymentHash = "ab".repeat(32))
             sut.applyPeerInvoices(listOf(PeerInvoice("ab".repeat(32), 2_000)))
@@ -151,6 +151,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
 
             sut.clearPeerState()
 
+            assertTrue(peer.invoices.isEmpty())
             assertNull(peer.quickPay)
             assertTrue(peer.sends.isEmpty())
         }

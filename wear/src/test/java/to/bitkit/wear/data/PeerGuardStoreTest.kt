@@ -7,8 +7,10 @@ import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import to.bitkit.wear.link.WatchLinkStore
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wearlink.InvoicesDoc
+import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.QuickPayDoc
@@ -47,6 +49,7 @@ class FakePeerGuardStore : PeerGuardStore {
     }
 
     override suspend fun clear() {
+        invoices = emptyList()
         quickPay = null
         sends = emptyList()
     }
@@ -63,6 +66,7 @@ class PeerGuardStoreTest : BaseUnitTest() {
 
     private val settingsFile by lazy { File(folder.root, "datastore/settings.preferences_pb") }
     private var scope: CoroutineScope? = null
+    private var link: WatchLinkStore? = null
     private var now = 1_000L
 
     @Test
@@ -93,7 +97,7 @@ class PeerGuardStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the phone's count and sends are kept, and cleared with the pairing while its invoices stay`() = test {
+    fun `the phone's invoices, count and sends are kept, and cleared with the pairing`() = test {
         val sut = open().first
         val send = OpenSend("key-0", paymentHash = HASH, expiresAtSecs = 2_000, startedAtSecs = 900)
         sut.setInvoices(listOf(PeerInvoice(HASH, 2_000)))
@@ -108,7 +112,38 @@ class PeerGuardStoreTest : BaseUnitTest() {
 
         assertNull(next.quickPay())
         assertTrue(next.sends().isEmpty())
-        assertTrue(next.containsInvoice(HASH))
+        assertFalse(next.containsInvoice(HASH))
+        close()
+    }
+
+    @Test
+    fun `nothing the phone said is read without a pairing`() = test {
+        val sut = open().first
+        sut.setInvoices(listOf(PeerInvoice(HASH, 2_000)))
+        sut.setQuickPay(QuickPayDoc("2026-11-28", 300))
+        sut.setSends(listOf(OpenSend("key-0", paymentHash = HASH, startedAtSecs = 900)))
+
+        link?.update { null }
+
+        assertFalse(sut.containsInvoice(HASH))
+        assertNull(sut.quickPay())
+        assertTrue(sut.sends().isEmpty())
+        close()
+    }
+
+    @Test
+    fun `a send the phone lists again keeps its earlier start, and a new one takes its own`() = test {
+        val sut = open().first
+        sut.setSends(listOf(OpenSend("key-0", paymentHash = HASH, startedAtSecs = 900)))
+
+        sut.setSends(
+            listOf(
+                OpenSend("key-0", paymentHash = HASH, startedAtSecs = 1_200),
+                OpenSend("key-1", paymentHash = HASH, startedAtSecs = 1_200),
+            ),
+        )
+
+        assertEquals(listOf(900L, 1_200L), sut.sends().map { it.startedAtSecs })
         close()
     }
 
@@ -125,10 +160,12 @@ class PeerGuardStoreTest : BaseUnitTest() {
         close()
     }
 
-    private fun open(): Pair<SettingsPeerGuardStore, SettingsStore> {
+    private suspend fun open(): Pair<SettingsPeerGuardStore, SettingsStore> {
         val opened = CoroutineScope(testDispatcher + Job()).also { scope = it }
         val dataStore = settingsDataStore(opened) { settingsFile }
         val settings = SettingsStore(dataStore, WipeMarker(lazy { File(folder.root, "seed") }))
+        val records = WatchLinkStore(dataStore).also { link = it }
+        if (records.load() == null) records.update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", 1) }
         return SettingsPeerGuardStore(dataStore) { now } to settings
     }
 

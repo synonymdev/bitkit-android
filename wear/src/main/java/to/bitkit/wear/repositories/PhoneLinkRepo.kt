@@ -168,7 +168,9 @@ class PhoneLinkRepo internal constructor(
             Logger.debug("Applied '${sends.size}' open sends of the phone", context = TAG)
         }
 
-        override suspend fun clearPeerState() = sink.clearPeerState()
+        override suspend fun clearPeerState() = runSuspendCatching { sink.clearPeerState() }
+            .onFailure { Logger.warn("Failed to clear the phone's guard state", it, context = TAG) }
+            .getOrThrow()
 
         override fun onPhonePaired() = republish.update { it + 1 }
     }
@@ -207,7 +209,7 @@ class PhoneLinkRepo internal constructor(
         scope.launch { publishOnChange(ownInvoiceStore.remembered) { link.publishInvoices(it) } }
         scope.launch {
             val spent = spendStore.spent.map { spend -> spend?.let { QuickPayDoc(it.dayKey, it.cents) } }
-            publishOnChange(spent) { quickPay -> quickPay?.let { link.publishQuickPay(it) } }
+            publishOnChange(spent) { link.publishQuickPay(it) }
         }
         scope.launch { publishOnChange(uncertainSendStore.open) { link.publishSends(it) } }
     }
