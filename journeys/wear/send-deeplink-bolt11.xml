@@ -17,9 +17,8 @@
     <action>Verify "WatchSendAmount" reads "1 000"</action>
     <action>Verify "WatchSendAmountSymbol" reads "₿"</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Run `adb shell 'for i in $(seq 20); do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; d=$(cat /sdcard/x.xml 2&gt;/dev/null); case "$d" in *WatchSendSent*) break;; esac; done; echo "$d" | grep -oE "WatchSendSent|WatchConfetti" | sort -u'`, which waits up to about 20 s for the check and looks in that same dump for the confetti (README › The confetti), and verify it prints both "WatchConfetti" and "WatchSendSent"</action>
-    <action>Verify "WatchSendResultAmount" reads "1 000"</action>
-    <action>Verify from a screenshot that the check is purple</action>
+    <action>Run `adb shell 'for i in $(seq 20); do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; d=$(cat /sdcard/x.xml 2&gt;/dev/null); case "$d" in *WatchSendSent*) break;; esac; done; screencap -p /sdcard/sent.png; echo "$d" | grep -oE "WatchSendSent|WatchConfetti|text=.[^&gt;]*resource-id=.WatchSendResultAmount" | sort -u'`, which dumps up to 20 times (about 2 s a dump) until the check shows, looks in that same dump for the confetti (README › The confetti) and the amount, and takes a screenshot right after it, since the Sent screen closes 2 s after it shows. Verify it prints "WatchConfetti", "WatchSendSent" and `text="1 000" resource-id="WatchSendResultAmount"`</action>
+    <action>Run `adb pull /sdcard/sent.png &amp;&amp; adb shell rm /sdcard/sent.png` and verify from sent.png, the screenshot the step above took, that the check is purple</action>
     <action>Wait 4 s</action>
     <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
     <action>Verify "WatchSendSent" is not listed</action>

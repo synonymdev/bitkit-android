@@ -15,10 +15,8 @@
     <action>Run `adb shell input keyevent KEYCODE_SLEEP`</action>
     <action>Wait up to 5 s until "WatchReceiveHidden" is listed</action>
     <action>Run `../bitkit-docker/spark pay &lt;invoice&gt; 1000` from this repo's parent checkout</action>
-    <action>Wait up to 20 s until "WatchReceivePaid" is listed</action>
-    <action>Verify neither "WatchReceivePaidAmount" nor "WatchReceiveNew" is listed</action>
-    <action>Verify `adb shell uiautomator dump` does not list "WatchConfetti": the always-on screen has no confetti</action>
-    <action>Run `adb shell 'input keyevent KEYCODE_WAKEUP; for i in 1 2 3; do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; echo "$i: $(grep -oE "WatchReceivePaidAmount|WatchConfetti" /sdcard/x.xml | sort -u | tr "\n" " ")"; done'`, which wakes the watch and dumps three times over the 2 s a confetti would fall, and verify that no line prints "WatchConfetti", and that a line prints "WatchReceivePaidAmount": waking plays no celebration</action>
+    <action>Run `adb shell 'for i in $(seq 20); do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; d=$(cat /sdcard/x.xml 2&gt;/dev/null); case "$d" in *WatchReceivePaid*) break;; esac; done; echo "$d" | grep -oE "WatchReceivePaidAmount|WatchReceivePaid|WatchReceiveNew|WatchConfetti" | sort -u'`, which dumps up to 20 times (about 2 s a dump) until the check shows and looks in that same dump for the amount, the button and the confetti, and verify it prints "WatchReceivePaid" alone: the always-on screen shows no amount and no confetti</action>
+    <action>Run `adb shell 'input keyevent KEYCODE_WAKEUP; for i in 1 2 3; do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; echo "$i: $(grep -oE "WatchReceivePaidAmount|WatchConfetti" /sdcard/x.xml | sort -u | tr "\n" " ")"; done'`, which wakes the watch and dumps three times, and verify that no line prints "WatchConfetti", and that a line prints "WatchReceivePaidAmount": waking plays no celebration. This check is best-effort: each dump waits for the screen to settle, so the first one can land up to about 2.5 s after the wake, past the 2 s a confetti would fall, and the others only confirm none started later. `CelebrationTest` and `ReceiveQrContentTest` are the real guard</action>
     <action>Verify "WatchReceivePaidAmount" reads "1 000"</action>
     <action>Verify "WatchReceiveNew" is listed</action>
   </actions>
