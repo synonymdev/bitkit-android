@@ -5,7 +5,7 @@
     restart before it decides. The send goes out without the review and the hold. Emulator, or a physical watch that
     stays on the wrist and unlocked.
 
-    Precondition: run quickpay-skips-hold.xml first, so the watch's last import has QuickPay on with Default Unit
+    Precondition: run quickpay-skips-hold.xml first, so the watch's last import has QuickPay on, for the phone and for the watch, with Default Unit
     Bitcoin, Denomination Modern and Local Currency USD, which the amount below counts on, and change nothing on the
     phone since. Watch: the wallet of quickpay-skips-hold.xml on the local ./spark stack with at least 2 000 sats and
     a network on which the balance comes back within 20 s of a start. A wallet that needs more than 30 s shows the

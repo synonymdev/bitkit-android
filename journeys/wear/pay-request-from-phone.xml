@@ -1,0 +1,32 @@
+<journey name="wear pay request from phone">
+  <description>
+    A Lightning invoice under review on the phone can be handed to the paired watch (docs/wear.md › Pairing ›
+    Payment handoff): Pay on Watch sends it over the link, the watch opens its own review with the hold to pay, and
+    the phone shows one line. A handed-off request never goes out under QuickPay: QuickPay on Watch is on here and
+    the invoice is under the watch's QuickPay amount, so the hold proves the handoff skipped it. Two emulators over
+    the debug socket.
+
+    Both apps are open on one wallet and the watch pays, which is unsafe on a wallet you keep (#2152): run this only
+    on the local ./spark stack with throwaway funds, never on hosted regtest (journeys/wear/README.md › Two apps on
+    one wallet).
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, with both apps built for the
+    local ./spark stack from the start and one wallet on both, paired (after pair-receive-wallet.xml), a Spark
+    balance of at least 5 000 sats and no QuickPay payment on either today. Phone: QuickPay on at $1 and 5×, and
+    QuickPay on Watch on at $5 and 5× (README › Phone settings on VSS, step 3), Local Currency USD, on Home. Watch: on
+    the Balance page with the loading ring stopped and a fiat value showing. Note N, the sats worth about $2 at the
+    dollar rate the phone shows (Settings › Local Currency): above the phone's QuickPay amount, so the phone shows
+    its review, and below the watch's.
+  </description>
+  <actions>
+    <action>Run `adb -s $WATCH logcat -c`, then `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 15 s until the phone shows the review (tag "SendConfirm") with "SendPayOnWatch"</action>
+    <action>Tap "SendPayOnWatch" on the phone</action>
+    <action>Wait up to 10 s until "SendPayOnWatchResult" on the phone reads "Sent to your watch. Hold to pay there."</action>
+    <action>Wait up to 15 s until "WatchSendHold" is listed on the watch, touching nothing, and verify "WatchSendAmount" reads N, grouped as the watch writes it</action>
+    <action>Wait 5 s and verify "WatchSendHold" is still listed and `adb -s $WATCH logcat -d -s BitkitWear` does not list "Skipped the hold to pay under QuickPay": the handed-off request waits for the hold</action>
+    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
+    <action>Wait up to 15 s until "WatchSendSent" is listed on the watch</action>
+  </actions>
+</journey>

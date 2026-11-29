@@ -10,6 +10,7 @@ The manager checks sheets two seconds after the home screen resumes and cancels 
 4. Notifications
 5. QuickPay
 6. High balance
+7. Watch install
 
 A busy sheet host leaves prompts queued for a later Home visit. While an unseen, undecided USDT intro has not yet been presented in this app session, becoming idle on Home also retries the queue after the same two-second delay. Once the intro is presented, closing sheets does not advance other timed prompts. Eligibility checks that finish after leaving Home or opening another flow cannot open a sheet.
 
@@ -74,3 +75,13 @@ The High Balance sheet is eligible when the wallet balance converts to more than
 - Any dismissal increments `balanceWarningTimes` and records `balanceWarningIgnoredMillis`.
 
 The sheet can appear at most three times while the balance remains above the threshold, with at least one day between appearances. A balance at or below the threshold resets `balanceWarningTimes` to zero.
+
+## Watch Install
+
+The Watch Install sheet (`WatchInstallSheet`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, `watchInstallPromptSeen` is false, and a Wear OS watch connected to the phone has no Bitkit (`WatchLinkRepo.watchWithoutApp`).
+
+- `Install` opens Bitkit's Play listing on that watch (`market://details?id=<application id>` through `RemoteActivityHelper`) and dismisses the sheet.
+- `Later` dismisses the sheet.
+- Any dismissal records `watchInstallPromptSeen = true`, so the sheet shows once. The Watch sheet in Settings › General › Watch still offers Install on Watch for such a watch.
+
+See `docs/wear.md`, Pairing › Install prompt.
