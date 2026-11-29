@@ -62,6 +62,7 @@ import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.components.WearPreviewDevices
 import to.bitkit.wear.ui.components.amountRowGap
 import to.bitkit.wear.ui.components.isAmbient
+import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.components.rememberHoldToPayState
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
@@ -71,6 +72,9 @@ private val STATUS_ICON_SIZE = 48.dp
 
 /** The opacity of the bolt that shows while the send is loading or under way. */
 private const val LOADING_ICON_ALPHA = 0.4f
+
+/** The celebration key of a flow's one sent result. */
+private const val SENT_KEY = "sent"
 
 /**
  * The send flow of a deeplink: review with the hold to pay, the send under way, and its result, which closes the
@@ -166,6 +170,8 @@ internal fun Content(
     val step = uiState.step
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
     val isSent = step is SendStep.Done && step.result == SendResult.Sent
+    // Decided above the ambient screen, so that waking the watch does not play it again. A flow sends once.
+    val isCelebrated = rememberCelebration(key = SENT_KEY.takeIf { isSent }, isAmbient = isAmbient)
     if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
         return
@@ -190,6 +196,7 @@ internal fun Content(
         is SendStep.Done, is SendStep.Failed, SendStep.Offline -> Ended(
             step = step,
             isAmountShown = !isAmbient,
+            isCelebrated = isCelebrated,
             onCloseClick = onCloseClick,
             modifier = modifier
         )
@@ -412,6 +419,7 @@ private fun Sending(
 private fun Ended(
     step: SendStep,
     isAmountShown: Boolean,
+    isCelebrated: Boolean,
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -437,9 +445,9 @@ private fun Ended(
         textStyle = if (result == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
         amount = (step as? SendStep.Done)?.amount.takeIf { isAmountShown && result != SendResult.Unknown },
         onCloseClick = onCloseClick.takeIf { result == null },
-        modifier = modifier,
-        // Sent pops its check in under the confetti, on the frame its haptic plays; never on the always-on screen.
-        isCelebrated = result == SendResult.Sent && isAmountShown,
+        // Sent pops its check in under the confetti, on the frame its haptic plays; see rememberCelebration.
+        isCelebrated = isCelebrated && result == SendResult.Sent,
+        modifier = modifier
     )
 }
 

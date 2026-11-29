@@ -4,6 +4,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -27,10 +28,19 @@ import kotlin.test.assertEquals
 class SendResultTest {
     private companion object {
         val AMOUNT = DisplayAmount(symbol = "₿", text = "1 000")
+
+        /** A few frames, enough for a change of state to show, well within the confetti's 2 s. */
+        const val FRAMES_MS = 100L
     }
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /** Tells Compose of the test's own changes of state, then lets a few frames run, as the clock is driven here. */
+    private fun advanceFrames() {
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeBy(FRAMES_MS)
+    }
 
     @Test
     fun `a pending result shows its amount`() {
@@ -89,6 +99,38 @@ class SendResultTest {
     }
 
     @Test
+    fun `a sent result celebrates once, and waking from ambient mode does not play it again`() {
+        composeRule.mainClock.autoAdvance = false
+        var isAmbient by mutableStateOf(false)
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = { isAmbient })
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchConfetti").assertExists()
+
+        isAmbient = true
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendHidden").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+
+        isAmbient = false
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a payment sent while in ambient mode has no confetti on waking`() {
+        composeRule.mainClock.autoAdvance = false
+        var isAmbient by mutableStateOf(true)
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = { isAmbient })
+        advanceFrames()
+
+        isAmbient = false
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
     fun `only a sent result has confetti`() {
         setResult(SendStep.Done(SendResult.Pending, AMOUNT), isAmbient = false)
 
@@ -138,12 +180,14 @@ class SendResultTest {
         composeRule.onNodeWithTag("WatchSendWaiting").assertDoesNotExist()
     }
 
-    private fun setResult(step: SendStep, isAmbient: Boolean) {
+    private fun setResult(step: SendStep, isAmbient: Boolean) = setResult(step, isAmbient = { isAmbient })
+
+    private fun setResult(step: SendStep, isAmbient: () -> Boolean) {
         composeRule.setContent {
             WearPreview {
                 Content(
                     uiState = SendUiState(step = step),
-                    isAmbient = isAmbient,
+                    isAmbient = isAmbient(),
                     onAmountChange = {},
                     onAmountConfirm = {},
                     onHoldComplete = {},

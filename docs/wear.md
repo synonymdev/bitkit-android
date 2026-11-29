@@ -216,8 +216,12 @@ On-screen copy stays short: a title or one line of at most about six words per s
   (squares in the spending purple, swaying, turning and flipping as they fall), over 2 s, then draws nothing more.
   Both start on the frame the screen plays its success haptic (the confirm haptic of a send, the firm click of a
   receive), so the three come together. In ambient mode there is neither: the always-on screen stays still, and the
-  haptic plays alone. With animations turned off both end at once. `SendResultTest` checks that only a sent result
-  has the confetti and that it is gone within 2 s; how it looks on a device is not checked.
+  haptic plays alone. Whether a success is celebrated is decided once, keyed on it (the payment's id, the outcome's
+  id, a flow's one send), as it is first shown (`rememberCelebration`): only one first shown awake is, and only
+  until the watch next goes ambient, so waking the watch on a Paid or Sent screen never plays it again; the decision
+  survives the screen being made again. With animations turned off both end at once. `CelebrationTest` checks the
+  decision; `SendResultTest`, `ReceiveQrContentTest` and `SendOutcomeOverlayTest` check where the confetti falls,
+  that it is gone within 2 s and that no wake plays it again; how it looks on a device is not checked.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
   layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin,
   in the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round Brand orange
