@@ -80,6 +80,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toPeerDetailsList
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
@@ -1474,9 +1475,11 @@ class LightningRepo @Inject constructor(
 
     /** Follows Blocktank nodes that moved, as the node only dials the address it saved for them. */
     private suspend fun connectMovedPeers() {
+        val listed = runSuspendCatching { coreService.blocktank.info(refresh = true)?.nodes?.toPeerDetailsList() }
+            .onFailure { Logger.warn("Failed to fetch Blocktank nodes", it, context = TAG) }
+            .getOrNull() ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
         runSuspendCatching {
-            val lspNodes = coreService.blocktank.info(refresh = true)?.nodes ?: return@runSuspendCatching
-            lightningService.connectMovedPeers(lspNodes.toPeerDetailsList())
+            lightningService.connectMovedPeers(listed)
             syncState()
         }.onFailure { Logger.warn("Failed to connect moved Blocktank peers", it, context = TAG) }
     }

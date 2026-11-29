@@ -956,9 +956,9 @@ class LightningService internal constructor(
 
     /** Connects channel peers that [lspPeers] lists at another address, which replaces the stored one. */
     suspend fun connectMovedPeers(lspPeers: List<PeerDetails>) {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
         val moved = ServiceQueue.LDK.background(ldkQueue) {
+            // Read on the queue, as this runs detached and a stop may have released the node meanwhile
+            val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
             movedPeers(node.listPeers(), node.listChannels(), lspPeers)
         }
         for (peer in moved) {
