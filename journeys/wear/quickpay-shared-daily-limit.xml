@@ -2,8 +2,9 @@
   <description>
     A paired phone and watch share one QuickPay daily limit, the phone's (docs/wear.md › Pairing › Shared guards):
     each publishes what it spent under QuickPay today, and each adds the other's count of the same day. With QuickPay
-    at $5 and 1× on the phone, a payment of about $3 by QuickPay on the phone leaves too little of the day's $5 for
-    another $3 on the watch, which then holds. Two emulators over the debug socket.
+    at $5 and 1× on the phone, a payment of about $3 by QuickPay on the watch leaves too little of the day's $5 for
+    another $3 on the phone, which then asks for the swipe. The watch's payment skipping the hold proves the settings
+    reached it, so the phone's swipe can only come from the watch's count. Two emulators over the debug socket.
 
     Both apps are open on one wallet and both pay, which is unsafe on a wallet you keep (#2152): run this only on
     the local ./spark stack with throwaway funds, never on hosted regtest (journeys/wear/README.md › Two apps on one
@@ -14,20 +15,20 @@
     pair-same-wallet.xml. A Spark balance of at least 20 000 sats, and no QuickPay payment made on either today.
     Phone: Local Currency USD, on Home. Watch: on the Balance page with the loading ring stopped and a fiat value
     showing. Note N, the sats worth $3 at the dollar rate the phone shows (Settings › Local Currency). README ›
-    Phone settings on VSS, step 3, has the QuickPay sliders; README › Holding to pay has the hold gesture.
+    Phone settings on VSS, step 3, has the QuickPay sliders.
   </description>
   <actions>
+    <action>Run `adb -s $WATCH logcat -c`</action>
     <action>On the phone, open Settings ▸ QuickPay (tag "QuickpaySettings", past "QuickpayIntro-button" the first time) and turn QuickPay on (tag "QuickpayToggle")</action>
     <action>Set the amount to $5 (tag "QuickpayAmountSlider") and the daily limit to 1× (tag "QuickpayDailyLimitSlider") by tapping the slider track above each stop's label, then return to the wallet overview</action>
     <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
     <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;first&gt;</action>
-    <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;first&gt;" to.bitkit.dev`</action>
-    <action>Verify the phone pays it without the swipe: the QuickPay screen opens and ends on the sent sheet</action>
-    <action>Wait 5 s for the phone's count to reach the watch</action>
+    <action>Run `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;first&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 20 s until "WatchSendSent" is listed on the watch, touching nothing, and verify `adb -s $WATCH logcat -d -s BitkitWear` lists "Skipped the hold to pay under QuickPay": the watch paid by QuickPay</action>
+    <action>Wait 5 s for the watch's count to reach the phone</action>
     <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;second&gt;</action>
-    <action>Run `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;second&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 10 s until "WatchSendHold" is listed on the watch, and verify "WatchSendSent" does not get listed within 5 s: the day's limit counts the phone's payment</action>
-    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
+    <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;second&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 15 s until the phone shows the review with the swipe (tags "SendConfirm" and "GRAB"), and verify the QuickPay screen did not open: the day's limit counts the watch's payment</action>
+    <action>Swipe "GRAB" to pay, complete authorization if requested, and verify it ends on the sent sheet</action>
   </actions>
 </journey>
