@@ -1306,7 +1306,8 @@ When it shows again:
 - **Unpair from the phone** unpairs the watch and erases its wallet: the phone's Watch sheet offers no unpair that
   leaves the wallet on the watch, so a watch handed on or lost does not keep a wallet the phone forgot. It asks first
   (`PairedWatchUnpair`, then the dialog's Unpair). The phone publishes "erase" and keeps that command stored until
-  the watch acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
+  the watch acknowledges. A command that cannot be stored (a Data Layer write that fails) leaves the watch paired
+  as before, with an error toast, so the Unpair can be tried again. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
   while its keys still exist, then runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which leaves the Wallet
   removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished when the
   app's process next starts at the latest, whatever starts it (`PhoneLinkRepo` runs `WalletRepo.recover` at its

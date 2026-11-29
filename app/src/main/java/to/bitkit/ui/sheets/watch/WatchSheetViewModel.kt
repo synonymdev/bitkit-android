@@ -15,9 +15,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.models.Toast
 import to.bitkit.repositories.WatchLinkError
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchPairingStatus
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.wearlink.AbortReason
 import to.bitkit.wearlink.AttestationFailure
 import to.bitkit.wearlink.AttestationVerdict
@@ -186,11 +188,19 @@ class WatchSheetViewModel @Inject constructor(
 
     fun onUnpairDismiss() = _uiState.update { it.copy(isUnpairDialogShown = false) }
 
-    /** Unpairs the watch and erases its wallet. */
+    /** Unpairs the watch and erases its wallet, or says it could not ask the watch to. */
     fun onUnpairConfirm() {
         if (!_uiState.value.isUnpairDialogShown) return
         _uiState.update { it.copy(isUnpairDialogShown = false) }
-        viewModelScope.launch { watchLinkRepo.unpair() }
+        viewModelScope.launch {
+            watchLinkRepo.unpair().onFailure {
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.common__error),
+                    description = context.getString(R.string.common__error_body),
+                )
+            }
+        }
     }
 
     /** Drops a watch whose removal was never acknowledged. */

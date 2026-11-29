@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNotNull
@@ -215,6 +216,19 @@ class LinkEndpointsTest {
         assertNull(harness.watchStore.load())
         assertNull(harness.phoneStore.load())
         assertTrue(harness.phoneKeys.keys.isEmpty())
+    }
+
+    @Test
+    fun `an erase that cannot be stored for the watch fails and leaves the watch paired and unmarked`() = runTest {
+        val harness = paired()
+        harness.network.isStateWriteFailing = true
+
+        assertFailsWith<LinkError.Unreachable> { harness.phoneLink.remove(isErase = true) }
+        runCurrent()
+
+        assertNull(assertNotNull(harness.phoneStore.load()).removal)
+        assertNotNull(harness.watchStore.load())
+        assertEquals(0, harness.erases)
     }
 
     @Test

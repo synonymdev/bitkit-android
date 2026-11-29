@@ -603,6 +603,20 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     // endregion
 
     @Test
+    fun `an unpair that cannot reach the watch's store shows an error`() = test {
+        whenever { repo.unpair() }.thenReturn(Result.failure(LinkError.Unreachable()))
+        whenever(context.getString(R.string.common__error_body)).thenReturn("Unknown error")
+        val toasts = toasts()
+        val sut = WatchSheetViewModel(context, repo)
+        record.update { record() }
+
+        sut.onUnpairClick()
+        sut.onUnpairConfirm()
+
+        assertEquals(listOf(Toast.ToastType.ERROR to "Unknown error"), toasts.map { it.type to it.description })
+    }
+
+    @Test
     fun `install opens the play listing on the connected watch without bitkit, and only on one`() = test {
         val watch = LinkNode("node", "Pixel Watch", isNearby = true, hasApp = false)
         whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
