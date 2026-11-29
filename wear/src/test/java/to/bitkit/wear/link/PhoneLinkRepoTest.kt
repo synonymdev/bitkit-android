@@ -26,7 +26,6 @@ import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
-import to.bitkit.wear.models.WatchQuickPayLimits
 import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WatchPairingStatus
@@ -558,36 +557,4 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(pair().isSuccess)
         assertNotNull(store.load())
     }
-
-    // region watch limits
-
-    @Test
-    fun `the watch's own quickpay limits the phone pushed go to the sink`() = test {
-        setUp()
-        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
-        pair().getOrThrow()
-
-        val settings = SettingsDoc(
-            primaryDisplay = "fiat",
-            isQuickPayEnabled = true,
-            quickPayAmount = 10,
-            quickPayDailyLimitMultiplier = 3,
-            changedAtMs = 500,
-            isWatchQuickPayEnabled = true,
-            watchQuickPayAmount = 1,
-            watchQuickPayDailyLimitMultiplier = 5,
-        )
-        phoneLink.publishSettings(settings)
-        runCurrent()
-
-        val expected = PhoneSettings(
-            primaryDisplay = PrimaryDisplay.FIAT,
-            displayUnit = null,
-            selectedCurrency = null,
-            quickPay = QuickPayLimits(true, 10, 3, WatchQuickPayLimits(true, 1, 5)),
-        )
-        verify(sink).applySettings(expected, PhoneStateSource.Push(500), NOW)
-    }
-
-    // endregion
 }

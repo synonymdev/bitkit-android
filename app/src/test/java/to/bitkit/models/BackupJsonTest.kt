@@ -70,27 +70,10 @@ class BackupJsonTest {
     }
 
     @Test
-    fun `a backup without the watch's quickpay keys, as from an older build or bitkit-ios, gives their defaults`() {
+    fun `a backup without the watch install prompt key, as from an older build or bitkit-ios, gives its default`() {
         val settings = decodeSettingsBackup(iosFixture("settings")).settings
-        val defaults = SettingsData()
 
-        assertEquals(false, settings.isWatchQuickPayEnabled)
-        assertEquals(defaults.watchQuickPayAmount, settings.watchQuickPayAmount)
-        assertEquals(defaults.watchQuickPayDailyLimitMultiplier, settings.watchQuickPayDailyLimitMultiplier)
         assertEquals(false, settings.watchInstallPromptSeen)
-    }
-
-    @Test
-    fun `the watch's quickpay keys are restored, and a reader that does not know them skips them`() {
-        val raw = """{"version":1,"createdAt":1,"settings":{"isQuickPayEnabled":true,"isWatchQuickPayEnabled":true,""" +
-            """"watchQuickPayAmount":1,"watchQuickPayDailyLimitMultiplier":3,"someLaterSetting":{"a":[1]}}}"""
-
-        val settings = decodeSettingsBackup(raw).settings
-
-        assertEquals(true, settings.isQuickPayEnabled)
-        assertEquals(true, settings.isWatchQuickPayEnabled)
-        assertEquals(1, settings.watchQuickPayAmount)
-        assertEquals(3, settings.watchQuickPayDailyLimitMultiplier)
     }
 
     @Test

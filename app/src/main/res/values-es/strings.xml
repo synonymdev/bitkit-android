@@ -786,11 +786,6 @@
     <string name="settings__watch__pair_sends_wallet">Este reloj no tiene cartera. Al vincularlo se le envía su frase de recuperación, por lo que contendrá su cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular reloj</string>
     <string name="settings__watch__pair_waiting">Confirme el código en su reloj.</string>
-    <string name="settings__watch__quickpay">QuickPay en el reloj</string>
-    <string name="settings__watch__quickpay_daily_text">Tu reloj paga así hasta ${limit} al día. Junto con este teléfono, se mantiene dentro del límite diario de QuickPay de este teléfono.</string>
-    <string name="settings__watch__quickpay_phone_off">QuickPay está desactivado en este teléfono, así que también en tu reloj.</string>
-    <string name="settings__watch__quickpay_spent">Gastado hoy con QuickPay en tu reloj: ${spent}</string>
-    <string name="settings__watch__quickpay_text">Los pagos de hasta ${amount} en tu reloj no requieren mantener pulsado para pagar. Tu reloj no tiene PIN, así que mantén este importe bajo.</string>
     <string name="settings__watch__ready">{name} está listo para vincularse.</string>
     <string name="settings__watch__settings_pending">Los ajustes aún no están en el reloj.</string>
     <string name="settings__watch__settings_synced">Ajustes del reloj actualizados.</string>

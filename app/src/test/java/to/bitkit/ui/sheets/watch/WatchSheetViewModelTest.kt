@@ -607,33 +607,6 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
     // endregion
 
-    // region the watch's quickpay
-
-    @Test
-    fun `the watch's quickpay shows in the sheet and back returns to the watch`() = test {
-        val sut = WatchSheetViewModel(context, repo)
-
-        sut.onQuickPayClick()
-        assertTrue(sut.uiState.value.isQuickPayShown)
-
-        sut.onQuickPayBack()
-        assertFalse(sut.uiState.value.isQuickPayShown)
-    }
-
-    @Test
-    fun `the sheet opens on the watch again, and a pairing leaves the watch's quickpay`() = test {
-        val sut = WatchSheetViewModel(context, repo)
-        sut.onQuickPayClick()
-        sut.onSheetClose()
-        assertFalse(sut.uiState.value.isQuickPayShown)
-
-        sut.onQuickPayClick()
-        sut.onPairClick()
-        assertFalse(sut.uiState.value.isQuickPayShown)
-    }
-
-    // endregion
-
     @Test
     fun `install opens the play listing on the connected watch without bitkit, and only on one`() = test {
         val watch = LinkNode("node", "Pixel Watch", isNearby = true, hasApp = false)

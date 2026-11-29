@@ -954,11 +954,6 @@
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O pareamento envia sua frase de recuperação para ele, que passará a conter sua carteira completa.</string>
     <string name="settings__watch__pair_title">Parear Relógio</string>
     <string name="settings__watch__pair_waiting">Confirme o código no seu relógio.</string>
-    <string name="settings__watch__quickpay">QuickPay no relógio</string>
-    <string name="settings__watch__quickpay_daily_text">Seu relógio paga assim até ${limit} por dia. Junto com este celular, fica dentro do limite diário de QuickPay deste celular.</string>
-    <string name="settings__watch__quickpay_phone_off">O QuickPay está desativado neste celular, então também no seu relógio.</string>
-    <string name="settings__watch__quickpay_spent">Gasto hoje com QuickPay no seu relógio: ${spent}</string>
-    <string name="settings__watch__quickpay_text">Pagamentos de até ${amount} no relógio dispensam segurar para pagar. Seu relógio não tem PIN, então mantenha este valor baixo.</string>
     <string name="settings__watch__ready">{name} está pronto para parear.</string>
     <string name="settings__watch__settings_pending">Os ajustes ainda não estão no relógio.</string>
     <string name="settings__watch__settings_synced">Ajustes do relógio atualizados.</string>

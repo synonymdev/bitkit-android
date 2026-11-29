@@ -966,11 +966,6 @@
     <string name="settings__watch__pair_sends_wallet">На этих часах нет кошелька. При сопряжении на них отправляется ваша фраза восстановления, поэтому на них будет храниться ваш кошелёк целиком.</string>
     <string name="settings__watch__pair_title">Сопряжение Часов</string>
     <string name="settings__watch__pair_waiting">Подтвердите код на часах.</string>
-    <string name="settings__watch__quickpay">QuickPay На Часах</string>
-    <string name="settings__watch__quickpay_daily_text">Так часы платят до ${limit} в день. Вместе с этим телефоном они остаются в пределах дневного лимита QuickPay этого телефона.</string>
-    <string name="settings__watch__quickpay_phone_off">QuickPay выключен на этом телефоне, а значит, и на часах.</string>
-    <string name="settings__watch__quickpay_spent">Потрачено сегодня через QuickPay на часах: ${spent}</string>
-    <string name="settings__watch__quickpay_text">Платежи до ${amount} на часах проходят без удержания. На часах нет PIN-кода, поэтому держите сумму небольшой.</string>
     <string name="settings__watch__ready">Устройство {name} готово к сопряжению.</string>
     <string name="settings__watch__settings_pending">Настройки ещё не переданы на часы.</string>
     <string name="settings__watch__settings_synced">Настройки часов актуальны.</string>

@@ -768,11 +768,6 @@
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O emparelhamento envia-lhe a sua frase de recuperação, pelo que ficará com a sua carteira completa.</string>
     <string name="settings__watch__pair_title">Emparelhar relógio</string>
     <string name="settings__watch__pair_waiting">Confirme o código no seu relógio.</string>
-    <string name="settings__watch__quickpay">QuickPay no relógio</string>
-    <string name="settings__watch__quickpay_daily_text">O relógio paga assim até ${limit} por dia. Em conjunto com este telemóvel, fica dentro do limite diário de QuickPay deste telemóvel.</string>
-    <string name="settings__watch__quickpay_phone_off">O QuickPay está desativado neste telemóvel, por isso também no relógio.</string>
-    <string name="settings__watch__quickpay_spent">Gasto hoje com QuickPay no relógio: ${spent}</string>
-    <string name="settings__watch__quickpay_text">Os pagamentos até ${amount} no relógio dispensam manter premido para pagar. O relógio não tem PIN, por isso mantenha este valor baixo.</string>
     <string name="settings__watch__ready">{name} está pronto para emparelhar.</string>
     <string name="settings__watch__settings_pending">Os ajustes ainda não estão no relógio.</string>
     <string name="settings__watch__settings_synced">Ajustes do relógio atualizados.</string>
