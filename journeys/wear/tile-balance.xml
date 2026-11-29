@@ -13,7 +13,7 @@
     <action>Note the text of "WatchHomeBalance" as &lt;balance&gt;</action>
     <action>Add the tile as in README › Tiles</action>
     <action>Show the tile as in README › Tiles and wait 3 s</action>
-    <action>Verify from a screenshot that the tile shows "₿ &lt;balance&gt;" and an orange QR edge button below it</action>
+    <action>Verify from a screenshot that the tile shows "₿ &lt;balance&gt;" and a purple QR edge button below it</action>
     <action>Tap the QR edge button at the point the screenshot shows</action>
     <action>Wait up to 10 s until `adb shell uiautomator dump` lists "WatchReceiveQr" (README, top)</action>
     <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>

@@ -223,12 +223,13 @@ On-screen copy stays short: a title or one line of at most about six words per s
   decision; `SendResultTest`, `ReceiveQrContentTest` and `SendOutcomeOverlayTest` check where the confetti falls,
   that it is gone within 2 s and that no wake plays it again; how it looks on a device is not checked.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
-  layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin,
-  in the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round Brand orange
-  edge button with the QR icon ("Receive" to accessibility services), which opens the app on the receive QR: the
-  launch intent carries the extra `to.bitkit.wear.OPEN` with `receive`, which `LaunchRequest` reads as `Receive`,
-  and the receive QR opens above Home, as a payment link's send does. Without a wallet it shows the Bitkit mark and
-  a "Restore" edge button that opens the app. Tiles cannot use the app's fonts, so the balance is in the system font.
+  layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin, in
+  the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round edge button in the
+  spending purple, as the receive screens, with the QR icon ("Receive" to accessibility services), which opens the app
+  on the receive QR: the launch intent carries the extra `to.bitkit.wear.OPEN` with `receive`, which `LaunchRequest`
+  reads as `Receive`, and the receive QR opens above Home, as a payment link's send does. Without a wallet it shows
+  the Bitkit mark and a "Restore" edge button in Brand orange that opens the app. Tiles cannot use the app's fonts, so
+  the balance is in the system font.
   - The tile only reads `WalletRepo`'s state in memory and never starts the wallet, so the balance shows only once
     the app loaded it in this process and a sync confirmed it, as on the Balance page; until then, and while the
     watch is locked, the dimmed mark stands in for it. A removed wallet shows the signed-out tile at once.
@@ -240,7 +241,7 @@ On-screen copy stays short: a title or one line of at most about six words per s
     because the watch locked (`WalletStatus.Locked`). Tiles have no ambient mode: in ambient the system shows the watch face, so the app's rule that the always-on screen
     shows no amount holds without code in the tile. The tile carries no secret: the receive invoice is made by the
     app after the tap, never by the tile.
-  - The tile picker shows `tile_preview` (a drawing of the balance and the Receive button, no real amount).
+  - The tile picker shows `tile_preview` (a drawing of the balance and the purple Receive button, no real amount).
     `tile_logo` and `tile_logo_dim` are the mark's letters and dot without its black outline, the dim one at 40%
     opacity baked into its colours, since a tile image cannot be drawn half transparent or tinted per path.
 - **Send.** There is no Send page or button. A tapped NFC tag with a payment link opens the same flow as the link
