@@ -27,11 +27,14 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.testTag
 import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.utils.Logger
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+
+private const val TAG = "Confetti"
 
 /** How many pieces fall: the phone's rain, thinned for a small screen and one short burst. */
 private const val PIECES = 28
@@ -101,6 +104,7 @@ data class Celebration(val isFirstShown: Boolean, val isCelebrated: Boolean)
  * an outcome cut short, it is over, so neither waking the watch nor the same success shown again plays it or its
  * haptic again. The decision outlives the screen being made again, so a success is first shown and celebrated at most
  * once. A null [key] is no success; a caller whose success does not show in ambient mode passes null meanwhile.
+ * A celebration logs one debug line as it starts, which journeys read since a screen dump misses the moving confetti.
  */
 @Composable
 fun rememberCelebration(key: String?, isAmbient: Boolean): Celebration {
@@ -110,7 +114,10 @@ fun rememberCelebration(key: String?, isAmbient: Boolean): Celebration {
     SideEffect {
         if (isNew) {
             shownKey = key
-            if (!isAmbient) celebratedKey = key
+            if (!isAmbient) {
+                celebratedKey = key
+                Logger.debug("Showed the success celebration for '$key'", context = TAG)
+            }
         }
         if (isAmbient || key == null) celebratedKey = null
     }

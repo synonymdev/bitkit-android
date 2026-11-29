@@ -216,7 +216,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   while it stays shown awake, so neither waking the watch on a Paid or Sent screen nor an outcome cut short and shown
   again plays it again. Its haptic plays once too, on the frame it is first shown, in ambient mode as well. Both
   decisions survive the screen being made again, so neither plays again then. With animations turned off both end
-  at once. `CelebrationTest` checks the decision; `SendResultTest`, `ReceiveQrContentTest` and
+  at once. A celebration logs one debug line as it starts (`Showed the success celebration for '<key>'`), which the
+  journeys read, since a screen dump waits for the confetti to end. `CelebrationTest` checks the decision; `SendResultTest`, `ReceiveQrContentTest` and
   `SendOutcomeOverlayTest` check where the confetti falls, that it is gone within 2 s, and that neither a wake, a
   new screen nor (for the overlay) an outcome cut short plays the confetti or the haptic again; how it looks on a
   device is not checked.
