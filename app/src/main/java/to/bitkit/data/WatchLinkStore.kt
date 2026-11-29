@@ -14,6 +14,7 @@ import to.bitkit.wearlink.Handshake
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkRecordStore
 import to.bitkit.wearlink.OpenSend
+import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.ThrottleState
 import to.bitkit.wearlink.ThrottleStore
@@ -27,11 +28,15 @@ private val Context.watchLinkDataStore: DataStore<WatchLinkData> by dataStore(
 )
 
 /**
- * What the paired watch last told the phone for the shared guards: its QuickPay count and its open sends. The
- * watch's invoices are not here: they join the phone's own in `CacheStore.sparkOwnInvoices`. Whatever feeds these,
- * the link today, the guards read them the same way. `docs/wear.md`, Pairing › Shared guards.
+ * What the paired watch last told the phone for the shared guards: its unexpired invoices, its QuickPay count and
+ * its open sends. They are kept apart from the phone's own state, so nothing the watch says displaces it, and they
+ * hold only while a pairing exists. Whatever feeds these, the link today, the guards read them the same way.
+ * `docs/wear.md`, Pairing › Shared guards.
  */
 interface WatchGuardState {
+    /** Whether [paymentHash], in hex of either case, is an invoice the watch created that is unexpired at [now]. */
+    suspend fun hasWatchInvoice(paymentHash: String, now: Long): Boolean
+
     /** The watch's last QuickPay count, or null without a paired watch or before its first count. */
     suspend fun watchQuickPay(): QuickPayDoc?
 
@@ -72,9 +77,19 @@ class WatchLinkStore internal constructor(
         }
     }
 
-    override suspend fun watchQuickPay(): QuickPayDoc? = store.data.first().watchQuickPay
+    override suspend fun hasWatchInvoice(paymentHash: String, now: Long): Boolean =
+        paired()?.watchInvoices?.get(paymentHash.lowercase())?.let { it > now } == true
 
-    override suspend fun watchSends(): List<OpenSend> = store.data.first().watchSends
+    override suspend fun watchQuickPay(): QuickPayDoc? = paired()?.watchQuickPay
+
+    override suspend fun watchSends(): List<OpenSend> = paired()?.watchSends.orEmpty()
+
+    /** Replaces the watch's invoices with [invoices], leaving out the ones expired at [now]. */
+    suspend fun setWatchInvoices(invoices: List<PeerInvoice>, now: Long) {
+        val unexpired = invoices.filter { it.expiresAtSecs > now }
+            .associate { it.paymentHash.lowercase() to it.expiresAtSecs }
+        store.updateData { it.copy(watchInvoices = unexpired) }
+    }
 
     suspend fun setWatchQuickPay(quickPay: QuickPayDoc) {
         store.updateData { it.copy(watchQuickPay = quickPay) }
@@ -84,10 +99,12 @@ class WatchLinkStore internal constructor(
         store.updateData { it.copy(watchSends = sends) }
     }
 
-    /** Drops the watch's count and open sends, as when the pairing ends. */
+    /** Drops the watch's invoices, count and open sends, as when the pairing ends. */
     suspend fun clearWatchGuards() {
-        store.updateData { it.copy(watchQuickPay = null, watchSends = emptyList()) }
+        store.updateData { it.copy(watchInvoices = emptyMap(), watchQuickPay = null, watchSends = emptyList()) }
     }
+
+    private suspend fun paired(): WatchLinkData? = store.data.first().takeIf { it.record != null }
 
     /** This install's id for pairings, made at first use. */
     @OptIn(ExperimentalStdlibApi::class)
@@ -103,6 +120,7 @@ data class WatchLinkData(
     val installId: String? = null,
     val transferAttempts: Int = 0,
     val transferLockedUntilMs: Long = 0,
+    val watchInvoices: Map<String, Long> = emptyMap(),
     val watchQuickPay: QuickPayDoc? = null,
     val watchSends: List<OpenSend> = emptyList(),
 )

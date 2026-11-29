@@ -78,12 +78,22 @@ class LinkHarness(scope: CoroutineScope) {
     /** How often the watch heard that the phone noted the pairing. */
     var phonePaired = 0
 
+    /** How often the phone heard, from a pairing's first status, that the watch noted it. */
+    var watchPaired = 0
+
     /** What each side holds of the other's guard documents. */
     val phonePeer = RecordingPeer()
     val watchPeer = RecordingPeer()
 
-    val phoneLink =
-        PhoneLink(network.phone, phoneKeys, phoneStore, phonePeer, onSettingsMissed = { missedSettings++ }) { now }
+    val phoneLink = PhoneLink(
+        transport = network.phone,
+        keys = phoneKeys,
+        store = phoneStore,
+        peer = phonePeer,
+        onSettingsMissed = { missedSettings++ },
+        onWatchPaired = { watchPaired++ },
+        nowMs = { now },
+    )
     val watchLink = WatchLink(
         transport = network.watch,
         keys = watchKeys,
@@ -193,6 +203,9 @@ class RecordingPeer : PeerStateListener {
     var sends: List<OpenSend>? = null
     var clears = 0
 
+    /** Makes [clearPeerState] fail, as a store that cannot be written does. */
+    var clearFailure: Throwable? = null
+
     override suspend fun applyInvoices(invoices: List<PeerInvoice>) = run { this.invoices = invoices }
 
     override suspend fun applyQuickPay(quickPay: QuickPayDoc) = run { this.quickPay = quickPay }
@@ -200,6 +213,7 @@ class RecordingPeer : PeerStateListener {
     override suspend fun applySends(sends: List<OpenSend>) = run { this.sends = sends }
 
     override suspend fun clearPeerState() {
+        clearFailure?.let { throw it }
         quickPay = null
         sends = null
         clears++

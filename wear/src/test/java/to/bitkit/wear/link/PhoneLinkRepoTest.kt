@@ -13,6 +13,7 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
@@ -40,6 +41,9 @@ import to.bitkit.wearlink.AttestationPolicy
 import to.bitkit.wearlink.AttestationVerifier
 import to.bitkit.wearlink.Handshake
 import to.bitkit.wearlink.LinkError
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.LinkPaths
+import to.bitkit.wearlink.LinkRole
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairedLink
 import to.bitkit.wearlink.PairingState
@@ -395,15 +399,37 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `an unpair clears what the phone said for the guards`() = test {
+    fun `the watch publishes its guard documents again once the phone says it noted the pairing`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        ownInvoices.remembered.value = listOf(PeerInvoice(HASH, NOW / 1_000 + 60))
+        spend.reserve("2026-11-28", cents = 120, capCents = 1_000)
+        uncertainSends.begin(UncertainSend("key-0", paymentHash = HASH))
+
+        // The watch notes the pairing first, so the phone drops what the watch publishes at once.
+        pair().getOrThrow()
+        runCurrent()
+
+        LinkGuards.KINDS.forEach { kind ->
+            val path = LinkPaths.guard(LinkRole.Watch, kind)
+            assertEquals(2, network.sent.count { it.isState && it.path.endsWith(path) }, kind)
+        }
+        assertEquals(listOf(PeerInvoice(HASH, NOW / 1_000 + 60)), phonePeer.invoices)
+        assertEquals(QuickPayDoc("2026-11-28", 120), phonePeer.quickPay)
+        assertEquals(listOf("key-0"), phonePeer.sends?.map { it.key })
+    }
+
+    @Test
+    fun `a new pairing and an unpair each clear what a phone said for the guards`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
+        verify(sink).clearPeerState()
 
         phoneLink.remove(isErase = false)
         runCurrent()
 
-        verify(sink).clearPeerState()
+        verify(sink, times(2)).clearPeerState()
     }
 
     @Test

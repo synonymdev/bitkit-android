@@ -1,5 +1,7 @@
 package to.bitkit.wear.data
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -10,6 +12,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.QuickPayDoc
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -60,6 +64,7 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
 
     private val settingsFile by lazy { File(folder.root, "datastore/settings.preferences_pb") }
     private var scope: CoroutineScope? = null
+    private var dataStore: DataStore<Preferences>? = null
 
     @Test
     fun `a day takes payments up to its cap and not a cent more, also after a restart`() = test {
@@ -188,9 +193,26 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
         close()
     }
 
+    @Test
+    fun `the phone's count is read from its store in the same settings file while the watch's is written`() = test {
+        val sut = open().first
+        val peer = SettingsPeerGuardStore(checkNotNull(dataStore)) { 0 }
+        val phone: suspend (String) -> Long = { day -> LinkGuards.peerCents(peer.quickPay(), day) }
+        peer.setQuickPay(QuickPayDoc(TODAY, 600))
+
+        assertNull(sut.reserve(TODAY, cents = 401, capCents = 1_000, peerCents = phone))
+        assertEquals(TODAY, sut.reserve(TODAY, cents = 400, capCents = 1_000, peerCents = phone))
+
+        peer.setQuickPay(QuickPayDoc(TODAY, 0))
+        assertEquals(TODAY, sut.reserve(TODAY, cents = 600, capCents = 1_000, peerCents = phone))
+        assertEquals(QuickPaySpend(TODAY, 1_000), sut.spent.first())
+        assertEquals(QuickPayDoc(TODAY, 0), peer.quickPay())
+        close()
+    }
+
     private fun open(): Pair<SettingsQuickPaySpendStore, SettingsStore> {
         val opened = CoroutineScope(testDispatcher + Job()).also { scope = it }
-        val dataStore = settingsDataStore(opened) { settingsFile }
+        val dataStore = settingsDataStore(opened) { settingsFile }.also { dataStore = it }
         val settings = SettingsStore(dataStore, WipeMarker(lazy { File(folder.root, "seed") }))
         return SettingsQuickPaySpendStore(dataStore) to settings
     }

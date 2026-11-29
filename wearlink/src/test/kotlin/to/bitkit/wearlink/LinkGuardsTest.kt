@@ -9,6 +9,7 @@ import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -139,6 +140,51 @@ class LinkGuardsTest {
     }
 
     @Test
+    fun `the watch's first status of a pairing tells the phone app once, to publish its guards again`() = runTest {
+        val harness = paired()
+        assertEquals(1, harness.watchPaired)
+        assertEquals(0, harness.missedSettings)
+
+        harness.phoneLink.publishSettings(SettingsDoc(changedAtMs = harness.now))
+        runCurrent()
+
+        assertEquals(1, harness.appliedSettings.size)
+        assertEquals(1, harness.watchPaired)
+
+        paired(harness)
+
+        assertEquals(2, harness.watchPaired)
+    }
+
+    @Test
+    fun `an expiry far ahead and a start in the future are cut to the reader's clock on arrival`() = runTest {
+        val harness = paired()
+        val nowSecs = harness.now / 1_000
+        val horizon = nowSecs + LinkGuards.MAX_EXPIRY_AHEAD_SECS
+        val send = OpenSend("key-0", HASH_A, expiresAtSecs = Long.MAX_VALUE, startedAtSecs = nowSecs + 9_000)
+
+        val watchInvoices = listOf(PeerInvoice(HASH_A, Long.MAX_VALUE), PeerInvoice(HASH_B, nowSecs + 60))
+
+        harness.watchLink.publishInvoices(watchInvoices)
+        harness.watchLink.publishSends(listOf(send, OpenSend("key-1", HASH_B, startedAtSecs = -5)))
+        harness.phoneLink.publishInvoices(listOf(PeerInvoice(HASH_A, horizon + 1)))
+        runCurrent()
+
+        assertEquals(
+            listOf(PeerInvoice(HASH_A, horizon), PeerInvoice(HASH_B, nowSecs + 60)),
+            harness.phonePeer.invoices,
+        )
+        assertEquals(
+            listOf(
+                OpenSend("key-0", HASH_A, expiresAtSecs = horizon, startedAtSecs = nowSecs),
+                OpenSend("key-1", HASH_B, startedAtSecs = 0),
+            ),
+            harness.phonePeer.sends,
+        )
+        assertEquals(listOf(PeerInvoice(HASH_A, horizon)), harness.watchPeer.invoices)
+    }
+
+    @Test
     fun `nothing is published without a pairing`() = runTest {
         val harness = LinkHarness(backgroundScope)
 
@@ -162,6 +208,42 @@ class LinkGuardsTest {
         assertNull(harness.watchPeer.quickPay)
         assertTrue(harness.phonePeer.clears >= 1)
         assertTrue(harness.watchPeer.clears >= 1)
+    }
+
+    @Test
+    fun `a peer state that cannot be cleared does not stop the unpair on either side`() = runTest {
+        val harness = paired()
+        harness.phonePeer.clearFailure = IllegalStateException("disk")
+        harness.watchPeer.clearFailure = IllegalStateException("disk")
+        harness.watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 250))
+        runCurrent()
+
+        harness.watchLink.unpair()
+        runCurrent()
+
+        assertNull(harness.watchStore.load())
+        assertNull(harness.phoneStore.load())
+        assertEquals(1, harness.unpairs)
+        assertTrue(harness.watchKeys.keys.isEmpty())
+        assertTrue(harness.phoneKeys.keys.isEmpty())
+        // The carrier delivers what it still stores at a reconnect: the watch's guard document is no longer there.
+        val guard = LinkPaths.guard(LinkRole.Watch, LinkGuards.QUICKPAY)
+        val sentBefore = harness.network.sent.count { it.path.endsWith(guard) }
+        harness.network.reconnect()
+        runCurrent()
+        assertEquals(sentBefore, harness.network.sent.count { it.path.endsWith(guard) })
+    }
+
+    @Test
+    fun `a peer state that cannot be cleared does not stop a new pairing, which clears it`() = runTest {
+        val harness = LinkHarness(backgroundScope)
+        harness.phonePeer.quickPay = QuickPayDoc("2026-11-28", 250)
+        harness.watchPeer.clearFailure = IllegalStateException("disk")
+
+        paired(harness)
+
+        assertNull(harness.phonePeer.quickPay)
+        assertNotNull(harness.watchStore.load())
     }
 
     @Test
@@ -192,13 +274,14 @@ class LinkGuardsTest {
     // region invoices document
 
     @Test
-    fun `invoices encode the newest thousand in 40 bytes each, and decode back`() {
+    fun `invoices encode the thousand that expire last in 40 bytes each, and decode back`() {
         val invoices = List(InvoicesDoc.MAX_INVOICES + 5) { PeerInvoice("%064x".format(it), it.toLong()) }
 
         val body = InvoicesDoc(invoices).encode()
         val decoded = InvoicesDoc.decode(body).invoices
 
-        assertEquals(4 + InvoicesDoc.MAX_INVOICES * 40, body.size)
+        assertEquals(1 + 4 + InvoicesDoc.MAX_INVOICES * 40, body.size)
+        assertEquals(InvoicesDoc.FORMAT, body.first().toInt())
         assertEquals(InvoicesDoc.MAX_INVOICES, decoded.size)
         assertEquals(invoices.drop(5).reversed(), decoded)
     }
@@ -211,12 +294,46 @@ class LinkGuardsTest {
     }
 
     @Test
-    fun `an invoices document with a wrong count or trailing bytes is malformed`() {
+    fun `an invoices document of another format, with a wrong count or cut short is malformed`() {
         val body = InvoicesDoc(listOf(PeerInvoice(HASH_A, 1))).encode()
 
-        assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(body + 0) }
+        assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(byteArrayOf(2) + body.drop(1)) }
         assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(body.copyOf(body.size - 1)) }
-        assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(byteArrayOf(0x7f, 0, 0, 0)) }
+        assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(byteArrayOf(1, 0x7f, 0, 0, 0)) }
+        assertFailsWith<LinkError.Malformed> { InvoicesDoc.decode(byteArrayOf()) }
+    }
+
+    @Test
+    fun `what a later build adds after the invoices is ignored`() {
+        val body = InvoicesDoc(listOf(PeerInvoice(HASH_A, 1))).encode()
+
+        assertEquals(listOf(PeerInvoice(HASH_A, 1)), InvoicesDoc.decode(body + byteArrayOf(7, 7, 7)).invoices)
+    }
+
+    // endregion
+
+    // region sends document
+
+    @Test
+    fun `a sends document with too many sends or an oversized field is malformed`() {
+        val sends = List(SendsDoc.MAX_SENDS) { OpenSend("key-$it", HASH_A) }
+        val long = "a".repeat(201)
+
+        assertEquals(sends, SendsDoc(sends).validated().sends)
+        assertFailsWith<LinkError.Malformed> { SendsDoc(sends + OpenSend("one-more")).validated() }
+        assertFailsWith<LinkError.Malformed> { SendsDoc(listOf(OpenSend(long))).validated() }
+        assertFailsWith<LinkError.Malformed> { SendsDoc(listOf(OpenSend("k", paymentHash = long))).validated() }
+        assertFailsWith<LinkError.Malformed> { SendsDoc(listOf(OpenSend("k", sparkPayee = long))).validated() }
+    }
+
+    @Test
+    fun `the newest sends are the ones a document carries`() {
+        val sends = List(SendsDoc.MAX_SENDS + 3) { OpenSend("key-$it", startedAtSecs = it.toLong()) }
+
+        val kept = SendsDoc(sends).newest().sends
+
+        assertEquals(SendsDoc.MAX_SENDS, kept.size)
+        assertEquals(sends.drop(3).reversed(), kept)
     }
 
     // endregion
@@ -235,7 +352,7 @@ class LinkGuardsTest {
 
     @Test
     fun `a peer's open send of the invoice is pending, in either case of its hash`() {
-        val send = OpenSend("key-0", paymentHash = HASH_A.uppercase(), expiresAtSecs = NOW)
+        val send = OpenSend("key-0", paymentHash = HASH_A.uppercase(), expiresAtSecs = NOW, startedAtSecs = NOW)
 
         assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), NOW))
         assertNull(LinkGuards.pendingSend(listOf(send), HASH_B, emptySet(), NOW))
@@ -243,30 +360,54 @@ class LinkGuardsTest {
 
     @Test
     fun `a peer's send whose attempt Spark lists failed is not pending`() {
-        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = NOW)
+        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = NOW, startedAtSecs = NOW)
 
         assertNull(LinkGuards.pendingSend(listOf(send), HASH_A, setOf("key-0"), NOW))
         assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, setOf("key-1"), NOW))
     }
 
     @Test
-    fun `a peer's send stays pending until a day past its invoice's expiry`() {
-        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = NOW)
-        val dayAfter = NOW + LinkGuards.EXPIRED_KEPT_SECS
+    fun `a peer's send that Spark never listed stops holding five minutes after its start`() {
+        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = NOW + 3_600, startedAtSecs = NOW)
+        val held = NOW + LinkGuards.OPEN_SEND_HOLD_SECS
 
-        assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), dayAfter - 1))
-        assertNull(LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), dayAfter))
+        assertEquals(300, LinkGuards.OPEN_SEND_HOLD_SECS)
+        assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), held - 1))
+        assertNull(LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), held))
+        assertNull(LinkGuards.pendingSend(listOf(send.copy(startedAtSecs = 0)), HASH_A, emptySet(), NOW))
     }
 
     @Test
-    fun `a peer's transfer keys are found by payee in either case`() {
+    fun `a peer's send without an expiry, or with one that cannot be added to, is pending while fresh`() {
+        val open = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = null, startedAtSecs = NOW)
+        val endless = open.copy(expiresAtSecs = Long.MAX_VALUE)
+
+        assertEquals(open, LinkGuards.pendingSend(listOf(open), HASH_A, emptySet(), NOW))
+        assertEquals(endless, LinkGuards.pendingSend(listOf(endless), HASH_A, emptySet(), NOW))
+    }
+
+    @Test
+    fun `a peer's send a day past its invoice's expiry is not pending`() {
+        val dayAgo = NOW - LinkGuards.EXPIRED_KEPT_SECS
+        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = dayAgo + 1, startedAtSecs = NOW)
+
+        assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), NOW))
+        assertNull(LinkGuards.pendingSend(listOf(send.copy(expiresAtSecs = dayAgo)), HASH_A, emptySet(), NOW))
+    }
+
+    @Test
+    fun `a peer's transfers are found by payee in either case, and go stale like its sends`() {
         val sends = listOf(
-            OpenSend("t-1", sparkPayee = "02ab"),
-            OpenSend("t-2", sparkPayee = "02cd"),
-            OpenSend("i-1", paymentHash = HASH_A),
+            OpenSend("t-1", sparkPayee = "02ab", startedAtSecs = NOW),
+            OpenSend("t-2", sparkPayee = "02cd", startedAtSecs = NOW),
+            OpenSend("i-1", paymentHash = HASH_A, startedAtSecs = NOW),
         )
 
-        assertEquals(listOf("t-1"), LinkGuards.transferKeys(sends, "02AB"))
+        val found = LinkGuards.transfers(sends, "02AB")
+
+        assertEquals(listOf("t-1"), found.map { it.key })
+        assertFalse(LinkGuards.isStale(found.single(), NOW + LinkGuards.OPEN_SEND_HOLD_SECS - 1))
+        assertTrue(LinkGuards.isStale(found.single(), NOW + LinkGuards.OPEN_SEND_HOLD_SECS))
     }
 
     // endregion

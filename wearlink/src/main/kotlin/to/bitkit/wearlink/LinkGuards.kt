@@ -8,8 +8,13 @@ import kotlinx.serialization.Serializable
  * snapshots, and reads the other's. `docs/wear.md`, Pairing › Shared guards, describes the rules.
  */
 object LinkGuards {
+    /** The document of the writer's own unexpired invoices ([InvoicesDoc]). */
     const val INVOICES = "invoices"
+
+    /** The document of the writer's QuickPay count of its day ([QuickPayDoc]). */
     const val QUICKPAY = "quickpay"
+
+    /** The document of the writer's open sends ([SendsDoc]). */
     const val SENDS = "sends"
 
     /** The kinds of guard document each device writes once. */
@@ -17,6 +22,22 @@ object LinkGuards {
 
     /** How long past its invoice's expiry a peer's open send still counts, in seconds, as each device keeps its own. */
     const val EXPIRED_KEPT_SECS = 86_400L
+
+    /**
+     * The furthest ahead of the reader's clock a peer's expiry is taken, in seconds: 7 days, well above the day a
+     * phone invoice and the hour a watch invoice live. A later one, as from a peer whose clock runs ahead, is cut to
+     * it when its document arrives, so nothing a peer says is kept for good.
+     */
+    const val MAX_EXPIRY_AHEAD_SECS = 604_800L
+
+    /**
+     * How long after its start a peer's open send holds the reader back, in seconds: 5 minutes. Spark lists a send
+     * it took within moments, and the SDK settles a Lightning payment within about 3 minutes (the watch's
+     * `SETTLE_HOLD`); the rest is for the document to cross and the two clocks to differ. An older one that Spark
+     * does not list never reached it, as a send cut off inside the call, and no longer counts: the reader may send,
+     * under the idempotency key both devices derive for the invoice, which Spark pays once.
+     */
+    const val OPEN_SEND_HOLD_SECS = 300L
 
     /** Above any day's QuickPay spend, so adding a peer's count to a device's own can never overflow. */
     const val MAX_CENTS = 1_000_000_000_000_000L
@@ -28,39 +49,66 @@ object LinkGuards {
     /**
      * The peer's open send of the invoice with [paymentHash] that still counts, or null. One counts until the peer
      * drops it, unless Spark's own list shows its attempt failed ([failedIds], the ids of failed payments, which are
-     * the keys they went out under), or its invoice expired more than [EXPIRED_KEPT_SECS] before [nowSecs].
+     * the keys they went out under), it [isStale], or its invoice expired more than [EXPIRED_KEPT_SECS] before
+     * [nowSecs].
      */
     fun pendingSend(peer: List<OpenSend>, paymentHash: String, failedIds: Set<String>, nowSecs: Long): OpenSend? =
         peer.firstOrNull { send ->
             send.paymentHash.equals(paymentHash, ignoreCase = true) &&
                 send.key !in failedIds &&
-                send.expiresAtSecs?.let { it + EXPIRED_KEPT_SECS > nowSecs } != false
+                !isStale(send, nowSecs) &&
+                send.expiresAtSecs?.let { it > nowSecs - EXPIRED_KEPT_SECS } != false
         }
 
-    /** The keys of the peer's open transfers to the Spark wallet with the identity key [sparkPayee]. */
-    fun transferKeys(peer: List<OpenSend>, sparkPayee: String): List<String> =
-        peer.filter { it.sparkPayee.equals(sparkPayee, ignoreCase = true) }.map { it.key }
+    /** The peer's open transfers to the Spark wallet with the identity key [sparkPayee], in either case. */
+    fun transfers(peer: List<OpenSend>, sparkPayee: String): List<OpenSend> =
+        peer.filter { it.sparkPayee.equals(sparkPayee, ignoreCase = true) }
+
+    /** Whether [send] started [OPEN_SEND_HOLD_SECS] or longer before [nowSecs], so it holds only if Spark lists it. */
+    fun isStale(send: OpenSend, nowSecs: Long): Boolean = send.startedAtSecs <= nowSecs - OPEN_SEND_HOLD_SECS
+
+    /** [invoices] as the reader keeps them at [nowSecs]: no expiry further ahead than [MAX_EXPIRY_AHEAD_SECS]. */
+    internal fun bounded(invoices: List<PeerInvoice>, nowSecs: Long): List<PeerInvoice> =
+        invoices.map { it.copy(expiresAtSecs = it.expiresAtSecs.coerceAtMost(nowSecs + MAX_EXPIRY_AHEAD_SECS)) }
+
+    /**
+     * [sends] as the reader keeps them at [nowSecs]: no expiry further ahead than [MAX_EXPIRY_AHEAD_SECS], and no
+     * start later than now, so a send of a peer whose clock runs ahead still goes stale.
+     */
+    internal fun boundedSends(sends: List<OpenSend>, nowSecs: Long): List<OpenSend> = sends.map { send ->
+        send.copy(
+            expiresAtSecs = send.expiresAtSecs?.coerceAtMost(nowSecs + MAX_EXPIRY_AHEAD_SECS),
+            startedAtSecs = send.startedAtSecs.coerceIn(0, nowSecs),
+        )
+    }
 }
 
 /** An unexpired invoice the writer created: its payment hash in lowercase hex and its expiry in epoch seconds. */
 data class PeerInvoice(val paymentHash: String, val expiresAtSecs: Long)
 
 /**
- * The writer's own unexpired invoices, which the reader refuses to pay. In binary, 40 bytes an invoice, so the
- * newest [MAX_INVOICES] stay well under the carrier's 100 KB.
+ * The writer's own unexpired invoices, which the reader refuses to pay. In binary: the [FORMAT] byte, the count, then
+ * 40 bytes an invoice, so the [MAX_INVOICES] that expire last stay well under the carrier's 100 KB. A reader refuses
+ * another format, and ignores whatever follows the invoices the count declares, which is where a later build adds to
+ * this format.
  */
 class InvoicesDoc(val invoices: List<PeerInvoice>) {
     companion object {
+        /** The most invoices a document carries. */
         const val MAX_INVOICES = 1_000
+
+        /** The layout this build writes and reads. */
+        const val FORMAT = 1
+
+        /** A payment hash's length. */
         private const val HASH_BYTES = 32
 
         fun decode(body: ByteArray): InvoicesDoc {
             val reader = WireReader(body)
+            if (reader.byte() != FORMAT) throw LinkError.Malformed()
             val count = reader.int()
             if (count !in 0..MAX_INVOICES) throw LinkError.Malformed()
-            val invoices = List(count) { PeerInvoice(reader.fixed(HASH_BYTES).toHex(), reader.long()) }
-            reader.end()
-            return InvoicesDoc(invoices)
+            return InvoicesDoc(List(count) { PeerInvoice(reader.fixed(HASH_BYTES).toHex(), reader.long()) })
         }
     }
 
@@ -70,7 +118,7 @@ class InvoicesDoc(val invoices: List<PeerInvoice>) {
             .mapNotNull { invoice -> hashBytes(invoice.paymentHash)?.let { it to invoice.expiresAtSecs } }
             .sortedByDescending { it.second }
             .take(MAX_INVOICES)
-        val writer = WireWriter().int(kept.size)
+        val writer = WireWriter().byte(FORMAT).int(kept.size)
         kept.forEach { (hash, expiresAt) -> writer.fixed(hash).long(expiresAt) }
         return writer.toByteArray()
     }
@@ -109,6 +157,7 @@ data class OpenSend(
 @Serializable
 data class SendsDoc(val sends: List<OpenSend>) {
     companion object {
+        /** The most open sends a document carries. */
         const val MAX_SENDS = 200
     }
 
@@ -124,8 +173,9 @@ data class SendsDoc(val sends: List<OpenSend>) {
 }
 
 /**
- * What a device does with the peer's guard documents. Each replaces what the last one of its kind said. The
- * implementations store them where the device's own guards read them.
+ * What a device does with the peer's guard documents. Each replaces what the last one of its kind said, and arrives
+ * with its expiries and start times bounded by this device's clock ([LinkGuards.MAX_EXPIRY_AHEAD_SECS]). The
+ * implementations store them where the device's own guards read them, apart from the device's own state.
  */
 interface PeerStateListener {
     /** The peer's unexpired invoices, which this device refuses to pay. */
@@ -135,7 +185,10 @@ interface PeerStateListener {
 
     suspend fun applySends(sends: List<OpenSend>)
 
-    /** The pairing ended or another replaced it: the peer's count and open sends are dropped. */
+    /**
+     * The pairing ended or a new one was made: the peer's count and open sends are dropped. A failure does not stop
+     * the pairing's end; what stays behind is replaced by the next pairing's documents.
+     */
     suspend fun clearPeerState()
 }
 

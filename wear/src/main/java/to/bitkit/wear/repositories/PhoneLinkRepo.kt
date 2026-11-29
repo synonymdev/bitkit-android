@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -65,7 +64,8 @@ import javax.inject.Singleton
  * A pairing runs only while the Pair screen asks for it, in this repo's own scope: once a seed has arrived it is
  * stored and answered even if the screen went away meanwhile. The phone's settings go to the [PhoneStateSink], as
  * the backup import's do, and so do its guard documents: its invoices, its QuickPay count and its open sends. The
- * watch publishes its own three to the phone whenever they change. The phone's erase command runs the wallet's own
+ * watch publishes its own three to the phone when the pairing is made, whenever they change, and again once the
+ * phone says it noted the pairing, each from its one publisher. The phone's erase command runs the wallet's own
  * wipe, noted on disk before the phone is told, so an erase the phone was told about is always finished.
  */
 @Singleton
@@ -125,6 +125,7 @@ class PhoneLinkRepo internal constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val republish = MutableStateFlow(0)
 
     private val listener = object : WatchLinkListener {
         override suspend fun applySettings(settings: SettingsDoc) {
@@ -169,9 +170,7 @@ class PhoneLinkRepo internal constructor(
 
         override suspend fun clearPeerState() = sink.clearPeerState()
 
-        override fun onPhonePaired() {
-            scope.launch { publishGuards() }
-        }
+        override fun onPhonePaired() = republish.update { it + 1 }
     }
 
     private val link = WatchLink(
@@ -213,19 +212,9 @@ class PhoneLinkRepo internal constructor(
         scope.launch { publishOnChange(uncertainSendStore.open) { link.publishSends(it) } }
     }
 
-    /** Publishes the watch's three guard documents as they stand now. */
-    private suspend fun publishGuards() {
-        runSuspendCatching {
-            link.publishInvoices(ownInvoiceStore.remembered.first())
-            spendStore.spent.first()?.let { link.publishQuickPay(QuickPayDoc(it.dayKey, it.cents)) }
-            link.publishSends(uncertainSendStore.open.first())
-        }.onFailure { Logger.warn("Failed to publish the guard documents to the phone", it, context = TAG) }
-    }
-
-    /** Publishes [state] to the paired phone when the pairing is made and whenever [state] changes. */
     private suspend fun <T> publishOnChange(state: Flow<T>, publish: suspend (T) -> Unit) {
         val pairing = store.record.map { it?.pairingId }.distinctUntilChanged()
-        combine(pairing, state.distinctUntilChanged()) { pairingId, current -> pairingId to current }
+        combine(pairing, state.distinctUntilChanged(), republish) { pairingId, current, _ -> pairingId to current }
             .collectLatest { (pairingId, current) ->
                 if (pairingId == null) return@collectLatest
                 runSuspendCatching { publish(current) }

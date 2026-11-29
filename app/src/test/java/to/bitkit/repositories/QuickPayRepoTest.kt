@@ -616,6 +616,19 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a day that turns between reading the watch's count and counting counts nothing`() = test {
+        val store = QuickPaySpendStore(cacheStore, clock) {
+            clock.instant = Instant.parse("2026-08-16T12:00:00Z")
+            0
+        }
+
+        assertNull(store.reserve("a", amountCents = 100, capCents = 1_000))
+        assertNull(cacheStore.data.first().quickPayLedger?.records?.singleOrNull())
+
+        assertNotNull(store.reserve("a", amountCents = 100, capCents = 1_000))
+    }
+
+    @Test
     fun `a watch count that cannot be read lets nothing skip the swipe`() = test {
         watchGuards.failure = IllegalStateException("disk")
 

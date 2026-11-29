@@ -553,17 +553,27 @@ class SparkRepo @Inject constructor(
      * Whether [bolt11], with [paymentHash] in hex, pays this Spark wallet: an unexpired invoice this wallet remembers
      * creating, or one that carries this wallet's Spark address. Remembered invoices that cannot be read count as
      * own, so the invoice is refused instead of paid unchecked. The second check needs Spark connected and is skipped
-     * without it, as on a build or network without Spark. An invoice a paired watch created is known only once its
-     * hash was added to the cache.
+     * without it, as on a build or network without Spark. An invoice a paired watch created is own too, once the
+     * watch said so; those are kept apart from the phone's own, and a set of them that cannot be read refuses
+     * nothing, as without a watch.
      */
     suspend fun isOwnInvoice(bolt11: String, paymentHash: String): Boolean = withContext(bgDispatcher) {
-        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, clock.now().epochSeconds) }
+        val now = clock.now().epochSeconds
+        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, now) }
             .onFailure { Logger.warn("Failed to read the wallet's own Spark invoices", it, context = TAG) }
             .getOrDefault(true)
-        isRemembered || runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }
+        isRemembered || isWatchInvoice(paymentHash, now) || carriesOwnSparkAddress(bolt11)
+    }
+
+    private suspend fun carriesOwnSparkAddress(bolt11: String): Boolean =
+        runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }
             .onFailure { Logger.debug("Skipped the Spark address check of an invoice: '${it.message}'", context = TAG) }
             .getOrDefault(false)
-    }
+
+    private suspend fun isWatchInvoice(paymentHash: String, now: Long): Boolean =
+        runSuspendCatching { watchGuards.hasWatchInvoice(paymentHash, now) }
+            .onFailure { Logger.warn("Failed to read the watch's invoices", it, context = TAG) }
+            .getOrDefault(false)
 
     /** Returns the Lightning routing fee plus Spark's 0.25% service fee for paying [bolt11]. */
     suspend fun estimateFeeSats(bolt11: String, amountSats: ULong?): Result<ULong> = withContext(bgDispatcher) {
@@ -602,9 +612,10 @@ class SparkRepo @Inject constructor(
      * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
      * it. An invoice this wallet already sends is not sent again: one in flight or
      * pending fails with [PaymentPendingException], and one Spark completed returns its hash. So does one a paired
-     * watch lists as an open send, until the watch drops it or Spark's list shows that attempt failed. After a
-     * restore, a still-valid invoice created before it that the Spark operators can't show unsent fails with
-     * [SparkError.RestoredInvoiceUnverified], under the same rule as the node's send.
+     * watch lists as an open send, until the watch drops it, Spark's list shows that attempt failed, or it is
+     * [LinkGuards.OPEN_SEND_HOLD_SECS] old. After a restore, a still-valid invoice created before it that the Spark
+     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], under the same rule as the
+     * node's send.
      */
     suspend fun payInvoice(
         bolt11: String,
@@ -782,7 +793,8 @@ class SparkRepo @Inject constructor(
 
     /**
      * Whether the paired watch lists an open send of [paymentHash] that still counts: until the watch drops it, Spark's
-     * [local] list shows that attempt failed, or its invoice expired a day ago. A watch list that cannot be read holds
+     * [local] list shows that attempt failed, it started [LinkGuards.OPEN_SEND_HOLD_SECS] ago, which is when one Spark
+     * still does not list never reached it, or its invoice expired a day ago. A watch list that cannot be read holds
      * nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
      */
     private suspend fun isOpenOnWatch(paymentHash: String, local: List<Payment>?): Boolean {

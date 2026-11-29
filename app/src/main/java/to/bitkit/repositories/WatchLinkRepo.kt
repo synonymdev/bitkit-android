@@ -85,11 +85,16 @@ import kotlin.time.ExperimentalTime
  *
  * The phone's settings are published to the paired watch when the pairing is made and whenever one of them changes,
  * and so are the shared guards' documents: the phone's own unexpired Spark invoices, its QuickPay count of its day,
- * and its open Spark sends. What the watch publishes of its own lands here too: its invoices join the phone's own in
- * [CacheStore], its count and open sends go to [WatchLinkStore] as [to.bitkit.data.WatchGuardState], which
- * `QuickPayRepo` and `SparkRepo` read. This is the one place that feeds the watch and is fed by it: a later source of
- * the same state, such as a backup both devices can read, would publish and store the same documents without the
- * guards changing.
+ * and its open Spark sends. Each document has one publisher, which also publishes it again once the watch's first
+ * status shows it noted the pairing, since the watch drops what arrives before that. What the watch publishes of its
+ * own lands here too: its invoices, its count and its open sends go to [WatchLinkStore] as
+ * [to.bitkit.data.WatchGuardState], which `QuickPayRepo` and `SparkRepo` read, and never into the phone's own state
+ * in [CacheStore]. This is the one place that feeds the watch and is fed by it: a later source of the same state,
+ * such as a backup both devices can read, would publish and store the same documents without the guards changing.
+ *
+ * The phone's open sends are the Spark sends it holds as of unknown outcome, noted before each goes out and kept
+ * until Spark settles it. A hold an older build left without its key goes out with an empty key, which no failed
+ * payment matches, so it holds the watch back only for [to.bitkit.wearlink.LinkGuards.OPEN_SEND_HOLD_SECS].
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
@@ -183,11 +188,11 @@ class WatchLinkRepo internal constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val republish = MutableStateFlow(0)
 
     private val watchGuards = object : PeerStateListener {
         override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
-            val now = clock.now().epochSeconds
-            cacheStore.addSparkOwnInvoices(invoices.associate { it.paymentHash to it.expiresAtSecs }, now)
+            store.setWatchInvoices(invoices, clock.now().epochSeconds)
             Logger.debug("Applied '${invoices.size}' invoices of the watch", context = TAG)
         }
 
@@ -206,12 +211,8 @@ class WatchLinkRepo internal constructor(
         keys = keys,
         store = store,
         peer = watchGuards,
-        onSettingsMissed = {
-            scope.launch {
-                publishSettings(settingsStore.data.first().toWatchSettings())
-                publishGuards()
-            }
-        },
+        onSettingsMissed = { scope.launch { publishSettings(settingsStore.data.first().toWatchSettings()) } },
+        onWatchPaired = { republish.update { it + 1 } },
         nowMs = { clock.nowMs() },
     )
 
@@ -369,25 +370,15 @@ class WatchLinkRepo internal constructor(
             .onFailure { Logger.warn("Failed to publish the settings to the watch", it, context = TAG) }
     }
 
-    /** Publishes [read] of the cache to the paired watch when the pairing is made and whenever it changes. */
     private suspend fun <T> publishOnChange(read: (AppCacheData) -> T, publish: suspend (T) -> Unit) {
         val pairing = store.record.map { record -> record?.pairingId?.takeIf { record.removal == null } }
-        combine(pairing.distinctUntilChanged(), cacheStore.data.map(read).distinctUntilChanged()) { pairingId, value ->
-            pairingId to value
-        }.collectLatest { (pairingId, value) ->
-            if (pairingId == null) return@collectLatest
-            runSuspendCatching { publish(value) }
-                .onFailure { Logger.warn("Failed to publish a guard document to the watch", it, context = TAG) }
-        }
-    }
-
-    private suspend fun publishGuards() {
-        runSuspendCatching {
-            val cache = cacheStore.data.first()
-            link.publishInvoices(cache.ownInvoices(clock.now().epochSeconds))
-            cache.quickPaySpend()?.let { link.publishQuickPay(it) }
-            link.publishSends(cache.openSparkSends())
-        }.onFailure { Logger.warn("Failed to publish the guard documents to the watch", it, context = TAG) }
+        val value = cacheStore.data.map(read).distinctUntilChanged()
+        combine(pairing.distinctUntilChanged(), value, republish) { pairingId, current, _ -> pairingId to current }
+            .collectLatest { (pairingId, current) ->
+                if (pairingId == null) return@collectLatest
+                runSuspendCatching { publish(current) }
+                    .onFailure { Logger.warn("Failed to publish a guard document to the watch", it, context = TAG) }
+            }
     }
 
     private fun SettingsData.toWatchSettings() = SettingsDoc(
@@ -435,19 +426,12 @@ class WatchLinkRepo internal constructor(
     }
 }
 
-/** The unexpired Spark invoices this wallet remembers creating at [nowSecs], a paired watch's among them. */
 private fun AppCacheData.ownInvoices(nowSecs: Long): List<PeerInvoice> =
     sparkOwnInvoices.filterValues { it > nowSecs }.map { PeerInvoice(it.key, it.value) }
 
-/** The phone's own QuickPay count of the day it last counted, or null before its first. */
 private fun AppCacheData.quickPaySpend(): QuickPayDoc? =
     quickPayLedger?.takeIf { it.dayKey.isNotEmpty() }?.let { QuickPayDoc(it.dayKey, it.spentCents) }
 
-/**
- * The Spark sends the phone holds as of unknown outcome, noted before each goes out and kept until Spark settles it.
- * A hold an older build left without its key goes out with an empty key, which no failed payment matches, so the
- * watch waits for the phone to drop it.
- */
 private fun AppCacheData.openSparkSends(): List<OpenSend> = sparkUncertainSends.map { (hash, startedAt) ->
     OpenSend(
         key = sparkSendAttemptIds[hash].orEmpty(),
