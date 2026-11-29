@@ -49,21 +49,33 @@ fun SendOutcomeOverlay(
     viewModel: SendOutcomeViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val isAmbient = isAmbient()
-    // Decided above the returns, as the outcome is first shown awake, so that waking the watch while it still shows
-    // neither plays its haptic nor its confetti again.
-    val isFirstShown = rememberCelebration(key = uiState.outcome?.id?.takeUnless { isAmbient }, isAmbient = isAmbient)
-    val outcome = uiState.outcome ?: return
-    if (isAmbient) return
+    OutcomeOverlay(outcome = uiState.outcome, isAmbient = isAmbient(), modifier = modifier)
+}
+
+/** The overlay for the [outcome] the view model shows, or nothing for none; see [SendOutcomeOverlay]. */
+@Composable
+internal fun OutcomeOverlay(
+    outcome: ShownOutcome?,
+    isAmbient: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    // Decided above the returns, as the outcome is first shown awake, so that neither waking the watch while it still
+    // shows nor the outcome cut short and shown again plays its haptic or its confetti again.
+    val celebration = rememberCelebration(key = outcome?.id?.takeUnless { isAmbient }, isAmbient = isAmbient)
+    if (outcome == null || isAmbient) return
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(outcome.id) {
-        if (!isFirstShown) return@LaunchedEffect
+        if (!celebration.isFirstShown) return@LaunchedEffect
         haptic.performHapticFeedback(if (outcome.isSent) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
     }
     BackHandler {}
     // Each outcome pops in, with its own confetti, also when it follows another.
     key(outcome.id) {
-        OutcomeContent(outcome = outcome, isCelebrated = isFirstShown && outcome.isSent, modifier = modifier)
+        OutcomeContent(
+            outcome = outcome,
+            isCelebrated = celebration.isCelebrated && outcome.isSent,
+            modifier = modifier
+        )
     }
 }
 

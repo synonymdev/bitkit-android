@@ -9,6 +9,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
@@ -87,14 +88,22 @@ fun Confetti(
 }
 
 /**
- * Whether the success [key] names is celebrated right now, with [Confetti] and [PopIn]. That is decided once per
- * success, on the frame it is first shown, the frame its haptic plays: only a success first shown awake is
- * celebrated, and only until the screen next goes ambient, so waking the watch never plays it again, without its
- * haptic. The decision outlives the screen being made again, so a success is celebrated at most once. A null [key]
- * is no success; a caller whose success does not show in ambient mode passes null meanwhile.
+ * What [rememberCelebration] decided for a success. [isFirstShown] holds on the frame it is first shown, awake or in
+ * ambient mode, the frame its haptic plays. [isCelebrated] holds while its [Confetti] and [PopIn] show.
+ */
+@Immutable
+data class Celebration(val isFirstShown: Boolean, val isCelebrated: Boolean)
+
+/**
+ * Whether the success [key] names is first shown and celebrated right now, with [Confetti] and [PopIn]. That is
+ * decided once per success, on the frame it is first shown, the frame its haptic plays: only a success first shown
+ * awake is celebrated, and only while it stays shown awake. Once the screen goes ambient or [key] turns null, as for
+ * an outcome cut short, it is over, so neither waking the watch nor the same success shown again plays it or its
+ * haptic again. The decision outlives the screen being made again, so a success is first shown and celebrated at most
+ * once. A null [key] is no success; a caller whose success does not show in ambient mode passes null meanwhile.
  */
 @Composable
-fun rememberCelebration(key: String?, isAmbient: Boolean): Boolean {
+fun rememberCelebration(key: String?, isAmbient: Boolean): Celebration {
     var shownKey by rememberSaveable { mutableStateOf<String?>(null) }
     var celebratedKey by remember { mutableStateOf<String?>(null) }
     val isNew = key != null && key != shownKey
@@ -103,10 +112,13 @@ fun rememberCelebration(key: String?, isAmbient: Boolean): Boolean {
             shownKey = key
             if (!isAmbient) celebratedKey = key
         }
-        if (isAmbient) celebratedKey = null
+        if (isAmbient || key == null) celebratedKey = null
     }
     // Answered on the first frame already, so the confetti starts on the same frame as the haptic.
-    return key != null && !isAmbient && (isNew || key == celebratedKey)
+    return Celebration(
+        isFirstShown = isNew,
+        isCelebrated = key != null && !isAmbient && (isNew || key == celebratedKey),
+    )
 }
 
 /** The thinnest a flipping piece gets, so it never vanishes edge on. */

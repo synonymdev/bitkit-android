@@ -95,7 +95,6 @@ fun SendScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnBusyChange by rememberUpdatedState(onBusyChange)
-    val haptic = LocalHapticFeedback.current
     LaunchedEffect(viewModel) {
         viewModel.effects.collect {
             when (it) {
@@ -112,17 +111,6 @@ fun SendScreen(
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     val step = uiState.step
-    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again.
-    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
-        when (step) {
-            is SendStep.Done if step.result == SendResult.Sent ->
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-            // Softer than the other two: the payment is under way, neither done nor refused.
-            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-            is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
-            else -> Unit
-        }
-    }
     BackHandler(enabled = uiState.isBusy) {}
     Content(
         uiState = uiState,
@@ -174,7 +162,20 @@ internal fun Content(
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
     val isSent = step is SendStep.Done && step.result == SendResult.Sent
     // Decided above the ambient screen, so that waking the watch does not play it again. A flow sends once.
-    val isCelebrated = rememberCelebration(key = SENT_KEY.takeIf { isSent }, isAmbient = isAmbient)
+    val celebration = rememberCelebration(key = SENT_KEY.takeIf { isSent }, isAmbient = isAmbient)
+    val haptic = LocalHapticFeedback.current
+    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again. Sent is
+    // felt once, in ambient mode too, and not again when the screen is made again.
+    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
+        when (step) {
+            is SendStep.Done if step.result == SendResult.Sent ->
+                if (celebration.isFirstShown) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // Softer than the other two: the payment is under way, neither done nor refused.
+            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
+            else -> Unit
+        }
+    }
     if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
         return@SpendingTheme
@@ -199,7 +200,7 @@ internal fun Content(
         is SendStep.Done, is SendStep.Failed, SendStep.Offline -> Ended(
             step = step,
             isAmountShown = !isAmbient,
-            isCelebrated = isCelebrated,
+            isCelebrated = celebration.isCelebrated,
             onCloseClick = onCloseClick,
             modifier = modifier
         )

@@ -213,10 +213,13 @@ On-screen copy stays short: a title or one line of at most about six words per s
   receive), so the three come together. In ambient mode there is neither: the always-on screen stays still, and the
   haptic plays alone. Whether a success is celebrated is decided once, keyed on it (the payment's id, the outcome's
   id, a flow's one send), as it is first shown (`rememberCelebration`): only one first shown awake is, and only
-  until the watch next goes ambient, so waking the watch on a Paid or Sent screen never plays it again; the decision
-  survives the screen being made again. With animations turned off both end at once. `CelebrationTest` checks the
-  decision; `SendResultTest`, `ReceiveQrContentTest` and `SendOutcomeOverlayTest` check where the confetti falls,
-  that it is gone within 2 s and that no wake plays it again; how it looks on a device is not checked.
+  while it stays shown awake, so neither waking the watch on a Paid or Sent screen nor an outcome cut short and shown
+  again plays it again. Its haptic plays once too, on the frame it is first shown, in ambient mode as well. Both
+  decisions survive the screen being made again, so neither plays again then. With animations turned off both end
+  at once. `CelebrationTest` checks the decision; `SendResultTest`, `ReceiveQrContentTest` and
+  `SendOutcomeOverlayTest` check where the confetti falls, that it is gone within 2 s, and that neither a wake, a
+  new screen nor (for the overlay) an outcome cut short plays the confetti or the haptic again; how it looks on a
+  device is not checked.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
   layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin, in
   the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round edge button in the
@@ -403,8 +406,8 @@ in any other state.
     (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
     the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
     on screen, out of ambient mode and with the watch unlocked (the lock screen covers the app without stopping
-    it): until then it waits, and one that was cut short shows again in full. Only an
-    outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
+    it): until then it waits, and one that was cut short shows again in full, without its haptic or confetti a second
+    time. Only an outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
     takes the outcome in place of the overlay while it is on screen. There is no system notification and nothing
     runs in the background, so an outcome that arrives while the app is closed is told at the next open.
   - Never over a payment. The overlay does not cover a screen where it could be taken for something else
