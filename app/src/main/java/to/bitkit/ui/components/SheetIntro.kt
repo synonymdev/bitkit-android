@@ -5,6 +5,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -30,7 +31,33 @@ import to.bitkit.ui.theme.Colors
 const val SHEET_INTRO_IMAGE_WIDTH_FRACTION = 0.8f
 
 /** The size of a one-colour icon that stands in for intro sheet artwork, centred in the artwork's slot. */
-val SHEET_INTRO_ICON_SIZE = 160.dp
+private val SHEET_INTRO_ICON_SIZE = 160.dp
+
+/**
+ * A one-colour [icon] that stands in for intro sheet artwork where none exists, enlarged and centred in the artwork's
+ * slot, in [tint]: Brand orange, as the intro sheets' accented titles.
+ */
+@Composable
+fun ColumnScope.SheetIntroIcon(
+    @DrawableRes icon: Int,
+    modifier: Modifier = Modifier,
+    tint: Color = Colors.Brand,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+    ) {
+        Image(
+            painter = painterResource(icon),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.tint(tint),
+            modifier = modifier.size(SHEET_INTRO_ICON_SIZE)
+        )
+    }
+}
 
 @Composable
 fun SheetIntro(
@@ -48,7 +75,7 @@ fun SheetIntro(
     testTag: String = "SheetIntro",
     cancelTestTag: String = "${testTag}Cancel",
     continueTestTag: String = "${testTag}Continue",
-    imageTint: Color? = null,
+    isImageIcon: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -62,30 +89,25 @@ fun SheetIntro(
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
         ) {
-            Box(
-                // A tinted icon is centred, where artwork sits on the slot's bottom.
-                contentAlignment = if (imageTint == null) Alignment.BottomCenter else Alignment.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Image(
-                    painter = painterResource(image),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    colorFilter = imageTint?.let { ColorFilter.tint(it) },
+            if (isImageIcon) {
+                SheetIntroIcon(icon = image, modifier = Modifier.testTag("${testTag}Image"))
+            } else {
+                Box(
+                    contentAlignment = Alignment.BottomCenter,
                     modifier = Modifier
-                        .then(
-                            if (imageTint == null) {
-                                Modifier
-                                    .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
-                                    .heightIn(max = 320.dp)
-                            } else {
-                                Modifier.size(SHEET_INTRO_ICON_SIZE)
-                            }
-                        )
-                        .testTag("${testTag}Image")
-                )
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Image(
+                        painter = painterResource(image),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
+                            .heightIn(max = 320.dp)
+                            .testTag("${testTag}Image")
+                    )
+                }
             }
 
             VerticalSpacer(32.dp)

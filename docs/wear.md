@@ -1367,8 +1367,8 @@ reopened: still sending, the line that says why it failed, or the paired watch.
 The phone's tags start with `PairedWatch` because the watch app's own start with `Watch`.
 
 Where the sheet, the Pair prompt and the install prompt would show the 3D phone illustration, they show the watch
-icon (`ic_watch`) instead, enlarged and centred in the illustration's place, in Brand orange: no 3D watch
-illustration exists. The other steps keep their illustrations (shield, keyring, transfer, check, cross).
+icon (`ic_watch`) instead, enlarged and centred in the illustration's place, in Brand orange, all three through
+`SheetIntroIcon`: no 3D watch illustration exists. The other steps keep their illustrations (shield, keyring, transfer, check, cross).
 
 Watch:
 

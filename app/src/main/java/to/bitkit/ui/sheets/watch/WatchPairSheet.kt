@@ -28,7 +28,7 @@ fun WatchPairSheet(
         title = stringResource(R.string.settings__watch__pair_prompt_title).withAccent(accentColor = Colors.Brand),
         description = AnnotatedString(stringResource(R.string.settings__watch__pair_prompt_text)),
         image = R.drawable.ic_watch,
-        imageTint = Colors.Brand,
+        isImageIcon = true,
         continueText = stringResource(R.string.settings__watch__pair_confirm),
         onContinue = onPair,
         cancelText = stringResource(R.string.common__later),
