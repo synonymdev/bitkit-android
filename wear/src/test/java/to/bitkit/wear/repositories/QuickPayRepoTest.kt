@@ -348,11 +348,22 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `one payment is held to the watch's own amount, above the phone's`() = test {
+    fun `one payment is held to the phone's amount when the watch's own is above it`() = test {
         settings.update { it.copy(quickPay = LIMITS.copy(amountUsd = 1, dailyMultiplier = 50)) }
 
-        assertNotNull(sut.reserve(FIVE_DOLLARS))
-        assertNull(sut.reserve(FIVE_DOLLARS + 1uL))
+        assertNull(sut.reserve(FIVE_DOLLARS))
+        assertNull(sut.reserve(1_001uL))
+        assertNotNull(sut.reserve(1_000uL))
+    }
+
+    @Test
+    fun `the last sat that rounded up above the phone's lower amount holds`() = test {
+        // 1 dollar is 1 030.9 sats, rounded up to 1 031, which are worth 1.00007 dollars.
+        rates.update { listOf(rate("97000")) }
+        settings.update { it.copy(quickPay = LIMITS.copy(amountUsd = 1, dailyMultiplier = 50)) }
+
+        assertNull(sut.reserve(1_031uL))
+        assertNotNull(sut.reserve(1_030uL))
     }
 
     @Test
