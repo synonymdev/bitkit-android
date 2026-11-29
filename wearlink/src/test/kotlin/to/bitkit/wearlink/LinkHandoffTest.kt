@@ -42,7 +42,9 @@ class LinkHandoffTest {
 
     private fun TestScope.results(harness: LinkHarness): MutableList<PayResultDoc> {
         val results = mutableListOf<PayResultDoc>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { harness.phoneLink.payResults.collect { results += it } }
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            harness.phoneLink.payResults.collect { results += it }
+        }
         return results
     }
 

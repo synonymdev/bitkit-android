@@ -16,7 +16,8 @@ import kotlin.test.assertEquals
 /**
  * The Wear OS app imports the phone's settings by reading the settings backup from VSS (docs/wear.md, Settings
  * sync). `wear/src/test/resources/phone-backup-contract.json` holds what it relies on: the backup's key, nine
- * settings as this app encodes them (six the phone uses itself and the watch's own three QuickPay limits), and where each network's backups live. The watch's `PhoneBackupContractTest`
+ * settings as this app encodes them (six the phone uses itself and the watch's own three QuickPay limits), and where
+ * each network's backups live. The watch's `PhoneBackupContractTest`
  * reads the same file. When a test here fails, the watch stops reading the phone's settings: change the watch's
  * reader and the file together with the phone.
  */
