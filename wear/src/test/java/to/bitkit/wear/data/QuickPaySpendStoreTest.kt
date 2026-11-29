@@ -3,6 +3,8 @@ package to.bitkit.wear.data
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
@@ -19,20 +21,30 @@ class FakeQuickPaySpendStore : QuickPaySpendStore {
     var spentCents = 0L
     var failure: Throwable? = null
 
-    override suspend fun reserve(dayKey: String, cents: Long, capCents: Long): String? {
+    override val spent = MutableStateFlow<QuickPaySpend?>(null)
+
+    override suspend fun reserve(
+        dayKey: String,
+        cents: Long,
+        capCents: Long,
+        peerCents: suspend (String) -> Long,
+    ): String? {
         failure?.let { throw it }
         if (cents <= 0 || capCents <= 0) return null
         val isNewDay = day.let { it == null || dayKey > it }
+        val counted = if (isNewDay) dayKey else checkNotNull(day)
         val spent = if (isNewDay) 0L else spentCents
-        if (cents > capCents - spent) return null
+        if (cents > capCents - spent - peerCents(counted)) return null
         if (isNewDay) day = dayKey
         spentCents = spent + cents
+        this.spent.value = QuickPaySpend(counted, spentCents)
         return day
     }
 
     override suspend fun release(dayKey: String, cents: Long) {
         failure?.let { throw it }
         if (dayKey == day) spentCents = (spentCents - cents).coerceAtLeast(0L)
+        day?.let { spent.value = QuickPaySpend(it, spentCents) }
     }
 }
 
@@ -141,6 +153,32 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
         settings.finishWipe()
 
         assertNotNull(sut.reserve(TODAY, cents = 1_000, capCents = 1_000))
+        close()
+    }
+
+    @Test
+    fun `the phone's spend of the counted day takes room from the cap, and the own count is published`() = test {
+        val sut = open().first
+        val days = mutableListOf<String>()
+        val phone: suspend (String) -> Long = { day -> days += day; 600 }
+
+        assertNull(sut.reserve(TODAY, cents = 401, capCents = 1_000, peerCents = phone))
+        assertNotNull(sut.reserve(TODAY, cents = 400, capCents = 1_000, peerCents = phone))
+
+        assertEquals(listOf(TODAY, TODAY), days)
+        assertEquals(QuickPaySpend(TODAY, 400), sut.spent.first())
+        close()
+    }
+
+    @Test
+    fun `the phone's spend is asked for the day last counted when the watch's date went back`() = test {
+        val sut = open().first
+        assertNotNull(sut.reserve(TOMORROW, cents = 100, capCents = 1_000))
+        val days = mutableListOf<String>()
+
+        sut.reserve(TODAY, cents = 100, capCents = 1_000) { day -> days += day; 0 }
+
+        assertEquals(listOf(TOMORROW), days)
         close()
     }
 

@@ -1,6 +1,9 @@
 package to.bitkit.wear.data
 
 import to.bitkit.wear.models.PhoneSettings
+import to.bitkit.wearlink.OpenSend
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.minutes
@@ -35,6 +38,18 @@ interface PhoneStateSink {
 
     /** The pairing ended: the next backup import holds again, whatever its age. */
     suspend fun onPushSourceGone()
+
+    /** The phone's own unexpired invoices, which the watch refuses to pay; they replace the ones it said before. */
+    suspend fun applyPeerInvoices(invoices: List<PeerInvoice>)
+
+    /** What the phone spent under QuickPay on its day, which counts against the watch's daily limit on that day. */
+    suspend fun applyPeerQuickPay(quickPay: QuickPayDoc)
+
+    /** The phone's open sends, whose invoices the watch does not pay while they are open. */
+    suspend fun applyPeerSends(sends: List<OpenSend>)
+
+    /** The phone's count and open sends no longer hold, as when the pairing ended. */
+    suspend fun clearPeerState()
 }
 
 /**
@@ -54,6 +69,7 @@ interface PhoneStateSink {
 @Singleton
 class SettingsPhoneStateSink @Inject constructor(
     private val settingsStore: SettingsStore,
+    private val peerGuardStore: PeerGuardStore,
 ) : PhoneStateSink {
     companion object {
         /** How far ahead of the watch's clock the phone's time of a push is still taken as it is. */
@@ -81,4 +97,12 @@ class SettingsPhoneStateSink @Inject constructor(
     }
 
     override suspend fun onPushSourceGone() = settingsStore.clearPushedSettingsAt()
+
+    override suspend fun applyPeerInvoices(invoices: List<PeerInvoice>) = peerGuardStore.setInvoices(invoices)
+
+    override suspend fun applyPeerQuickPay(quickPay: QuickPayDoc) = peerGuardStore.setQuickPay(quickPay)
+
+    override suspend fun applyPeerSends(sends: List<OpenSend>) = peerGuardStore.setSends(sends)
+
+    override suspend fun clearPeerState() = peerGuardStore.clear()
 }

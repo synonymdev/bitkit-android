@@ -35,6 +35,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchGuardState
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.callbackAmountMsats
@@ -51,6 +52,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.asNodeException
 import to.bitkit.utils.isStoppedAtSubmission
+import to.bitkit.wearlink.LinkGuards
 import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -69,12 +71,14 @@ class QuickPayRepo @Inject constructor(
     private val paymentLookup: QuickPayPaymentLookup,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     clock: Clock,
+    private val watchGuards: WatchGuardState,
 ) {
     companion object {
         private const val TAG = "QuickPayRepo"
     }
 
-    private val spend = QuickPaySpendStore(cacheStore, clock)
+    /** The daily limit is the wallet's: what a paired watch spent under QuickPay on the phone's day counts too. */
+    private val spend = QuickPaySpendStore(cacheStore, clock) { day -> watchCents(day) }
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
     private val opsByKey = mutableMapOf<String, InFlightOp>()
@@ -873,6 +877,12 @@ class QuickPayRepo @Inject constructor(
         op.settled.complete(Unit)
         return notified
     }
+
+    /** What the paired watch spent on [day]; a count that cannot be read fills the day, so the user swipes. */
+    private suspend fun watchCents(day: String): Long = runSuspendCatching {
+        LinkGuards.peerCents(watchGuards.watchQuickPay(), day)
+    }.onFailure { Logger.warn("Failed to read the watch's QuickPay count", it, context = TAG) }
+        .getOrDefault(LinkGuards.MAX_CENTS)
 
     private suspend fun readSettings(): SettingsData? = runSuspendCatching { settingsStore.data.first() }
         .onFailure { Logger.warn("Failed to read QuickPay settings", it, context = TAG) }

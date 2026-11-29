@@ -182,14 +182,22 @@ class CacheStore internal constructor(
      * so the wallet refuses to pay it. Invoices expired at [now] are dropped, as nobody can pay them. A paired
      * device's invoices are added the same way.
      */
-    suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) {
+    suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) =
+        addSparkOwnInvoices(mapOf(paymentHash to expiresAt), now)
+
+    /**
+     * Remembers each of [invoices], payment hash to expiry in epoch seconds, as [addSparkOwnInvoice] does, in one
+     * write: a paired watch's invoices arrive together.
+     */
+    suspend fun addSparkOwnInvoices(invoices: Map<String, Long>, now: Long) {
         var dropped = 0
         store.updateData { data ->
-            val unexpired = (data.sparkOwnInvoices + (paymentHash.lowercase() to expiresAt)).entries
+            val added = invoices.mapKeys { it.key.lowercase() }
+            val unexpired = (data.sparkOwnInvoices + added).entries
                 .filter { it.value > now }
             dropped = (unexpired.size - MAX_SPARK_OWN_INVOICES).coerceAtLeast(0)
-            val invoices = unexpired.sortedByDescending { it.value }.take(MAX_SPARK_OWN_INVOICES)
-            data.copy(sparkOwnInvoices = invoices.associate { it.key to it.value })
+            val kept = unexpired.sortedByDescending { it.value }.take(MAX_SPARK_OWN_INVOICES)
+            data.copy(sparkOwnInvoices = kept.associate { it.key to it.value })
         }
         if (dropped > 0) Logger.warn("Dropped '$dropped' unexpired own Spark invoices", context = TAG)
     }

@@ -84,6 +84,8 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkData
+import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
@@ -2296,6 +2298,7 @@ class LightningRepoTest : BaseUnitTest() {
             coreService = { coreService },
             settingsStore = settingsStore,
             payoutChain = mock(),
+            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,

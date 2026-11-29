@@ -14,11 +14,14 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.QuickPayLedger
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.wearlink.AttestationFailure
@@ -27,8 +30,11 @@ import to.bitkit.wearlink.LinkError
 import to.bitkit.wearlink.LinkNode
 import to.bitkit.wearlink.LinkPaths
 import to.bitkit.wearlink.LinkTransport
+import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.Removal
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SeedStoreResult
@@ -64,6 +70,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         const val NOW = 1_800_000_000_000L
         const val MNEMONIC = "abandon abandon about"
         const val PASSPHRASE = "pass"
+        val HASH = "ab".repeat(32)
 
         /** The network name of this build, as `Env.network` gives it. */
         const val NETWORK = "REGTEST"
@@ -86,6 +93,14 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
     private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
+    private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))
+
+    /** What the watch received of the phone's guard documents. */
+    private val watchGot = object {
+        var invoices: List<PeerInvoice>? = null
+        var quickPay: QuickPayDoc? = null
+        var sends: List<OpenSend>? = null
+    }
     private val storedSeeds = mutableListOf<SeedPayload>()
     private var erases = 0
     private var nowMs = NOW
@@ -123,6 +138,16 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 }
 
                 override suspend fun onUnpaired() = Unit
+
+                override suspend fun applyInvoices(invoices: List<PeerInvoice>) = run { watchGot.invoices = invoices }
+
+                override suspend fun applyQuickPay(quickPay: QuickPayDoc) = run { watchGot.quickPay = quickPay }
+
+                override suspend fun applySends(sends: List<OpenSend>) = run { watchGot.sends = sends }
+
+                override suspend fun clearPeerState() = Unit
+
+                override fun onPhonePaired() = Unit
             },
             info = { WatchInfo("1.0", isLockSet = false) },
             nowMs = { nowMs },
@@ -140,6 +165,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             store = store,
             keychain = keychain,
             settingsStore = settingsStore,
+            cacheStore = cacheStore,
             clock = clock,
             appId = APP_ID,
             signingDigests = { setOf("00") },
@@ -601,6 +627,71 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(0, erases)
         verify(keychain, never()).wipe()
     }
+
+    // region shared guards
+
+    @Test
+    fun `pairing publishes the phone's own invoices, quickpay count and open sends to the watch`() = test {
+        setUp()
+        val nowSecs = NOW / 1_000
+        cacheStore.addSparkOwnInvoice(HASH, nowSecs + 3_600, nowSecs)
+        cacheStore.update { it.copy(quickPayLedger = QuickPayLedger(1, "2026-11-28", 250)) }
+        cacheStore.addSparkUncertainSend(HASH, nowSecs - 10, "attempt-0")
+
+        pair()
+
+        assertEquals(listOf(PeerInvoice(HASH, nowSecs + 3_600)), watchGot.invoices)
+        assertEquals(QuickPayDoc("2026-11-28", 250), watchGot.quickPay)
+        assertEquals(listOf(OpenSend("attempt-0", HASH, startedAtSecs = nowSecs - 10)), watchGot.sends)
+    }
+
+    @Test
+    fun `a send the phone settles is withdrawn from the watch's list`() = test {
+        setUp()
+        cacheStore.addSparkUncertainSend(HASH, 1, "attempt-0")
+        pair()
+
+        cacheStore.removeSparkUncertainSend(HASH)
+        runCurrent()
+
+        assertEquals(emptyList(), watchGot.sends)
+    }
+
+    @Test
+    fun `the watch's invoices join the phone's own, and its count and open sends are kept for the guards`() = test {
+        setUp()
+        pair()
+        val send = OpenSend("key-0", paymentHash = HASH, expiresAtSecs = NOW / 1_000 + 60)
+
+        watchLink.publishInvoices(listOf(PeerInvoice(HASH, NOW / 1_000 + 3_600)))
+        watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 400))
+        watchLink.publishSends(listOf(send))
+        runCurrent()
+
+        assertTrue(cacheStore.hasSparkOwnInvoice(HASH, NOW / 1_000))
+        assertEquals(QuickPayDoc("2026-11-28", 400), store.watchQuickPay())
+        assertEquals(listOf(send), store.watchSends())
+    }
+
+    @Test
+    fun `unpairing drops the watch's count and open sends, and its invoices stay the wallet's own`() = test {
+        setUp()
+        pair()
+        watchLink.publishInvoices(listOf(PeerInvoice(HASH, NOW / 1_000 + 3_600)))
+        watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 400))
+        watchLink.publishSends(listOf(OpenSend("key-0", paymentHash = HASH)))
+        runCurrent()
+
+        sut.remove(isErase = false).getOrThrow()
+        runCurrent()
+
+        assertNull(store.load())
+        assertNull(store.watchQuickPay())
+        assertTrue(store.watchSends().isEmpty())
+        assertTrue(cacheStore.hasSparkOwnInvoice(HASH, NOW / 1_000))
+    }
+
+    // endregion
 
     @Test
     fun `the install id is made once and kept`() = test {

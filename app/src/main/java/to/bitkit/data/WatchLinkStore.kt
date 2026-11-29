@@ -13,6 +13,8 @@ import to.bitkit.data.serializers.WatchLinkSerializer
 import to.bitkit.wearlink.Handshake
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkRecordStore
+import to.bitkit.wearlink.OpenSend
+import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.ThrottleState
 import to.bitkit.wearlink.ThrottleStore
 import java.security.SecureRandom
@@ -25,14 +27,28 @@ private val Context.watchLinkDataStore: DataStore<WatchLinkData> by dataStore(
 )
 
 /**
- * The phone's note of its paired watch, this install's random id for pairings, and the count of seed transfers that
- * were started and not finished. It belongs to the install and is in no backup: the link keys are in the Keystore
- * and cannot be restored, so a restored phone pairs again. Nothing here is secret.
+ * What the paired watch last told the phone for the shared guards: its QuickPay count and its open sends. The
+ * watch's invoices are not here: they join the phone's own in `CacheStore.sparkOwnInvoices`. Whatever feeds these,
+ * the link today, the guards read them the same way. `docs/wear.md`, Pairing › Shared guards.
+ */
+interface WatchGuardState {
+    /** The watch's last QuickPay count, or null without a paired watch or before its first count. */
+    suspend fun watchQuickPay(): QuickPayDoc?
+
+    /** The watch's open sends as it last listed them. */
+    suspend fun watchSends(): List<OpenSend>
+}
+
+/**
+ * The phone's note of its paired watch, this install's random id for pairings, the count of seed transfers that
+ * were started and not finished, and what the watch last said for the shared guards ([WatchGuardState]). It belongs
+ * to the install and is in no backup: the link keys are in the Keystore and cannot be restored, so a restored phone
+ * pairs again. Nothing here is secret.
  */
 @Singleton
 class WatchLinkStore internal constructor(
     private val store: DataStore<WatchLinkData>,
-) : LinkRecordStore {
+) : LinkRecordStore, WatchGuardState {
     @Inject
     constructor(@ApplicationContext context: Context) : this(context.watchLinkDataStore)
 
@@ -56,6 +72,23 @@ class WatchLinkStore internal constructor(
         }
     }
 
+    override suspend fun watchQuickPay(): QuickPayDoc? = store.data.first().watchQuickPay
+
+    override suspend fun watchSends(): List<OpenSend> = store.data.first().watchSends
+
+    suspend fun setWatchQuickPay(quickPay: QuickPayDoc) {
+        store.updateData { it.copy(watchQuickPay = quickPay) }
+    }
+
+    suspend fun setWatchSends(sends: List<OpenSend>) {
+        store.updateData { it.copy(watchSends = sends) }
+    }
+
+    /** Drops the watch's count and open sends, as when the pairing ends. */
+    suspend fun clearWatchGuards() {
+        store.updateData { it.copy(watchQuickPay = null, watchSends = emptyList()) }
+    }
+
     /** This install's id for pairings, made at first use. */
     @OptIn(ExperimentalStdlibApi::class)
     suspend fun installId(): ByteArray = store.updateData {
@@ -70,4 +103,6 @@ data class WatchLinkData(
     val installId: String? = null,
     val transferAttempts: Int = 0,
     val transferLockedUntilMs: Long = 0,
+    val watchQuickPay: QuickPayDoc? = null,
+    val watchSends: List<OpenSend> = emptyList(),
 )
