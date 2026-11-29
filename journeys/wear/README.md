@@ -30,9 +30,12 @@ Not yet confirmed on an emulator:
 - **The confetti.** `WatchConfetti`, the canvas the confetti of a success falls on, has no text or action, so
   `android layout` leaves it out; `adb shell uiautomator dump` should list it while it falls, for under 2 s. That is
   too short for a wait in one step and a dump in the next, so a journey waits for the success and looks for the
-  confetti in the same dump, in one `adb shell` loop that runs on the watch, and checks that waking plays none by
-  dumping repeatedly over the 2 s after the wake. A screenshot rarely catches the pieces in time: check the confetti
-  with the dump and the colours from a screenshot.
+  confetti in the same dump, in one `adb shell` loop that runs on the watch. Each `uiautomator dump` waits about 1 s
+  for the screen to settle before its snapshot, so a pass of the loop takes about 2 s. The Sent screen closes 2 s after
+  it shows, so the send journey reads its amount from that dump and takes its screenshot with `screencap` in the same
+  command. That waking plays no confetti is checked only best-effort, by dumping a few times after the wake: the
+  first snapshot can land after the 2 s. A screenshot rarely catches the pieces in time: check the confetti with the
+  dump and the colours from a screenshot.
 
 ## Emulators
 
