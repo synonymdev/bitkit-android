@@ -154,7 +154,7 @@ private fun List(
                 item(key = payment.id) {
                     FilledTonalButton(
                         onClick = { onPaymentClick(payment.id) },
-                        icon = { DirectionIcon(payment = payment) },
+                        icon = { ActivityIcon(payment = payment) },
                         label = { Text(text = payment.amountText(uiState.unit), maxLines = 2) },
                         secondaryLabel = {
                             Text(text = relativeTime(payment.timestampSecs.toLong(), uiState.nowSecs), maxLines = 1)
@@ -169,26 +169,6 @@ private fun List(
             }
         }
     }
-}
-
-/** The payment's direction, or its state when it is not completed. */
-@Composable
-internal fun DirectionIcon(
-    payment: WatchPayment,
-    modifier: Modifier = Modifier,
-) {
-    val (icon, description) = when {
-        payment.state == PaymentState.Pending -> R.drawable.ic_schedule to R.string.activity__status_pending
-        payment.state == PaymentState.Failed -> R.drawable.ic_close to R.string.activity__status_failed
-        payment.isSent -> R.drawable.ic_north_east to R.string.activity__sent
-        else -> R.drawable.ic_south_west to R.string.activity__received
-    }
-    Icon(
-        painter = painterResource(icon),
-        contentDescription = stringResource(description),
-        tint = if (payment.state == PaymentState.Failed) MaterialTheme.colorScheme.error else Colors.Brand,
-        modifier = modifier
-    )
 }
 
 /** The payment's amount in bitcoin, with the phone's sign for its direction. */

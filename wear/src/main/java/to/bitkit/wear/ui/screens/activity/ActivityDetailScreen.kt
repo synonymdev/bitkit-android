@@ -5,7 +5,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -32,7 +31,7 @@ import to.bitkit.wear.ui.screens.home.bitcoinAmount
 import to.bitkit.wear.ui.theme.Colors
 
 /** The size of the status icon beside the status word. */
-private val STATUS_ICON_SIZE = 18.dp
+private val STATUS_ICON_SIZE = 24.dp
 
 /**
  * One payment of the activity list: its amount, the fee of a send, when it was made and its status. It reads the
@@ -105,7 +104,7 @@ private fun Content(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            DirectionIcon(payment = payment, modifier = Modifier.size(STATUS_ICON_SIZE))
+            ActivityIcon(payment = payment, size = STATUS_ICON_SIZE)
             Text(
                 text = stringResource(payment.state.text()),
                 style = MaterialTheme.typography.bodyMedium,

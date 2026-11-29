@@ -296,8 +296,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
     call may still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button
     (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable
     invoice and an own invoice end there before any hold.
-- **Activity.** The Activity page lists the newest 20 payments from Spark's local list: a direction icon (or a
-  clock for pending, a cross for failed), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
+- **Activity.** The Activity page lists the newest 20 payments from Spark's local list: the phone's activity icon
+  of a Lightning payment (`ActivityIcon`, copied from the phone's: the up or down arrow of its direction, an
+  hourglass for pending, a cross for failed, in the spending purple on its 16 % circle), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
   An amount too long for one line, as with eight decimals on a small screen, takes a second line.
   It is read when Spark connects and after every payment or sync, and the last list stays while Spark is
   disconnected, with its times counted again every minute; a list just read counts from its own time. A tap opens the detail: the amount, the fee of a send, the
