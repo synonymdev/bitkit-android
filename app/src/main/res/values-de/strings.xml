@@ -767,6 +767,7 @@
     <string name="settings__watch__full_wallet">Diese Uhr enthält dein vollständiges Wallet und kann daraus Zahlungen senden.</string>
     <string name="settings__watch__install_button">Installieren</string>
     <string name="settings__watch__install_on_watch">Auf der Uhr installieren</string>
+    <string name="settings__watch__install_opened">Fahre auf deiner Uhr fort.</string>
     <string name="settings__watch__install_text">Auf {name} ist Bitkit noch nicht installiert. Installiere es, um vom Handgelenk aus zu zahlen.</string>
     <string name="settings__watch__install_title">Bitkit auf deiner Uhr</string>
     <string name="settings__watch__key_strongbox">Schlüssel der Uhr in StrongBox verifiziert.</string>

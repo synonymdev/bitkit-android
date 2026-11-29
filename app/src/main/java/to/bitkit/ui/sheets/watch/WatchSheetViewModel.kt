@@ -1,10 +1,12 @@
 package to.bitkit.ui.sheets.watch
 
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +39,7 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class WatchSheetViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val watchLinkRepo: WatchLinkRepo,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(WatchSheetUiState())
@@ -160,10 +163,13 @@ class WatchSheetViewModel @Inject constructor(
 
     fun onQuickPayBack() = _uiState.update { it.copy(isQuickPayShown = false) }
 
-    /** Opens Bitkit's Play listing on the connected watch that has no Bitkit. */
+    /** Opens Bitkit's Play listing on the connected watch that has no Bitkit, and says whether it opened. */
     fun onInstallClick() {
         val watch = _uiState.value.connected?.takeIf { !it.hasApp } ?: return
-        viewModelScope.launch { watchLinkRepo.installOnWatch(watch.id) }
+        viewModelScope.launch {
+            val result = watchLinkRepo.installOnWatch(watch.id)
+            sendWatchInstallToast(context, isOpened = result.isSuccess)
+        }
     }
 
     fun onUnpairClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Unpair) }

@@ -1300,9 +1300,12 @@ Not logged: the invoice. The apps log the answer.
 A timed sheet (`docs/timed-sheets.md`), `WatchInstallTimedSheet`, shown once from Home when a connected watch has
 no Bitkit and the phone has a wallet: "Bitkit on Your Watch" (`WatchInstallSheet`), Install (`WatchInstallConfirm`)
 and Later (`WatchInstallLater`). Install opens `market://details?id=<application id>` on that watch
-(`RemoteActivityHelper`), the Play listing of the watch build, which shares the phone's application id; Later and
-any other dismissal mark it seen (`watchInstallPromptSeen`). The Watch sheet offers the same install for a watch
-without Bitkit (`PairedWatchInstall`). Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
+(`RemoteActivityHelper`), the Play listing of the watch build, which shares the phone's application id. It waits for
+the look for the watch, and closes the prompt only once the listing opened, with the toast "Continue on your
+watch."; a watch that is gone or a listing that cannot be opened shows the error toast "Your watch is not reachable.
+Keep it nearby with Bluetooth on." and leaves the prompt up. Closing it, by Install that opened the listing, by Later
+or by any other dismissal, marks it seen (`watchInstallPromptSeen`). The Watch sheet offers the same install for a
+watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
 watch build until #2152 is resolved.
 
 ### Unpair, erase and wipe

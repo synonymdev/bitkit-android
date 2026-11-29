@@ -16,7 +16,10 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
 
-/** The timed sheet that offers once to install Bitkit on a connected watch that has none. */
+/**
+ * The timed sheet that offers once to install Bitkit on a connected watch that has none. Install closes it only once
+ * the listing opened on the watch; Later and any other dismissal close it for good.
+ */
 @Composable
 fun WatchInstallSheet(
     onDismiss: () -> Unit,

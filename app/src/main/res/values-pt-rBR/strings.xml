@@ -932,6 +932,7 @@
     <string name="settings__watch__full_wallet">Este relógio contém sua carteira completa e pode gastar seus fundos.</string>
     <string name="settings__watch__install_button">Instalar</string>
     <string name="settings__watch__install_on_watch">Instalar no relógio</string>
+    <string name="settings__watch__install_opened">Continue no seu relógio.</string>
     <string name="settings__watch__install_text">{name} ainda não tem o Bitkit. Instale para pagar pelo pulso.</string>
     <string name="settings__watch__install_title">Bitkit no seu relógio</string>
     <string name="settings__watch__key_strongbox">Chaves do relógio verificadas no StrongBox.</string>

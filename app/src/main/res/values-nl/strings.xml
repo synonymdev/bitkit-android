@@ -925,6 +925,7 @@
     <string name="settings__watch__full_wallet">Dit horloge bevat je volledige wallet en kan ermee betalen.</string>
     <string name="settings__watch__install_button">Installeren</string>
     <string name="settings__watch__install_on_watch">Op horloge installeren</string>
+    <string name="settings__watch__install_opened">Ga verder op je horloge.</string>
     <string name="settings__watch__install_text">{name} heeft nog geen Bitkit. Installeer het om vanaf je pols te betalen.</string>
     <string name="settings__watch__install_title">Bitkit op je horloge</string>
     <string name="settings__watch__key_strongbox">Sleutels van het horloge geverifieerd in StrongBox.</string>
