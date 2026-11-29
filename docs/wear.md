@@ -313,8 +313,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
   is read again every minute, so a payment of today reads as a day once midnight passed, and a list just read counts
   from its own time. A tap opens the detail: the amount, the fee of a send, the day and time as the phone's detail
   writes them ("March 3, 6:40 PM", no year) and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`),
-  and the payment's note in up to two lines (`WatchActivityDetailMessage`) when it has one, in a list that scrolls,
-  also with the rotary input, so the status stays reachable on the smallest round screen; the day and time also take
+  and the payment's note in up to two lines (`WatchActivityDetailMessage`) when it has one, in the middle of the
+  screen while the lines fit, else in a list that scrolls, also with the rotary input, so the status stays reachable
+  on the smallest round screen (`ListScreen`'s `isCentered`); the day and time also take
   up to two lines, ending in an ellipsis. The note is as the phone's detail shows it: an LNURL comment of the payer,
   or else the invoice's description, from Spark's payment details (`PaymentsRepo`, `Payment.message`); a blank one
   shows nothing, and ambient mode hides it. Spark's list carries no payee. With no payments it shows a dimmed icon and

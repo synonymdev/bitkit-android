@@ -6,25 +6,36 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.unit.dp
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.wear.models.BitcoinDisplayUnit
+import to.bitkit.wear.models.WatchPayment
 import to.bitkit.wear.ui.components.WearPreview
+import kotlin.test.assertTrue
 
-/** A payment's detail: its note, hidden in ambient mode, and a status that every round screen reaches. */
+/**
+ * A payment's detail: in the middle of the screen when it fits, its note hidden in ambient mode, and a status that
+ * every round screen reaches.
+ */
 @Config(sdk = [34], qualifiers = "w227dp-h227dp-round")
 @RunWith(RobolectricTestRunner::class)
 class ActivityDetailContentTest {
     private companion object {
         val NOTED = PreviewPayment.copy(feeSats = 250uL, message = "Coffee and two croissants at the corner bakery")
+        val SHORT = PreviewPayment.copy(isSent = false, feeSats = 0uL)
+
+        /** How far the middle of a centered detail may sit from the middle of the screen. */
+        val CENTER_TOLERANCE = 6.dp
     }
 
     @get:Rule
@@ -39,6 +50,13 @@ class ActivityDetailContentTest {
     @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
     fun `a sent payment with a fee and a note scrolls to its status on the smallest round screen`() =
         assertStatusReached()
+
+    @Test
+    fun `a payment that fits sits in the middle of the screen`() = assertCentered()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `a payment that fits sits in the middle of the smallest round screen`() = assertCentered()
 
     @Test
     fun `the note shows awake and hides in ambient mode, with the amount`() {
@@ -61,10 +79,22 @@ class ActivityDetailContentTest {
         composeRule.onNodeWithTag("WatchActivityDetailTime").assertIsDisplayed()
     }
 
-    private fun setContent() {
+    private fun assertCentered() {
+        setContent(SHORT)
+        composeRule.waitForIdle()
+
+        val screen = composeRule.onRoot().getUnclippedBoundsInRoot()
+        val top = composeRule.onNodeWithTag("WatchActivityDetailAmount", useUnmergedTree = true)
+            .getUnclippedBoundsInRoot().top
+        val bottom = composeRule.onNodeWithTag("WatchActivityDetailStatus").getUnclippedBoundsInRoot().bottom
+        val offset = (top + bottom) / 2 - (screen.top + screen.bottom) / 2
+        assertTrue(offset < CENTER_TOLERANCE && -offset < CENTER_TOLERANCE, "content middle is $offset off center")
+    }
+
+    private fun setContent(payment: WatchPayment = NOTED) {
         composeRule.setContent {
             WearPreview {
-                ActivityDetailContent(payment = NOTED, unit = BitcoinDisplayUnit.MODERN, isAmbient = isAmbient)
+                ActivityDetailContent(payment = payment, unit = BitcoinDisplayUnit.MODERN, isAmbient = isAmbient)
             }
         }
     }
