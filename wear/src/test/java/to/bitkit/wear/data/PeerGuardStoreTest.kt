@@ -1,5 +1,9 @@
 package to.bitkit.wear.data
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -67,6 +71,7 @@ class PeerGuardStoreTest : BaseUnitTest() {
     private val settingsFile by lazy { File(folder.root, "datastore/settings.preferences_pb") }
     private var scope: CoroutineScope? = null
     private var link: WatchLinkStore? = null
+    private var dataStore: DataStore<Preferences>? = null
     private var now = 1_000L
 
     @Test
@@ -148,6 +153,18 @@ class PeerGuardStoreTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a stored sends list that cannot be decoded is replaced by the next one`() = test {
+        val sut = open().first
+        dataStore?.edit { it[stringPreferencesKey("peer_sends")] = "not json" }
+        val send = OpenSend("key-0", paymentHash = HASH, startedAtSecs = 900)
+
+        sut.setSends(listOf(send))
+
+        assertEquals(listOf(send), sut.sends())
+        close()
+    }
+
+    @Test
     fun `the wallet's wipe clears everything the phone said`() = test {
         val (sut, settings) = open()
         sut.setInvoices(listOf(PeerInvoice(HASH, 2_000)))
@@ -162,7 +179,7 @@ class PeerGuardStoreTest : BaseUnitTest() {
 
     private suspend fun open(): Pair<SettingsPeerGuardStore, SettingsStore> {
         val opened = CoroutineScope(testDispatcher + Job()).also { scope = it }
-        val dataStore = settingsDataStore(opened) { settingsFile }
+        val dataStore = settingsDataStore(opened) { settingsFile }.also { this.dataStore = it }
         val settings = SettingsStore(dataStore, WipeMarker(lazy { File(folder.root, "seed") }))
         val records = WatchLinkStore(dataStore).also { link = it }
         if (records.load() == null) records.update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", 1) }
