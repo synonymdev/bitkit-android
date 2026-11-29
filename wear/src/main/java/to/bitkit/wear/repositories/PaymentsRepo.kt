@@ -793,10 +793,6 @@ private fun Payment.toWatchPayment() = WatchPayment(
     message = message(),
 )
 
-/**
- * The payment's note: an LNURL comment the payer wrote, which the phone keeps over the invoice's description, or
- * else the invoice's description. Null when it has none.
- */
 private fun Payment.message(): String? {
     val note = when (val details = details) {
         is PaymentDetails.Lightning ->
