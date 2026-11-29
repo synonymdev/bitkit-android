@@ -17,8 +17,7 @@
     <action>Verify "WatchSendAmount" reads "1 000"</action>
     <action>Verify "WatchSendAmountSymbol" reads "₿"</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
-    <action>Verify at once that `adb shell uiautomator dump` lists "WatchConfetti" (README, top): the confetti falls for under 2 s</action>
+    <action>Run `adb shell 'for i in $(seq 20); do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; d=$(cat /sdcard/x.xml 2&gt;/dev/null); case "$d" in *WatchSendSent*) break;; esac; done; echo "$d" | grep -oE "WatchSendSent|WatchConfetti" | sort -u'`, which waits up to about 20 s for the check and looks in that same dump for the confetti (README › The confetti), and verify it prints both "WatchConfetti" and "WatchSendSent"</action>
     <action>Verify "WatchSendResultAmount" reads "1 000"</action>
     <action>Verify from a screenshot that the check is purple</action>
     <action>Wait 4 s</action>
