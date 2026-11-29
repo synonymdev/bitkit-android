@@ -19,6 +19,7 @@ import to.bitkit.wear.ui.components.PageIndicatorPadding
 import to.bitkit.wear.ui.screens.activity.ActivityScreen
 import to.bitkit.wear.ui.screens.receive.ReceiveScreen
 import to.bitkit.wear.ui.screens.settings.SettingsScreen
+import to.bitkit.wear.ui.theme.SpendingTheme
 
 /**
  * The app's top level: pages swiped horizontally with a page indicator, opening on the balance. Swiping right on the
@@ -51,7 +52,7 @@ fun HomeScreen(
                 CompositionLocalProvider(LocalListBottomInset provides PageIndicatorPadding) {
                     when (pages[page]) {
                         HomePage.Balance -> BalancePage(viewModel = viewModel)
-                        HomePage.Receive -> ReceiveScreen(onQrClick = onReceiveClick)
+                        HomePage.Receive -> SpendingTheme { ReceiveScreen(onQrClick = onReceiveClick) }
                         HomePage.Activity -> ActivityScreen(onPaymentClick = onPaymentClick)
                         HomePage.Settings -> SettingsScreen(onAboutClick = onAboutClick)
                     }

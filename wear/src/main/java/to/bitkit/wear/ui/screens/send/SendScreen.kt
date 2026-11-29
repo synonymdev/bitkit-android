@@ -426,7 +426,7 @@ private fun Ended(
     StatusScreen(
         icon = icon,
         tint = when (result) {
-            SendResult.Sent -> Colors.Brand
+            SendResult.Sent -> MaterialTheme.colorScheme.primary
             null -> MaterialTheme.colorScheme.error
             else -> Colors.White64
         },

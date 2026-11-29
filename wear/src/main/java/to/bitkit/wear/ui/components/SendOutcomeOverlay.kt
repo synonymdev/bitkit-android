@@ -29,7 +29,7 @@ import to.bitkit.wear.R
 import to.bitkit.wear.ui.SendOutcomeViewModel
 import to.bitkit.wear.ui.ShownOutcome
 import to.bitkit.wear.ui.screens.home.DisplayAmount
-import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.ui.theme.SpendingTheme
 
 private val OUTCOME_ICON_SIZE = 48.dp
 
@@ -54,7 +54,7 @@ fun SendOutcomeOverlay(
         haptic.performHapticFeedback(if (outcome.isSent) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
     }
     BackHandler {}
-    OutcomeContent(outcome = outcome, modifier = modifier)
+    SpendingTheme { OutcomeContent(outcome = outcome, modifier = modifier) }
 }
 
 @Composable
@@ -92,7 +92,7 @@ internal fun OutcomeContent(
         Icon(
             painter = painterResource(if (outcome.isSent) R.drawable.ic_check else R.drawable.ic_close),
             contentDescription = null,
-            tint = if (outcome.isSent) Colors.Brand else MaterialTheme.colorScheme.error,
+            tint = if (outcome.isSent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
             modifier = Modifier.size(OUTCOME_ICON_SIZE)
         )
         SmallAmountRow(amount = outcome.amount, amountTag = "WatchOutcomeAmount")

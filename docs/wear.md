@@ -312,7 +312,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
   and `android layout`. `BezelPadding` and `BezelStrokeWidth` hold the ring's padding and stroke for other edge
   rings, such as hold-to-pay.
 - **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter
-  Tight; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
+  Tight; the send and receive screens (the Receive page, the receive QR, the send flow and the outcome overlay) in
+  the phone's spending purple instead (`SpendingTheme`, `Colors.Purple`, the phone's `Colors.Purple`), on their
+  buttons, rings and success icons, to say that the watch only spends and receives from the spending balance; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
   clear; no stacked button lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's
   button, anywhere on the watch: a confirm action is a short text `EdgeButton` named by what it does ("Match",
   "OK", "Remove", "Unpair", "New invoice"), and cancelling is the watch's swipe-to-dismiss.
@@ -373,7 +375,7 @@ in any other state.
     outcome was unknown, and ends sent or failed within its own 10 s shows that on its own result. The watched
     payment is then forgotten untold, and QuickPay keeps one count for the one payment: the earlier attempt's,
     with the retry's taken out, or none when it failed.
-  - Told once. The outcome shows for 2 s, with a haptic: a check in Brand orange for sent (`WatchOutcomeSent`)
+  - Told once. The outcome shows for 2 s, with a haptic: a check in the spending purple for sent (`WatchOutcomeSent`)
     or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
     (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
     the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
