@@ -951,6 +951,10 @@
     <string name="wallet__send">Enviar</string>
     <string name="wallet__receive">Receber</string>
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>
+    <string name="wallet__send_pay_on_watch">Pagar no relógio</string>
+    <string name="wallet__send_pay_on_watch_busy">O relógio está ocupado com outro pagamento.</string>
+    <string name="wallet__send_pay_on_watch_sent">Enviado para o relógio. Mantenha premido lá para pagar.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">O relógio não está acessível.</string>
     <string name="wallet__send_paykit_no_route__description">Este contacto não tem nenhum método de pagamento que a Bitkit possa usar agora.</string>
     <string name="wallet__send_paykit_no_route__title">Não é possível pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Um levantamento anterior do seu saldo de gastos ainda está a ser concluído. Tente novamente quando terminar.</string>

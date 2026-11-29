@@ -6,6 +6,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -38,6 +39,8 @@ import to.bitkit.wearlink.LinkTransport
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PayRequestDoc
+import to.bitkit.wearlink.PayResult
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.Removal
@@ -75,6 +78,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         const val NOW = 1_800_000_000_000L
         const val MNEMONIC = "abandon abandon about"
         const val PASSPHRASE = "pass"
+        const val INVOICE = "lnbcrt10u1pexample"
         val HASH = "ab".repeat(32)
         val OWN_HASH = "cd".repeat(32)
 
@@ -107,6 +111,9 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         var quickPay: QuickPayDoc? = null
         var sends: List<OpenSend>? = null
     }
+    /** The payment requests the watch was handed, and what it answers. */
+    private val payRequests = mutableListOf<PayRequestDoc>()
+    private var payAnswer = PayResult.Received
     private val storedSeeds = mutableListOf<SeedPayload>()
     private var erases = 0
     private var nowMs = NOW
@@ -156,6 +163,11 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 override suspend fun clearPeerState() = Unit
 
                 override fun onPhonePaired() = Unit
+
+                override suspend fun onPayRequest(request: PayRequestDoc): PayResult {
+                    payRequests += request
+                    return payAnswer
+                }
             },
             info = { WatchInfo("1.0", isLockSet = false) },
             nowMs = { nowMs },
@@ -831,4 +843,96 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(Handshake.ID_BYTES, first.size)
         assertTrue(first.contentEquals(store.installId()))
     }
+
+    // region payment handoff
+
+    private fun TestScope.handOff(): MutableList<PayOnWatchResult> {
+        val results = mutableListOf<PayOnWatchResult>()
+        backgroundScope.launch { sut.payOnWatch(INVOICE).collect { results += it } }
+        runCurrent()
+        return results
+    }
+
+    @Test
+    fun `the paired watch is reachable only while it is paired and connected`() = test {
+        setUp()
+        assertFalse(sut.isWatchReachable())
+
+        pair()
+        assertTrue(sut.isWatchReachable())
+
+        network.isConnected = false
+        assertFalse(sut.isWatchReachable())
+    }
+
+    @Test
+    fun `a handed-off request reaches the watch and its link opens there`() = test {
+        setUp()
+        pair()
+
+        val results = handOff()
+
+        assertEquals(listOf(PayOnWatchResult.Sent), results)
+        val request = payRequests.single()
+        assertEquals(INVOICE, request.input)
+        assertEquals(LinkPaths.payUri(request.id), network.opened.last())
+    }
+
+    @Test
+    fun `a busy watch is said to be busy, and nothing opens on it`() = test {
+        setUp()
+        pair()
+        payAnswer = PayResult.Busy
+        val opened = network.opened.size
+
+        assertEquals(listOf(PayOnWatchResult.Busy), handOff())
+        assertEquals(opened, network.opened.size)
+    }
+
+    @Test
+    fun `a watch that is away, or refuses, is not reachable`() = test {
+        setUp()
+        pair()
+        payAnswer = PayResult.Refused
+        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+
+        network.isConnected = false
+        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+    }
+
+    @Test
+    fun `a watch that never answers is not reachable once the wait ends`() = test {
+        setUp()
+        pair()
+        network.intercept = { if (it.path.endsWith(LinkPaths.PAY_RESULT)) null else it.payload }
+
+        val results = handOff()
+        assertTrue(results.isEmpty())
+        testScheduler.advanceTimeBy(11_000)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Unreachable), results)
+    }
+
+    @Test
+    fun `a request the watch dropped later for a send under way turns the line to busy`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay(payRequests.single().id, PayResult.Busy)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent, PayOnWatchResult.Busy), results)
+    }
+
+    @Test
+    fun `no request is handed over without a pairing`() = test {
+        setUp()
+
+        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+        assertTrue(payRequests.isEmpty())
+    }
+
+    // endregion
 }
