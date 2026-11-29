@@ -267,7 +267,6 @@ class QuickPayRepoTest : BaseUnitTest() {
             gated.copy(isWatchQuickPayEnabled = false, watchQuickPayAmount = 1, watchQuickPayDailyLimitMultiplier = 1),
             settingsData.value,
         )
-
     }
 
     @Test

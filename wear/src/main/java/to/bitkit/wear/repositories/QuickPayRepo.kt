@@ -30,10 +30,10 @@ import kotlin.time.Duration.Companion.seconds
  * Decides whether a payment goes out under QuickPay on the watch, by the settings the phone sets and the watch
  * imports and never sets, and by the rules of the phone's own `QuickPayRepo`: the same rate, rounding and daily
  * count. QuickPay is off on the watch until the phone's user turns it on for the watch, and holds only while the
- * phone's own QuickPay is on too. The amount of one payment is held to the lower of the watch's own QuickPay amount and
- * the phone's, so the watch never skips the hold for a payment the phone itself would ask about, and the day's
- * payments to two limits: the watch's own daily limit for what the watch spent, and the phone's daily limit, which is
- * the wallet's, for what the watch spent with what a paired phone last said it spent on the watch's day
+ * phone's own QuickPay is on too. The amount of one payment is held to the lower of the watch's own QuickPay amount
+ * and the phone's, so the watch never skips the hold for a payment the phone itself would ask about, and the day's
+ * payments to two limits: the watch's own daily limit for what the watch spent, and the phone's daily limit, which
+ * is the wallet's, for what the watch spent with what a paired phone last said it spent on the watch's day
  * (`docs/wear.md`, QuickPay, and Pairing › Shared guards). It reads the settings as last imported, however long ago.
  * Everything that is missing or unreadable answers no.
  */
@@ -90,8 +90,9 @@ class QuickPayRepo internal constructor(
     /**
      * Whether a payment of [amountSats], its fee not counted, may skip the hold to pay; if so it is counted against
      * today's limits and returned as what [release] takes back. It may when QuickPay is on for the watch and on the
-     * phone in the last import, the amount is no more than the lower of the watch's and the phone's QuickPay amounts, in
-     * sats and in unrounded dollars at the dollar rate (the phone checks the one when it offers QuickPay and the other when it pays), today's
+     * phone in the last import, the amount is no more than the lower of the watch's and the phone's QuickPay amounts,
+     * in sats and in unrounded dollars at the dollar rate (the phone checks the one when it offers QuickPay and the
+     * other when it pays), today's
      * QuickPay payments from this watch stay within the watch's daily limit with it, and those from this watch and the
      * paired phone stay within the phone's daily limit with it. Any failure to read or count, also of the phone's
      * count, answers null.
