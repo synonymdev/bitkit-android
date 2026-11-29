@@ -1,8 +1,9 @@
 # Bitkit on Wear OS
 
 > Do not publish the watch app yet: two live Spark instances on one seed are unsafe until #2152 is resolved. The
-> one place the phone and the watch are opened on one seed together is the local `./spark` stack with throwaway
-> funds, for the shared-guard journeys (`journeys/wear/README.md`).
+> phone and the watch are opened on one seed together only for the journeys `journeys/wear/README.md` › Two apps on
+> one wallet allows: the pairing journeys on a throwaway wallet with no funds, and the shared-guard journeys on the
+> local `./spark` stack only.
 
 The `:wear` module is a standalone Wear OS app (issue #2105, epic #2077). It runs its own Spark wallet through the
 Breez SDK, with no LDK node, no Room database and no Firebase. It needs no phone nearby: it adopts the phone's
@@ -1108,8 +1109,8 @@ for delivery after a reconnect. Each device publishes its three when the pairing
 | Document | Writer's content | Reader's rule |
 |---|---|---|
 | `p2w/invoices`, `w2p/invoices` | the payment hashes and expiries of its own unexpired invoices, the 1 000 that expire last: a format byte, the count, then 40 bytes each | refuses to pay them: the phone's toast "Cannot Pay Own Invoice", the watch's "Can't pay own invoice" |
-| `p2w/quickpay`, `w2p/quickpay` | the day it last counted, as an ISO date of its own clock, and the US cents it spent under QuickPay that day | adds the cents to its own count when the day equals its own, and ignores them otherwise |
-| `p2w/sends`, `w2p/sends` | its open sends: noted before they go out and kept until it learned their outcome, each with the idempotency key it went out under, the invoice's payment hash and expiry, or the Spark payee of a transfer, and its start time; the newest 200 | refuses to send an invoice the other lists as open, for 5 minutes from its start: "Pending" |
+| `p2w/quickpay`, `w2p/quickpay` | the day it last counted, as an ISO date of its own clock, and the US cents it spent under QuickPay that day; before it counted anything, an empty day and 0 | adds the cents to its own count when the day equals its own, and ignores them otherwise |
+| `p2w/sends`, `w2p/sends` | its open sends: noted before they go out and kept until it learned their outcome, each with the idempotency key it went out under, the invoice's payment hash and expiry (which no reader uses), or the Spark payee of a transfer, and its start time; the newest 200 | refuses to send an invoice the other lists as open, for 5 minutes from its start: "Pending" |
 
 - **Invoices.** Each device keeps the other's hashes apart from its own, and each document replaces the last: the
   watch in `PeerGuardStore` (in the settings file), never in `OwnInvoiceStore`, whose 200 entries the phone's could
@@ -1120,10 +1121,13 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   works as for an unpaired device. The own store's rule, a guard that cannot tell refuses, is unchanged. An invoice
   made while the two are apart is unknown to the other until they reconnect.
 - **Bounded by the reader's clock.** What a peer says is cut to the reader's clock when it arrives
-  (`LinkGuards`): no expiry is taken further ahead than 7 days (`MAX_EXPIRY_AHEAD_SECS`, above the day a phone
-  invoice and the hour a watch invoice live), and no send's start later than now. So a peer whose clock runs
-  ahead, or a document forged with the link key, cannot leave anything that holds for good: an invoice is refused
-  for a week at most, an open send holds for minutes, a count for its day.
+  (`LinkGuards`): no invoice expiry is taken further ahead than 7 days (`MAX_EXPIRY_AHEAD_SECS`, above the day a
+  phone invoice and the hour a watch invoice live), and no send's start later than now. A send the next document
+  lists again keeps the start it was stored with (`LinkGuards.keptStarts`), so a writer whose clock runs ahead does
+  not renew it each time its document arrives. A stored start later than the reader's now means the reader's clock
+  went back since, and the send is then stale (`LinkGuards.isStale`). So a peer whose clock runs ahead, or a
+  document forged with the link key, cannot leave anything that holds for good: an invoice is refused for a week at
+  most, an open send holds for minutes, a count for its day.
 - **Versions.** The invoices document is binary and starts with a format byte. A reader refuses another format and
   ignores whatever follows the invoices the count declares, which is where a later build adds to the format. The
   other two are JSON, read with unknown fields ignored.
@@ -1131,16 +1135,21 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   multiplier) is the wallet's: phone and watch together stay within it. The watch's `QuickPayRepo` passes the
   phone's cents of the day to `QuickPaySpendStore.reserve`, and the phone's `QuickPaySpendStore` adds the watch's to
   the spend its reserve and `canApply` check, but never writes them into its own count, which is what it publishes.
-  Each count has one writer, so a release on one side just publishes a lower number. A count that cannot be read
+  Each count has one writer, so a release on one side just publishes a lower number. A device that has counted
+  nothing publishes an empty day and 0, so a new pairing replaces any count an earlier one left. A count that
+  cannot be read
   answers no, as the rest of QuickPay does: the payment asks for the hold or the swipe. Apart, each side uses the
   other's last count, so the two can together go over the limit by what the other spent since, at most one day's
-  limit. A per-device cap for the watch comes with part 3.
+  limit. A send the watch made under QuickPay and still watches, cut off inside the call, that the phone then pays
+  under QuickPay after the 5 minutes below, is one payment both count, so the day's shared limit is used twice for
+  it. That only refuses more, and ends with the day. A per-device cap for the watch comes with part 3.
 - **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
   again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
   noted) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
   watch shows "Pending", the phone its pending screen, as for a send Spark lists as under way. It stops counting
-  when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), 5 minutes
-  after its start (below), or a day after the invoice expired. A list that cannot be read refuses nothing: the two
+  when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), or 5
+  minutes after its start (below); the start bounds every open send, so the invoice's expiry decides nothing. A
+  list that cannot be read refuses nothing: the two
   derive the same idempotency key for an invoice's attempt (`SparkSendKey`), so Spark pays it once anyway; the rule
   closes the window in which the other's send is out and not yet listed, and spares the second device a send of
   unknown outcome.
@@ -1157,7 +1166,9 @@ for delivery after a reconnect. Each device publishes its three when the pairing
 - **Spark-address transfers.** The watch adds the phone's open transfers to the same payee to the lookup it makes
   before such a send: completed is "Already paid", failed is over, pending is "Pending", and one Spark does not
   list is "Pending" for the same 5 minutes from its start and nothing after. The phone sends no transfers to Spark
-  addresses today, so it publishes none, and reads the watch's only for invoices.
+  addresses today, so it publishes none, and reads the watch's only for invoices. A transfer's key is random per
+  device, not shared as an invoice's is, so before the phone publishes transfers the watch has to reuse a stale
+  phone transfer's listed key, or hold transfers without the time limit; otherwise both could pay.
 - **The phone's open sends** are its Spark sends held as of unknown outcome (`sparkUncertainSends`, with
   `sparkSendAttemptIds` and the attempt's expiry). A hold an older build left without its key goes out with an
   empty key, which no failed payment matches, so it holds for its 5 minutes. **The watch's** are
@@ -1165,19 +1176,21 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   before and published without one.
 - **One publisher for each document.** Each app has one coroutine per document, which publishes it when the pairing
   is made, when its content changes, and when it is asked to publish again; so a newer document is never followed
-  by an older snapshot. A publish that fails is logged and made again at the next change or request.
+  by an older snapshot. A publish that fails is logged and made again at the next change or request, or when the
+  app starts: no retry runs in between, so a new invoice whose publish failed stays unknown to the other until
+  then, and a "settled" that did not go out holds the other for its 5 minutes at most.
 - **Arriving before the other noted the pairing.** A document sent before the other side noted the pairing is
   dropped there, and the carrier does not replay it. So each side publishes its three again once it knows the
   other has noted the pairing: the phone at the watch's first status of the pairing (`PhoneLink`'s
   `onWatchPaired`), whatever that status says of the settings, and the watch when the phone's `p2w/control` says
   paired (`onPhonePaired`). Separately, the phone publishes its settings again when a status shows none applied.
-- **Unpair, re-pair, wipe.** The end of a pairing, either side's, clears the other's count and open sends on both
-  devices, and withdraws the documents from the carrier; a new pairing clears them again before its first
-  document. A clear that fails does not stop the pairing's end: the record, the published documents and the keys
-  still go, and the watch still lets the backup import hold again. The phone reads what a watch said only while
-  it has a pairing, and drops the watch's invoice hashes with it. The watch keeps the phone's invoice hashes until
-  they expire: they are the wallet's own whoever made them. Its count and open sends, if a clear failed, are
-  bounded as above and replaced by the next pairing. The watch's wipe clears all of it with the settings file;
+- **Unpair, re-pair, wipe.** The end of a pairing, either side's, clears the other's invoice hashes, count and open
+  sends on both devices, and withdraws the documents from the carrier; a new pairing clears them again before its
+  first document. A clear that fails is logged and does not stop the pairing's end: the record, the published
+  documents and the keys still go, and the watch still lets the backup import hold again. Each device reads what
+  the other said only while it has a pairing, so what a failed clear left holds nothing, and the next pairing's
+  documents replace it. Once unpaired, a device that still holds the wallet can pay the other's invoices again,
+  at a fee, as for any unpaired pair (Self-send guard). The watch's wipe clears all of it with the settings file;
   the phone's reset forgets the watch, which clears the link store's.
 - **Size on the watch.** The phone's up to 1 000 invoices are one string set of about 75 KB in the watch's
   settings file, which every settings write rewrites. They stay there, so the one wipe note covers them; a file of
