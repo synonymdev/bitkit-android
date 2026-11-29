@@ -140,6 +140,8 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `quickpay-on-app-start.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
 | `quickpay-over-limit-holds.xml` | local, the private settings wallet, and a phone that wrote its settings | yes, 12 000 sats |
 | `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
+| `send-phone-invoice-guard.xml` | local, phone and watch paired over the debug socket | yes, any balance above 0 |
+| `quickpay-shared-daily-limit.xml` | local, phone and watch paired over the debug socket | yes, 20 000 sats |
 
 The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
 build uses whatever its Spark network is: a watch on the local `./spark` stack reads the same backup as one on hosted
@@ -432,6 +434,11 @@ Notes:
 - The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
   keys of each emulator.
 - To go back to the Data Layer, delete the file on both devices and restart both apps.
+- The two shared-guard journeys (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`) also pay, so
+  both apps run on the local `./spark` stack: the watch as in [Local ./spark stack](#local-spark-stack), the phone
+  as in the `spark-regtest` skill (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Both
+  hold one wallet (pair by `pair-same-wallet.xml`), so they share one Spark balance; fund it once. Run each `adb
+  reverse` of the stack's ports on both devices, with `-s`.
 
 ### Restart
 
@@ -820,7 +827,7 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
 These need capabilities the journey environment lacks: a watch paired with the phone over the Wear Data Layer,
 which needs the companion app and a Google account, and a watch with a hardware Keystore. Run them with a phone
 and a physical Wear OS watch that are paired in the system, both with builds of the same flavor signed with the
-same key. Tests 1 to 8 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
+same key. Tests 1 to 8 and 10 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
 builds (`assembleDevRelease` of both apps with a local keystore).
 
 1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
@@ -875,3 +882,12 @@ builds (`assembleDevRelease` of both apps with a local keystore).
 8. **Wipe the phone's wallet** (Settings › Reset): the watch shows not paired and keeps its wallet.
 9. **Release build has no socket.** With the `wearlink-socket` file created by hand in a release-signed build's
    data (rooted device or emulator): the app still uses the Data Layer, and nothing listens on port 47115.
+10. **Shared guards over the Data Layer.** Paired over the system's Data Layer as in test 2, both on the same
+    network's Spark.
+    - 10a. Make an invoice on the phone's Receive and open it on the watch (an NFC tag or the phone's share sheet):
+      "Can't pay own invoice". The same the other way round: the phone's toast "Cannot Pay Own Invoice".
+    - 10b. With QuickPay at $5 and 1×, pay $3 by QuickPay on the phone, then a $3 invoice on the watch: the watch
+      asks for the hold.
+    - 10c. With the watch out of range, make an invoice on the watch and open it on the phone: the phone pays it
+      while the two are apart (known gap); back in range and after a few seconds, a second watch invoice is refused.
+    - Not run yet.

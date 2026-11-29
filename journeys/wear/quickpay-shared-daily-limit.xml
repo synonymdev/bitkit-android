@@ -1,0 +1,27 @@
+<journey name="wear quickpay shared daily limit">
+  <description>
+    A paired phone and watch share one QuickPay daily limit, the phone's (docs/wear.md › Pairing › Shared guards):
+    each publishes what it spent under QuickPay today, and each adds the other's count of the same day. With QuickPay
+    at $5 and 1× on the phone, a payment of about $3 by QuickPay on the phone leaves too little of the day's $5 for
+    another $3 on the watch, which then holds. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired by pair-same-wallet.xml,
+    both apps on the local ./spark stack with a Spark balance of at least 20 000 sats, and no QuickPay payment made
+    on either today. Phone: Local Currency USD, on Home. Watch: on the Balance page with the loading ring stopped and
+    a fiat value showing. Note N, the sats worth $3 at the dollar rate the phone shows (Settings › Local Currency).
+    README › Holding to pay has the hold gesture.
+  </description>
+  <actions>
+    <action>On the phone, open Settings ▸ QuickPay (tag "QuickpaySettings"), turn QuickPay on (tag "QuickpayToggle") with the amount slider at $5 and the daily limit slider at 1×, and return to the wallet overview</action>
+    <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
+    <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;first&gt;</action>
+    <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;first&gt;" to.bitkit.dev`</action>
+    <action>Verify the phone pays it without the swipe: the QuickPay screen opens and ends on the sent sheet</action>
+    <action>Wait 5 s for the phone's count to reach the watch</action>
+    <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;second&gt;</action>
+    <action>Run `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;second&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 10 s until "WatchSendHold" is listed on the watch, and verify "WatchSendSent" does not get listed within 5 s: the day's limit counts the phone's payment</action>
+    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
+    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
+  </actions>
+</journey>

@@ -467,8 +467,9 @@ in any other state.
   attempt number than the phone: when the phone's attempt failed before it reached the operators and its next
   attempt is in flight, unseen by the watch's sync, the watch's send under the first key is a second payment of
   the invoice. The same holds the other way round for a send of unknown outcome on the watch that the phone's list
-  does not show. A transfer to a Spark address has no shared key at all: the phone and the watch each pay it when
-  asked. Pairing closes both by sharing the send records.
+  does not show. A transfer to a Spark address has no shared key at all. A paired phone and watch share their open
+  sends, and each refuses an invoice the other lists as open (Pairing › Shared guards); an unpaired pair keeps this
+  gap, and so does a paired one for a send started while the two were apart.
 - **QuickPay.** `PaymentsRepo.skipConfirmation` is the one place that decides whether a send skips the review and
   the hold to pay. See QuickPay below.
 
@@ -494,8 +495,9 @@ usual result screens, only when every one of these holds:
   turned into sats at the dollar rate, rounded half up, and the invoice's sats are compared with that. The
   invoice's unrounded dollar value is compared with the QuickPay amount too, which is the phone's check when it
   pays: where the sats rounded up, the last sat is worth a fraction of a cent too much and is reviewed.
-- Today's QuickPay payments from this watch, with this one, stay within the daily limit. The payment counts as its
-  dollar value in cents, rounded half up and at least one cent, as on the phone.
+- Today's QuickPay payments from this watch, with this one, and those a paired phone last said it made today stay
+  within the daily limit. The payment counts as its dollar value in cents, rounded half up and at least one cent, as
+  on the phone.
 - The wearer is there: the first of the two differences below.
 
 The rate is the last one the watch fetched, whatever its age: the phone has no age limit on its rates either. The
@@ -553,9 +555,10 @@ or a count that cannot be read.
   applies on the watch from the first import after the phone uploaded its settings. A watch that cannot read the
   backup, as without a network, and a phone that could not upload it, leave the old settings in force. The Phone
   settings row shows when they were last imported.
-- **Known gap: two counts.** The phone keeps its own count of the day's QuickPay payments and the watch cannot read
-  it, so the phone and the watch each allow the daily limit: together up to twice the limit a day. Pairing (a later PR)
-  is where the two can share one count.
+- **Two counts, one limit when paired.** Each device keeps its own count of the day's QuickPay payments. A paired
+  phone and watch tell each other theirs and stay together within the phone's daily limit (Pairing › Shared
+  guards). **Known gap:** unpaired, each allows the daily limit, together up to twice it a day; paired but apart,
+  the two can go over it by what the other spent since they last reached each other.
 - **Known limit: a link sent from the phone.** Being there is measured as the watch unlocked, the app on screen
   and out of ambient mode. It is not measured as a look or a touch: the watch has no sensor it could ask. An app on
   the paired phone can open a `lightning:` link on the watch (`RemoteActivityHelper`) while the wearer looks at the
@@ -863,10 +866,9 @@ the local regtest stack on 2026-11-27: with the setting off the invoice had the 
 on it gained the hint above, whose node equalled the identity key. The SDK itself prices a payment of the wallet's
 own invoice without complaint.
 
-**Known gap.** A device does not know the invoices the other one created: the watch pays an invoice the phone made,
-and the phone one the watch made, until the two share their hashes. Both stores take hashes from outside
-(`OwnInvoiceStore.add`, `CacheStore.addSparkOwnInvoice`), which the pairing work (a later PR) uses to merge them. An
-unpaired watch has no way to learn the phone's invoices. The watch runs the guard when an input is read, if the
+**Paired devices share their invoices** (Pairing › Shared guards): the watch keeps the phone's hashes apart from its
+own, and the phone adds the watch's to its cache. **Known gap:** an unpaired watch has no way to learn the phone's
+invoices, and a paired one learns of an invoice made while the two were apart only once they reconnect. The watch runs the guard when an input is read, if the
 wallet is ready then, and always before a send is priced, also on the invoice an LNURL service returns; a guard
 that cannot tell refuses the send.
 
@@ -876,9 +878,9 @@ The phone app and the watch app can be linked. Pairing does three things: it let
 sending it the wallet, it gives the phone a live, authenticated way to push its settings to the watch, and it lets
 the phone unpair the watch or erase its wallet. The watch still works without it, by the backup import above.
 
-This is part 1 of the pairing work. Parts 2 and 3 are later PRs and are named where they attach: part 2 shares the
-self-send guard's invoice hashes, the QuickPay counts and the send records; part 3 adds watch-specific limits, a
-payment handed from the phone to the watch and the prompt to install the watch app.
+Part 2 of the pairing work adds the shared guards: the self-send guard's invoice hashes, the QuickPay counts and
+the open sends travel both ways (Shared guards, below). Part 3, a later PR, adds watch-specific limits, a payment
+handed from the phone to the watch and the prompt to install the watch app.
 
 - **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
   phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
@@ -1114,10 +1116,71 @@ associated data. One key per direction, so a message cannot be sent back to its 
   does not turn QuickPay off while a push holds. Each of these checks and its write are one settings edit, so a
   push that lands while an import runs is never undone by it. When the pairing ends, the import holds again.
 - **A seam for another source.** The Data Layer is how the phone's state reaches the watch today. The watch may one
-  day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings now, and in
-  part 2 the invoice hashes, the QuickPay counts and the send records, land in the watch's stores through it, and
-  the guards read the stores. A source can be added or replaced without touching a guard. On the phone,
+  day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings, the invoice
+  hashes, the QuickPay count and the open sends land in the watch's stores through it, and the guards read the
+  stores. A source can be added or replaced without touching a guard. On the phone,
   `WatchLinkRepo` is the one place that publishes them. The watch stays read-only on VSS.
+
+### Shared guards
+
+The phone and the watch spend from one Spark wallet. Three guards would each work on one device alone; paired, each
+device tells the other what it needs, as three more documents per direction (`:wearlink` `LinkGuards`). Each is a
+full snapshot with one writer, the device it describes, encrypted in the envelope above and stored by the carrier
+for delivery after a reconnect. Each device publishes its three when the pairing is made and whenever one changes.
+
+| Document | Writer's content | Reader's rule |
+|---|---|---|
+| `p2w/invoices`, `w2p/invoices` | the payment hashes and expiries of its own unexpired invoices, the 1 000 that expire last, 40 bytes each | refuses to pay them: "Cannot Pay Own Invoice" |
+| `p2w/quickpay`, `w2p/quickpay` | the day it last counted, as an ISO date of its own clock, and the US cents it spent under QuickPay that day | adds the cents to its own count when the day equals its own, and ignores them otherwise |
+| `p2w/sends`, `w2p/sends` | its open sends: noted before they go out and kept until it learned their outcome, each with the idempotency key it went out under, the invoice's payment hash and expiry, or the Spark payee of a transfer, and its start time; the newest 200 | refuses to send an invoice the other lists as open: "Pending" |
+
+- **Invoices.** The watch keeps the phone's hashes in a store of their own (`PeerGuardStore`, in the settings file),
+  never in `OwnInvoiceStore`, whose 200 entries the phone's could push out. `WalletSelfSendGuard` asks both. The
+  phone adds the watch's to `CacheStore.sparkOwnInvoices`, whose 2 000 hold the watch's 200, and `SparkRepo.isOwnInvoice`
+  is unchanged. A phone set that never arrived, or cannot be read, refuses nothing: the guard then works as for an
+  unpaired watch. The own store's rule, a guard that cannot tell refuses, is unchanged. An invoice made while the
+  two are apart is unknown to the other until they reconnect.
+- **QuickPay count: one daily limit for the wallet.** The phone's daily limit (the QuickPay amount times the
+  multiplier) is the wallet's: phone and watch together stay within it. The watch's `QuickPayRepo` passes the
+  phone's cents of the day to `QuickPaySpendStore.reserve`, and the phone's `QuickPaySpendStore` adds the watch's to
+  the spend its reserve and `canApply` check, but never writes them into its own count, which is what it publishes.
+  Each count has one writer, so a release on one side just publishes a lower number. A count that cannot be read
+  answers no, as the rest of QuickPay does: the payment asks for the hold or the swipe. Apart, each side uses the
+  other's last count, so the two can together go over the limit by what the other spent since, at most one day's
+  limit. A per-device cap for the watch comes with part 3.
+- **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
+  again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
+  noted) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
+  watch shows "Pending", the phone its pending screen, as for a send Spark lists as under way. It stops counting
+  when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), or a day
+  after the invoice expired. A list that cannot be read refuses nothing: the two derive the same idempotency key
+  for an invoice's attempt (`SparkSendKey`), so Spark pays it once anyway; the rule closes the window in which the
+  other's send is out and not yet listed, and spares the second device a send of unknown outcome.
+- **Spark-address transfers.** The watch adds the phone's open transfers to the same payee to the lookup it makes
+  before such a send: completed is "Already paid", failed is over, anything else is "Pending". The phone sends no
+  transfers to Spark addresses today, so it publishes none, and reads the watch's only for invoices.
+- **The phone's open sends** are its Spark sends held as of unknown outcome (`sparkUncertainSends`, with
+  `sparkSendAttemptIds` and the attempt's expiry). A hold an older build left without its key goes out with an
+  empty key, which waits until the phone drops it. **The watch's** are `UncertainSendStore`'s notes, which now keep
+  the invoice's payment hash; a note written before that is read as before and published without one.
+- **Arriving before the other noted the pairing.** A document sent before the other side noted the pairing is
+  dropped there. The phone republishes its guards with its settings when the watch's first status shows nothing
+  applied; the watch republishes its own when the phone's `p2w/control` says paired after the watch noted the
+  pairing.
+- **Unpair, re-pair, wipe.** The end of a pairing, either side's, clears the other's count and open sends on both
+  devices, and withdraws the documents from the carrier; a new pairing clears the earlier pairing's. The invoice
+  hashes stay until they expire: they are the wallet's own whoever made them, and the phone keeps the watch's among
+  its own. The watch's wipe clears all of it with the settings file; the phone's reset clears the cache and the
+  link store.
+- **One writer, one seam.** On the phone `WatchLinkRepo` publishes the phone's documents and stores the watch's
+  (`WatchLinkStore` as `WatchGuardState`, read by `QuickPayRepo` and `SparkRepo`); on the watch `PhoneLinkRepo` does
+  the same through `PhoneStateSink`. A later source of the same state, such as VSS, would feed the same stores.
+- **Not logged:** invoices, hashes and keys. The apps log the number of invoices or sends that arrived.
+- **Tests.** `LinkGuardsTest` (both roles over the in-process carrier: delivery, replay, reflection, encryption,
+  malformed counts, the rules and the invoices encoding), `PhoneLinkRepoTest` and `WatchLinkRepoTest` (each app's
+  repository against the other role), `SelfSendGuardTest`, `PaymentsRepoTest`, `QuickPayRepoTest` and the store
+  tests on the watch, and `QuickPayRepoTest` and `SparkRepoTest` on the phone. Journeys:
+  `send-phone-invoice-guard.xml` and `quickpay-shared-daily-limit.xml` over the debug socket.
 
 ### Unpair, erase and wipe
 
@@ -1224,8 +1287,11 @@ Watch:
   wallet. Pairing again then succeeds by proof.
 - The phone publishes its settings to the watch; the wearer's own unit swap still lasts only until the phone's
   setting changes, as for the import.
-- Not in this part: the shared invoice hashes, QuickPay counts and send records (part 2); watch-specific limits,
-  the payment handoff and the install prompt (part 3). Until part 3 the watch's QuickPay follows the phone's.
+- The shared guards hold only while the two reach each other: what one device did while apart reaches the other on
+  reconnect (Shared guards). A send started on both within the moment it takes a document to cross is refused by
+  neither; Spark's shared idempotency key for an invoice still pays it once.
+- Not in this part: watch-specific limits, the payment handoff and the install prompt (part 3). Until part 3 the
+  watch's QuickPay follows the phone's, within the one daily limit the two share.
 
 ## Seed storage
 
