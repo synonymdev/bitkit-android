@@ -159,15 +159,43 @@ class LaunchRequestTest {
     }
 
     @Test
-    fun `a handed-off input is a lightning send that never goes out under quickpay`() {
-        assertEquals(LaunchRequest.Send("lightning:lnbcrt1x", isHandoff = true), LaunchRequest.handedOff("lnbcrt1x"))
-        assertEquals(
-            LaunchRequest.Send("lightning:lnbcrt1x", isHandoff = true),
-            LaunchRequest.handedOff("lightning:lnbcrt1x"),
-        )
-        assertNull(LaunchRequest.handedOff("bitcoin:bcrt1qexample"))
-        assertNull(LaunchRequest.handedOff("bitkitwear://pay?id=${"ab".repeat(16)}"))
-        assertNull(LaunchRequest.handedOff(" "))
+    fun `a handed-off bolt11 invoice with an amount is a send that never goes out under quickpay`() {
+        val id = "ab".repeat(16)
+        val expected = LaunchRequest.Send("lightning:lnbcrt10u1px", handoffId = id)
+
+        assertEquals(expected, LaunchRequest.handedOff(id, "lnbcrt10u1px"))
+        assertEquals(expected, LaunchRequest.handedOff(id, "lightning:lnbcrt10u1px"))
+        assertEquals(true, expected.isHandoff)
+        assertEquals(false, LaunchRequest.Send("lightning:lnbcrt10u1px").isHandoff)
+        listOf("lnbc2500u1px", "lntb1m1px", "lntbs15n1px", "LNBCRT20P1PX", "LIGHTNING:LNBC11PX").forEach {
+            assertEquals(true, LaunchRequest.handedOff(id, it)?.isHandoff, it)
+        }
+    }
+
+    @Test
+    fun `a handed-off input that is no bolt11 invoice with an amount is refused`() {
+        val id = "ab".repeat(16)
+
+        listOf(
+            "lnbcrt1pamountless",
+            "lightning:lnbc1pamountless",
+            "lnbcrt0u1px",
+            "lnbcrt10u1",
+            "lnbcrt10x1px",
+            "lnsb10u1px",
+            "lnurl1dp68gurn8ghj7example",
+            "lightning:lnurl1dp68gurn8ghj7example",
+            "lightning:user@example.com",
+            "user@example.com",
+            "lno1qgsqvgnwgcg35z6ee2h3yczraddm72xrfua9uve2rlrm9deu7xyfzr",
+            "lightning://lnbcrt10u1px",
+            "lightning:",
+            "bitcoin:bcrt1qexample?lightning=lnbcrt10u1px",
+            "lnurlp://example.com/pay",
+            "spark:sprt1example",
+            "bitkitwear://pay?id=$id",
+            " ",
+        ).forEach { assertNull(LaunchRequest.handedOff(id, it), it) }
     }
 
     private fun view(data: String) = LaunchRequest.from(Intent.ACTION_VIEW, data, open = null)

@@ -30,7 +30,7 @@ class LaunchGate @Inject constructor(
      * that is no [LaunchRequest.Send] becomes the tag's refusal, and a repeat of the last tap, told by the request
      * or else by [tapData], the tag's first record, is dropped. A [LaunchRequest.Handoff] becomes the send of the
      * request the phone handed over under its id, taken once; one dropped for a send under way is reported to the
-     * phone as busy.
+     * phone as busy, and one that is no request the watch takes as refused.
      */
     fun admit(request: LaunchRequest?, isTap: Boolean = false, tapData: String? = null): LaunchRequest? {
         if (request is LaunchRequest.Handoff && !isTap) return admitHandoff(request)
@@ -61,9 +61,23 @@ class LaunchGate @Inject constructor(
         }
         if (isSending) {
             Logger.info("Dropped a handed-off request during a send", context = TAG)
-            handoffs.onDropped(request.id)
+            handoffs.onDropped(request.id, isBusy = true)
             return null
         }
-        return LaunchRequest.handedOff(input)
+        return LaunchRequest.handedOff(request.id, input) ?: run {
+            Logger.info("Dropped a handed-off request the watch does not take", context = TAG)
+            handoffs.onDropped(request.id, isBusy = false)
+            null
+        }
+    }
+
+    /**
+     * The screens dropped [request] after it was admitted: with [isBusy] for a send that started meanwhile, and
+     * otherwise because nothing can show it, as outside Home. For a handed-off request the phone is told, busy or
+     * refused, so its line does not stay on "sent"; any other request is just gone.
+     */
+    fun onDrop(request: LaunchRequest, isBusy: Boolean) {
+        val id = (request as? LaunchRequest.Send)?.handoffId ?: return
+        handoffs.onDropped(id, isBusy)
     }
 }

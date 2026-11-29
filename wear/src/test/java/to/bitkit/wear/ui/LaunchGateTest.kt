@@ -10,6 +10,8 @@ import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.nfc.NfcTapFilter
 import to.bitkit.wearlink.HandoffInbox
 import to.bitkit.wearlink.PayRequestDoc
+import to.bitkit.wearlink.PayResult
+import to.bitkit.wearlink.PayResultDoc
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 
@@ -100,9 +102,12 @@ class LaunchGateTest {
 
     @Test
     fun `a handed-off request opens its send once, never under quickpay`() {
-        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+        handoffs.put(PayRequestDoc(ID, INVOICE))
 
-        assertEquals(SEND.copy(isHandoff = true), sut.admit(LaunchRequest.Handoff(ID)))
+        val admitted = sut.admit(LaunchRequest.Handoff(ID))
+
+        assertEquals(LaunchRequest.Send("lightning:$INVOICE", handoffId = ID), admitted)
+        assertEquals(true, (admitted as? LaunchRequest.Send)?.isHandoff)
         assertNull(sut.admit(LaunchRequest.Handoff(ID)))
     }
 
@@ -113,7 +118,7 @@ class LaunchGateTest {
 
     @Test
     fun `a handed-off request is not opened a minute after it arrived`() {
-        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+        handoffs.put(PayRequestDoc(ID, INVOICE))
         time += HandoffInbox.WINDOW_MS + 1
 
         assertNull(sut.admit(LaunchRequest.Handoff(ID)))
@@ -121,28 +126,62 @@ class LaunchGateTest {
 
     @Test
     fun `a handed-off request during a send is dropped and reported busy`() = runTest {
-        val dropped = mutableListOf<String>()
+        val dropped = mutableListOf<PayResultDoc>()
         backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { handoffs.dropped.collect { dropped += it } }
-        handoffs.put(PayRequestDoc(ID, "lnbcrt1invoice"))
+        handoffs.put(PayRequestDoc(ID, INVOICE))
         sendMonitor.begin()
 
         assertNull(sut.admit(LaunchRequest.Handoff(ID)))
 
-        assertEquals(listOf(ID), dropped)
+        assertEquals(listOf(PayResultDoc(ID, PayResult.Busy)), dropped)
         sendMonitor.end()
         assertNull(sut.admit(LaunchRequest.Handoff(ID)))
     }
 
     @Test
-    fun `a handed-off request that is no lightning request opens nothing`() {
+    fun `a handed-off request that is no bolt11 invoice with an amount opens nothing and is refused`() = runTest {
+        val dropped = mutableListOf<PayResultDoc>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { handoffs.dropped.collect { dropped += it } }
         handoffs.put(PayRequestDoc(ID, "bitcoin:bcrt1qexample"))
+        handoffs.put(PayRequestDoc(OTHER_ID, "lnbcrt1pamountless"))
 
         assertNull(sut.admit(LaunchRequest.Handoff(ID)))
+        assertNull(sut.admit(LaunchRequest.Handoff(OTHER_ID)))
+
+        assertEquals(
+            listOf(PayResultDoc(ID, PayResult.Refused), PayResultDoc(OTHER_ID, PayResult.Refused)),
+            dropped,
+        )
+    }
+
+    @Test
+    fun `a handed-off request the screens drop is reported, busy for a send and refused otherwise`() = runTest {
+        val dropped = mutableListOf<PayResultDoc>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { handoffs.dropped.collect { dropped += it } }
+        val handoff = LaunchRequest.Send("lightning:$INVOICE", handoffId = ID)
+
+        sut.onDrop(handoff, isBusy = true)
+        sut.onDrop(handoff, isBusy = false)
+
+        assertEquals(listOf(PayResultDoc(ID, PayResult.Busy), PayResultDoc(ID, PayResult.Refused)), dropped)
+    }
+
+    @Test
+    fun `a dropped request the phone did not hand over is reported to nobody`() = runTest {
+        val dropped = mutableListOf<PayResultDoc>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { handoffs.dropped.collect { dropped += it } }
+
+        sut.onDrop(SEND, isBusy = true)
+        sut.onDrop(LaunchRequest.Receive, isBusy = false)
+
+        assertEquals(emptyList(), dropped)
     }
 
     private companion object {
         val SEND = LaunchRequest.Send("lightning:lnbcrt1invoice")
         val OTHER = LaunchRequest.Send("lightning:lnbcrt1other")
         val ID = "ab".repeat(16)
+        val OTHER_ID = "cd".repeat(16)
+        const val INVOICE = "lnbcrt10u1pinvoice"
     }
 }

@@ -75,6 +75,7 @@ private fun Content(
                     when (result) {
                         PayOnWatchResult.Sent -> R.string.wallet__send_pay_on_watch_sent
                         PayOnWatchResult.Busy -> R.string.wallet__send_pay_on_watch_busy
+                        PayOnWatchResult.Refused -> R.string.wallet__send_pay_on_watch_refused
                         PayOnWatchResult.Unreachable -> R.string.wallet__send_pay_on_watch_unreachable
                     },
                 ),

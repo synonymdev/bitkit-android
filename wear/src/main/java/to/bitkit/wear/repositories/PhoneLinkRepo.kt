@@ -71,8 +71,9 @@ import javax.inject.Singleton
  * watch publishes its own three to the phone when the pairing is made, whenever they change, and again once the
  * phone says it noted the pairing, each from its one publisher. The phone's erase command runs the wallet's own
  * wipe, noted on disk before the phone is told, so an erase the phone was told about is always finished. A payment
- * request the phone hands over is kept in [HandoffStore] for the link that opens it on the review, or answered busy
- * while a send is under way; one the app drops later for a send under way is answered busy then.
+ * request the phone hands over, a BOLT11 invoice that carries its amount, is kept in [HandoffStore] for the link that
+ * opens it on the review, or answered busy while a send is under way, and anything else is refused; one the app
+ * drops later is answered then, busy for a send under way and refused where it cannot be shown.
  */
 @Singleton
 class PhoneLinkRepo internal constructor(
@@ -239,7 +240,7 @@ class PhoneLinkRepo internal constructor(
             publishOnChange(spent) { link.publishQuickPay(it) }
         }
         scope.launch { publishOnChange(uncertainSendStore.open) { link.publishSends(it) } }
-        scope.launch { handoffs.dropped.collect { link.answerPay(it, PayResult.Busy) } }
+        scope.launch { handoffs.dropped.collect { link.answerPay(it.id, it.result) } }
     }
 
     private suspend fun <T> publishOnChange(state: Flow<T>, publish: suspend (T) -> Unit) {

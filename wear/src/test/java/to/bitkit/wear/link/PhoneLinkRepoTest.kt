@@ -88,6 +88,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         const val MNEMONIC = "abandon ability able about"
         val HASH = "ab".repeat(32)
         val REQUEST_ID = "cd".repeat(16)
+        const val INVOICE = "lnbcrt10u1pinvoice"
         const val PASSPHRASE = "pass"
         val bip39 = FakeBip39()
 
@@ -607,17 +608,17 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a handed-off lightning request is kept for its link and answered received`() = test {
+    fun `a handed-off bolt11 invoice with an amount is kept for its link and answered received`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
         val results = payResults()
 
-        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        phoneLink.requestPay(REQUEST_ID, INVOICE)
         runCurrent()
 
         assertEquals(listOf(PayResultDoc(REQUEST_ID, PayResult.Received)), results)
-        assertEquals("lnbcrt1invoice", handoffs.take(REQUEST_ID))
+        assertEquals(INVOICE, handoffs.take(REQUEST_ID))
     }
 
     @Test
@@ -628,7 +629,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val results = payResults()
         sendMonitor.begin()
 
-        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        phoneLink.requestPay(REQUEST_ID, INVOICE)
         runCurrent()
 
         assertEquals(listOf(PayResult.Busy), results.map { it.result })
@@ -636,32 +637,43 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a handed-off request that is no lightning request is refused`() = test {
+    fun `a handed-off request that is no bolt11 invoice with an amount is refused`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
         val results = payResults()
+        val refused = listOf(
+            "bitcoin:bcrt1qexample",
+            "lnbcrt1pamountless",
+            "lightning:lnurl1dp68gurn8ghj7example",
+            "user@example.com",
+        )
 
-        phoneLink.requestPay(REQUEST_ID, "bitcoin:bcrt1qexample")
-        runCurrent()
+        refused.forEachIndexed { index, input ->
+            val id = "e$index".repeat(16)
+            phoneLink.requestPay(id, input)
+            runCurrent()
+            assertNull(handoffs.take(id), input)
+        }
 
-        assertEquals(listOf(PayResult.Refused), results.map { it.result })
-        assertNull(handoffs.take(REQUEST_ID))
+        assertEquals(refused.map { PayResult.Refused }, results.map { it.result })
     }
 
     @Test
-    fun `a request the app dropped later for a send under way is answered busy then`() = test {
+    fun `a request the app dropped later is answered then, busy for a send and refused otherwise`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
         val results = payResults()
-        phoneLink.requestPay(REQUEST_ID, "lnbcrt1invoice")
+        phoneLink.requestPay(REQUEST_ID, INVOICE)
         runCurrent()
 
-        handoffs.onDropped(REQUEST_ID)
+        handoffs.onDropped(REQUEST_ID, isBusy = true)
+        runCurrent()
+        handoffs.onDropped(REQUEST_ID, isBusy = false)
         runCurrent()
 
-        assertEquals(listOf(PayResult.Received, PayResult.Busy), results.map { it.result })
+        assertEquals(listOf(PayResult.Received, PayResult.Busy, PayResult.Refused), results.map { it.result })
     }
 
     // endregion

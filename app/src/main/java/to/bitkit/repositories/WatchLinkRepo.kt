@@ -368,9 +368,11 @@ class WatchLinkRepo internal constructor(
      * Hands the payment request [input] to the paired watch, to be reviewed and held to pay there, never under
      * QuickPay (`docs/wear.md`, Pairing › Payment handoff). The request goes over the link as a one-shot message;
      * once the watch kept it, the phone opens its link on the watch, which names only the request's id. Emits what
-     * became of it: [PayOnWatchResult.Sent], [PayOnWatchResult.Busy] or [PayOnWatchResult.Unreachable], and after a
-     * [PayOnWatchResult.Sent] a later [PayOnWatchResult.Busy] when the watch dropped it for a send under way. Neither
-     * the request nor its input is logged.
+     * became of it: [PayOnWatchResult.Sent], [PayOnWatchResult.Busy], [PayOnWatchResult.Refused] when the watch
+     * answered that it does not take it, or [PayOnWatchResult.Unreachable] when it could not be reached or did not
+     * answer; and after a [PayOnWatchResult.Sent] a later [PayOnWatchResult.Busy] or [PayOnWatchResult.Refused] when
+     * the watch dropped it, for a send under way or because it could not show it. Neither the request nor its input
+     * is logged.
      */
     @OptIn(ExperimentalStdlibApi::class)
     fun payOnWatch(input: String): Flow<PayOnWatchResult> = channelFlow {
@@ -398,11 +400,14 @@ class WatchLinkRepo internal constructor(
                     return@channelFlow
                 }
                 send(PayOnWatchResult.Sent)
-                withTimeoutOrNull(HandoffInbox.WINDOW_MS.milliseconds) {
-                    answers.first { it.result == PayResult.Busy }
-                }?.let { send(PayOnWatchResult.Busy) }
+                val dropped = withTimeoutOrNull(HandoffInbox.WINDOW_MS.milliseconds) {
+                    answers.first { it.result != PayResult.Received }
+                } ?: return@channelFlow
+                Logger.info("Heard the watch dropped the handed-off request as '${dropped.result}'", context = TAG)
+                send(if (dropped.result == PayResult.Busy) PayOnWatchResult.Busy else PayOnWatchResult.Refused)
             }
-            PayResult.Refused, null -> send(PayOnWatchResult.Unreachable)
+            PayResult.Refused -> send(PayOnWatchResult.Refused)
+            null -> send(PayOnWatchResult.Unreachable)
         }
     }.flowOn(ioDispatcher)
 
@@ -549,8 +554,12 @@ sealed interface WatchPairingStatus {
     data class Failed(val error: Throwable) : WatchPairingStatus
 }
 
-/** What became of a payment request handed to the watch: the one line the send review shows. */
-enum class PayOnWatchResult { Sent, Busy, Unreachable }
+/**
+ * What became of a payment request handed to the watch: the one line the send review shows. [Refused] when the watch
+ * was reached and answered that it does not take the request, or dropped it where it could not show it;
+ * [Unreachable] when it was not reached or did not answer.
+ */
+enum class PayOnWatchResult { Sent, Busy, Refused, Unreachable }
 
 sealed class WatchLinkError(message: String) : AppError(message) {
     /** No connected watch has Bitkit and is reached directly. */

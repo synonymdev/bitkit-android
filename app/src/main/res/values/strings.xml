@@ -1820,6 +1820,7 @@
     <string name="wallet__send_max_spending__title">Reserve Balance</string>
     <string name="wallet__send_pay_on_watch">Pay on Watch</string>
     <string name="wallet__send_pay_on_watch_busy">Your watch is busy with another payment.</string>
+    <string name="wallet__send_pay_on_watch_refused">Your watch couldn\'t take this payment.</string>
     <string name="wallet__send_pay_on_watch_sent">Sent to your watch. Hold to pay there.</string>
     <string name="wallet__send_pay_on_watch_unreachable">Your watch is not reachable.</string>
     <string name="wallet__send_paykit_no_route__description">This contact has no payment method Bitkit can use right now.</string>

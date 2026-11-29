@@ -65,7 +65,7 @@ enum class PayResult {
     /** A send is under way on the watch, so the request was dropped. */
     Busy,
 
-    /** Not a request the watch takes, or one it already took or that came too late. */
+    /** Not a request the watch takes, one it already took, or one it kept and then could not show. */
     Refused,
 }
 
