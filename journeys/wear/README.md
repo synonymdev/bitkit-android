@@ -141,6 +141,8 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
 | `send-phone-invoice-guard.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | no |
 | `quickpay-shared-daily-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 20 000 sats |
+| `pay-request-from-phone.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 5 000 sats |
+| `quickpay-watch-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 5 000 sats |
 
 The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
 build uses whatever its Spark network is: a watch on the local `./spark` stack reads the same backup as one on hosted
@@ -355,6 +357,13 @@ names this precondition:
    - QuickPay (`QuickpaySettings`, past `QuickpayIntro-button` the first time): the switch (`QuickpayToggle`), the
      amount (`QuickpayAmountSlider`, stops $1 to $50) and the daily limit (`QuickpayDailyLimitSlider`, 1× to 50×).
      Tap the slider track above a stop's label, as in `settings/quickpay-payment-pin.xml`.
+   - QuickPay on Watch: the watch's own QuickPay is off until the phone turns it on, and holds only while the
+     phone's QuickPay is on too (docs/wear.md › QuickPay). In Settings › General › Watch (`PairedWatchSettings`), tap
+     `PairedWatchQuickPay`, then the switch (`PairedWatchQuickPayToggle`), the amount and the daily limit by their
+     stops (`PairedWatchQuickPayAmountStop-<dollars>`, `PairedWatchQuickPayLimitStop-<multiplier>`). The row is
+     there with or without a paired watch, since the backup carries the values. Turning it on or raising a limit
+     asks for the phone's PIN when the app has one. The QuickPay journeys set it to the phone's own values unless
+     they say otherwise.
 4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
    Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.
 5. Close the phone app (`adb shell am force-stop to.bitkit.dev` on the phone). The phone and the watch must never be
@@ -445,8 +454,8 @@ keep:
 
 - **The `pair-*.xml` journeys** use a wallet created in the phone's onboarding for the run, with no funds, and make
   no payment. Wipe both apps when the run is over ([Fresh app](#fresh-app)).
-- **The two shared-guard journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`) receive and
-  pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
+- **The shared-guard and part 3 journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`,
+  `pay-request-from-phone.xml`, `quickpay-watch-limit.xml`) receive and pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
   [Local ./spark stack](#local-spark-stack), the phone as in the `spark-regtest` skill
   (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Never run them on hosted regtest or
   any other Spark network. Build both apps for the local stack before the first pairing journey of the chain, so
@@ -456,7 +465,7 @@ keep:
   ends in an error no step expects, note it against #2152 with the journey and step, and start over from a new
   wallet: `../bitkit-docker/spark down`, then `up`, and [Fresh app](#fresh-app) on both devices.
 
-The pairing these two journeys need is one wallet on both devices, paired: `pair-receive-wallet.xml` alone leaves
+The pairing these journeys need is one wallet on both devices, paired: `pair-receive-wallet.xml` alone leaves
 that, and so does `pair-same-wallet.xml` after it and `pair-unpair-from-phone.xml`.
 
 ### Restart
@@ -846,7 +855,7 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
 These need capabilities the journey environment lacks: a watch paired with the phone over the Wear Data Layer,
 which needs the companion app and a Google account, and a watch with a hardware Keystore. Run them with a phone
 and a physical Wear OS watch that are paired in the system, both with builds of the same flavor signed with the
-same key. Tests 1 to 8 and 10 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
+same key. Tests 1 to 8 and 10 to 13 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
 builds (`assembleDevRelease` of both apps with a local keystore).
 
 1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
@@ -911,3 +920,27 @@ builds (`assembleDevRelease` of both apps with a local keystore).
     - 10c. With the watch out of range, make an invoice on the watch and open it on the phone: the phone pays it
       while the two are apart (known gap); back in range and after a few seconds, a second watch invoice is refused.
     - Not run yet.
+11. **Pay on Watch over the Data Layer.** Paired as in test 2, on the local `./spark` stack with throwaway funds
+    ([Two apps on one wallet](#two-apps-on-one-wallet)). Open an invoice on the phone and tap Pay on Watch on its
+    review.
+    - Expected: the watch app comes to the front by itself on the review with the hold, also with the app closed
+      and the screen off before; the phone reads "Sent to your watch. Hold to pay there." Note whether the remote
+      launch lights the screen and whether it needs the watch unlocked.
+    - 11a. With a payment sending on the watch: the phone reads "Your watch is busy with another payment.", and the
+      watch's send screen stays.
+    - 11b. With the watch out of Bluetooth range or switched off: Pay on Watch is not offered on a review opened
+      then; on one already open, a tap reads "Your watch is not reachable."
+    - 11c. With the watch connected only through the cloud (Wi-Fi, phone's Bluetooth off): note whether the
+      request and the remote launch arrive.
+    - Not run yet.
+12. **Install prompt.** A phone with a wallet and a connected watch without Bitkit, whose listing has a watch build
+    (internal testing at least; none exists until #2152 is resolved). Open the phone app on Home.
+    - Expected: within a few seconds "Bitkit on Your Watch" (`WatchInstallSheet`); Install opens Bitkit's Play
+      listing on the watch; the sheet never shows again, also after Later. The Watch sheet then offers Install on
+      Watch (`PairedWatchInstall`), which opens the same listing.
+    - 12a. A watch with Bitkit, or no watch: no sheet. A mainnet build: no sheet.
+    - Not run yet.
+13. **Watch limits reach a watch that is away.** Paired, with the watch out of range, lower the watch's QuickPay
+    amount on the phone: "Settings not on watch yet"; back in range the watch holds a payment above the new amount
+    without either app being opened. Not run yet.
+

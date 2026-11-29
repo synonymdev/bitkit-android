@@ -1,0 +1,31 @@
+<journey name="wear quickpay watch limit">
+  <description>
+    The watch's QuickPay is set on the phone (docs/wear.md › Pairing › Watch limits): off until QuickPay on Watch is
+    turned on in the phone's Watch sheet, then payments up to the watch's own amount skip the hold, and one above it,
+    though under the phone's own QuickPay amount, is held. Turning it on asks for the phone's PIN. Two emulators over
+    the debug socket.
+
+    Both apps are open on one wallet and the watch pays, which is unsafe on a wallet you keep (#2152): run this only
+    on the local ./spark stack with throwaway funds, never on hosted regtest (journeys/wear/README.md › Two apps on
+    one wallet).
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, with both apps built for the
+    local ./spark stack from the start and one wallet on both, paired (after pair-receive-wallet.xml, so the phone
+    has PIN 1111), a Spark balance of at least 5 000 sats and no QuickPay payment on either today. Phone: QuickPay on
+    at $5 and 5× (README › Phone settings on VSS, step 3), QuickPay on Watch off, Local Currency USD, in Settings ›
+    General. Watch: on the Balance page with the loading ring stopped and a fiat value showing. Note S, the sats
+    worth about $0.50, and L, the sats worth about $2, at the dollar rate the phone shows.
+  </description>
+  <actions>
+    <action>Run `adb -s $WATCH logcat -c`, then on the phone tap "PairedWatchSettings" and then "PairedWatchQuickPay"</action>
+    <action>Tap "PairedWatchQuickPayToggle", enter PIN 1111 when the PIN pad asks, and verify the switch reads on</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-1": lowering saves without the PIN</action>
+    <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
+    <action>Run `../bitkit-docker/spark invoice S` and then `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev` with it</action>
+    <action>Wait up to 20 s until "WatchSendSent" is listed on the watch, touching nothing: under the watch's $1 it skipped the hold</action>
+    <action>Wait up to 10 s until "PairedWatchSpentToday" on the phone reads a non-zero amount, about $0.50</action>
+    <action>Run `../bitkit-docker/spark invoice L` and open it on the watch as above</action>
+    <action>Wait up to 15 s until "WatchSendHold" is listed on the watch: $2 is above the watch's $1, though under the phone's $5</action>
+    <action>Swipe the review away on the watch (README › Watch gestures) and verify nothing was paid: "WatchSendSent" is not listed</action>
+  </actions>
+</journey>
