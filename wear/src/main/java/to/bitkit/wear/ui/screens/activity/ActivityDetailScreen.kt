@@ -78,8 +78,8 @@ private fun Missing(
 }
 
 /**
- * A list that scrolls, also with the rotary input, so that a payment with a fee and a note still reaches its status on
- * the smallest round screen.
+ * The payment's lines in the middle of the screen while they fit, and a list that scrolls, also with the rotary input,
+ * when they do not, so that a payment with a fee and a note still reaches its status on the smallest round screen.
  */
 @Composable
 internal fun ActivityDetailContent(
@@ -93,7 +93,7 @@ internal fun ActivityDetailContent(
     val time = remember(payment.timestampSecs, is24Hour) {
         uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, is24Hour)
     }
-    ListScreen(modifier = modifier) { spec ->
+    ListScreen(isCentered = true, modifier = modifier) { spec ->
         if (!isAmbient) {
             item {
                 BoxWithConstraints(
