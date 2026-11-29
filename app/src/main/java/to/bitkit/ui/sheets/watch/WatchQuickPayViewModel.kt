@@ -25,8 +25,8 @@ import javax.inject.Inject
 /**
  * The watch's own QuickPay in the Watch sheet: on or off, the amount of one payment and the daily limit, kept in the
  * phone's settings and pushed to the paired watch (`docs/wear.md`, QuickPay). Turning it on or raising a limit asks
- * for the app's PIN or biometric check whenever the app has a PIN, through the same queue as the phone's own QuickPay
- * settings ([QuickPayRepo.requestSettingsChange]); turning it off or lowering one never asks.
+ * for the app's PIN or biometric check while payments need the PIN, by the same rule and through the same queue as the
+ * phone's own QuickPay settings ([QuickPayRepo.requestSettingsChange]); turning it off or lowering one never asks.
  */
 @HiltViewModel
 class WatchQuickPayViewModel @Inject constructor(
