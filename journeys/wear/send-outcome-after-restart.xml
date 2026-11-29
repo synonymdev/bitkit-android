@@ -17,8 +17,9 @@
     <action>Run `adb shell am kill to.bitkit.dev`</action>
     <action>Verify `adb shell pidof to.bitkit.dev` prints nothing: the process ended before the outcome was shown</action>
     <action>Run `adb shell am start -n to.bitkit.dev/to.bitkit.wear.ui.MainActivity`</action>
-    <action>Wait up to 15 s until "WatchOutcomeSent" is listed, reading the layout at least once a second</action>
-    <action>Verify "WatchOutcomeSent" has the content-desc "Sent, ₿ 1 000"</action>
+    <action>Run `adb shell 'for i in $(seq 150); do logcat -d -s BitkitWear | grep -q "Showed the success celebration" &amp;&amp; break; sleep 0.1; done; screencap -p /sdcard/outcome.png'`, which waits on the watch up to about 15 s for the celebration's log line and takes a screenshot as soon as it appears, since the check shows for 2 s and its confetti keeps a dump waiting past that (README › The confetti)</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -oE "Resolved watched payment '[^']*' as '[^']*'|Showed the success celebration for '[^']*'"` and verify it prints "Resolved watched payment '&lt;id&gt;' as 'COMPLETED'" and "Showed the success celebration for '&lt;id&gt;'", with the same &lt;id&gt;: the payment was found sent and its check celebrated</action>
+    <action>Run `adb pull /sdcard/outcome.png &amp;&amp; adb shell rm /sdcard/outcome.png` and verify from outcome.png, the screenshot the step above took, that it shows the purple check and "1 000". The screen reader's line, "Sent, ₿ 1 000", is SendOutcomeOverlayTest's to check: no dump catches the check while the confetti falls</action>
     <action>Wait 3 s</action>
     <action>Verify "WatchOutcomeSent" is not listed</action>
     <action>Verify `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` prints 1: it was not found a second time</action>

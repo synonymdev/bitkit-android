@@ -18,11 +18,12 @@
     <action>Wait up to 15 s until `adb logcat -d -s BitkitWear` lists "Imported the phone's settings"</action>
     <action>Swipe right three times to the Balance page</action>
     <action>Run `../bitkit-docker/spark invoice 200` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>Run `adb logcat -c`</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
     <action>Wait up to 10 s until "WatchSendHold" is listed</action>
     <action>Verify "WatchSendAmount" reads "200"</action>
-    <action>Verify "WatchSendSent" does not get listed within 5 s: nothing was paid</action>
+    <action>Wait 5 s, then verify "WatchSendHold" is still listed and `adb logcat -d -s BitkitWear | grep -c "Finished send with outcome"` prints 0: nothing was paid. Count in the log, not a dump: a Sent screen's confetti would keep a dump waiting past the 2 s it shows (README › The confetti)</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
+    <action>Wait up to 15 s until `adb logcat -d -s BitkitWear` lists "Finished send with outcome 'Sent'", and verify it also lists "Showed the success celebration for 'sent'": the send went out and the confetti started. Read the log, not a dump: the Sent screen's confetti keeps a dump waiting past the 2 s it shows (README › The confetti)</action>
   </actions>
 </journey>
