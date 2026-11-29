@@ -48,9 +48,8 @@ interface WatchGuardState {
 /**
  * The phone's note of its paired watch, this install's random id for pairings, the count of seed transfers that
  * were started and not finished, what the watch last said for the shared guards ([WatchGuardState]) and the watches
- * already offered to pair. It belongs
- * to the install and is in no backup: the link keys are in the Keystore and cannot be restored, so a restored phone
- * pairs again. Nothing here is secret.
+ * already offered to pair. It belongs to the install and is in no backup: the link keys are in the Keystore and
+ * cannot be restored, so a restored phone pairs again. Nothing here is secret.
  */
 @Singleton
 class WatchLinkStore internal constructor(
@@ -124,6 +123,11 @@ class WatchLinkStore internal constructor(
         store.updateData {
             it.copy(pairPromptNodeIds = (it.pairPromptNodeIds - nodeId + nodeId).takeLast(PAIR_PROMPTS_KEPT))
         }
+    }
+
+    /** Forgets the watches the prompt to pair was shown for, as when the phone's wallet is wiped. */
+    suspend fun clearPairPrompts() {
+        store.updateData { it.copy(pairPromptNodeIds = emptyList()) }
     }
 
     private suspend fun paired(): WatchLinkData? = store.data.first().takeIf { it.record != null }
