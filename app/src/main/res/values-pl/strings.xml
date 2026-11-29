@@ -1110,11 +1110,6 @@
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>
     <string name="wallet__send_bitcoin">Wyślij Bitcoin</string>
-    <string name="wallet__send_pay_on_watch">Zapłać na zegarku</string>
-    <string name="wallet__send_pay_on_watch_busy">Zegarek jest zajęty inną płatnością.</string>
-    <string name="wallet__send_pay_on_watch_refused">Zegarek nie mógł przyjąć tej płatności.</string>
-    <string name="wallet__send_pay_on_watch_sent">Wysłano na zegarek. Przytrzymaj tam, aby zapłacić.</string>
-    <string name="wallet__send_pay_on_watch_unreachable">Zegarek jest nieosiągalny.</string>
     <string name="wallet__send_paykit_no_route__description">Ten kontakt nie ma teraz metody płatności, której Bitkit może użyć.</string>
     <string name="wallet__send_paykit_no_route__title">Nie można zapłacić temu kontaktowi</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Wcześniejsza wypłata z Twojego salda wydatków wciąż się rozlicza. Spróbuj ponownie po jej zakończeniu.</string>

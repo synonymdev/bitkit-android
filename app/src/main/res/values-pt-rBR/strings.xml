@@ -1274,11 +1274,6 @@
     <string name="wallet__send_invoice_expiration">Vencimento do invoice</string>
     <string name="wallet__send_max_spending__description">O valor máximo utilizável é um pouco menor devido a um saldo de reserva obrigatório.</string>
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
-    <string name="wallet__send_pay_on_watch">Pagar no relógio</string>
-    <string name="wallet__send_pay_on_watch_busy">Seu relógio está ocupado com outro pagamento.</string>
-    <string name="wallet__send_pay_on_watch_refused">Seu relógio não pôde receber este pagamento.</string>
-    <string name="wallet__send_pay_on_watch_sent">Enviado para o seu relógio. Segure lá para pagar.</string>
-    <string name="wallet__send_pay_on_watch_unreachable">Seu relógio não está acessível.</string>
     <string name="wallet__send_paykit_no_route__description">Este contato não tem nenhum método de pagamento que o Bitkit possa usar agora.</string>
     <string name="wallet__send_paykit_no_route__title">Não é possível pagar este contato</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Um levantamento anterior do seu saldo de gastos ainda está a ser concluído. Tente novamente quando for concluído.</string>

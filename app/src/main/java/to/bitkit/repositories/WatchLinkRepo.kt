@@ -17,7 +17,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -25,18 +24,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
-import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
 import to.bitkit.data.AppCacheData
@@ -54,20 +49,16 @@ import to.bitkit.utils.Logger
 import to.bitkit.wearlink.AttestationPolicy
 import to.bitkit.wearlink.AttestationStatusList
 import to.bitkit.wearlink.AttestationVerifier
-import to.bitkit.wearlink.HandoffInbox
 import to.bitkit.wearlink.LinkCrypto
 import to.bitkit.wearlink.LinkGuards
-import to.bitkit.wearlink.LinkHandoff
 import to.bitkit.wearlink.LinkKeyStore
 import to.bitkit.wearlink.LinkNode
 import to.bitkit.wearlink.LinkPacket
-import to.bitkit.wearlink.LinkPaths
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkTransport
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
-import to.bitkit.wearlink.PayResult
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.PeerStateListener
 import to.bitkit.wearlink.PhoneLink
@@ -78,11 +69,9 @@ import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SettingsDoc
 import to.bitkit.wearlink.WalletLink
 import java.io.ByteArrayOutputStream
-import java.security.SecureRandom
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
-import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 
@@ -139,9 +128,6 @@ class WatchLinkRepo internal constructor(
 
         /** The Play listing of an app, completed with its application id. */
         private const val MARKET_URI = "market://details?id="
-
-        /** How long the phone waits for the watch to answer a handed-off request before it calls it unreachable. */
-        private val HANDOFF_ANSWER_TIMEOUT = 10.seconds
 
         /**
          * Reads Google's attestation status list: one GET of a public file that is the same for everyone. The
@@ -389,61 +375,6 @@ class WatchLinkRepo internal constructor(
             .onFailure { Logger.warn("Failed to open the Play listing on the watch", it, context = TAG) }
     }
 
-    /** Whether the paired watch, with Bitkit, is connected to this phone now. */
-    suspend fun isWatchReachable(): Boolean = withContext(ioDispatcher) {
-        runSuspendCatching {
-            val record = store.load()?.takeIf { it.removal == null } ?: return@runSuspendCatching false
-            transport.nodes().any { it.id == record.peerNodeId && it.hasApp }
-        }.onFailure { Logger.warn("Failed to look for the paired watch", it, context = TAG) }.getOrDefault(false)
-    }
-
-    /**
-     * Hands the payment request [input] to the paired watch, to be reviewed and held to pay there, never under
-     * QuickPay (`docs/wear.md`, Pairing › Payment handoff). The request goes over the link as a one-shot message;
-     * once the watch kept it, the phone opens its link on the watch, which names only the request's id. Emits what
-     * became of it: [PayOnWatchResult.Sent], [PayOnWatchResult.Busy], [PayOnWatchResult.Refused] when the watch
-     * answered that it does not take it, or [PayOnWatchResult.Unreachable] when it could not be reached or did not
-     * answer; and after a [PayOnWatchResult.Sent] a later [PayOnWatchResult.Busy] or [PayOnWatchResult.Refused] when
-     * the watch dropped it, for a send under way or because it could not show it. Neither the request nor its input
-     * is logged.
-     */
-    @OptIn(ExperimentalStdlibApi::class)
-    fun payOnWatch(input: String): Flow<PayOnWatchResult> = channelFlow {
-        val id = ByteArray(LinkHandoff.ID_CHARS / 2).also(SecureRandom()::nextBytes).toHexString()
-        val answers = link.payResults.filter { it.id == id }
-        val answer = async(start = CoroutineStart.UNDISPATCHED) {
-            withTimeoutOrNull(HANDOFF_ANSWER_TIMEOUT) { answers.first() }
-        }
-        val sent = runSuspendCatching { link.requestPay(id, input) }
-            .onFailure { Logger.warn("Failed to hand a payment request to the watch", it, context = TAG) }
-        if (sent.isFailure) {
-            answer.cancel()
-            send(PayOnWatchResult.Unreachable)
-            return@channelFlow
-        }
-        val result = answer.await()?.result
-        Logger.info("Handed a payment request to the watch, which answered '$result'", context = TAG)
-        when (result) {
-            PayResult.Busy -> send(PayOnWatchResult.Busy)
-            PayResult.Received -> {
-                val opened = runSuspendCatching { link.openOnWatch(LinkPaths.payUri(id)) }
-                    .onFailure { Logger.warn("Failed to open the handed-off request on the watch", it, context = TAG) }
-                if (opened.isFailure) {
-                    send(PayOnWatchResult.Unreachable)
-                    return@channelFlow
-                }
-                send(PayOnWatchResult.Sent)
-                val dropped = withTimeoutOrNull(HandoffInbox.WINDOW_MS.milliseconds) {
-                    answers.first { it.result != PayResult.Received }
-                } ?: return@channelFlow
-                Logger.info("Heard the watch dropped the handed-off request as '${dropped.result}'", context = TAG)
-                send(if (dropped.result == PayResult.Busy) PayOnWatchResult.Busy else PayOnWatchResult.Refused)
-            }
-            PayResult.Refused -> send(PayOnWatchResult.Refused)
-            null -> send(PayOnWatchResult.Unreachable)
-        }
-    }.flowOn(ioDispatcher)
-
     /**
      * Ends the pairing that runs, as when its screen goes away, and forgets the last one's end. A pairing that has
      * not found the watch yet ends without opening anything on it.
@@ -586,13 +517,6 @@ sealed interface WatchPairingStatus {
 
     data class Failed(val error: Throwable) : WatchPairingStatus
 }
-
-/**
- * What became of a payment request handed to the watch: the one line the send review shows. [Refused] when the watch
- * was reached and answered that it does not take the request, or dropped it where it could not show it;
- * [Unreachable] when it was not reached or did not answer.
- */
-enum class PayOnWatchResult { Sent, Busy, Refused, Unreachable }
 
 sealed class WatchLinkError(message: String) : AppError(message) {
     /** No connected watch has Bitkit and is reached directly. */

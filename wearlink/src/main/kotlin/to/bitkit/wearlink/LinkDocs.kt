@@ -44,31 +44,6 @@ data class SettingsDoc(
     val watchQuickPayDailyLimitMultiplier: Int = 0,
 )
 
-/**
- * Phone to watch, a one-shot message: a payment request the phone's user handed to the watch, [input] as the phone
- * read it, to be reviewed and held to pay there, never paid under QuickPay. [id] is random per request and names it
- * in the answer and in the link that brings the watch app up.
- */
-@Serializable
-data class PayRequestDoc(val id: String, val input: String) {
-    override fun toString(): String = "PayRequestDoc(id=$id)"
-}
-
-/** Watch to phone, a one-shot message: what the watch did with the request [id]. Not the payment's outcome. */
-@Serializable
-data class PayResultDoc(val id: String, val result: PayResult)
-
-enum class PayResult {
-    /** Kept for the link that brings the watch app up on the request's review. */
-    Received,
-
-    /** A send is under way on the watch, so the request was dropped. */
-    Busy,
-
-    /** Not a request the watch takes, one it already took, or one it kept and then could not show. */
-    Refused,
-}
-
 /** Watch to phone: what the watch has applied, and whether it still holds the pairing. */
 @Serializable
 data class StatusDoc(

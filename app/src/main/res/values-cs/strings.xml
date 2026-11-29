@@ -1272,11 +1272,6 @@
     <string name="wallet__send_invoice_expiration">Expirace faktury</string>
     <string name="wallet__send_max_spending__description">Maximální částka, kterou lze utratit, je o něco nižší kvůli požadovanému zůstatku rezervy.</string>
     <string name="wallet__send_max_spending__title">Zůstatek rezervy</string>
-    <string name="wallet__send_pay_on_watch">Zaplatit na hodinkách</string>
-    <string name="wallet__send_pay_on_watch_busy">Hodinky zpracovávají jinou platbu.</string>
-    <string name="wallet__send_pay_on_watch_refused">Hodinky tuto platbu nemohly přijmout.</string>
-    <string name="wallet__send_pay_on_watch_sent">Odesláno do hodinek. Podržením na nich zaplatíte.</string>
-    <string name="wallet__send_pay_on_watch_unreachable">Hodinky nejsou dostupné.</string>
     <string name="wallet__send_paykit_no_route__description">Tento kontakt nemá žádnou platební metodu, kterou by Bitkit mohl nyní použít.</string>
     <string name="wallet__send_paykit_no_route__title">Tomuto kontaktu nelze zaplatit</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Dřívější výběr z vašeho zůstatku pro výdaje se stále vypořádává. Zkuste to znovu, až se dokončí.</string>
