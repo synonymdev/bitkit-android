@@ -208,8 +208,9 @@ interface PeerStateListener {
 
     /**
      * The pairing ended or a new one was made: the peer's invoices, count and open sends are dropped. A failure does
-     * not stop the pairing's end, so the implementation logs it before it rethrows; what stays behind is not read
-     * without a pairing, and the next pairing's documents replace it, a count included.
+     * not stop the pairing's end, so the implementation logs it before it rethrows. After an unpair, what stays
+     * behind is not read. After a re-pair, it holds until the new peer's documents replace it, which they do as the
+     * pairing is noted, a count included.
      */
     suspend fun clearPeerState()
 }
