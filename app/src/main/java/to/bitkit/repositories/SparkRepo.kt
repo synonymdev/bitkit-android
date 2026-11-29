@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import breez_sdk_spark.AutoOptimizationEvent
+import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.ClaimDeferredReason
 import breez_sdk_spark.ClaimDepositOutcome
 import breez_sdk_spark.FeePolicy
@@ -51,6 +52,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
+import to.bitkit.data.SparkSendAttempt
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
@@ -74,6 +76,7 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
@@ -109,6 +112,9 @@ class SparkRepo @Inject constructor(
 
         /** Looks for 5 minutes before telling the user Spark hasn't seen the deposit yet. */
         private const val CLAIM_POLL_ATTEMPTS = 60
+
+        /** How long a sent deposit Spark never claimed is kept across relaunches: a mempool drops it after 2 weeks. */
+        private val SENT_DEPOSIT_LIFETIME = 14.days
 
         private val SEND_STATUS_PRIORITY = listOf(PaymentStatus.COMPLETED, PaymentStatus.PENDING, PaymentStatus.FAILED)
 
@@ -238,6 +244,20 @@ class SparkRepo @Inject constructor(
     /** Vouts of the deposits an early claim was attempted for, so Wait can clear the fee cap it left on them. */
     private val earlyClaimVouts = ConcurrentHashMap<String, UInt>()
 
+    /**
+     * The deposits the transfer flow sent that Spark has not claimed yet, by txid, saved with their claim so a relaunch
+     * shows and follows each claim as before.
+     */
+    private val sentDeposits = ConcurrentHashMap<String, SparkSentDeposit>()
+
+    private val sentDepositsMutex = Mutex()
+
+    @Volatile
+    private var hasRestoredSentDeposits = false
+
+    @Volatile
+    private var hasResumedSentDeposits = false
+
     private val _depositClaims = MutableStateFlow<Map<String, SparkDepositClaim>>(emptyMap())
 
     /** Where the claim of each deposit sent from the transfer flow stands, by txid. */
@@ -286,6 +306,8 @@ class SparkRepo @Inject constructor(
             // Only the first start of the process takes back holds that settled while the app was closed.
             restoreUncertainSends(atStart = !hasRestoredAtStart)
             hasRestoredAtStart = true
+            // Before connecting, so the transfer banner opens a sent deposit's claim while Spark can't list it yet.
+            restoreSentDeposits()
             val isExiting = exitStore(walletIndex).isActive()
             _state.update { it.copy(isExiting = isExiting) }
             val connected = sparkService.connect(walletIndex, isExiting)
@@ -320,6 +342,12 @@ class SparkRepo @Inject constructor(
         claimJobs.values.forEach { it.cancel() }
         claimJobs.clear()
         earlyClaimVouts.clear()
+        // Under the lock, so a save already under way can't write the wiped wallet's deposits back after the wipe.
+        sentDepositsMutex.withLock {
+            sentDeposits.clear()
+            hasRestoredSentDeposits = false
+            hasResumedSentDeposits = false
+        }
         preparedWithdrawal = null
         withdrawalTxids.clear()
         withdrawalFailedAtSecs = null
@@ -538,9 +566,10 @@ class SparkRepo @Inject constructor(
      * payment, could not list its payments while an older build's send of the invoice is kept, or its fee was over
      * [maxTotalFeeMsat]; with [SparkError.InvoiceExpired], a
      * [SparkError.SendRefused], when Spark refuses an expired invoice at prepare or send; and with
-     * [ServiceError.PaymentDeadlineExpired] past [paymentDeadlineAt]. A failure inside the send is a
-     * [PaymentPendingException], as the payment may have been
-     * dispatched, and its event decides it. An invoice this wallet already sends is not sent again: one in flight or
+     * [ServiceError.PaymentDeadlineExpired] past [paymentDeadlineAt]. [onBeforeSend] runs once after the checks and
+     * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A failure
+     * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
+     * it. An invoice this wallet already sends is not sent again: one in flight or
      * pending fails with [PaymentPendingException], and one Spark completed returns its hash. After a restore, a
      * still-valid invoice created before it that the Spark operators can't show unsent fails with
      * [SparkError.RestoredInvoiceUnverified], under the same rule as the node's send.
@@ -606,7 +635,8 @@ class SparkRepo @Inject constructor(
                 Logger.info("Skipped Spark send of '$paymentHash', already paid", context = TAG)
                 return@runSuspendCatching paymentHash
             }
-            // A cancel, block or identity change can land while Spark prepares, so the last check runs right here.
+            // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
+            // once more right before the send.
             if (!onBeforeSend()) throw PaymentAbortedBeforeSend()
             val isEntered = holdRestoreMutex.withLock {
                 sendsInFlight.putIfAbsent(paymentHash.lowercase(), bolt11) == null
@@ -627,16 +657,20 @@ class SparkRepo @Inject constructor(
                 // A held send whose attempt Spark lists failed is settled by the next listing, and a send after that
                 // goes through the restore checks above, as a new key's send must.
                 if (isKeyedRetry && !isReusedKey) throw PaymentPendingException(paymentHash)
+                // Spark returns the earlier attempt's payment for its key, so a retry at another amount is refused.
+                val sendSats = sendAmountSats(amountSats, invoice)
+                if (isReusedKey) ensureKeptAmount(previousAttempt, sendSats)
 
                 // A send refused before anything went out is taken as not having used its key, so a retry refuses the
                 // same way. The hold of an earlier attempt under the same key stays, as it may have committed a
                 // transfer. Under a new key every earlier attempt failed, so a hold one of them left ends too.
+                // A failed write keeps the whole send held, and the refusal still reaches the caller.
                 suspend fun dropUnsentSend() {
                     if (isReusedKey && wasHeld) return
-                    uncertainSends.remove(paymentHash.lowercase())
-                    cacheStore.removeSparkUncertainSend(paymentHash)
-                    cacheStore.removeSparkSendHash(paymentHash)
-                    if (!isReusedKey) cacheStore.restoreSparkSendAttempt(paymentHash, previousAttempt)
+                    bestEffort("drop unsent Spark send '$paymentHash'") {
+                        cacheStore.dropSparkUnsentSend(paymentHash, !isReusedKey, previousAttempt)
+                        uncertainSends.remove(paymentHash.lowercase())
+                    }
                 }
                 val sent = run {
                     sendRecordedAt[paymentHash.lowercase()] = sendRecords.incrementAndGet()
@@ -644,15 +678,17 @@ class SparkRepo @Inject constructor(
                     cacheStore.setSparkSendAttempt(
                         paymentHash,
                         attempt,
+                        sendSats,
                         expiresAt.toEpochSeconds(),
                         clock.now().epochSeconds,
                     )
                     spending {
                         // Kept until the call returns, so a send cut off by process death or cancellation stays held.
                         cacheStore.addSparkUncertainSend(paymentHash, clock.now().epochSeconds, attemptId)
-                        // The checks above and both writes suspend, so the deadline and an exit that started meanwhile
-                        // are checked last, before the send.
-                        runCatching {
+                        // The checks above and both writes suspend, so the caller's authorization, the deadline and
+                        // an exit that started meanwhile are checked last, before the send.
+                        runSuspendCatching {
+                            if (!onBeforeSend()) throw ServiceError.PaymentStoppedAtSubmission()
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
                         }.onFailure {
@@ -699,7 +735,7 @@ class SparkRepo @Inject constructor(
                 }
             }
         }.onFailure {
-            if (it is PaymentAbortedBeforeSend) {
+            if (it is PaymentAbortedBeforeSend || it is ServiceError.PaymentStoppedAtSubmission) {
                 Logger.debug("Aborted Spark invoice pay before send", context = TAG)
             } else {
                 Logger.error("Failed to pay invoice with Spark", it, context = TAG)
@@ -770,8 +806,9 @@ class SparkRepo @Inject constructor(
             if (result.exceptionOrNull()?.isLeafSelectionFailure() != true || !canRetry()) return result
             Logger.info("Retrying Spark send '$attemptId' as Spark could not select its leaves", context = TAG)
             delay(LEAF_SELECTION_RETRY_DELAY)
-            // A cancel, block or identity change can land during the delay, so each resend is checked again.
-            if (!canRetry() || !onBeforeSend()) return result
+            // A cancel, block or identity change can land during the delay, so each resend is checked again. The
+            // authorization check can suspend, so the deadline and an exit hold are read after it.
+            if (!onBeforeSend() || !canRetry()) return result
             val retried = runSuspendCatching { sparkService.send(prepared, attemptId) }
             // A failed try can have committed a transfer before Spark selected leaves again, so a short balance or an
             // expiry on a retry, which would read as nothing sent, ends with the earlier leaf failure instead.
@@ -992,6 +1029,14 @@ class SparkRepo @Inject constructor(
         return info.lastSyncError == null && syncedAt != null && (seconds == null || syncedAt > seconds)
     }
 
+    private fun sendAmountSats(amountSats: ULong?, invoice: Bolt11InvoiceDetails): ULong =
+        amountSats ?: invoice.amountMsat?.div(MSATS_PER_SAT) ?: 0uL
+
+    private fun ensureKeptAmount(previous: SparkSendAttempt?, sendSats: ULong) {
+        val keptSats = previous?.amountSats ?: return
+        if (keptSats != sendSats) throw SparkError.SendRefused("An earlier attempt at '$keptSats' sats may still pay")
+    }
+
     private fun ensurePaymentDeadline(paymentDeadlineAt: Instant?) {
         if (paymentDeadlineAt != null && clock.now() > paymentDeadlineAt) throw ServiceError.PaymentDeadlineExpired()
     }
@@ -1013,6 +1058,7 @@ class SparkRepo @Inject constructor(
      */
     fun followDepositClaim(txid: String, speed: SparkClaimSpeed, ceilingSats: ULong) {
         claimJobs.remove(txid)?.cancel()
+        sentDeposits.computeIfPresent(txid) { _, sent -> sent.copy(ceilingSats = ceilingSats) }
         when (speed) {
             SparkClaimSpeed.Later -> setDepositClaim(txid, SparkDepositClaim.Later)
             SparkClaimSpeed.Instant -> {
@@ -1043,12 +1089,16 @@ class SparkRepo @Inject constructor(
     }
 
     private fun releaseEarlyClaimCap(txid: String) {
-        val vout = earlyClaimVouts.remove(txid) ?: return
+        // Kept until cleared, so a relaunch while it is tried again clears it then.
+        val vout = earlyClaimVouts[txid] ?: return
         // Tried again while another claim of the deposit, such as Spark's own sync, leaves the cap in place.
         scope.launch {
             repeat(CLAIM_POLL_ATTEMPTS) { attempt ->
                 runSuspendCatching { sparkService.releaseDepositClaimFee(txid, vout) }
-                    .onSuccess { return@launch }
+                    .onSuccess {
+                        if (earlyClaimVouts.remove(txid, vout)) saveSentDeposits()
+                        return@launch
+                    }
                     .onFailure {
                         Logger.warn("Failed to clear the early claim cap of Spark deposit '$txid'", it, context = TAG)
                     }
@@ -1117,6 +1167,59 @@ class SparkRepo @Inject constructor(
     private fun setDepositClaim(txid: String, claim: SparkDepositClaim) {
         Logger.debug("Set claim of Spark deposit '$txid' to '$claim'", context = TAG)
         _depositClaims.update { it + (txid to claim) }
+        if (claim == SparkDepositClaim.Claimed) sentDeposits.remove(txid)
+        saveSentDeposits()
+    }
+
+    private fun saveSentDeposits() {
+        scope.launch { writeSentDeposits() }
+    }
+
+    // Each write saves the claims as they stand then, so the latest state is written last.
+    private suspend fun writeSentDeposits() = sentDepositsMutex.withLock {
+        val claims = _depositClaims.value
+        val choices = _claimChoices.value
+        val saved = sentDeposits.mapValues { (txid, sent) ->
+            sent.withClaim(claims[txid], choices[txid], earlyClaimVouts[txid])
+        }
+        runSuspendCatching { cacheStore.update { it.copy(sparkSentDeposits = saved) } }
+            .onFailure { Logger.warn("Failed to save the sent Spark deposits", it, context = TAG) }
+    }
+
+    private suspend fun restoreSentDeposits() = sentDepositsMutex.withLock {
+        if (hasRestoredSentDeposits) return@withLock
+        val keptSince = clock.now().epochSeconds - SENT_DEPOSIT_LIFETIME.inWholeSeconds
+        val saved = runSuspendCatching { cacheStore.data.first().sparkSentDeposits }
+            .onFailure { Logger.warn("Failed to read the sent Spark deposits", it, context = TAG) }
+            .getOrElse { return@withLock }
+        hasRestoredSentDeposits = true
+        saved.filterValues { it.sentAt >= keptSince }.forEach { (txid, sent) ->
+            // A deposit sent in this process already follows its own claim.
+            if (sentDeposits.putIfAbsent(txid, sent) != null) return@forEach
+            broadcastDeposits.putIfAbsent(txid, sent.amountSats)
+            sent.earlyClaimVout?.let { earlyClaimVouts.putIfAbsent(txid, it) }
+            sent.choice?.let { choice -> _claimChoices.update { it + (txid to choice) } }
+            // A deposit whose claim the transfer flow never saved shows as pending but isn't followed again.
+            sent.toDepositClaim()?.let { claim -> _depositClaims.update { it + (txid to claim) } }
+        }
+        _state.update { it.withBroadcastDeposits() }
+        if (saved.size != sentDeposits.size) saveSentDeposits()
+    }
+
+    // Instant claims a relaunch cut short start again at the approved ceiling; caps of those left to 3 confirmations
+    // are cleared again.
+    private fun resumeSentDeposits() {
+        if (hasResumedSentDeposits || !hasRestoredSentDeposits) return
+        hasResumedSentDeposits = true
+        sentDeposits.forEach { (txid, sent) ->
+            when (_depositClaims.value[txid]) {
+                SparkDepositClaim.Looking if !claimJobs.containsKey(txid) ->
+                    followDepositClaim(txid, SparkClaimSpeed.Instant, sent.ceilingSats)
+                SparkDepositClaim.Later, SparkDepositClaim.Unavailable, SparkDepositClaim.NotSeen ->
+                    releaseEarlyClaimCap(txid)
+                else -> Unit
+            }
+        }
     }
 
     /** How the deposit in [txid] can be claimed, or null while Spark has not seen it yet. */
@@ -1137,6 +1240,8 @@ class SparkRepo @Inject constructor(
         maxFeeSats: ULong = offer.earlyFeeSats,
     ): Result<SparkEarlyClaim> = withContext(bgDispatcher) {
         earlyClaimVouts[offer.txid] = offer.vout
+        // Saved before the claim, so Wait after a relaunch mid-claim still clears the cap it sets.
+        if (sentDeposits.containsKey(offer.txid)) writeSentDeposits()
         runSuspendCatching { sparkService.claimDeposit(offer.txid, offer.vout, maxFeeSats) }
             .map { SparkEarlyClaim.from(it) }
             .recoverCatching { if (it is SdkException.DepositClaimInProgress) SparkEarlyClaim.Claimed else throw it }
@@ -1315,6 +1420,7 @@ class SparkRepo @Inject constructor(
         maxDebitSats: ULong? = null,
         tags: List<String> = emptyList(),
         paymentDeadlineAt: Instant? = null,
+        recheckBeforeSend: suspend () -> Boolean = { true },
         onBeforeSend: suspend () -> Boolean = { true },
     ): Result<String> =
         withContext(bgDispatcher) {
@@ -1351,6 +1457,20 @@ class SparkRepo @Inject constructor(
                     )
                     journal = opened
                     cacheStore.update { it.copy(pendingSparkWithdrawal = opened) }
+                    // The proof and journal writes suspend, so the authorization is checked again after them.
+                    var isAllowed = false
+                    try {
+                        isAllowed = runSuspendCatching { recheckBeforeSend() }.getOrDefault(false)
+                    } finally {
+                        // Nothing was sent, so a refusal or a cancel closes the journal at once, and the refusal
+                        // reaches the caller even when that write fails.
+                        if (!isAllowed) {
+                            withContext(NonCancellable) {
+                                bestEffort("close the refused Spark withdrawal's journal") { clearJournal(opened) }
+                            }
+                        }
+                    }
+                    if (!isAllowed) throw ServiceError.PaymentStoppedAtSubmission()
                     spending {
                         // Saving the journal suspends, so the deadline and an exit that started meanwhile are checked
                         // last, before the send.
@@ -1358,7 +1478,7 @@ class SparkRepo @Inject constructor(
                             ensurePaymentDeadline(paymentDeadlineAt)
                             ensureNotExiting()
                         }.onFailure {
-                            clearJournal(opened)
+                            bestEffort("close Spark withdrawal journal") { clearJournal(opened) }
                             throw it
                         }
                         runSuspendCatching { sparkService.send(prepared, opened.paymentId) }
@@ -1373,13 +1493,13 @@ class SparkRepo @Inject constructor(
                     // Spark selects the leaves to spend before anything goes to the operators, so a short balance left
                     // nothing and the journal closes at once, as on the Lightning rail.
                     if (it is SdkException.InsufficientFunds) {
-                        clearJournal(journal)
+                        bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
                         throw SparkError.SendRefused("Spark balance can't cover the withdrawal", it)
                     }
                     // Spark refreshes an expiring quote and checks its fee against the prepared one before it
                     // withdraws, so a fee rise left nothing too.
                     if (it.isWithdrawalFeeRise()) {
-                        clearJournal(journal)
+                        bestEffort("close Spark withdrawal journal") { clearJournal(journal) }
                         throw SparkError.SendRefused("Spark's withdrawal fee rose past its quote", it)
                     }
                     // Spark's synced list settles the journal: a listed withdrawal records, an unlisted one drops. A
@@ -1415,8 +1535,14 @@ class SparkRepo @Inject constructor(
      * Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
      * minute-long background sync; Spark's own deposit state replaces it once listed.
      */
-    fun onDepositBroadcast(txid: String, amountSats: ULong) {
+    fun onDepositBroadcast(txid: String, amountSats: ULong, walletId: String? = null) {
         broadcastDeposits[txid] = amountSats
+        // A recovered funding the transfer screen already follows keeps its ceiling and claim.
+        sentDeposits.compute(txid) { _, sent ->
+            sent?.copy(amountSats = amountSats)
+                ?: SparkSentDeposit(amountSats, sentAt = clock.now().epochSeconds, walletId = walletId)
+        }
+        saveSentDeposits()
         _state.update { it.withBroadcastDeposits() }
         scope.launch {
             runSuspendCatching {
@@ -1604,6 +1730,7 @@ class SparkRepo @Inject constructor(
             .filter { (it.txid.lowercase() to it.vout) !in claimedOutputs }
             .map { SparkDeposit(txid = it.txid, amountSats = it.amountSats, isClaimed = false) }
         (pending + claimed).forEach { broadcastDeposits.remove(it.txid) }
+        dropReplacedSentDeposits(listed = (pending + claimed).mapTo(mutableSetOf()) { it.txid.lowercase() })
         // The open journal's withdrawal pays a contact, also before its send activity is written.
         val journal = cacheStore.data.first().pendingSparkWithdrawal
         val transfers = payments.filterNot { journal?.matches(it) == true }.toWithdrawals()
@@ -1650,7 +1777,28 @@ class SparkRepo @Inject constructor(
         // Off the refresh, so a slow Electrum server never holds a send that waits for it.
         scope.launch { confirmMinedPayouts(payments) }
         markTransfers(payments)
+        // After the first refresh that worked, as Spark's list then drops the deposits it claimed meanwhile.
+        resumeSentDeposits()
     }
+
+    // A sent deposit Spark doesn't list whose funding a fee bump replaced or the mempool dropped leaves the banner and
+    // the pending amount: its activity no longer exists.
+    private suspend fun dropReplacedSentDeposits(listed: Set<String>) {
+        val replaced = sentDeposits.filter { (txid, sent) ->
+            txid.lowercase() !in listed && !doesFundingExist(txid, sent.walletId ?: WalletScope.default)
+        }.keys
+        if (replaced.isEmpty()) return
+        replaced.forEach { txid ->
+            Logger.info("Dropped the replaced Spark deposit '$txid'", context = TAG)
+            sentDeposits.remove(txid)
+            broadcastDeposits.remove(txid)
+        }
+        saveSentDeposits()
+    }
+
+    private suspend fun doesFundingExist(txid: String, walletId: String) =
+        runSuspendCatching { activityRepo.get().getOnchainActivityByTxId(txid, walletId) }
+            .getOrNull()?.doesExist != false
 
     /**
      * Spark lists a withdrawal completed once its provider took the payout on, which can be before the payout
@@ -1694,6 +1842,10 @@ class SparkRepo @Inject constructor(
             }
         }
         claimJobs.keys.filter { it.lowercase() in claimedTxids }.forEach { claimJobs.remove(it)?.cancel() }
+        val settled = sentDeposits.keys.filter { it.lowercase() in claimedTxids }
+        if (settled.isEmpty()) return
+        settled.forEach { sentDeposits.remove(it) }
+        saveSentDeposits()
     }
 
     private fun List<Payment>.toWithdrawals() = filter { it.status != PaymentStatus.FAILED }
@@ -2523,6 +2675,54 @@ data class PendingSparkWithdrawal(
     }
 }
 
+/**
+ * A deposit the transfer flow sent, kept until Spark claims it: its amount, when it was sent in epoch seconds, the
+ * Instant fee ceiling the user approved, and where its claim stood with the user's choice over a changed fee.
+ */
+@Serializable
+data class SparkSentDeposit(
+    val amountSats: ULong,
+    val sentAt: Long,
+    /** The hardware wallet that sent it, whose activity says when a fee bump replaced it; null for Savings. */
+    val walletId: String? = null,
+    val ceilingSats: ULong = 0uL,
+    /** Null until the transfer flow follows its claim: such a deposit shows as pending but isn't followed again. */
+    val step: Step? = null,
+    /** The offer whose early fee the user is asked to approve when [step] is [Step.Repriced]. */
+    val repricedOffer: SparkClaimOffer.Choice? = null,
+    val choice: SparkClaimChoice? = null,
+    /** The output an early claim was attempted for, whose fee cap Wait clears. */
+    val earlyClaimVout: UInt? = null,
+) {
+    /** Where a saved claim stood; a claimed deposit is no longer kept. */
+    enum class Step { Looking, Adding, Repriced, Unavailable, Later, NotSeen }
+
+    fun withClaim(claim: SparkDepositClaim?, choice: SparkClaimChoice?, earlyClaimVout: UInt?) = copy(
+        step = when (claim) {
+            null -> null
+            SparkDepositClaim.Looking, SparkDepositClaim.Claimed -> Step.Looking
+            SparkDepositClaim.Adding -> Step.Adding
+            is SparkDepositClaim.Repriced -> Step.Repriced
+            SparkDepositClaim.Unavailable -> Step.Unavailable
+            SparkDepositClaim.Later -> Step.Later
+            SparkDepositClaim.NotSeen -> Step.NotSeen
+        },
+        repricedOffer = (claim as? SparkDepositClaim.Repriced)?.offer,
+        choice = choice,
+        earlyClaimVout = earlyClaimVout,
+    )
+
+    fun toDepositClaim(): SparkDepositClaim? = when (step) {
+        null -> null
+        Step.Looking -> SparkDepositClaim.Looking
+        Step.Adding -> SparkDepositClaim.Adding
+        Step.Repriced -> repricedOffer?.let { SparkDepositClaim.Repriced(it) } ?: SparkDepositClaim.Looking
+        Step.Unavailable -> SparkDepositClaim.Unavailable
+        Step.Later -> SparkDepositClaim.Later
+        Step.NotSeen -> SparkDepositClaim.NotSeen
+    }
+}
+
 /** A withdrawal to a Paykit contact that Spark sent as [txid]. */
 @Serializable
 data class SentSparkWithdrawal(
@@ -2673,6 +2873,7 @@ sealed interface SparkClaimOffer {
     ) : SparkClaimOffer
 
     /** The early claim costs more than the cap, so it waits for the user to accept [earlyFeeSats]. */
+    @Serializable
     data class Choice(
         override val txid: String,
         override val vout: UInt,
@@ -2739,6 +2940,7 @@ enum class SparkClaimSpeed {
 }
 
 /** What the user chose over a changed fast transfer fee. */
+@Serializable
 enum class SparkClaimChoice { Approved, Waited }
 
 /** Where the claim of a deposit the user sent stands. */

@@ -174,8 +174,10 @@
     <string name="lightning__move_to_spark__in_flight_text">الدفعة في طريقها وستظهر في Spark بمجرد اكتمالها. إذا فشلت، يبقى المبلغ في اتصالك.</string>
     <string name="lightning__move_to_spark__in_flight_title">جارٍ النقل إلى\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">النقل إلى Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">تم نقل %1$s إلى Spark. لا يزال %2$s في اتصالك.</string>
+    <string name="lightning__move_to_spark__retry_none">لم تُنقل أي أموال. لا يزال %1$s في اتصالك.</string>
     <string name="lightning__move_to_spark__update">تحديث</string>
-    <string name="lightning__move_to_spark__update_fee">رسوم التحديث: %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">رسوم التحديث: حتى %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">تحديث رصيد الإنفاق</string>
     <string name="lightning__move_to_spark__update_text">يغيّر Bitkit مزوّد Lightning. حدّث رصيد الإنفاق لمواصلة الدفعات الفورية والرخيصة.</string>
     <string name="lightning__move_to_spark__update_title">تحديث\n&lt;accent&gt;رصيد الإنفاق&lt;/accent&gt;</string>
@@ -334,6 +336,7 @@
     <string name="lightning__spark_exit__rebuilt_from_chain">تعذّر على Bitkit قراءة التقدم المحفوظ لهذا التحويل، لذا يعيد بناءه من السلسلة.</string>
     <string name="lightning__spark_exit__receive">ستستلم (تقديريًا)</string>
     <string name="lightning__spark_exit__savings_refused">لم يكتمل دفعك من المدخرات. ادفع مرة أخرى، أو موّل من محفظة أخرى.</string>
+    <string name="lightning__spark_exit__savings_unresolved">لم يتأكد دفعك من المدخرات بعد. انتظره قبل أن تدفع من محفظة أخرى.</string>
     <string name="lightning__spark_exit__send_to_address">إرسال إلى العنوان</string>
     <string name="lightning__spark_exit__step_funding">تأكيد رسوم الطوارئ</string>
     <string name="lightning__spark_exit__step_publish">نشر معاملة الخروج</string>
@@ -485,11 +488,17 @@
     <string name="other__high_balance__nav_title">رصيد مرتفع</string>
     <string name="other__high_balance__text">&lt;accent&gt;رصيد محفظتك يتجاوز 500$.&lt;/accent&gt;\nلأمانك، فكر في نقل بعض مدخراتك إلى محفظة غير متصلة بالإنترنت.</string>
     <string name="other__high_balance__title">رصيد\n&lt;accent&gt;مرتفع&lt;/accent&gt;</string>
+    <string name="other__lnurl_auth_auth_prompt">المصادقة لدى {domain}؟</string>
+    <string name="other__lnurl_auth_auth_title">مصادقة</string>
     <string name="other__lnurl_auth_error">فشل تسجيل الدخول (LNURL)</string>
     <string name="other__lnurl_auth_error_msg">حدث خطأ عند محاولة تسجيل الدخول. {raw}</string>
+    <string name="other__lnurl_auth_link_prompt">ربط الحساب بـ {domain}؟</string>
+    <string name="other__lnurl_auth_link_title">ربط</string>
     <string name="other__lnurl_auth_login_button">تسجيل الدخول</string>
     <string name="other__lnurl_auth_login_prompt">تسجيل الدخول إلى {domain}؟</string>
     <string name="other__lnurl_auth_login_title">تسجيل الدخول</string>
+    <string name="other__lnurl_auth_register_prompt">التسجيل في {domain}؟</string>
+    <string name="other__lnurl_auth_register_title">تسجيل</string>
     <string name="other__lnurl_auth_success_msg_domain">لقد سجلت الدخول بنجاح إلى {domain}.</string>
     <string name="other__lnurl_auth_success_msg_no_domain">لقد سجلت الدخول بنجاح.</string>
     <string name="other__lnurl_auth_success_title">تم تسجيل الدخول</string>
@@ -572,6 +581,8 @@
     <string name="profile__auth_approval_details">التفاصيل</string>
     <string name="profile__auth_approval_ok">حسنًا</string>
     <string name="profile__cleanup_pending">لم يكتمل تنظيف الملف الشخصي. افصل الاتصال محليًا لإزالة وصول هذا الجهاز دون إعادة محاولة الحذف عن بُعد.</string>
+    <string name="profile__auth_approval_relay">المُرحّل</string>
+    <string name="profile__auth_error_other_pubky">هذا الطلب موجّه إلى %1$s، وليس إلى pubky هذه المحفظة.</string>
     <string name="profile__create_nav_title">إنشاء ملف شخصي</string>
     <string name="profile__delete_review_description">قد تكون بعض التغييرات قد اكتملت. راجع الحالة الحالية قبل التأكيد مجددًا، أو افصل الاتصال محليًا.</string>
     <string name="profile__disconnect_local_description">أزل وصول هذا الجهاز وأكمل التنظيف المحلي. لا يُجري هذا أي تغييرات إضافية على ملفك الشخصي أو اشتراكاتك أو صلاحيات وصولك على الخادم.</string>
@@ -1188,6 +1199,7 @@
     <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>
     <string name="wallet__send_paykit_no_route__title">لا يمكن الدفع لجهة الاتصال هذه</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">لا يزال سحب سابق من رصيد الإنفاق قيد التسوية. حاول مرة أخرى بعد اكتماله.</string>
+    <string name="wallet__send_pending__abandon_exit_note">لم يعد هذا التحويل القسري بحاجة إلى هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملاتها إلى محفظتك حتى لا تتأكد أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_pending__abandon_transfer_note">لم تعد التحويلات إلى رصيد الإنفاق متاحة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات هذا التحويل إلى محفظتك حتى لا يتأكد التحويل الأصلي أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">جارٍ دفع\n&lt;accent&gt;الفاتورة...&lt;/accent&gt;</string>
@@ -1331,7 +1343,14 @@
     <string name="contacts__edit_public_note">يرجى ملاحظة أن معلومات جهات الاتصال مخزنة في ملفات عامة. التغييرات التي تجريها على جهة اتصال في Bitkit لن تحدّث ملفها الشخصي.</string>
     <string name="contacts__edit_save_error">فشل حفظ جهة الاتصال</string>
     <string name="contacts__import_all">استيراد الكل</string>
-    <string name="contacts__import_friends_count">%1$d أصدقاء</string>
+    <plurals name="contacts__import_friends_count">
+        <item quantity="zero">%1$d أصدقاء</item>
+        <item quantity="one">%1$d صديق</item>
+        <item quantity="two">%1$d صديقان</item>
+        <item quantity="few">%1$d أصدقاء</item>
+        <item quantity="many">%1$d صديقًا</item>
+        <item quantity="other">%1$d صديق</item>
+    </plurals>
     <string name="contacts__import_overview_headline">تم العثور على\n&lt;accent&gt;ملف شخصي وجهات اتصال&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">عثر Bitkit على بيانات ملف شخصي وجهات اتصال مرتبطة بـ pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">تحديد</string>
@@ -1540,6 +1559,7 @@
     <string name="profile__edit_bio_placeholder">ملاحظة قصيرة. أخبرنا قليلاً عن نفسك.</string>
     <string name="profile__edit_changed_error">تغيّر ملفك الشخصي في pubky.app. حمّل Bitkit أحدث نسخة، لذا أعد إجراء تعديلك.</string>
     <string name="profile__edit_delete_section">حذف</string>
+    <string name="profile__edit_link_error">أصلح رابط %1$s لحفظ ملفك الشخصي.</string>
     <string name="profile__edit_name_placeholder">اسمك</string>
     <string name="profile__edit_nav_title">تعديل الملف الشخصي</string>
     <string name="profile__edit_public_note">هذا هو ملفك الشخصي على pubky.app. إنه عام، والتغييرات التي تجريها هنا تظهر أيضًا على pubky.app.</string>
@@ -1551,6 +1571,10 @@
     <string name="profile__empty_state">تعذر تحميل ملفك الشخصي.</string>
     <string name="profile__intro_description">مع ملفك الشخصي المحمول، يمكن لجهات اتصالك الوصول إليك والدفع لك في أي مكان.</string>
     <string name="profile__intro_title">ملف شخصي\n&lt;accent&gt;محمول&lt;/accent&gt;</string>
+    <string name="profile__link_error_label_length">يجب ألا يزيد التصنيف عن 100 حرفًا.</string>
+    <string name="profile__link_error_label_stored">لا يمكن حفظ تصنيف هذا الرابط. احذف الرابط وأضفه مرة أخرى.</string>
+    <string name="profile__link_error_url_invalid">أدخل رابط ويب صالحًا، مثل example.com.</string>
+    <string name="profile__link_error_url_length">يجب ألا يزيد الرابط عن 300 حرفًا.</string>
     <string name="profile__pay_contacts_description">استخدم Bitkit مع جهات اتصالك لإرسال المدفوعات مباشرةً، في أي وقت وفي أي مكان.</string>
     <string name="profile__pay_contacts_headline">دع\nجهات اتصالك\n&lt;accent&gt;تدفع لك&lt;/accent&gt;</string>
     <string name="profile__pay_contacts_title">الدفع لجهات الاتصال</string>
@@ -1792,6 +1816,7 @@
     <string name="wallet__payment_request_queued_description">طلب الدفع الخاص بك في قائمة الانتظار وسيُرسل تلقائيًا</string>
     <string name="wallet__payment_request_rate_unavailable">أسعار الدفع غير متاحة أو منتهية الصلاحية. حاول مرة أخرى عند الاتصال بالإنترنت.</string>
     <string name="wallet__payment_request_recipient">المستلم</string>
+    <string name="wallet__payment_request_recipient_failed">تعذّر التحقق من جهات الاتصال التي يمكنها استلام طلب دفع. تحقق من اتصالك.</string>
     <string name="wallet__payment_request_recipient_no_match">لا توجد جهة اتصال محفوظة مطابقة لديها اتصال خاص.</string>
     <string name="wallet__payment_request_recipient_unavailable">لا يمكن إرسال طلبات الدفع إلا إلى جهة اتصال محفوظة لديها اتصال خاص.</string>
     <string name="wallet__payment_request_request">طلب</string>

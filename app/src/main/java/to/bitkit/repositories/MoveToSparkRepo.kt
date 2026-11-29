@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -52,6 +53,7 @@ class MoveToSparkRepo internal constructor(
     private val lightningRepo: LightningRepo,
     private val sparkRepo: SparkRepo,
     private val cacheStore: CacheStore,
+    private val activityRepo: Lazy<ActivityRepo>,
     private val paymentHashOf: (bolt11: String) -> String,
 ) {
     companion object {
@@ -90,7 +92,15 @@ class MoveToSparkRepo internal constructor(
         lightningRepo: LightningRepo,
         sparkRepo: SparkRepo,
         cacheStore: CacheStore,
-    ) : this(bgDispatcher, lightningRepo, sparkRepo, cacheStore, { Bolt11Invoice.fromStr(it).paymentHash() })
+        activityRepo: Lazy<ActivityRepo>,
+    ) : this(
+        bgDispatcher,
+        lightningRepo,
+        sparkRepo,
+        cacheStore,
+        activityRepo,
+        { Bolt11Invoice.fromStr(it).paymentHash() },
+    )
 
     private val watchedPaymentHashes = ConcurrentHashMap.newKeySet<String>()
 
@@ -123,6 +133,20 @@ class MoveToSparkRepo internal constructor(
     /** The most the channels can send now, before routing fees. */
     fun movableSats(): ULong = MoveToSparkMath.movableSats(lightningRepo.lightningState.value.channels)
 
+    /** [movableSats] once a settled move part's HTLC no longer holds a channel's limit, waiting for it to clear. */
+    suspend fun movableSatsSettled(): ULong = withContext(bgDispatcher) {
+        var rechecks = 0
+        // A stopped node's sync empties the cached channels.
+        while (!MoveToSparkMath.hasMovableBalance(movableSats()) && rechecks++ < HTLC_CLEAR_RECHECKS &&
+            lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
+            lightningRepo.lightningState.value.channels.any { it.isUsable && MoveToSparkMath.mayHoldTheMoveHtlc(it) }
+        ) {
+            delay(HTLC_CLEAR_RECHECK)
+            lightningRepo.syncState()
+        }
+        movableSats()
+    }
+
     /** The most a Lightning payment can send once the channels' balance is updated to Spark first. */
     fun combinedSendableSats(): ULong = MoveToSparkMath.combinedSendableSats(
         channels = lightningRepo.lightningState.value.channels.takeIf { canRunNode() },
@@ -150,7 +174,10 @@ class MoveToSparkRepo internal constructor(
      * Spark does not show in time, fails with [MoveToSparkError.UpdateUnsettled]; the funds then reach Spark on their
      * own. [onMove] gets the move's outcome as soon as the move returns, before the wait. A quote whose amount, with
      * Spark's balance, would not cover the payment of [bolt11] and Spark's fee for it, or a fee nothing can price,
-     * fails with [MoveToSparkError.UpdateFallsShort] before any move.
+     * fails with [MoveToSparkError.UpdateFallsShort] before any move; one that covers it only without the fee's
+     * headroom is quoted again without it, at no more than the fee shown. When another move, such as the modal's, took
+     * the channels' balance before this one could pay, it moves nothing and calls no [onMove]: it returns once Spark
+     * covers the payment with its fee, or fails with [MoveToSparkError.UpdateFallsShort] when Spark does not in time.
      */
     suspend fun updateToSend(
         quote: MoveToSparkQuote,
@@ -162,10 +189,15 @@ class MoveToSparkRepo internal constructor(
             runSuspendCatching {
                 val feeSats = feeAfterUpdateOrNull(bolt11, amountSats)
                     ?: throw MoveToSparkError.UpdateFallsShort(amountSats)
-                if (!MoveToSparkMath.coversPayment(quote, sparkRepo.state.value, amountSats, feeSats)) {
-                    throw MoveToSparkError.UpdateFallsShort(amountSats)
+                val covers = { candidate: MoveToSparkQuote ->
+                    MoveToSparkMath.coversPayment(candidate, sparkRepo.state.value, amountSats, feeSats)
                 }
-                val outcome = move(quote).getOrThrow().also(onMove)
+                val sized = quote.takeIf(covers)
+                    ?: quote(withHeadroom = false).getOrNull()?.takeIf { it.feeSats <= quote.feeSats && covers(it) }
+                    ?: throw MoveToSparkError.UpdateFallsShort(amountSats)
+                val outcome = moveUnlessCovered(sized, amountSats, feeSats)
+                    ?: return@runSuspendCatching MoveToSparkOutcome.Moved(0uL, 0uL)
+                onMove(outcome)
                 val moved = outcome as? MoveToSparkOutcome.Moved ?: throw MoveToSparkError.UpdateUnsettled()
                 val shown = withTimeoutOrNull(SPARK_BALANCE_WAIT) {
                     while (!sparkRepo.canSend(amountSats)) {
@@ -179,6 +211,32 @@ class MoveToSparkRepo internal constructor(
                 Logger.warn("Failed to update the spending balance for '$amountSats' sats", it, context = TAG)
             }
         }
+
+    private suspend fun moveUnlessCovered(
+        quote: MoveToSparkQuote,
+        amountSats: ULong,
+        feeSats: ULong,
+    ): MoveToSparkOutcome? {
+        val outcome = moveLock.withLock {
+            // Another move, such as the modal's, may have taken the channels' balance while this one waited for it; its
+            // parts can leave the cached channels stale, so they are read from the node first.
+            if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) lightningRepo.syncState()
+            // The fee cap is left out, so a limit that moved a little still pays as before.
+            val fits = quote.amountSats <= movableSats()
+            if (fits) payPart(quote) else null
+        }
+        if (outcome != null) return outcome
+        val covered = withTimeoutOrNull(SPARK_BALANCE_WAIT) {
+            while (!MoveToSparkMath.sparkCovers(sparkRepo.state.value, amountSats, feeSats)) {
+                sparkRepo.refreshState()
+                if (!MoveToSparkMath.sparkCovers(sparkRepo.state.value, amountSats, feeSats)) {
+                    delay(SPARK_BALANCE_RECHECK)
+                }
+            }
+        }
+        if (covered == null) throw MoveToSparkError.UpdateFallsShort(amountSats)
+        return null
+    }
 
     /**
      * The fee Spark charges for paying [bolt11] once the spending balance is updated; Spark's service fee alone when
@@ -199,9 +257,13 @@ class MoveToSparkRepo internal constructor(
 
     /**
      * Quotes moving [targetSats], or everything the channels can send, to a new Spark invoice.
-     * The amount leaves room for the routing fee, which the quote carries and the move caps the payment at.
+     * The amount leaves room for the routing fee, which the quote carries and the move caps the payment at; without
+     * [withHeadroom], that fee is the estimate and its margin alone.
      */
-    suspend fun quote(targetSats: ULong? = null): Result<MoveToSparkQuote> = withContext(bgDispatcher) {
+    suspend fun quote(
+        targetSats: ULong? = null,
+        withHeadroom: Boolean = true,
+    ): Result<MoveToSparkQuote> = withContext(bgDispatcher) {
         runSuspendCatching {
             val limitSats = movableSats()
             val wantedSats = targetSats?.coerceAtMost(limitSats) ?: limitSats
@@ -220,8 +282,12 @@ class MoveToSparkRepo internal constructor(
                     fitting?.let { quote -> return@runSuspendCatching quote }
                     throw if (it.isNoRoute()) MoveToSparkError.TooLarge(amountSats, it) else it
                 }
-                val feeSats = MoveToSparkMath.quotedFeeSats(estimateSats)
-                val nextSats = minOf(wantedSats, MoveToSparkMath.amountAfterFee(limitSats, estimateSats))
+                val feeSats = if (withHeadroom) {
+                    MoveToSparkMath.cappedFeeSats(estimateSats, limitSats)
+                } else {
+                    MoveToSparkMath.quotedFeeSats(estimateSats)
+                }
+                val nextSats = minOf(wantedSats, limitSats.safe() - feeSats.safe())
                 if (amountSats.safe() + feeSats.safe() <= limitSats) {
                     fitting = MoveToSparkQuote(invoice, amountSats, feeSats)
                     if (nextSats <= amountSats) return@runSuspendCatching checkNotNull(fitting)
@@ -247,8 +313,8 @@ class MoveToSparkRepo internal constructor(
 
             val invoice = sparkRepo.createInvoice(null, INVOICE_DESCRIPTION, INVOICE_EXPIRY_SECS).getOrThrow()
             val parts = mutableListOf<MoveToSparkQuote>()
-            val plannedSats = lightningRepo.lightningState.value.channels.filter { it.isUsable }
-                .fold(0uL) { total, channel -> total.safe() + MoveToSparkMath.plannedSats(channel).safe() }
+            val usable = lightningRepo.lightningState.value.channels.filter { it.isUsable }
+            val plannedSats = MoveToSparkMath.plannedSats(usable)
             var leftSats = maxOf(limitSats, plannedSats)
             var wantedSats = limitSats
             while (parts.size < MAX_PARTS && MoveToSparkMath.hasMovableBalance(leftSats)) {
@@ -279,16 +345,16 @@ class MoveToSparkRepo internal constructor(
             }
         }
         var estimateSats: ULong = probedSats
-        val firstSats = minOf(amountSats, MoveToSparkMath.amountAfterFee(limitSats, estimateSats))
+        val firstSats = minOf(amountSats, MoveToSparkMath.amountAfterCappedFee(limitSats, estimateSats))
         if (firstSats < MoveToSparkMath.MIN_MOVE_SATS) return null
-        var fitting = MoveToSparkQuote(invoice, firstSats, MoveToSparkMath.quotedFeeSats(estimateSats))
+        var fitting = MoveToSparkQuote(invoice, firstSats, MoveToSparkMath.cappedFeeSats(estimateSats, limitSats))
         if (isHalved) return fitting
         repeat(MAX_QUOTE_ROUNDS) {
-            val grownSats = minOf(wantedSats, MoveToSparkMath.amountAfterFee(limitSats, estimateSats))
+            val grownSats = minOf(wantedSats, MoveToSparkMath.amountAfterCappedFee(limitSats, estimateSats))
             if (grownSats <= fitting.amountSats) return fitting
             estimateSats = lightningRepo.estimateLdkRoutingFeesForAmount(invoice, grownSats).getOrNull()
                 ?: return fitting
-            val feeSats = MoveToSparkMath.quotedFeeSats(estimateSats)
+            val feeSats = MoveToSparkMath.cappedFeeSats(estimateSats, limitSats)
             if (grownSats.safe() + feeSats.safe() <= limitSats) fitting = MoveToSparkQuote(invoice, grownSats, feeSats)
         }
         return fitting
@@ -320,16 +386,26 @@ class MoveToSparkRepo internal constructor(
         var parts = 0
         var lastError: Throwable? = null
         var lastOutboundMsat = outboundMsat()
+        val retriedHashes = mutableListOf<String>()
+        var waitedForHtlcs = false
         while (parts < MAX_PARTS) {
-            val quote = next ?: nextPart(partSats)?.getOrElse {
+            val quote = next ?: nextPart(partSats) { partSats = it }?.getOrElse {
                 lastError = it
                 null
-            } ?: break
+            } ?: run {
+                waitedForHtlcs = true
+                break
+            }
             next = null
             if (MoveToSparkMath.feeCapMsat(quote.feeSats) > feeLeftMsat) throw feeRoseError(movedSats, paidMsat)
+            val partHash = paymentHashOf(quote.invoice).lowercase()
+            // Kept before the part is sent, so its success also after a restart drops the parts it replaced.
+            if (retriedHashes.isNotEmpty()) cacheStore.setMoveRetriedBefore(partHash, retriedHashes.toList())
             val outcome = runSuspendCatching { payPart(quote, feeCapMsat = feeLeftMsat) }.getOrElse {
+                if (retriedHashes.isNotEmpty()) cacheStore.takeMoveRetriedBefore(partHash)
                 lastError = it
                 if (it !is MoveToSparkError.TooLarge) break
+                retriedHashes += partHash
                 lightningRepo.syncState()
                 partSats = MoveToSparkMath.smallerAmount(quote.amountSats) ?: run {
                     if (feeRose(quote.amountSats, feeLeftMsat)) throw feeRoseError(movedSats, paidMsat)
@@ -344,7 +420,9 @@ class MoveToSparkRepo internal constructor(
                     movedSats = movedSats.safe() + outcome.amountSats.safe()
                     paidMsat = paidMsat.safe() + outcome.feeMsat.safe()
                     feeLeftMsat = feeLeftMsat.safe() - outcome.feeMsat.safe()
-                    partSats = outcome.amountSats
+                    dropFromActivity(retriedHashes)
+                    if (retriedHashes.isNotEmpty()) cacheStore.takeMoveRetriedBefore(partHash)
+                    retriedHashes.clear()
                     lightningRepo.syncState()
                     val nowMsat = outboundMsat()
                     if (nowMsat >= lastOutboundMsat) break
@@ -353,7 +431,17 @@ class MoveToSparkRepo internal constructor(
             }
         }
         if (movedSats == 0uL) throw lastError ?: MoveToSparkError.NothingToMove()
+        // A move that stopped before the next part reads what is left only once the last part's HTLC cleared.
+        if (!waitedForHtlcs) movableSatsSettled()
         return MoveToSparkOutcome.Moved(movedSats, paidMsat / 1000uL, paidMsat)
+    }
+
+    private suspend fun dropFromActivity(retriedHashes: List<String>) = retriedHashes.forEach { hash ->
+        // A smaller part moved what the larger ones could not, so their failures are no failed moves.
+        runSuspendCatching {
+            cacheStore.addActivityToDeletedList(hash)
+            activityRepo.get().handlePaymentEvent(hash)
+        }.onFailure { Logger.warn("Failed to drop the retried move part '$hash' from Activity", it, context = TAG) }
     }
 
     private fun feeRoseError(movedSats: ULong, paidMsat: ULong) = MoveToSparkError.FeeRose(movedSats, paidMsat / 1000uL)
@@ -364,24 +452,21 @@ class MoveToSparkRepo internal constructor(
     private fun outboundMsat(): ULong = lightningRepo.lightningState.value.channels
         .fold(0uL) { total, channel -> total.safe() + channel.outboundCapacityMsat.safe() }
 
-    private suspend fun nextPart(partSats: ULong): Result<MoveToSparkQuote>? {
-        var rechecks = 0
-        while (!MoveToSparkMath.hasMovableBalance(movableSats()) && rechecks++ < HTLC_CLEAR_RECHECKS &&
-            lightningRepo.lightningState.value.channels.any { it.isUsable && MoveToSparkMath.mayHoldTheMoveHtlc(it) }
-        ) {
-            delay(HTLC_CLEAR_RECHECK)
-            lightningRepo.syncState()
-        }
-        if (!MoveToSparkMath.hasMovableBalance(movableSats())) return null
-        return quoteRoutingPart(partSats)
+    private suspend fun nextPart(partSats: ULong, onRouteHalved: (ULong) -> Unit): Result<MoveToSparkQuote>? {
+        if (!MoveToSparkMath.hasMovableBalance(movableSatsSettled())) return null
+        return quoteRoutingPart(partSats, onRouteHalved)
     }
 
-    private suspend fun quoteRoutingPart(targetSats: ULong?): Result<MoveToSparkQuote> {
+    private suspend fun quoteRoutingPart(
+        targetSats: ULong?,
+        onRouteHalved: (ULong) -> Unit = {},
+    ): Result<MoveToSparkQuote> {
         var target = targetSats
         while (true) {
             val quoted = quote(target)
             val tooLarge = quoted.exceptionOrNull() as? MoveToSparkError.TooLarge ?: return quoted
             target = MoveToSparkMath.smallerAmount(tooLarge.amountSats) ?: return quoted
+            onRouteHalved(target)
         }
     }
 
@@ -482,9 +567,14 @@ class MoveToSparkRepo internal constructor(
                         }
                     }
                     settled.cancel()
+                    cacheStore.data.first().moveToSparkRetriedBefore[inFlight.paymentHash.lowercase()]?.let {
+                        dropFromActivity(it)
+                        cacheStore.takeMoveRetriedBefore(inFlight.paymentHash)
+                    }
                     moved
                 }
             }.onFailure {
+                if (it is MoveToSparkError.PaymentFailed) cacheStore.takeMoveRetriedBefore(inFlight.paymentHash)
                 Logger.warn("Failed to move '${inFlight.amountSats}' sats to Spark after the wait", it, context = TAG)
             }
         }
@@ -531,6 +621,12 @@ object MoveToSparkMath {
     /** Room left above the quoted fee, in sats, for the fee moving between the quote and the payment. */
     private const val FEE_MARGIN_SATS = 2uL
 
+    /**
+     * Room above twice the estimate, in sats, for a costlier route when the cheapest one fails at a hop; also LDK's
+     * default base for its fee cap.
+     */
+    private const val FEE_HEADROOM_SATS = 50uL
+
     fun movableSats(channels: List<ChannelDetails>?): ULong = channels.totalNextOutboundHtlcLimitSats()
 
     /** Whether Spark can take a move; every Move to Spark check goes through here. */
@@ -555,6 +651,23 @@ object MoveToSparkMath {
 
     /** The routing fee to show for an estimate: the estimate and its margin, which also covers its rounding down. */
     fun quotedFeeSats(estimateSats: ULong): ULong = estimateSats.safe() + FEE_MARGIN_SATS.safe()
+
+    /**
+     * The most a part may pay in routing fees for an estimate under [limitSats], shown as "up to": twice the estimate
+     * and [FEE_HEADROOM_SATS], so a costlier route still fits when the cheapest one fails at a hop. At most LDK's
+     * default cap (1% and [FEE_HEADROOM_SATS]), and never so much that less than [MIN_MOVE_SATS] is left to move; at
+     * least [quotedFeeSats]. Only the route's real fee is paid.
+     */
+    fun cappedFeeSats(estimateSats: ULong, limitSats: ULong): ULong {
+        val headroomSats = (estimateSats.safe() * 2uL.safe()).safe() + FEE_HEADROOM_SATS.safe()
+        val ldkCapSats = (limitSats / 100uL).safe() + FEE_HEADROOM_SATS.safe()
+        val keepsMinSats = limitSats.safe() - MIN_MOVE_SATS.safe()
+        return maxOf(quotedFeeSats(estimateSats), minOf(headroomSats, ldkCapSats, keepsMinSats))
+    }
+
+    /** The amount that fits under [limitSats] together with the fee [cappedFeeSats] allows for [estimateSats]. */
+    fun amountAfterCappedFee(limitSats: ULong, estimateSats: ULong): ULong =
+        limitSats.safe() - cappedFeeSats(estimateSats, limitSats).safe()
 
     /** The routing fee cap for the payment: exactly the quoted fee, so it never pays more than shown. */
     fun feeCapMsat(feeSats: ULong): ULong = feeSats.safe() * 1000uL.safe()
@@ -588,10 +701,16 @@ object MoveToSparkMath {
      * Whether Spark can pay [amountSats] and its [feeSats] for the payment once [quote] has moved to it, also by the
      * rule the wait after the move applies, which keeps Spark's service fee aside.
      */
-    fun coversPayment(quote: MoveToSparkQuote, spark: SparkState, amountSats: ULong, feeSats: ULong): Boolean {
-        val have = spark.balanceSats.safe() + quote.amountSats.safe()
-        if (!spark.isUsable || have < amountSats.safe() + feeSats.safe()) return false
-        return SparkFees.sendableSats(have) >= amountSats
+    fun coversPayment(quote: MoveToSparkQuote, spark: SparkState, amountSats: ULong, feeSats: ULong): Boolean =
+        covers(spark.isUsable, spark.balanceSats.safe() + quote.amountSats.safe(), amountSats, feeSats)
+
+    /** Whether Spark can pay [amountSats] and its [feeSats] for the payment from its balance now. */
+    fun sparkCovers(spark: SparkState, amountSats: ULong, feeSats: ULong): Boolean =
+        covers(spark.isUsable, spark.balanceSats, amountSats, feeSats)
+
+    private fun covers(isUsable: Boolean, haveSats: ULong, amountSats: ULong, feeSats: ULong): Boolean {
+        if (!isUsable || haveSats < amountSats.safe() + feeSats.safe()) return false
+        return SparkFees.sendableSats(haveSats) >= amountSats
     }
 
     /** The open channels in [after] that could send at least [MIN_MOVE_SATS] in [before] and no longer can. */
@@ -626,14 +745,26 @@ object MoveToSparkMath {
     }
 
     /**
-     * What [channel] can send across a move's parts: its outbound capacity, less the commitment fee a channel we
-     * funded keeps back. Such a channel counts its send limit when the limit is what it clears to, plus what the rest
-     * clears to once that limit has moved, as LDK leaves a part under the dust limit, when that rest can be a part.
-     * When a peer's HTLC cap holds the limit lower, it counts the larger of the two commitment types' predictions,
-     * within the limit and capacity.
+     * What [channels] can send across a move's parts: each one's outbound capacity, less the commitment fee a channel
+     * we funded keeps back. Such a channel counts its send limit when the limit is what it clears to, and LDK leaves
+     * what the rest clears to once that limit has moved under the dust limit. Those rests count when each passes its
+     * peer's HTLC minimum and together they can be a part, as one payment can route them across the channels. When a
+     * peer's HTLC cap holds the limit lower, it counts the larger of the two commitment types' predictions, within the
+     * limit and capacity.
      */
-    fun plannedSats(channel: ChannelDetails): ULong {
-        if (!channel.isOutbound) return msatFloorOf(channel.outboundCapacityMsat)
+    fun plannedSats(channels: List<ChannelDetails>): ULong {
+        var sentSats = 0uL
+        var restSats = 0uL
+        channels.forEach {
+            val (sent, rest) = plannedParts(it)
+            sentSats = sentSats.safe() + sent.safe()
+            restSats = restSats.safe() + rest.safe()
+        }
+        return if (hasMovableBalance(restSats)) sentSats.safe() + restSats.safe() else sentSats
+    }
+
+    private fun plannedParts(channel: ChannelDetails): Pair<ULong, ULong> {
+        if (!channel.isOutbound) return msatFloorOf(channel.outboundCapacityMsat) to 0uL
         val limitMsat = channel.nextOutboundHtlcLimitMsat
         val capacityMsat = channel.outboundCapacityMsat.toLong()
         val feerate = channel.feerateSatPer1000Weight.toLong()
@@ -647,10 +778,10 @@ object MoveToSparkMath {
             val leftMsat = matched.minOf { clearedLimitMsat(restMsat, feerate, isLegacy = it) }
                 .coerceAtLeast(0L)
                 .toULong()
-            val partMinMsat = maxOf(MIN_MOVE_SATS * 1000uL, channel.nextOutboundHtlcMinimumMsat)
-            return msatFloorOf(if (leftMsat < partMinMsat) limitMsat else limitMsat.safe() + leftMsat.safe())
+            val restSats = if (leftMsat < channel.nextOutboundHtlcMinimumMsat) 0uL else msatFloorOf(leftMsat)
+            return msatFloorOf(limitMsat) to restSats
         }
-        return msatFloorOf(maxOf(limitMsat, minOf(channel.outboundCapacityMsat, clearedMsat.max().toULong())))
+        return msatFloorOf(maxOf(limitMsat, minOf(channel.outboundCapacityMsat, clearedMsat.max().toULong()))) to 0uL
     }
 
     /**

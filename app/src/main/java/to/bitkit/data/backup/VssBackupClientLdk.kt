@@ -58,6 +58,7 @@ class VssBackupClientLdk @Inject constructor(
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = Env.lnurlAuthServerUrl,
+                        keyDomain = Env.lnurlAuthKeyDomain,
                     )
                     Logger.info("VSS LDK client setup for wallet[$walletIndex]", context = TAG)
                 }

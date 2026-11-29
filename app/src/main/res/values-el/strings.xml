@@ -174,8 +174,10 @@
     <string name="lightning__move_to_spark__in_flight_text">Η πληρωμή βρίσκεται καθ\'οδόν και θα εμφανιστεί στο Spark μόλις διακανονιστεί. Αν αποτύχει, το ποσό παραμένει στη σύνδεσή σου.</string>
     <string name="lightning__move_to_spark__in_flight_title">Μεταφορά στο\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">Μεταφορά στο Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">Μεταφέρθηκαν %1$s στο Spark. Το ποσό %2$s παραμένει στη σύνδεσή σου.</string>
+    <string name="lightning__move_to_spark__retry_none">Δεν μεταφέρθηκαν κεφάλαια. Το ποσό %1$s παραμένει στη σύνδεσή σου.</string>
     <string name="lightning__move_to_spark__update">Ενημέρωση</string>
-    <string name="lightning__move_to_spark__update_fee">Χρέωση ενημέρωσης: %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">Χρέωση ενημέρωσης: έως %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">Ενημέρωση υπολοίπου δαπανών</string>
     <string name="lightning__move_to_spark__update_text">Το Bitkit αλλάζει πάροχο Lightning. Ενημερώστε το υπόλοιπο δαπανών σας για να συνεχίσετε να κάνετε άμεσες, φθηνές πληρωμές.</string>
     <string name="lightning__move_to_spark__update_title">Ενημέρωση\n&lt;accent&gt;υπολοίπου δαπανών&lt;/accent&gt;</string>
@@ -334,6 +336,7 @@
     <string name="lightning__spark_exit__rebuilt_from_chain">Το Bitkit δεν μπόρεσε να διαβάσει την αποθηκευμένη πρόοδο αυτής της μεταφοράς, γι\' αυτό την ανακατασκευάζει από την αλυσίδα.</string>
     <string name="lightning__spark_exit__receive">Λαμβάνετε (εκτίμηση)</string>
     <string name="lightning__spark_exit__savings_refused">Η πληρωμή σας από αποταμιεύσεις δεν ολοκληρώθηκε. Πληρώστε ξανά ή χρηματοδοτήστε από άλλο πορτοφόλι.</string>
+    <string name="lightning__spark_exit__savings_unresolved">Η πληρωμή σας από αποταμιεύσεις δεν έχει επιβεβαιωθεί ακόμη. Περιμένετέ την πριν πληρώσετε από άλλο πορτοφόλι.</string>
     <string name="lightning__spark_exit__send_to_address">Αποστολή σε διεύθυνση</string>
     <string name="lightning__spark_exit__step_funding">Επιβεβαίωση έκτακτων τελών</string>
     <string name="lightning__spark_exit__step_publish">Δημοσίευση συναλλαγής εξόδου</string>
@@ -485,11 +488,17 @@
     <string name="other__high_balance__nav_title">Υψηλό υπόλοιπο</string>
     <string name="other__high_balance__text">&lt;accent&gt;Το υπόλοιπο του πορτοφολιού σου υπερβαίνει τα $500.&lt;/accent&gt;\nΓια την ασφάλειά σου, σκέψου να μεταφέρεις μέρος των αποταμιεύσεών σου σε ένα offline πορτοφόλι.</string>
     <string name="other__high_balance__title">Υψηλό\n&lt;accent&gt;υπόλοιπο&lt;/accent&gt;</string>
+    <string name="other__lnurl_auth_auth_prompt">Επαλήθευση στο {domain};</string>
+    <string name="other__lnurl_auth_auth_title">Επαλήθευση</string>
     <string name="other__lnurl_auth_error">Αποτυχία σύνδεσης (LNURL)</string>
     <string name="other__lnurl_auth_error_msg">Παρουσιάστηκε σφάλμα κατά την προσπάθεια σύνδεσης. {raw}</string>
+    <string name="other__lnurl_auth_link_prompt">Σύνδεση λογαριασμού με το {domain};</string>
+    <string name="other__lnurl_auth_link_title">Σύνδεση λογαριασμού</string>
     <string name="other__lnurl_auth_login_button">Σύνδεση</string>
     <string name="other__lnurl_auth_login_prompt">Σύνδεση στο {domain};</string>
     <string name="other__lnurl_auth_login_title">Σύνδεση</string>
+    <string name="other__lnurl_auth_register_prompt">Εγγραφή στο {domain};</string>
+    <string name="other__lnurl_auth_register_title">Εγγραφή</string>
     <string name="other__lnurl_auth_success_msg_domain">Συνδέθηκες επιτυχώς στο {domain}.</string>
     <string name="other__lnurl_auth_success_msg_no_domain">Συνδέθηκες επιτυχώς.</string>
     <string name="other__lnurl_auth_success_title">Συνδεδεμένος</string>
@@ -572,6 +581,8 @@
     <string name="profile__auth_approval_details">Λεπτομέρειες</string>
     <string name="profile__auth_approval_ok">ΟΚ</string>
     <string name="profile__cleanup_pending">Η εκκαθάριση του προφίλ δεν ολοκληρώθηκε. Αποσυνδεθείτε τοπικά για να καταργήσετε την πρόσβαση αυτής της συσκευής χωρίς νέα προσπάθεια απομακρυσμένης διαγραφής.</string>
+    <string name="profile__auth_approval_relay">Αναμεταδότης</string>
+    <string name="profile__auth_error_other_pubky">Αυτό το αίτημα προορίζεται για το %1$s, όχι για το pubky αυτού του πορτοφολιού.</string>
     <string name="profile__create_nav_title">Δημιουργία προφίλ</string>
     <string name="profile__delete_review_description">Ορισμένες αλλαγές ενδέχεται να έχουν ολοκληρωθεί. Ελέγξτε την τρέχουσα κατάσταση πριν επιβεβαιώσετε ξανά ή αποσυνδεθείτε τοπικά.</string>
     <string name="profile__disconnect_local_description">Αφαιρέστε την πρόσβαση αυτής της συσκευής και ολοκληρώστε την τοπική εκκαθάριση. Αυτό δεν κάνει άλλες αλλαγές στο προφίλ, τις συνδρομές ή την πρόσβασή σας στον διακομιστή.</string>
@@ -1193,6 +1204,7 @@
     <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
     <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>
+    <string name="wallet__send_pending__abandon_exit_note">Αυτή η αναγκαστική μεταφορά δεν χρειάζεται πλέον αυτή την πληρωμή. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματά της στο πορτοφόλι σας, ώστε να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι πλέον διαθέσιμες. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα αυτής της μεταφοράς στο πορτοφόλι σας, ώστε η αρχική μεταφορά να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Πληρωμή\n&lt;accent&gt;τιμολογίου...&lt;/accent&gt;</string>
@@ -1337,7 +1349,10 @@
     <string name="contacts__edit_public_note">Τα στοιχεία των επαφών αποθηκεύονται σε δημόσια αρχεία. Οι αλλαγές που κάνεις σε μια επαφή στο Bitkit δεν θα ενημερώσουν το προφίλ της.</string>
     <string name="contacts__edit_save_error">Αποτυχία αποθήκευσης επαφής</string>
     <string name="contacts__import_all">Εισαγωγή όλων</string>
-    <string name="contacts__import_friends_count">%1$d φίλοι</string>
+    <plurals name="contacts__import_friends_count">
+        <item quantity="one">%1$d φίλος</item>
+        <item quantity="other">%1$d φίλοι</item>
+    </plurals>
     <string name="contacts__import_overview_headline">Βρέθηκαν\n&lt;accent&gt;προφίλ και επαφές&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Το Bitkit βρήκε δεδομένα προφίλ και επαφών συνδεδεμένα με το pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Επιλογή</string>
@@ -1546,6 +1561,7 @@
     <string name="profile__edit_bio_placeholder">Σύντομη σημείωση. Πες λίγα λόγια για τον εαυτό σου.</string>
     <string name="profile__edit_changed_error">Το προφίλ σου άλλαξε στο pubky.app. Το Bitkit φόρτωσε την πιο πρόσφατη έκδοση, οπότε κάνε ξανά την αλλαγή σου.</string>
     <string name="profile__edit_delete_section">ΔΙΑΓΡΑΦΗ</string>
+    <string name="profile__edit_link_error">Διόρθωσε τον σύνδεσμο %1$s για να αποθηκεύσεις το προφίλ σου.</string>
     <string name="profile__edit_name_placeholder">ΤΟ ΟΝΟΜΑ ΣΟΥ</string>
     <string name="profile__edit_nav_title">Επεξεργασία προφίλ</string>
     <string name="profile__edit_public_note">Αυτό είναι το προφίλ σου στο pubky.app. Είναι δημόσιο, και οι αλλαγές που κάνεις εδώ εμφανίζονται και στο pubky.app.</string>
@@ -1557,6 +1573,10 @@
     <string name="profile__empty_state">Δεν ήταν δυνατή η φόρτωση του προφίλ σου.</string>
     <string name="profile__intro_description">Με το φορητό προφίλ σου, οι επαφές σου μπορούν να σε βρουν και να σε πληρώσουν οπουδήποτε.</string>
     <string name="profile__intro_title">ΦΟΡΗΤΟ\n&lt;accent&gt;ΠΡΟΦΙΛ&lt;/accent&gt;</string>
+    <string name="profile__link_error_label_length">Η ετικέτα πρέπει να έχει έως 100 χαρακτήρες.</string>
+    <string name="profile__link_error_label_stored">Η ετικέτα αυτού του συνδέσμου δεν μπορεί να αποθηκευτεί. Αφαίρεσε τον σύνδεσμο και πρόσθεσέ τον ξανά.</string>
+    <string name="profile__link_error_url_invalid">Εισήγαγε έναν έγκυρο σύνδεσμο ιστού, όπως example.com.</string>
+    <string name="profile__link_error_url_length">Ο σύνδεσμος πρέπει να έχει έως 300 χαρακτήρες.</string>
     <string name="profile__pay_contacts_description">Χρησιμοποίησε το Bitkit με τις επαφές σου για να στέλνεις πληρωμές απευθείας, οποτεδήποτε, οπουδήποτε.</string>
     <string name="profile__pay_contacts_headline">Άφησε τις\nεπαφές σου\n&lt;accent&gt;να σε πληρώνουν&lt;/accent&gt;</string>
     <string name="profile__pay_contacts_title">Πληρωμή επαφών</string>
@@ -1793,6 +1813,7 @@
     <string name="wallet__payment_request_queued_description">Το αίτημα πληρωμής σου είναι σε αναμονή και θα σταλεί αυτόματα</string>
     <string name="wallet__payment_request_rate_unavailable">Οι ισοτιμίες πληρωμής δεν είναι διαθέσιμες ή έχουν λήξει. Δοκίμασε ξανά όταν είσαι online.</string>
     <string name="wallet__payment_request_recipient">ΠΑΡΑΛΗΠΤΗΣ</string>
+    <string name="wallet__payment_request_recipient_failed">Δεν ήταν δυνατός ο έλεγχος των επαφών που μπορούν να λάβουν αίτημα πληρωμής. Έλεγξε τη σύνδεσή σου.</string>
     <string name="wallet__payment_request_recipient_no_match">Καμία αποθηκευμένη επαφή με ιδιωτική σύνδεση δεν ταιριάζει.</string>
     <string name="wallet__payment_request_recipient_unavailable">Τα αιτήματα πληρωμής μπορούν να σταλούν μόνο σε αποθηκευμένη επαφή με ιδιωτική σύνδεση.</string>
     <string name="wallet__payment_request_request">Αίτημα</string>

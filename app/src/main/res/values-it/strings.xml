@@ -179,8 +179,10 @@
     <string name="lightning__move_to_spark__in_flight_text">Il pagamento è in corso e comparirà su Spark una volta completato. Se fallisce, l\'importo resta nella tua connessione.</string>
     <string name="lightning__move_to_spark__in_flight_title">Spostamento su\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">Sposta Su Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">%1$s spostati su Spark. %2$s è ancora nella tua connessione.</string>
+    <string name="lightning__move_to_spark__retry_none">Nessun fondo è stato spostato. %1$s è ancora nella tua connessione.</string>
     <string name="lightning__move_to_spark__update">Aggiorna</string>
-    <string name="lightning__move_to_spark__update_fee">Commissione di aggiornamento: %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">Commissione di aggiornamento: fino a %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">Aggiorna saldo di spesa</string>
     <string name="lightning__move_to_spark__update_text">Bitkit sta cambiando fornitore Lightning. Aggiorna il tuo saldo di spesa per continuare a fare pagamenti istantanei ed economici.</string>
     <string name="lightning__move_to_spark__update_title">Aggiorna\n&lt;accent&gt;saldo di spesa&lt;/accent&gt;</string>
@@ -339,6 +341,7 @@
     <string name="lightning__spark_exit__rebuilt_from_chain">Bitkit non è riuscito a leggere l\'avanzamento salvato di questo trasferimento, quindi lo ricostruisce dalla blockchain.</string>
     <string name="lightning__spark_exit__receive">Riceverai (stima)</string>
     <string name="lightning__spark_exit__savings_refused">Il tuo pagamento dai risparmi non è andato a buon fine. Paga di nuovo o finanzia da un altro portafoglio.</string>
+    <string name="lightning__spark_exit__savings_unresolved">Il tuo pagamento dai risparmi non è ancora confermato. Attendilo prima di pagare da un altro portafoglio.</string>
     <string name="lightning__spark_exit__send_to_address">Invia all\'indirizzo</string>
     <string name="lightning__spark_exit__step_funding">Conferma delle commissioni di emergenza</string>
     <string name="lightning__spark_exit__step_publish">Pubblicazione della transazione di uscita</string>
@@ -490,11 +493,17 @@
     <string name="other__high_balance__nav_title">Saldo Elevato</string>
     <string name="other__high_balance__text">&lt;accent&gt;Il saldo del tuo portafoglio supera $ 500.&lt;/accent&gt;\nPer la tua sicurezza, valuta la possibilità di spostare parte dei tuoi risparmi su un portafoglio offline.</string>
     <string name="other__high_balance__title">Saldo\n&lt;accent&gt;elevato&lt;/accent&gt;</string>
+    <string name="other__lnurl_auth_auth_prompt">Autenticarsi su {domain}?</string>
+    <string name="other__lnurl_auth_auth_title">Autentica</string>
     <string name="other__lnurl_auth_error">Accesso non riuscito (LNURL)</string>
     <string name="other__lnurl_auth_error_msg">Si è verificato un errore durante il tentativo di accesso. {raw}</string>
+    <string name="other__lnurl_auth_link_prompt">Collegare l\'account a {domain}?</string>
+    <string name="other__lnurl_auth_link_title">Collega</string>
     <string name="other__lnurl_auth_login_button">Accedi</string>
     <string name="other__lnurl_auth_login_prompt">Accedi a {domain}?</string>
     <string name="other__lnurl_auth_login_title">Accedi</string>
+    <string name="other__lnurl_auth_register_prompt">Registrarsi su {domain}?</string>
+    <string name="other__lnurl_auth_register_title">Registrati</string>
     <string name="other__lnurl_auth_success_msg_domain">Hai effettuato l\'accesso a {domain}.</string>
     <string name="other__lnurl_auth_success_msg_no_domain">Hai effettuato l\'accesso con successo.</string>
     <string name="other__lnurl_auth_success_title">Accesso effettuato</string>
@@ -579,6 +588,8 @@
     <string name="profile__add_tag">Aggiungi Tag</string>
     <string name="profile__auth_approval_details">Dettagli</string>
     <string name="profile__cleanup_pending">La pulizia del profilo è incompleta. Disconnettiti localmente per rimuovere l’accesso di questo dispositivo senza ritentare l’eliminazione remota.</string>
+    <string name="profile__auth_approval_relay">Relay</string>
+    <string name="profile__auth_error_other_pubky">Questa richiesta è per %1$s, non per il pubky di questo portafoglio.</string>
     <string name="profile__create_nav_title">Crea Profilo</string>
     <string name="profile__delete_review_description">Alcune modifiche potrebbero essere state completate. Verifica lo stato attuale prima di confermare di nuovo, oppure disconnettiti localmente.</string>
     <string name="profile__disconnect_local_description">Rimuovi l’accesso di questo dispositivo e completa la pulizia locale. Questa operazione non apporta ulteriori modifiche al profilo, agli abbonamenti o all’accesso sul server.</string>
@@ -1215,6 +1226,7 @@
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
     <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>
+    <string name="wallet__send_pending__abandon_exit_note">Questo trasferimento forzato non ha più bisogno di questo pagamento. Bitkit controlla prima la rete, poi rimanda le sue monete al tuo wallet, così non potrà mai essere confermato. Questo costa una commissione di rete.</string>
     <string name="wallet__send_pending__abandon_transfer_note">I trasferimenti al saldo di spesa non sono più disponibili. Bitkit controlla prima la rete, poi rimanda le monete di questo trasferimento al tuo wallet, così il trasferimento originale non potrà mai essere confermato. Questo costa una commissione di rete.</string>
     <string name="wallet__send_pending__description">Questo pagamento sta richiedendo un po\' più tempo del previsto. Puoi continuare a utilizzare Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Pagamento in sospeso</string>
@@ -1360,7 +1372,11 @@
     <string name="contacts__edit_public_note">Tieni presente che le informazioni dei contatti sono salvate in file pubblici. Le modifiche che apporti a un contatto in Bitkit non aggiorneranno il suo profilo.</string>
     <string name="contacts__edit_save_error">Impossibile salvare il contatto</string>
     <string name="contacts__import_all">Importa Tutti</string>
-    <string name="contacts__import_friends_count">%1$d amici</string>
+    <plurals name="contacts__import_friends_count">
+        <item quantity="one">%1$d amico</item>
+        <item quantity="many">%1$d amici</item>
+        <item quantity="other">%1$d amici</item>
+    </plurals>
     <string name="contacts__import_overview_headline">Trovati\n&lt;accent&gt;profilo e contatti&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit ha trovato dati di profilo e contatti collegati al pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Seleziona</string>
@@ -1565,6 +1581,7 @@
     <string name="profile__edit_bio_placeholder">Breve nota. Racconta qualcosa di te.</string>
     <string name="profile__edit_changed_error">Il tuo profilo è cambiato su pubky.app. Bitkit ha caricato la versione più recente, quindi ripeti la modifica.</string>
     <string name="profile__edit_delete_section">ELIMINA</string>
+    <string name="profile__edit_link_error">Correggi il link %1$s per salvare il tuo profilo.</string>
     <string name="profile__edit_name_placeholder">IL TUO NOME</string>
     <string name="profile__edit_public_note">Questo è il tuo profilo pubky.app. È pubblico e le modifiche che fai qui compaiono anche su pubky.app.</string>
     <string name="profile__edit_save_error">Impossibile salvare il profilo</string>
@@ -1575,6 +1592,10 @@
     <string name="profile__empty_state">Impossibile caricare il tuo profilo.</string>
     <string name="profile__intro_description">Con il tuo profilo portatile i tuoi contatti possono raggiungerti e pagarti ovunque.</string>
     <string name="profile__intro_title">PROFILO\n&lt;accent&gt;PORTATILE&lt;/accent&gt;</string>
+    <string name="profile__link_error_label_length">L\'etichetta deve avere al massimo 100 caratteri.</string>
+    <string name="profile__link_error_label_stored">L\'etichetta di questo link non può essere salvata. Rimuovi il link e aggiungilo di nuovo.</string>
+    <string name="profile__link_error_url_invalid">Inserisci un link web valido, ad esempio example.com.</string>
+    <string name="profile__link_error_url_length">Il link deve avere al massimo 300 caratteri.</string>
     <string name="profile__pay_contacts_description">Usa Bitkit con i tuoi contatti per inviare pagamenti direttamente, in qualsiasi momento, ovunque.</string>
     <string name="profile__pay_contacts_headline">Lascia che\ni tuoi contatti\n&lt;accent&gt;ti paghino&lt;/accent&gt;</string>
     <string name="profile__pay_contacts_title">Paga Contatti</string>
@@ -1799,6 +1820,7 @@
     <string name="wallet__payment_request_queued_description">La tua richiesta di pagamento è in coda e verrà inviata automaticamente</string>
     <string name="wallet__payment_request_rate_unavailable">I tassi di pagamento non sono disponibili o sono scaduti. Riprova quando sei online.</string>
     <string name="wallet__payment_request_recipient">DESTINATARIO</string>
+    <string name="wallet__payment_request_recipient_failed">Impossibile verificare quali contatti possono ricevere una richiesta di pagamento. Controlla la connessione.</string>
     <string name="wallet__payment_request_recipient_no_match">Nessun contatto salvato corrispondente con una connessione privata.</string>
     <string name="wallet__payment_request_recipient_unavailable">Le richieste di pagamento possono essere inviate solo a un contatto salvato con una connessione privata.</string>
     <string name="wallet__payment_request_request">Richiedi</string>

@@ -5,6 +5,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.Event
@@ -26,6 +27,8 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.ext.createChannelDetails
+import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.WalletScope
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
@@ -50,7 +53,12 @@ class MoveToSparkRepoTest : BaseUnitTest() {
     private val nodeEvents = MutableSharedFlow<Event>()
     private val inFlight = MoveToSparkOutcome.InFlight(50_000uL, paymentHash = "hash", paymentId = "id")
     private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))
+    private val activityRepo = mock<ActivityRepo>()
     private val quote = MoveToSparkQuote(INVOICE, amountSats = 50_000uL, feeSats = 12uL)
+    private val settledHashes = mutableListOf<String>()
+    private val failedHashes = mutableListOf<String>()
+    private val quotedSats = mutableListOf<ULong>()
+    private val retriedAtPay = mutableMapOf<String, List<String>?>()
     private lateinit var sut: MoveToSparkRepo
 
     @Before
@@ -61,7 +69,14 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         sut = createSut()
     }
 
-    private fun createSut() = MoveToSparkRepo(testDispatcher, lightningRepo, sparkRepo, cacheStore) { "hash" }
+    private fun createSut(paymentHashOf: (String) -> String = { "hash" }) = MoveToSparkRepo(
+        bgDispatcher = testDispatcher,
+        lightningRepo = lightningRepo,
+        sparkRepo = sparkRepo,
+        cacheStore = cacheStore,
+        activityRepo = { activityRepo },
+        paymentHashOf = paymentHashOf,
+    )
 
     private fun sendable(sats: ULong, htlcCapSats: ULong = sats) {
         val channel = createChannelDetails().copy(
@@ -69,7 +84,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
             nextOutboundHtlcLimitMsat = minOf(sats, htlcCapSats) * 1000uL,
             outboundCapacityMsat = sats * 1000uL,
         )
-        lightningState.value = LightningState(channels = persistentListOf(channel))
+        lightningState.value = lightningState.value.copy(channels = persistentListOf(channel))
     }
 
     @Test
@@ -81,9 +96,42 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val quote = sut.quote().getOrThrow()
 
         assertEquals(INVOICE, quote.invoice)
-        assertEquals(MoveToSparkMath.quotedFeeSats(30uL), quote.feeSats)
-        assertEquals(MoveToSparkMath.amountAfterFee(100_000uL, 30uL), quote.amountSats)
+        assertEquals(MoveToSparkMath.cappedFeeSats(30uL, 100_000uL), quote.feeSats)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(100_000uL, 30uL), quote.amountSats)
         verify(sparkRepo).createInvoice(eq(null), any(), any())
+    }
+
+    @Test
+    fun `quote leaves a costlier route room under the fee cap and the send limit`() = test {
+        // RC1 mainnet: an 11-sat estimate on a 10,001-sat limit; the route that worked cost 51 sats.
+        sendable(10_001uL)
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(eq(INVOICE), any())).thenReturn(Result.success(11uL))
+
+        val quote = sut.quote().getOrThrow()
+
+        assertTrue(quote.feeSats >= 51uL, "fee cap ${quote.feeSats}")
+        assertTrue(quote.amountSats + 51uL <= 10_001uL, "amount ${quote.amountSats}")
+        assertTrue(quote.amountSats >= MoveToSparkMath.MIN_MOVE_SATS)
+    }
+
+    @Test
+    fun `capped fee keeps the margin, LDK's cap and the minimum move for any estimate and limit`() {
+        val random = Random(2164)
+        repeat(10_000) {
+            val limitSats = random.nextLong(0L, 2_000_000L).toULong()
+            val estimateSats = random.nextLong(0L, 30_000L).toULong()
+            val feeSats = MoveToSparkMath.cappedFeeSats(estimateSats, limitSats)
+            val amountSats = MoveToSparkMath.amountAfterCappedFee(limitSats, estimateSats)
+            val context = "limit $limitSats, estimate $estimateSats, fee $feeSats"
+
+            assertTrue(feeSats >= MoveToSparkMath.quotedFeeSats(estimateSats), context)
+            assertTrue(feeSats <= maxOf(MoveToSparkMath.quotedFeeSats(estimateSats), limitSats / 100uL + 50uL), context)
+            assertTrue(amountSats + feeSats <= maxOf(limitSats, feeSats), context)
+            if (limitSats >= MoveToSparkMath.MIN_MOVE_SATS + MoveToSparkMath.quotedFeeSats(estimateSats)) {
+                assertTrue(amountSats >= MoveToSparkMath.MIN_MOVE_SATS, context)
+            }
+        }
     }
 
     @Test
@@ -94,7 +142,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
         val quote = sut.quote().getOrThrow()
 
-        assertEquals(MoveToSparkMath.amountAfterFee(1_000_000uL, 9_000uL), quote.amountSats)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(1_000_000uL, 9_000uL), quote.amountSats)
         assertTrue(quote.amountSats + quote.feeSats <= 1_000_000uL)
     }
 
@@ -253,7 +301,8 @@ class MoveToSparkRepoTest : BaseUnitTest() {
      * Channels holding [limitSats] whose routes carry at most [maxRouteSats] per payment when quoted and [maxPaySats]
      * when paid, each payment of an amount costing [feeMsatOf] it; the [settles] payments settle, the others stay in
      * flight. A payment whose fee cap is below its fee does not route. After each settled payment, its HTLC holds the
-     * send limit under the minimum for [heldSyncs] syncs. The peer caps each HTLC at [htlcCapSats].
+     * send limit under the minimum for [heldSyncs] syncs. The peer caps each HTLC at [htlcCapSats]. Once the first
+     * payment settles, quotes route at most [routeSatsAfterFirst]. With [distinctParts], each invoice has its own hash.
      */
     private suspend fun channelsRouting(
         limitSats: ULong,
@@ -262,33 +311,52 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         feeMsatOf: (ULong) -> ULong = { 10_000uL },
         heldSyncs: Int = 0,
         htlcCapSats: ULong = ULong.MAX_VALUE,
+        routeSatsAfterFirst: ULong = maxRouteSats,
+        distinctParts: Boolean = false,
         settles: (Int) -> Boolean = { true },
     ) {
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         sendable(limitSats, htlcCapSats)
         var limit = limitSats
         var payments = 0
         var held = 0
+        var maxRoute = maxRouteSats
         whenever(lightningRepo.syncState()).thenAnswer {
             if (held > 0 && --held == 0) sendable(limit, htlcCapSats)
         }
-        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
-        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(eq(INVOICE), any())).doSuspendableAnswer {
+        if (distinctParts) {
+            var invoices = 0
+            whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).doSuspendableAnswer {
+                Result.success("$INVOICE${++invoices}")
+            }
+            sut = createSut { "hash${it.removePrefix(INVOICE)}" }
+        } else {
+            whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        }
+        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(any(), any())).doSuspendableAnswer {
             val sats = it.arguments[1].asULong()
-            if (sats > maxRouteSats) {
+            quotedSats += sats
+            if (sats > maxRoute) {
                 Result.failure(LdkError(NodeException.RouteNotFound("no route")))
             } else {
                 Result.success(feeMsatOf(sats) / 1000uL)
             }
         }
         whenever(lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            val hash = it.arguments[1] as String
+            retriedAtPay[hash] = cacheStore.data.first().moveToSparkRetriedBefore[hash]
             val sats = it.arguments[2].asULong()
             val feeCapMsat = it.arguments[3].asULong()
             val feeMsat = feeMsatOf(sats)
             payments++
             when {
-                sats > maxPaySats || feeCapMsat < feeMsat ->
-                    nodeEvents.emit(Event.PaymentFailed("id", "hash", PaymentFailureReason.ROUTE_NOT_FOUND))
+                sats > maxPaySats || feeCapMsat < feeMsat -> {
+                    failedHashes += hash
+                    nodeEvents.emit(Event.PaymentFailed("id", hash, PaymentFailureReason.ROUTE_NOT_FOUND))
+                }
                 settles(payments) -> {
+                    settledHashes += hash
+                    maxRoute = routeSatsAfterFirst
                     limit -= sats + (feeMsat + 999uL) / 1000uL
                     held = heldSyncs + 1
                     if (heldSyncs == 0) {
@@ -299,9 +367,9 @@ class MoveToSparkRepoTest : BaseUnitTest() {
                             nextOutboundHtlcLimitMsat = 500_000uL,
                             outboundCapacityMsat = limit * 1000uL,
                         )
-                        lightningState.value = LightningState(channels = persistentListOf(holding))
+                        lightningState.value = lightningState.value.copy(channels = persistentListOf(holding))
                     }
-                    nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, feeMsat))
+                    nodeEvents.emit(Event.PaymentSuccessful("id", hash, null, feeMsat))
                 }
             }
             Result.success("id")
@@ -318,9 +386,11 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val plan = sut.quoteAll().getOrThrow()
         val outcome = sut.moveAll(plan).getOrThrow()
 
-        assertEquals(MoveToSparkQuote(INVOICE, 99_988uL, MoveToSparkMath.quotedFeeSats(10uL)), plan.firstPart)
-        assertEquals(MoveToSparkMath.quotedFeeSats(10uL), plan.feeSats)
-        assertEquals(MoveToSparkOutcome.Moved(99_988uL, feeSats = 10uL), outcome)
+        val amountSats = MoveToSparkMath.amountAfterCappedFee(100_000uL, 10uL)
+        val feeSats = MoveToSparkMath.cappedFeeSats(10uL, 100_000uL)
+        assertEquals(MoveToSparkQuote(INVOICE, amountSats, feeSats), plan.firstPart)
+        assertEquals(feeSats, plan.feeSats)
+        assertEquals(MoveToSparkOutcome.Moved(amountSats, feeSats = 10uL), outcome)
         verify(lightningRepo, times(1)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
     }
 
@@ -332,7 +402,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val outcome = assertIs<MoveToSparkOutcome.Moved>(sut.moveAll(plan).getOrThrow())
 
         assertEquals(24_874uL, plan.firstPart.amountSats)
-        assertEquals(MoveToSparkMath.quotedFeeSats(10uL) * 4uL, plan.feeSats)
+        assertEquals(MoveToSparkMath.cappedFeeSats(10uL, 100_000uL) * 4uL, plan.feeSats)
         assertEquals(MoveToSparkOutcome.Moved(99_496uL, feeSats = 40uL), outcome)
         assertTrue(outcome.feeSats <= plan.feeSats)
         verify(lightningRepo, times(4)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
@@ -344,7 +414,8 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
         sut.moveAll(sut.quoteAll().getOrThrow())
 
-        listOf(48_000uL, 38_000uL, 28_000uL, 18_000uL).forEach { capMsat ->
+        // Four parts quoted at 70 sats each; each part pays 10 sats of the 280 left.
+        listOf(280_000uL, 270_000uL, 260_000uL, 250_000uL).forEach { capMsat ->
             verify(lightningRepo).payInvoiceOverLdk(any(), any(), anyOrNull(), eq(capMsat))
         }
     }
@@ -356,7 +427,123 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
         val outcome = sut.moveAll(plan).getOrThrow()
 
-        assertEquals(MoveToSparkOutcome.Moved(24_994uL + 24_984uL, feeSats = 20uL), outcome)
+        // Half of the 49,930 sats that did not route, then the rest less its 70-sat cap.
+        assertEquals(MoveToSparkOutcome.Moved(24_965uL + 24_955uL, feeSats = 20uL), outcome)
+    }
+
+    @Test
+    fun `a split move drops the failed parts it moved in smaller parts from Activity`() = test {
+        channelsRouting(50_000uL, maxPaySats = 30_000uL, distinctParts = true)
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+
+        sut.moveAll(plan).getOrThrow()
+
+        val cache = cacheStore.data.first()
+        assertEquals(1, failedHashes.size)
+        assertEquals(2, settledHashes.size)
+        failedHashes.forEach {
+            assertTrue(cache.isActivityDeleted(it, WalletScope.default), "a retried part's failure stayed")
+            verify(activityRepo).handlePaymentEvent(it)
+        }
+        settledHashes.forEach {
+            assertFalse(cache.isActivityDeleted(it, WalletScope.default), "a settled part left Activity")
+            verify(activityRepo, never()).handlePaymentEvent(it)
+        }
+        assertEquals(
+            failedHashes,
+            retriedAtPay[settledHashes.first()],
+            "a restart mid-send would forget the retried part",
+        )
+        assertTrue(cache.moveToSparkRetriedBefore.isEmpty())
+    }
+
+    @Test
+    fun `a split move whose smaller part settles after the wait drops the failed part from Activity then`() = test {
+        channelsRouting(50_000uL, maxPaySats = 30_000uL, distinctParts = true) { false }
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+        val inFlight = assertIs<MoveToSparkOutcome.InFlight>(sut.moveAll(plan).getOrThrow())
+        verify(activityRepo, never()).handlePaymentEvent(any())
+        val retried = failedHashes.single()
+        assertEquals(
+            mapOf(inFlight.paymentHash to listOf(retried)),
+            cacheStore.data.first().moveToSparkRetriedBefore,
+            "a restart would forget the part the one in flight replaced",
+        )
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(nodeSend(PaymentStatus.SUCCEEDED)))
+
+        sut.awaitSettled(inFlight).getOrThrow()
+
+        verify(activityRepo).handlePaymentEvent(retried)
+        verify(activityRepo, never()).handlePaymentEvent(inFlight.paymentHash)
+        assertTrue(cacheStore.data.first().moveToSparkRetriedBefore.isEmpty())
+    }
+
+    @Test
+    fun `a split move whose smaller part fails after the wait keeps the failed part in Activity`() = test {
+        channelsRouting(50_000uL, maxPaySats = 30_000uL, distinctParts = true) { false }
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+        val inFlight = assertIs<MoveToSparkOutcome.InFlight>(sut.moveAll(plan).getOrThrow())
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(nodeSend(PaymentStatus.FAILED)))
+
+        sut.awaitSettled(inFlight)
+
+        verify(activityRepo, never()).handlePaymentEvent(any())
+        assertFalse(cacheStore.data.first().isActivityDeleted(failedHashes.single(), WalletScope.default))
+        assertTrue(cacheStore.data.first().moveToSparkRetriedBefore.isEmpty())
+    }
+
+    @Test
+    fun `a split move still reports what moved when dropping its failed parts from Activity fails`() = test {
+        channelsRouting(50_000uL, maxPaySats = 30_000uL)
+        whenever(activityRepo.handlePaymentEvent(any())).thenThrow(IllegalStateException("core down"))
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+
+        val outcome = sut.moveAll(plan).getOrThrow()
+
+        // Half of the 49,930 sats that did not route, then the rest less its 70-sat cap.
+        assertEquals(MoveToSparkOutcome.Moved(24_965uL + 24_955uL, feeSats = 20uL), outcome)
+    }
+
+    @Test
+    fun `a move that moves nothing keeps its failed parts in Activity`() = test {
+        channelsRouting(1_800uL, maxPaySats = 1_000uL, distinctParts = true)
+
+        sut.moveAll(sut.quoteAll().getOrThrow())
+
+        assertTrue(failedHashes.isNotEmpty())
+        failedHashes.forEach { assertFalse(cacheStore.data.first().isActivityDeleted(it, WalletScope.default)) }
+    }
+
+    @Test
+    fun `a route that shrinks during the move leaves the later parts the size that routed`() = test {
+        channelsRouting(200_000uL, maxRouteSats = 120_000uL, routeSatsAfterFirst = 30_000uL)
+        val plan = sut.quoteAll().getOrThrow()
+        quotedSats.clear()
+
+        sut.moveAll(plan)
+
+        // Only the second part tries the sizes that no longer route: about 100k, then 50k, before 25k routes.
+        assertEquals(2, quotedSats.count { it > 30_000uL }, "a later part quoted a size that no longer routed")
+    }
+
+    @Test
+    fun `a part capped while the peer was away keeps later parts at the earlier size`() = test {
+        channelsRouting(100_000uL, maxRouteSats = 30_000uL)
+        // Room for four 70-sat part caps at 10 sats paid each, not a fifth.
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+        var syncs = 0
+        whenever(lightningRepo.syncState()).thenAnswer {
+            if (++syncs != 1) return@thenAnswer Unit
+            val channel = lightningState.value.channels.single()
+            lightningState.value = LightningState(
+                channels = persistentListOf(channel.copy(nextOutboundHtlcLimitMsat = 2_000_000uL)),
+            )
+        }
+
+        val error = sut.moveAll(plan).exceptionOrNull()
+
+        val cappedSats = MoveToSparkMath.amountAfterCappedFee(2_000uL, 10uL)
+        assertEquals(24_874uL + cappedSats + 24_874uL * 2uL, assertIs<MoveToSparkError.FeeRose>(error).movedSats)
     }
 
     @Test
@@ -366,8 +553,8 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
         val error = assertIs<MoveToSparkError.FeeRose>(sut.moveAll(plan).exceptionOrNull())
 
-        assertEquals(MoveToSparkMath.quotedFeeSats(10uL), plan.feeSats)
-        assertEquals(24_994uL, error.movedSats)
+        assertEquals(MoveToSparkMath.cappedFeeSats(10uL, 50_000uL), plan.feeSats)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(50_000uL, 10uL) / 2uL, error.movedSats)
         verify(lightningRepo, times(2)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
     }
 
@@ -382,24 +569,28 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `a whole balance on a fee that grows with the amount is priced at the size it pays`() = test {
-        channelsRouting(1_000_000uL, feeMsatOf = { 1_000uL + it * 1_000uL / 1_000uL })
+        // Small enough that the cap's unused headroom leaves no second part.
+        channelsRouting(500_000uL, feeMsatOf = { 1_000uL + it * 1_000uL / 1_000uL })
 
         val plan = sut.quoteAll().getOrThrow()
         val outcome = sut.moveAll(plan).getOrThrow()
 
-        assertEquals(MoveToSparkOutcome.Moved(plan.firstPart.amountSats, feeSats = 999uL, feeMsat = 999_999uL), outcome)
-        assertTrue(plan.firstPart.amountSats + plan.feeSats <= 1_000_000uL)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(500_000uL, 499uL), plan.firstPart.amountSats)
+        assertEquals(MoveToSparkOutcome.Moved(plan.firstPart.amountSats, feeSats = 499uL, feeMsat = 499_952uL), outcome)
+        assertTrue(plan.firstPart.amountSats + plan.feeSats <= 500_000uL)
         verify(lightningRepo, times(1)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
     }
 
     @Test
     fun `a part grown past what the route carries keeps the size that routed`() = test {
-        channelsRouting(1_800uL, maxRouteSats = 1_790uL, feeMsatOf = { 0uL })
+        // Large enough that the first guess's fee is above the 50-sat cap, so the part tries to grow, to 19,950.
+        channelsRouting(20_000uL, maxRouteSats = 19_900uL, feeMsatOf = { 0uL })
 
         val plan = sut.quoteAll().getOrThrow()
 
-        assertEquals(1_788uL, plan.firstPart.amountSats)
-        assertEquals(MoveToSparkOutcome.Moved(1_788uL, feeSats = 0uL, feeMsat = 0uL), sut.moveAll(plan).getOrThrow())
+        assertTrue(MoveToSparkMath.amountAfterCappedFee(20_000uL, 0uL) in quotedSats)
+        assertEquals(MoveToSparkMath.firstCandidate(20_000uL, 20_000uL), plan.firstPart.amountSats)
+        assertEquals(MoveToSparkOutcome.Moved(19_898uL, feeSats = 0uL, feeMsat = 0uL), sut.moveAll(plan).getOrThrow())
     }
 
     @Test
@@ -408,7 +599,8 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
         sut.moveAll(sut.quoteAll().getOrThrow())
 
-        listOf(56_000uL, 43_500uL, 31_000uL, 18_500uL).forEach { capMsat ->
+        // Four parts quoted at 74 sats each; each part pays 12.5 sats of what is left.
+        listOf(296_000uL, 283_500uL, 271_000uL, 258_500uL).forEach { capMsat ->
             verify(lightningRepo).payInvoiceOverLdk(any(), any(), anyOrNull(), eq(capMsat))
         }
     }
@@ -420,9 +612,10 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val plan = sut.quoteAll().getOrThrow()
         val outcome = sut.moveAll(plan).getOrThrow()
 
-        assertEquals(29_988uL, plan.firstPart.amountSats)
-        assertEquals(MoveToSparkMath.quotedFeeSats(10uL) * 4uL, plan.feeSats)
-        assertEquals(MoveToSparkOutcome.Moved(99_958uL, feeSats = 40uL, feeMsat = 40_000uL), outcome)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(30_000uL, 10uL), plan.firstPart.amountSats)
+        assertEquals(MoveToSparkMath.cappedFeeSats(10uL, 100_000uL) * 4uL, plan.feeSats)
+        // Three parts of 29,930 sats, then 10,110 of the 10,180 left, leaving its cap's 60 unpaid sats.
+        assertEquals(MoveToSparkOutcome.Moved(99_900uL, feeSats = 40uL, feeMsat = 40_000uL), outcome)
     }
 
     @Test
@@ -430,11 +623,12 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         var feeMsat = 10_000uL
         channelsRouting(1_800uL, feeMsatOf = { feeMsat })
         val plan = sut.quoteAll().getOrThrow()
-        feeMsat = 20_000uL
+        // Past the part's 68-sat cap, which a smaller rise would still fit under.
+        feeMsat = 100_000uL
 
         val error = sut.moveAll(plan).exceptionOrNull()
 
-        assertEquals(1_788uL, plan.firstPart.amountSats)
+        assertEquals(MoveToSparkMath.amountAfterCappedFee(1_800uL, 10uL), plan.firstPart.amountSats)
         assertEquals(0uL, assertIs<MoveToSparkError.FeeRose>(error).movedSats)
     }
 
@@ -454,7 +648,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val plan = sut.quoteAll().getOrThrow()
 
         assertEquals(1_554uL, plan.firstPart.amountSats)
-        assertEquals(MoveToSparkMath.quotedFeeSats(10uL) * 16uL, plan.feeSats)
+        assertEquals(MoveToSparkMath.cappedFeeSats(10uL, 100_000uL) * 16uL, plan.feeSats)
     }
 
     @Test
@@ -464,6 +658,30 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val outcome = sut.moveAll(sut.quoteAll().getOrThrow()).getOrThrow()
 
         assertEquals(MoveToSparkOutcome.Moved(99_498uL, feeSats = 20uL, feeMsat = 20_000uL), outcome)
+    }
+
+    @Test
+    fun `a move that stops at its last part waits for that part's htlc to leave the send limit`() = test {
+        channelsRouting(100_000uL, maxRouteSats = 5_000uL, heldSyncs = 3)
+
+        sut.moveAll(sut.quoteAll().getOrThrow()).getOrThrow()
+
+        assertTrue(MoveToSparkMath.hasMovableBalance(sut.movableSats()), "the last part's htlc still held the limit")
+    }
+
+    @Test
+    fun `the wait for a settled part's htlc leaves the cached channels alone while the node is not running`() = test {
+        // A settled part's HTLC holds the send limit of a channel that still has capacity.
+        lightningState.value = LightningState(
+            channels = persistentListOf(
+                createChannelDetails().copy(isUsable = true, isOutbound = false, outboundCapacityMsat = 60_000_000uL),
+            ),
+            nodeLifecycleState = NodeLifecycleState.Stopped,
+        )
+
+        sut.movableSatsSettled()
+
+        verify(lightningRepo, never()).syncState()
     }
 
     @Test
@@ -581,6 +799,39 @@ class MoveToSparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment Spark can send alone never needs the update, whatever the channels hold`() {
+        val channelSets = listOf(
+            null,
+            emptyList(),
+            listOf(channel("c1", 10_000uL)),
+            listOf(channel("c1", 100_000uL)),
+            listOf(channel("c1", 100_000uL), channel("c2", 400_000uL)),
+        )
+        val sparkStates = listOf(0uL, 1uL, 999uL, 50_000uL, 1_000_000uL).flatMap { balance ->
+            listOf(
+                SparkState(isReady = true, balanceSats = balance),
+                SparkState(isReady = false, balanceSats = balance),
+                SparkState(isReady = true, isExiting = true, balanceSats = balance),
+                SparkState(isReady = false, isExiting = true, balanceSats = balance),
+            )
+        }
+        for (spark in sparkStates) {
+            val amounts = listOf(0uL, 1uL, 500uL, 10_000uL, 100_000uL, 149_125uL, 2_000_000uL) +
+                listOf(spark.sendableSats, spark.sendableSats + 1uL, spark.balanceSats)
+            for (channels in channelSets) {
+                for (amount in amounts.filter { spark.canSend(it) }) {
+                    assertTrue(
+                        !MoveToSparkMath.needsUpdateToSend(amount, channels, spark),
+                        "'$amount' sats need the update though Spark sends them alone: $spark, $channels",
+                    )
+                }
+            }
+            if (!spark.isReady) assertTrue(amounts.none { spark.canSend(it) })
+            if (spark.isExiting) assertTrue(amounts.none { it > 0uL && spark.canSend(it) })
+        }
+    }
+
+    @Test
     fun `max send counts the combined balance`() {
         val channels = listOf(channel("c1", 100_000uL))
         val spark = SparkState(isReady = true, balanceSats = 50_000uL)
@@ -640,17 +891,50 @@ class MoveToSparkRepoTest : BaseUnitTest() {
         val anchorMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L, 2_500L, isLegacy = false)
         val atReserve = funded.copy(nextOutboundHtlcLimitMsat = anchorMsat.toULong())
 
-        assertEquals((anchorMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(funded))
-        assertEquals((anchorMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(atReserve))
+        assertEquals((anchorMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(listOf(funded)))
+        assertEquals((anchorMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(listOf(atReserve)))
         val legacyMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L, 4_000L, isLegacy = true)
         val legacy = funded.copy(feerateSatPer1000Weight = 4_000u, nextOutboundHtlcLimitMsat = legacyMsat.toULong())
         val restMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L - legacyMsat, 4_000L, isLegacy = true)
         assertTrue(restMsat >= 1_000_000L)
-        assertEquals(((legacyMsat + restMsat) / 1000L).toULong(), MoveToSparkMath.plannedSats(legacy))
+        assertEquals(((legacyMsat + restMsat) / 1000L).toULong(), MoveToSparkMath.plannedSats(listOf(legacy)))
         val peerMin = legacy.copy(nextOutboundHtlcMinimumMsat = restMsat.toULong() + 1uL)
-        assertEquals((legacyMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(peerMin))
-        assertEquals(100_000uL, MoveToSparkMath.plannedSats(funded.copy(isOutbound = false)))
+        assertEquals((legacyMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(listOf(peerMin)))
+        assertEquals(100_000uL, MoveToSparkMath.plannedSats(listOf(funded.copy(isOutbound = false))))
     }
+
+    @Test
+    fun `a plan leaves out a channel's rest that cannot be a part once the fee guess is reserved`() {
+        // 2 904 sat/kW: a 100 000-sat legacy channel leaves a rest of exactly 1 000 sats, under the 1 012 a part needs.
+        val limitMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L, 2_904L, isLegacy = true)
+        val restMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L - limitMsat, 2_904L, isLegacy = true)
+        val channel = legacyChannel(limitMsat, feerate = 2_904u)
+
+        assertEquals(1_000L, restMsat / 1000L)
+        assertEquals((limitMsat / 1000L).toULong(), MoveToSparkMath.plannedSats(listOf(channel)))
+    }
+
+    @Test
+    fun `a plan counts small rests on several channels that one payment can route together`() {
+        val limitMsat = MoveToSparkMath.clearedLimitMsat(100_000_000L, 2_500L, isLegacy = true)
+        val restSats = (MoveToSparkMath.clearedLimitMsat(100_000_000L - limitMsat, 2_500L, isLegacy = true) / 1000L)
+            .toULong()
+        val channels = List(2) { legacyChannel(limitMsat, feerate = 2_500u).copy(channelId = "channel_$it") }
+
+        assertFalse(MoveToSparkMath.hasMovableBalance(restSats))
+        assertTrue(MoveToSparkMath.hasMovableBalance(restSats * 2uL))
+        assertEquals(
+            ((limitMsat / 1000L).toULong() + restSats) * 2uL,
+            MoveToSparkMath.plannedSats(channels),
+        )
+    }
+
+    private fun legacyChannel(limitMsat: Long, feerate: UInt) = createChannelDetails().copy(
+        isOutbound = true,
+        outboundCapacityMsat = 100_000_000uL,
+        nextOutboundHtlcLimitMsat = limitMsat.toULong(),
+        feerateSatPer1000Weight = feerate,
+    )
 
     @Test
     fun `a channel with capacity left is emptied for good only on two unchanged reads at its reserve`() {
@@ -777,6 +1061,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `update to send moves the balance, then waits until Spark can pay`() = test {
+        sendable(60_000uL)
         sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
         whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
         whenever(
@@ -793,7 +1078,192 @@ class MoveToSparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `update to send of the most it can send moves the fee's headroom too`() = test {
+        sendable(5_000uL)
+        sparkState.value = SparkState(isReady = true)
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(eq(INVOICE), any())).thenReturn(Result.success(5uL))
+        val maxSats = MoveToSparkMath.combinedSendableSats(lightningState.value.channels, sparkState.value)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, maxSats)).thenReturn(Result.success(0uL))
+        whenever(
+            lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        ).thenReturn(Result.success("id"))
+        whenever(sparkRepo.canSend(maxSats)).thenReturn(true)
+        val quote = sut.quote().getOrThrow()
+        val updating = async { sut.updateToSend(quote, INVOICE, maxSats) }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 5_000uL))
+
+        assertEquals(5_000uL - 7uL, updating.await().getOrThrow().amountSats)
+        verify(lightningRepo).payInvoiceOverLdk(
+            bolt11 = INVOICE,
+            paymentHash = "hash",
+            sats = 5_000uL - 7uL,
+            maxTotalRoutingFeeMsat = 7_000uL,
+        )
+    }
+
+    @Test
+    fun `update to send of the most it can send prices the larger move on a fee that grows with the amount`() =
+        test {
+            channelsRouting(1_000_000uL, feeMsatOf = { it * 5uL })
+            sparkState.value = SparkState(isReady = true)
+            val maxSats = MoveToSparkMath.combinedSendableSats(lightningState.value.channels, sparkState.value)
+            whenever(sparkRepo.estimateFeeSats(INVOICE, maxSats)).thenReturn(Result.success(0uL))
+            whenever(sparkRepo.canSend(maxSats)).thenReturn(true)
+            val quote = sut.quote().getOrThrow()
+
+            val moved = sut.updateToSend(quote, INVOICE, maxSats).getOrThrow()
+
+            assertTrue(moved.amountSats >= maxSats, "moved '${moved.amountSats}'")
+            assertTrue(failedHashes.isEmpty(), "failed '$failedHashes'")
+        }
+
+    @Test
+    fun `update to send moves nothing when only a quote above the fee shown covers the payment`() = test {
+        sendable(5_000uL)
+        sparkState.value = SparkState(isReady = true)
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(eq(INVOICE), any())).thenReturn(Result.success(5uL))
+        val maxSats = MoveToSparkMath.combinedSendableSats(lightningState.value.channels, sparkState.value)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, maxSats)).thenReturn(Result.success(0uL))
+        val shown = MoveToSparkQuote(INVOICE, amountSats = 4_000uL, feeSats = 6uL)
+
+        val result = sut.updateToSend(shown, INVOICE, maxSats)
+
+        assertIs<MoveToSparkError.UpdateFallsShort>(result.exceptionOrNull())
+        verify(lightningRepo, never()).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `update to send moves nothing when even the quote without headroom falls short of the payment`() = test {
+        sendable(5_000uL)
+        sparkState.value = SparkState(isReady = true)
+        whenever(sparkRepo.createInvoice(anyOrNull(), any(), any())).thenReturn(Result.success(INVOICE))
+        whenever(lightningRepo.estimateLdkRoutingFeesForAmount(eq(INVOICE), any())).thenReturn(Result.success(5uL))
+        val amountSats = 6_000uL
+        whenever(sparkRepo.estimateFeeSats(INVOICE, amountSats)).thenReturn(Result.success(0uL))
+        val shown = MoveToSparkQuote(INVOICE, amountSats = 4_000uL, feeSats = 60uL)
+
+        val result = sut.updateToSend(shown, INVOICE, amountSats)
+
+        assertIs<MoveToSparkError.UpdateFallsShort>(result.exceptionOrNull())
+        verify(lightningRepo, never()).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `update to send moves nothing once another move took the channels and Spark covers the payment`() = test {
+        sendable(50_100uL)
+        sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+        whenever(lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
+            sendable(0uL)
+            Result.success("id")
+        }
+        whenever(sparkRepo.refreshState()).doSuspendableAnswer {
+            sparkState.value = SparkState(isReady = true, balanceSats = 70_000uL)
+            Result.success(Unit)
+        }
+        val moving = async { sut.move(quote) }
+        var moved: MoveToSparkOutcome? = null
+        val updating = async { sut.updateToSend(quote, INVOICE, 60_000uL) { moved = it } }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 9_000uL))
+
+        assertIs<MoveToSparkOutcome.Moved>(moving.await().getOrThrow())
+        assertEquals(MoveToSparkOutcome.Moved(0uL, feeSats = 0uL), updating.await().getOrThrow())
+        assertNull(moved)
+        verify(lightningRepo, times(1)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `update to send reads the channels from the node before it pays from them`() = test {
+        sendable(0uL)
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(lightningRepo.syncState()).thenAnswer { sendable(60_000uL) }
+        sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+        whenever(
+            lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        ).thenReturn(Result.success("id"))
+        whenever(sparkRepo.canSend(60_000uL)).thenReturn(true)
+        val updating = async { sut.updateToSend(quote, INVOICE, 60_000uL) }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 9_000uL))
+
+        assertEquals(MoveToSparkOutcome.Moved(50_000uL, feeSats = 9uL), updating.await().getOrThrow())
+    }
+
+    @Test
+    fun `update to send leaves the cached channels alone while the node is not running`() = test {
+        sendable(60_000uL)
+        whenever(lightningRepo.syncState()).thenAnswer { sendable(0uL) }
+        sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+        whenever(
+            lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        ).thenReturn(Result.success("id"))
+        whenever(sparkRepo.canSend(60_000uL)).thenReturn(true)
+        val updating = async { sut.updateToSend(quote, INVOICE, 60_000uL) }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 9_000uL))
+
+        assertEquals(MoveToSparkOutcome.Moved(50_000uL, feeSats = 9uL), updating.await().getOrThrow())
+    }
+
+    @Test
+    fun `update to send still pays when the channels' limit moved a little since the quote`() = test {
+        sendable(quote.amountSats + quote.feeSats - 1uL)
+        sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+        whenever(
+            lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        ).thenReturn(Result.success("id"))
+        whenever(sparkRepo.canSend(60_000uL)).thenReturn(true)
+        val updating = async { sut.updateToSend(quote, INVOICE, 60_000uL) }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 9_000uL))
+
+        assertEquals(MoveToSparkOutcome.Moved(50_000uL, feeSats = 9uL), updating.await().getOrThrow())
+    }
+
+    @Test
+    fun `update to send fails short once another move took the channels and Spark does not cover the payment`() =
+        test {
+            sendable(0uL)
+            sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+            whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+            whenever(sparkRepo.refreshState()).thenReturn(Result.success(Unit))
+
+            val result = sut.updateToSend(quote, INVOICE, 60_000uL)
+
+            assertIs<MoveToSparkError.UpdateFallsShort>(result.exceptionOrNull())
+            verify(lightningRepo, never()).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        }
+
+    @Test
+    fun `update to send waits for Spark without holding back another move`() = test {
+        sendable(0uL)
+        sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
+        whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
+        whenever(sparkRepo.refreshState()).thenReturn(Result.success(Unit))
+        whenever(
+            lightningRepo.payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+        ).thenReturn(Result.success("id"))
+        val updating = async { sut.updateToSend(quote, INVOICE, 60_000uL) }
+        val moving = async { sut.move(quote) }
+
+        nodeEvents.emit(Event.PaymentSuccessful("id", "hash", null, 9_000uL))
+
+        assertIs<MoveToSparkOutcome.Moved>(moving.await().getOrThrow())
+        assertFalse(updating.isCompleted)
+        sparkState.value = SparkState(isReady = true, balanceSats = 70_000uL)
+        assertEquals(MoveToSparkOutcome.Moved(0uL, feeSats = 0uL), updating.await().getOrThrow())
+    }
+
+    @Test
     fun `update to send fails as unsettled while the move is in flight`() = test {
+        sendable(60_000uL)
         sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
         whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
         whenever(
@@ -811,6 +1281,7 @@ class MoveToSparkRepoTest : BaseUnitTest() {
 
     @Test
     fun `update to send reports a settled move even when Spark never shows the balance`() = test {
+        sendable(60_000uL)
         sparkState.value = SparkState(isReady = true, balanceSats = 20_000uL)
         whenever(sparkRepo.estimateFeeSats(INVOICE, 60_000uL)).thenReturn(Result.success(SPARK_FEE))
         whenever(

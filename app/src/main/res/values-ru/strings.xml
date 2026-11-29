@@ -190,8 +190,10 @@
     <string name="lightning__move_to_spark__in_flight_text">Платёж в пути и появится в Spark после завершения. Если он не пройдёт, сумма останется в вашем соединении.</string>
     <string name="lightning__move_to_spark__in_flight_title">Перенос в\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">Перенос в Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">%1$s перемещено в Spark. %2$s остаётся в вашем соединении.</string>
+    <string name="lightning__move_to_spark__retry_none">Средства не перемещены. %1$s остаётся в вашем соединении.</string>
     <string name="lightning__move_to_spark__update">Обновить</string>
-    <string name="lightning__move_to_spark__update_fee">Комиссия за обновление: %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">Комиссия за обновление: до %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">Обновить баланс расходов</string>
     <string name="lightning__move_to_spark__update_text">Bitkit меняет Lightning-провайдера. Обновите баланс расходов, чтобы и дальше платить мгновенно и дёшево.</string>
     <string name="lightning__move_to_spark__update_title">Обновить\n&lt;accent&gt;баланс расходов&lt;/accent&gt;</string>
@@ -350,6 +352,7 @@
     <string name="lightning__spark_exit__rebuilt_from_chain">Bitkit не смог прочитать сохранённый прогресс этого перевода, поэтому восстанавливает его по блокчейну.</string>
     <string name="lightning__spark_exit__receive">Вы получите (оценка)</string>
     <string name="lightning__spark_exit__savings_refused">Платёж из сбережений не прошёл. Оплатите снова или пополните с другого кошелька.</string>
+    <string name="lightning__spark_exit__savings_unresolved">Платёж из сбережений ещё не подтверждён. Дождитесь его, прежде чем платить с другого кошелька.</string>
     <string name="lightning__spark_exit__send_to_address">Отправить на адрес</string>
     <string name="lightning__spark_exit__step_funding">Подтверждение экстренных комиссий</string>
     <string name="lightning__spark_exit__step_publish">Публикация транзакции выхода</string>
@@ -503,11 +506,17 @@
     <string name="other__high_balance__nav_title">Высокий Баланс</string>
     <string name="other__high_balance__text">&lt;accent&gt;Баланс вашего кошелька превышает $500.&lt;/accent&gt;\nДля вашей безопасности рассмотрите возможность перемещения части ваших сбережений в офлайн-кошелёк.</string>
     <string name="other__high_balance__title">Высокий\n&lt;accent&gt;Баланс&lt;/accent&gt;</string>
+    <string name="other__lnurl_auth_auth_prompt">Пройти аутентификацию на {domain}?</string>
+    <string name="other__lnurl_auth_auth_title">Подтвердить</string>
     <string name="other__lnurl_auth_error">Ошибка Входа (LNURL)</string>
     <string name="other__lnurl_auth_error_msg">Произошла ошибка при попытке входа. {raw}</string>
+    <string name="other__lnurl_auth_link_prompt">Привязать аккаунт к {domain}?</string>
+    <string name="other__lnurl_auth_link_title">Привязать</string>
     <string name="other__lnurl_auth_login_button">Войти</string>
     <string name="other__lnurl_auth_login_prompt">Войти на {domain}?</string>
     <string name="other__lnurl_auth_login_title">Вход</string>
+    <string name="other__lnurl_auth_register_prompt">Зарегистрироваться на {domain}?</string>
+    <string name="other__lnurl_auth_register_title">Регистрация</string>
     <string name="other__lnurl_auth_success_msg_domain">Вы успешно вошли на {domain}.</string>
     <string name="other__lnurl_auth_success_msg_no_domain">Вы успешно вошли.</string>
     <string name="other__lnurl_auth_success_title">Вход Выполнен</string>
@@ -593,8 +602,10 @@
     <string name="profile__auth_approval_authorize">Авторизовать</string>
     <string name="profile__auth_approval_details">Подробности</string>
     <string name="profile__auth_approval_ok">Ок</string>
+    <string name="profile__auth_approval_relay">Ретранслятор</string>
     <string name="profile__auth_approval_title">Авторизовать</string>
     <string name="profile__cleanup_pending">Очистка профиля не завершена. Отключитесь локально, чтобы убрать доступ этого устройства без повторной попытки удалённого удаления.</string>
+    <string name="profile__auth_error_other_pubky">Этот запрос предназначен для %1$s, а не для pubky этого кошелька.</string>
     <string name="profile__create_nav_title">Создать Профиль</string>
     <string name="profile__delete_review_description">Некоторые изменения могли быть выполнены. Проверьте текущее состояние перед повторным подтверждением или отключитесь локально.</string>
     <string name="profile__disconnect_local_description">Удалите доступ этого устройства и завершите локальную очистку. Это не вносит дополнительных изменений в ваш профиль, подписки или доступ на сервере.</string>
@@ -1232,6 +1243,7 @@
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
     <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
+    <string name="wallet__send_pending__abandon_exit_note">Этому принудительному переводу этот платёж больше не нужен. Bitkit сначала проверяет сеть, а затем возвращает его монеты в ваш кошелёк, чтобы он никогда не подтвердился. За это взимается сетевая комиссия.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Переводы на баланс расходов больше недоступны. Bitkit сначала проверяет сеть, а затем возвращает монеты этого перевода в ваш кошелёк, чтобы исходный перевод никогда не подтвердился. За это взимается сетевая комиссия.</string>
     <string name="wallet__send_pending__description">Этот платеж занимает больше времени, чем ожидалось. Вы можете продолжать использовать Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Платеж в ожидании</string>
@@ -1379,7 +1391,12 @@
     <string name="contacts__edit_public_note">Обратите внимание: данные контактов хранятся в публичных файлах. Изменения контакта в Bitkit не обновят его профиль.</string>
     <string name="contacts__edit_save_error">Не удалось сохранить контакт</string>
     <string name="contacts__import_all">Импортировать Все</string>
-    <string name="contacts__import_friends_count">Друзей: %1$d</string>
+    <plurals name="contacts__import_friends_count">
+        <item quantity="one">%1$d друг</item>
+        <item quantity="few">%1$d друга</item>
+        <item quantity="many">%1$d друзей</item>
+        <item quantity="other">%1$d друга</item>
+    </plurals>
     <string name="contacts__import_overview_headline">Найдены\n&lt;accent&gt;профиль и контакты&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit нашёл данные профиля и контактов, связанные с pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Выбрать</string>
@@ -1578,6 +1595,7 @@
     <string name="profile__edit_bio_placeholder">Короткая заметка. Расскажите немного о себе.</string>
     <string name="profile__edit_changed_error">Ваш профиль изменился в pubky.app. Bitkit загрузил последнюю версию, поэтому внесите изменение снова.</string>
     <string name="profile__edit_delete_section">УДАЛЕНИЕ</string>
+    <string name="profile__edit_link_error">Исправьте ссылку %1$s, чтобы сохранить профиль.</string>
     <string name="profile__edit_name_placeholder">ВАШЕ ИМЯ</string>
     <string name="profile__edit_public_note">Это ваш профиль pubky.app. Он публичный, и изменения, которые вы вносите здесь, также видны в pubky.app.</string>
     <string name="profile__edit_save_error">Не удалось сохранить профиль</string>
@@ -1588,6 +1606,10 @@
     <string name="profile__empty_state">Не удалось загрузить ваш профиль.</string>
     <string name="profile__intro_description">С переносимым профилем ваши контакты смогут связаться с вами и заплатить вам где угодно.</string>
     <string name="profile__intro_title">ПЕРЕНОСИМЫЙ\n&lt;accent&gt;ПРОФИЛЬ&lt;/accent&gt;</string>
+    <string name="profile__link_error_label_length">Метка должна содержать не более 100 символов.</string>
+    <string name="profile__link_error_label_stored">Не удаётся сохранить метку этой ссылки. Удалите ссылку и добавьте её снова.</string>
+    <string name="profile__link_error_url_invalid">Введите корректную веб-ссылку, например example.com.</string>
+    <string name="profile__link_error_url_length">Ссылка должна содержать не более 300 символов.</string>
     <string name="profile__pay_contacts_description">Используйте Bitkit, чтобы отправлять платежи контактам напрямую — когда угодно и где угодно.</string>
     <string name="profile__pay_contacts_headline">Пусть ваши\nконтакты\n&lt;accent&gt;платят вам&lt;/accent&gt;</string>
     <string name="profile__pay_contacts_title">Платежи Контактам</string>
@@ -1811,6 +1833,7 @@
     <string name="wallet__payment_request_queued_description">Ваш запрос на оплату в очереди и будет отправлен автоматически</string>
     <string name="wallet__payment_request_rate_unavailable">Курсы для оплаты недоступны или устарели. Попробуйте ещё раз, когда будете онлайн.</string>
     <string name="wallet__payment_request_recipient">ПОЛУЧАТЕЛЬ</string>
+    <string name="wallet__payment_request_recipient_failed">Не удалось проверить, какие контакты могут получить запрос на оплату. Проверьте подключение.</string>
     <string name="wallet__payment_request_recipient_no_match">Нет подходящего сохранённого контакта с приватным соединением.</string>
     <string name="wallet__payment_request_recipient_unavailable">Запросы на оплату можно отправлять только сохранённому контакту с приватным соединением.</string>
     <string name="wallet__payment_request_request">Запросить</string>

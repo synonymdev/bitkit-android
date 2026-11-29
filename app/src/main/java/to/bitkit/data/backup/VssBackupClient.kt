@@ -70,6 +70,7 @@ class VssBackupClient @Inject constructor(
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = lnurlAuthServerUrl,
+                        keyDomain = Env.lnurlAuthKeyDomain,
                     )
                     Logger.info("VSS client setup for wallet[$walletIndex] with server: '$vssUrl'", context = TAG)
                 }

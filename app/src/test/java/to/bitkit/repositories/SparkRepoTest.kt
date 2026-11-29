@@ -53,6 +53,9 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -107,6 +110,7 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.days
 import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
@@ -2017,6 +2021,39 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal refused once its journal is written never leaves`() = test {
+        val sut = journaledSpark()
+        var isBlocked = false
+        whenever(cacheStore.update(any())).doSuspendableAnswer {
+            cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
+            // The contact is blocked while the journal is written.
+            if (cacheData.value.pendingSparkWithdrawal != null) isBlocked = true
+        }
+        whenever(sparkService.send(any(), anyOrNull())).thenReturn(contactWithdrawal())
+
+        val result = sut.withdraw("bcrt1qcontact", 20_000uL, null, recheckBeforeSend = { !isBlocked })
+
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertNull(cacheData.value.pendingSparkWithdrawal)
+    }
+
+    @Test
+    fun `a withdrawal refused once its journal is written stays refused when closing the journal fails`() = test {
+        val sut = journaledSpark()
+        whenever(cacheStore.update(any())).doSuspendableAnswer {
+            // The journal opens, then closing it fails.
+            if (cacheData.value.pendingSparkWithdrawal != null) throw IOException("disk full")
+            cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
+        }
+
+        val result = sut.withdraw("bcrt1qcontact", 20_000uL, null, recheckBeforeSend = { false })
+
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
     fun `a withdrawal whose proof is starting reads as in flight before its journal is written`() = test {
         val sut = journaledSpark()
         var outcomeWhileStarting: SparkWithdrawalOutcome? = null
@@ -2099,6 +2136,35 @@ class SparkRepoTest : BaseUnitTest() {
         assertIs<SparkError.SendRefused>(result.exceptionOrNull())
         assertNull(cacheData.value.pendingSparkWithdrawal)
         verify(sparkService, never()).syncWallet()
+    }
+
+    @Test
+    fun `a withdrawal spark refuses for its balance stays refused when closing its journal fails`() = test {
+        val sut = journaledSpark()
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer {
+            whenever { cacheStore.update(any()) }.thenAnswer { throw IOException("disk full") }
+            throw SdkException.InsufficientFunds(null)
+        }
+
+        val result = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
+
+        assertIs<SparkError.SendRefused>(result.exceptionOrNull())
+    }
+
+    @Test
+    fun `a withdrawal spark refuses for a fee rise stays refused when closing its journal fails`() = test {
+        val sut = journaledSpark()
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer {
+            whenever { cacheStore.update(any()) }.thenAnswer { throw IOException("disk full") }
+            throw SdkException.InvalidInput(
+                "The onchain fee rose to 900 sats at the slowest speed, above the 500 sats quoted for this payment. " +
+                    "Please re-prepare the payment.",
+            )
+        }
+
+        val result = sut.withdraw("bcrt1qcontact", 20_000uL, "pubkycontact")
+
+        assertIs<SparkError.SendRefused>(result.exceptionOrNull())
     }
 
     @Test
@@ -2511,6 +2577,201 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(sparkService, times(2)).releaseDepositClaimFee("txid", 0u)
+    }
+
+    @Test
+    fun `a relaunch shows the changed fast transfer fee again before spark connects`() = test {
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 900uL))
+        val sent = createSut()
+        sent.onDepositBroadcast("txid", 50_000uL)
+        sent.followDepositClaim("txid", SparkClaimSpeed.Instant, ceilingSats = 500uL)
+        advanceUntilIdle()
+        val saved = Json.decodeFromString<AppCacheData>(Json.encodeToString(cacheData.value))
+
+        cacheData.value = saved
+        whenever { sparkService.connect(any(), any()) }.thenAnswer { throw IllegalStateException("offline") }
+        val relaunched = createSut()
+        relaunched.start(0)
+
+        val claim = assertIs<SparkDepositClaim.Repriced>(relaunched.depositClaims.value["txid"])
+        assertEquals(900uL, claim.offer.earlyFeeSats)
+        assertEquals("txid", relaunched.state.value.inProgressDepositTxid)
+    }
+
+    @Test
+    fun `a relaunch keeps the choice made over a changed fee`() = test {
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 900uL))
+        val sent = createSut()
+        sent.onDepositBroadcast("txid", 50_000uL)
+        sent.followDepositClaim("txid", SparkClaimSpeed.Instant, ceilingSats = 500uL)
+        advanceUntilIdle()
+        sent.waitForMatureClaim("txid")
+        advanceUntilIdle()
+
+        val relaunched = createSut()
+        relaunched.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(SparkDepositClaim.Later, relaunched.depositClaims.value["txid"])
+        assertEquals(SparkClaimChoice.Waited, relaunched.claimChoices.value["txid"])
+        verify(sparkService, never()).claimDeposit(any(), any(), any())
+    }
+
+    @Test
+    fun `a relaunch resumes an instant claim at the fee ceiling the user approved`() = test {
+        val sentDeposit = SparkSentDeposit(
+            amountSats = 50_000uL,
+            sentAt = now.epochSeconds,
+            ceilingSats = 500uL,
+            step = SparkSentDeposit.Step.Looking,
+        )
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to sentDeposit))
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(ClaimDepositOutcome.Submitted)
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        verify(sparkService).claimDeposit("txid", 0u, 500uL)
+        assertEquals(SparkDepositClaim.Adding, sut.depositClaims.value["txid"])
+    }
+
+    @Test
+    fun `wait on a changed fee after a relaunch clears the early claim cap`() = test {
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(
+            ClaimDepositOutcome.Deferred(
+                ClaimDeferredReason.MaxFeeExceeded(requiredFeeSats = 600uL, maxFeeSats = 500uL)
+            )
+        )
+        val sent = createSut()
+        sent.onDepositBroadcast("txid", 50_000uL)
+        sent.followDepositClaim("txid", SparkClaimSpeed.Instant, ceilingSats = 500uL)
+        advanceUntilIdle()
+
+        val relaunched = createSut()
+        relaunched.start(0).getOrThrow()
+        relaunched.waitForMatureClaim("txid")
+        advanceUntilIdle()
+
+        verify(sparkService).releaseDepositClaimFee("txid", 0u)
+    }
+
+    @Test
+    fun `a relaunch whose first refresh failed resumes the instant claim on a later refresh`() = test {
+        val sentDeposit = SparkSentDeposit(
+            amountSats = 50_000uL,
+            sentAt = now.epochSeconds,
+            ceilingSats = 500uL,
+            step = SparkSentDeposit.Step.Looking,
+        )
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to sentDeposit))
+        listDeposit()
+        whenever { sparkService.getInfo() }.thenAnswer { throw IllegalStateException("offline") }.thenReturn(info(0uL))
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(ClaimDepositOutcome.Submitted)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0)
+        advanceUntilIdle()
+
+        sut.refreshState()
+        advanceUntilIdle()
+
+        verify(sparkService).claimDeposit("txid", 0u, 500uL)
+    }
+
+    @Test
+    fun `a relaunch before the transfer followed its claim starts no instant claim`() = test {
+        val sent = SparkSentDeposit(50_000uL, now.epochSeconds)
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to sent))
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        verify(sparkService, never()).claimDeposit(any(), any(), any())
+        assertNull(sut.depositClaims.value["txid"])
+    }
+
+    @Test
+    fun `a sent deposit whose funding a fee bump replaced leaves the transfer banner`() = test {
+        val sent = SparkSentDeposit(50_000uL, now.epochSeconds, walletId = "jade:wallet")
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("replaced" to sent))
+        val replaced = OnchainActivity.create(
+            id = "replaced",
+            txType = ActivityPaymentType.SENT,
+            txId = "replaced",
+            value = 50_000uL,
+            fee = 200uL,
+            address = "bcrt1q",
+            timestamp = 1uL,
+            doesExist = false,
+        )
+        whenever { activityRepo.getOnchainActivityByTxId(eq("replaced"), eq("jade:wallet")) }.thenReturn(replaced)
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(0uL, sut.state.value.pendingDepositSats)
+        assertNull(sut.state.value.inProgressDepositTxid)
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
+    fun `the early claim output is saved before spark sets its fee cap`() = test {
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        var savedVout: UInt? = null
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.doSuspendableAnswer {
+            savedVout = cacheData.value.sparkSentDeposits["txid"]?.earlyClaimVout
+            ClaimDepositOutcome.Submitted
+        }
+        val sut = createSut()
+
+        sut.onDepositBroadcast("txid", 50_000uL)
+        sut.followDepositClaim("txid", SparkClaimSpeed.Instant, ceilingSats = 500uL)
+        advanceUntilIdle()
+
+        assertEquals(0u, savedVout, "A relaunch during the claim could not clear the cap it sets")
+    }
+
+    @Test
+    fun `a relaunch drops a sent deposit spark never listed in two weeks`() = test {
+        val sentAt = now.epochSeconds - 15.days.inWholeSeconds
+        cacheData.value = AppCacheData(sparkSentDeposits = mapOf("txid" to SparkSentDeposit(50_000uL, sentAt)))
+        val sut = createSut()
+
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertNull(sut.depositClaims.value["txid"])
+        assertNull(sut.state.value.inProgressDepositTxid)
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
+    fun `a claimed deposit is no longer kept for a relaunch`() = test {
+        listDeposit()
+        whenever { sparkService.fetchClaimQuote("txid", 0u) }.thenReturn(quote(earlyFee = 300uL))
+        whenever { sparkService.claimDeposit("txid", 0u, 500uL) }.thenReturn(ClaimDepositOutcome.Submitted)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList(), listOf(depositPayment()))
+        val sut = createSut()
+
+        sut.onDepositBroadcast("txid", 50_000uL)
+        sut.followDepositClaim("txid", SparkClaimSpeed.Instant, ceilingSats = 500uL)
+        advanceUntilIdle()
+
+        assertEquals(SparkDepositClaim.Claimed, sut.depositClaims.value["txid"])
+        assertTrue(cacheData.value.sparkSentDeposits.isEmpty())
     }
 
     @Test
@@ -3290,7 +3551,7 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertIs<SparkError.InvoiceExpired>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
 
-        verifyBlocking(cacheStore) { removeSparkSendHash("hash") }
+        verifyBlocking(cacheStore) { dropSparkUnsentSend("hash", true, null) }
     }
 
     @Test
@@ -3304,7 +3565,22 @@ class SparkRepoTest : BaseUnitTest() {
         val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
 
         assertIs<SparkError.SendRefused>(error)
-        verifyBlocking(cacheStore) { removeSparkSendHash("hash") }
+        verifyBlocking(cacheStore) { dropSparkUnsentSend("hash", true, null) }
+    }
+
+    @Test
+    fun `a spark refusal stays a refusal when dropping the unsent send fails`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw SdkException.InsufficientFunds(null) }
+        val diskFull = IOException("disk full")
+        whenever(cacheStore.dropSparkUnsentSend(any(), any(), anyOrNull())).thenAnswer { throw diskFull }
+        val sut = createSut()
+
+        val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+        assertIs<SparkError.SendRefused>(error)
     }
 
     @Test
@@ -3752,8 +4028,47 @@ class SparkRepoTest : BaseUnitTest() {
 
         assertIs<ServiceError.PaymentDeadlineExpired>(result.exceptionOrNull())
         verify(sparkService, never()).send(any(), anyOrNull())
-        verifyBlocking(cacheStore) { removeSparkUncertainSend("hash") }
-        verifyBlocking(cacheStore) { removeSparkSendHash("hash") }
+        verifyBlocking(cacheStore) { dropSparkUnsentSend("hash", true, null) }
+    }
+
+    @Test
+    fun `a spark send whose authorization lapses while its uncertainty is written never leaves`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenReturn(sentPayment(fees = 0))
+        var isAuthorized = true
+        whenever(cacheStore.addSparkUncertainSend(any(), any(), any())).thenAnswer {
+            isAuthorized = false
+            Unit
+        }
+        val sut = createSut()
+
+        val result = sut.payInvoice("lnbc1", 100uL, null, null) { isAuthorized }
+
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+        verifyBlocking(cacheStore) { dropSparkUnsentSend("hash", true, null) }
+    }
+
+    @Test
+    fun `a spark send refused at submission stays refused when its cleanup fails`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        var isAuthorized = true
+        whenever(cacheStore.addSparkUncertainSend(any(), any(), any())).thenAnswer {
+            isAuthorized = false
+            Unit
+        }
+        val diskFull = IllegalStateException("disk full")
+        whenever(cacheStore.dropSparkUnsentSend(any(), any(), anyOrNull())).thenAnswer { throw diskFull }
+        val sut = createSut()
+
+        val result = sut.payInvoice("lnbc1", 100uL, null, null) { isAuthorized }
+
+        assertIs<ServiceError.PaymentStoppedAtSubmission>(result.exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
     }
 
     @Test
@@ -5186,6 +5501,67 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark retry under the same key at another amount is refused`() = test {
+        val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
+        val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertEquals(50uL, store.data.first().sparkSendAttempts["hash"]?.amountSats)
+    }
+
+    @Test
+    fun `a spark retry under the same key is refused when the invoice's amount differs from the kept one`() = test {
+        val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
+        val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val details = mock<Bolt11InvoiceDetails> {
+            on { paymentHash } doReturn "hash"
+            on { timestamp }.thenAnswer { now.epochSeconds }
+            on { expiry }.thenAnswer { 3_600L }
+            on { amountMsat } doReturn 100_000uL
+        }
+        val prepared = prepared(feeSats = 0uL).copy(paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 0uL))
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", null).exceptionOrNull())
+
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a spark retry at another amount goes out under the next key once spark lists its attempt failed`() = test {
+        val attempt = SparkSendAttempt(0, now.epochSeconds + 3_600, 50uL)
+        val store = CacheStore(InMemoryDataStore(AppCacheData(sparkSendAttempts = mapOf("hash" to attempt))), clock)
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenReturn(sentPayment(fees = 0))
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever(sparkService.listPayments()).thenReturn(listOf(failed))
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+
+        sut.payInvoice("lnbc1", 100uL).getOrThrow()
+
+        assertEquals("hash-1", sentKey())
+        assertEquals(100uL, store.data.first().sparkSendAttempts["hash"]?.amountSats)
+    }
+
+    @Test
     fun `a spark retry takes the next attempt's key once spark lists its attempt failed`() = test {
         val kept = AppCacheData(sparkSendAttempts = mapOf("hash" to SparkSendAttempt(0, now.epochSeconds + 3_600)))
         val store = CacheStore(InMemoryDataStore(kept), clock)
@@ -5279,11 +5655,34 @@ class SparkRepoTest : BaseUnitTest() {
         advanceUntilIdle()
         var checks = 0
 
-        val result = sut.payInvoice("lnbc1", 100uL, onBeforeSend = { ++checks == 1 })
+        // Allowed at the first check and at submission, refused at the retry.
+        val result = sut.payInvoice("lnbc1", 100uL, onBeforeSend = { ++checks <= 2 })
 
         assertIs<PaymentPendingException>(result.exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
-        assertEquals(2, checks)
+        assertEquals(3, checks)
+    }
+
+    @Test
+    fun `a spark resend checks its deadline after its authorization check returns`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).thenAnswer { throw leafSelectionFailure() }
+        val sut = createSut(CacheStore(InMemoryDataStore(AppCacheData()), clock))
+        sut.start(0).getOrThrow()
+        advanceUntilIdle()
+        val deadline = now + 1.minutes
+        var checks = 0
+
+        // The retry's check returns allowed only after the deadline has passed.
+        val result = sut.payInvoice("lnbc1", 100uL, paymentDeadlineAt = deadline, onBeforeSend = {
+            if (++checks == 3) now = deadline + 1.minutes
+            true
+        })
+
+        assertIs<PaymentPendingException>(result.exceptionOrNull())
+        verify(sparkService, times(1)).send(any(), anyOrNull())
     }
 
     @Test
@@ -5469,6 +5868,28 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(List(5) { "hash-0" }, keys)
         // A caller still waiting on the held send learns it paid.
         assertEquals(1, events.count { it is Event.PaymentSuccessful })
+    }
+
+    @Test
+    fun `a spark retry of a held send at another amount is refused and keeps the send held`() = test {
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.getInfo()).thenAnswer { info(0uL).copy(lastSyncedAt = now.epochSeconds.toULong()) }
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val prepared = unexpiredPrepared()
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { throw leafSelectionFailure() }
+        val store = CacheStore(InMemoryDataStore(AppCacheData()), clock)
+        val sut = createSut(store)
+        sut.start(0).getOrThrow()
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+        clearInvocations(sparkService)
+
+        assertIs<SparkError.SendRefused>(sut.payInvoice("lnbc1", 200uL).exceptionOrNull())
+
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertTrue("hash" in store.data.first().sparkUncertainSends)
+        assertEquals(100uL, store.data.first().sparkSendAttempts["hash"]?.amountSats)
     }
 
     @Test

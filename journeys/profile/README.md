@@ -86,6 +86,8 @@ protection; that native conditional-mutation work remains separate.
 
 On Android, the restart check waits for the full profile (`ProfileViewName`). A matching `ProfileCachedName` during loading does not complete that check. Record an unfinished load separately from a loaded profile with a missing or incorrect name.
 
+`profile-link-validation.xml` checks that Add Link in Edit Profile shows an inline error and keeps Save disabled for a link pubky.app would refuse, and accepts a bare domain. The 100-code-point label and 300-code-point URL limits, and an already-stored invalid link blocking the profile save, are manual checks: long values cannot be typed reliably on a device, and an invalid stored link needs a profile written outside the current app.
+
 For the sharing-disabled deletion variant of `delete-profile.xml`, first save a disposable contact
 and establish its private link, turn Pay Contacts off, and let sharing cleanup finish. Keep the saved
 contact. Profile deletion must still obtain a private-list withdrawal acknowledgement for retained

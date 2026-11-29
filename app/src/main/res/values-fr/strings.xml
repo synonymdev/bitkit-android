@@ -108,8 +108,10 @@
     <string name="lightning__move_to_spark__in_flight_text">Le paiement est en route et apparaîtra dans Spark une fois réglé. En cas d\'échec, le montant reste dans votre connexion.</string>
     <string name="lightning__move_to_spark__in_flight_title">Passage à\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">Passer à Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">%1$s déplacés vers Spark. %2$s est toujours dans votre connexion.</string>
+    <string name="lightning__move_to_spark__retry_none">Aucun fonds n\'a été déplacé. %1$s est toujours dans votre connexion.</string>
     <string name="lightning__move_to_spark__update">Mettre à jour</string>
-    <string name="lightning__move_to_spark__update_fee">Frais de mise à jour : %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">Frais de mise à jour : jusqu’à %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">Mettre à jour le solde de dépenses</string>
     <string name="lightning__move_to_spark__update_text">Bitkit change de fournisseur Lightning. Mettez à jour votre solde de dépenses pour continuer à payer instantanément et à moindre coût.</string>
     <string name="lightning__move_to_spark__update_title">Mettre à jour\n&lt;accent&gt;le solde de dépenses&lt;/accent&gt;</string>
@@ -222,6 +224,7 @@
     <string name="lightning__spark_exit__rebuilt_from_chain">Bitkit n\'a pas pu lire la progression enregistrée de ce transfert, il la reconstruit donc à partir de la chaîne.</string>
     <string name="lightning__spark_exit__receive">Vous recevez (estimation)</string>
     <string name="lightning__spark_exit__savings_refused">Votre paiement depuis l\'épargne n\'a pas abouti. Payez à nouveau ou financez depuis un autre portefeuille.</string>
+    <string name="lightning__spark_exit__savings_unresolved">Votre paiement depuis l\'épargne n\'est pas encore confirmé. Attendez-le avant de payer depuis un autre portefeuille.</string>
     <string name="lightning__spark_exit__send_to_address">Envoyer à l\'adresse</string>
     <string name="lightning__spark_exit__step_funding">Confirmation des frais d\'urgence</string>
     <string name="lightning__spark_exit__step_publish">Publication de la transaction de sortie</string>
@@ -473,6 +476,12 @@
     <string name="onboarding__multiple_header">&lt;accent&gt;Attention :&lt;/accent&gt;\nplusieurs appareils</string>
     <string name="onboarding__multiple_text">N\'installez pas votre phrase de récupération Bitkit sur plusieurs téléphones simultanément, car cela pourrait corrompre vos données.</string>
     <string name="other__bluetooth_enable">Activer le Bluetooth</string>
+    <string name="other__lnurl_auth_auth_prompt">S\'authentifier sur {domain} ?</string>
+    <string name="other__lnurl_auth_auth_title">S\'authentifier</string>
+    <string name="other__lnurl_auth_link_prompt">Associer le compte à {domain} ?</string>
+    <string name="other__lnurl_auth_link_title">Associer</string>
+    <string name="other__lnurl_auth_register_prompt">S\'inscrire sur {domain} ?</string>
+    <string name="other__lnurl_auth_register_title">S\'inscrire</string>
     <string name="other__nfc_enable">Activer le NFC</string>
     <string name="other__nfc_read_error_text">Ce tag NFC ne contient aucune demande de paiement utilisable par Bitkit.</string>
     <string name="other__nfc_read_error_title">Impossible de lire le NFC</string>
@@ -562,8 +571,10 @@
     <string name="profile__add_tag">Ajouter une étiquette</string>
     <string name="profile__auth_approval_authorize">Autoriser</string>
     <string name="profile__auth_approval_details">Détails</string>
+    <string name="profile__auth_approval_relay">Relais</string>
     <string name="profile__auth_approval_title">Autoriser</string>
     <string name="profile__cleanup_pending">Le nettoyage du profil est incomplet. Déconnectez-vous localement pour retirer l’accès de cet appareil sans réessayer la suppression à distance.</string>
+    <string name="profile__auth_error_other_pubky">Cette demande est destinée à %1$s, pas au pubky de ce portefeuille.</string>
     <string name="profile__create_nav_title">Créer un profil</string>
     <string name="profile__delete_review_description">Certaines modifications ont peut-être été effectuées. Vérifiez l’état actuel avant de confirmer à nouveau, ou déconnectez-vous localement.</string>
     <string name="profile__disconnect_local_description">Retirez l’accès de cet appareil et terminez le nettoyage local. Cela n’apporte aucune autre modification à votre profil, à vos abonnements ou à votre accès sur le serveur.</string>
@@ -1053,6 +1064,7 @@
     <string name="wallet__send_paykit_no_route__description">Ce contact n\'a aucun moyen de paiement que Bitkit peut utiliser pour le moment.</string>
     <string name="wallet__send_paykit_no_route__title">Impossible de payer ce contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retrait précédent de votre solde dépenses est encore en cours de règlement. Réessayez une fois terminé.</string>
+    <string name="wallet__send_pending__abandon_exit_note">Ce transfert forcé n\'a plus besoin de ce paiement. Bitkit vérifie d\'abord le réseau, puis renvoie ses pièces vers votre portefeuille afin qu\'il ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferts vers le solde de dépenses ne sont plus disponibles. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce transfert vers votre portefeuille afin que le transfert d\'origine ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
     <string name="wallet__send_to">Pour</string>
     <string name="wallet__recipient_contact">Contact</string>
@@ -1359,7 +1371,11 @@
     <string name="contacts__edit_public_note">Veuillez noter que les informations des contacts sont stockées dans des fichiers publics. Les modifications apportées à un contact dans Bitkit ne mettront pas à jour son profil.</string>
     <string name="contacts__edit_save_error">Échec de l\'enregistrement du contact</string>
     <string name="contacts__import_all">Tout importer</string>
-    <string name="contacts__import_friends_count">%1$d amis</string>
+    <plurals name="contacts__import_friends_count">
+        <item quantity="one">%1$d ami</item>
+        <item quantity="many">%1$d amis</item>
+        <item quantity="other">%1$d amis</item>
+    </plurals>
     <string name="contacts__import_overview_headline">Profil et contacts\n&lt;accent&gt;trouvés&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit a trouvé des données de profil et de contacts liées au pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Sélectionner</string>
@@ -1560,6 +1576,7 @@
     <string name="profile__edit_bio_placeholder">Courte note. Parlez un peu de vous.</string>
     <string name="profile__edit_changed_error">Ton profil a changé sur pubky.app. Bitkit a chargé la version la plus récente, refais donc ta modification.</string>
     <string name="profile__edit_delete_section">SUPPRIMER</string>
+    <string name="profile__edit_link_error">Corrigez le lien %1$s pour enregistrer votre profil.</string>
     <string name="profile__edit_name_placeholder">VOTRE NOM</string>
     <string name="profile__edit_public_note">Voici ton profil pubky.app. Il est public, et les modifications que tu fais ici apparaissent aussi sur pubky.app.</string>
     <string name="profile__edit_save_error">Échec de l\'enregistrement du profil</string>
@@ -1570,6 +1587,10 @@
     <string name="profile__empty_state">Impossible de charger votre profil.</string>
     <string name="profile__intro_description">Grâce à votre profil portable, vos contacts peuvent vous joindre et vous payer partout.</string>
     <string name="profile__intro_title">PROFIL\n&lt;accent&gt;PORTABLE&lt;/accent&gt;</string>
+    <string name="profile__link_error_label_length">Le libellé doit contenir 100 caractères au maximum.</string>
+    <string name="profile__link_error_label_stored">Le libellé de ce lien ne peut pas être enregistré. Supprimez le lien et ajoutez-le à nouveau.</string>
+    <string name="profile__link_error_url_invalid">Saisissez un lien web valide, par exemple example.com.</string>
+    <string name="profile__link_error_url_length">Le lien doit contenir 300 caractères au maximum.</string>
     <string name="profile__pay_contacts_description">Utilisez Bitkit avec vos contacts pour envoyer des paiements directement, à tout moment, partout.</string>
     <string name="profile__pay_contacts_headline">Laissez vos\ncontacts\n&lt;accent&gt;vous payer&lt;/accent&gt;</string>
     <string name="profile__pay_contacts_title">Payer des contacts</string>
@@ -1799,6 +1820,7 @@
     <string name="wallet__payment_request_queued_description">Votre demande de paiement est en file d\'attente et sera envoyée automatiquement</string>
     <string name="wallet__payment_request_rate_unavailable">Les taux de paiement sont indisponibles ou ont expiré. Réessayez une fois en ligne.</string>
     <string name="wallet__payment_request_recipient">DESTINATAIRE</string>
+    <string name="wallet__payment_request_recipient_failed">Impossible de vérifier quels contacts peuvent recevoir une demande de paiement. Vérifiez votre connexion.</string>
     <string name="wallet__payment_request_recipient_no_match">Aucun contact enregistré correspondant avec une connexion privée.</string>
     <string name="wallet__payment_request_recipient_unavailable">Les demandes de paiement ne peuvent être envoyées qu\'à un contact enregistré disposant d\'une connexion privée.</string>
     <string name="wallet__payment_request_request">Demander</string>
