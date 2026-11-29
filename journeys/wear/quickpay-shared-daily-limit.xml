@@ -18,7 +18,7 @@
     Phone settings on VSS, step 3, has the QuickPay sliders.
   </description>
   <actions>
-    <action>Run `adb -s $WATCH logcat -c`</action>
+    <action>Run `adb -s $WATCH logcat -c` and `adb -s $PHONE logcat -c`</action>
     <action>On the phone, open Settings ▸ QuickPay (tag "QuickpaySettings", past "QuickpayIntro-button" the first time) and turn QuickPay on (tag "QuickpayToggle")</action>
     <action>Set the amount to $5 (tag "QuickpayAmountSlider") and the daily limit to 1× (tag "QuickpayDailyLimitSlider") by tapping the slider track above each stop's label, then return to the wallet overview</action>
     <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
@@ -28,7 +28,7 @@
     <action>Wait 5 s for the watch's count to reach the phone</action>
     <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;second&gt;</action>
     <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;second&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 15 s until the phone shows the review with the swipe (tags "SendConfirm" and "GRAB"), and verify the QuickPay screen did not open: the day's limit counts the watch's payment</action>
+    <action>Wait up to 15 s until the phone shows the review with the swipe (tags "SendConfirm" and "GRAB"), and verify `adb -s $PHONE logcat -d -s APP` lists "Skipping QuickPay: daily spend '&lt;about 300&gt;' + '&lt;about 300&gt;' exceeds cap '500'": the day's limit counts the watch's payment, not an unreadable count (which shows as 10^18)</action>
     <action>Swipe "GRAB" to pay, complete authorization if requested, and verify it ends on the sent sheet</action>
   </actions>
 </journey>
