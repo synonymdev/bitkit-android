@@ -1346,9 +1346,10 @@ is reached directly, no watch is paired or being removed, and the phone has a wa
 Home shows, and again 2 s after a watch with Bitkit connects or gets Bitkit while Home shows (the capability
 listener in `WatchDataLayerTransport`, or the debug socket connecting), so a watch connected meanwhile gets its
 prompt without a new Home visit. Pair opens the Watch sheet on a pairing with the watch the prompt offered
-(`Sheet.Watch(pairNodeId)`), as its own Pair Watch does: the phone opens the watch's Pair screen, both show the code, and a
-watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The ceremony. Nothing
-about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`, so not on mainnet.
+(`Sheet.Watch(pairNodeId)`), as its own Pair Watch does: the phone opens the watch's Pair screen, both show the
+code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The
+ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`,
+so not on mainnet.
 
 When it shows again:
 
@@ -1363,8 +1364,8 @@ When it shows again:
   unpairing it does not bring the prompt back. Settings › General › Watch pairs it again.
 - **Another watch** connected later gets its own prompt, once there is no paired watch.
 - **After a wipe.** Wiping the phone's wallet (`WipeWalletUseCase`) forgets the watches noted, so the next wallet is
-  offered to pair them again. A watch that kept the earlier wallet then ends on "The watch holds a different
-  wallet."
+  offered to pair them again from the next app start (the queue dropped the sheet once it was presented). A watch
+  that kept the earlier wallet then ends on "The watch holds a different wallet."
 - **Once per app start at most**, as every timed sheet: the queue drops a sheet once it was presented.
 
 ### Unpair, erase and wipe

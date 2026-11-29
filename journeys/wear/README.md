@@ -978,7 +978,7 @@ builds (`assembleDevRelease` of both apps with a local keystore).
     - 14c. On a phone without a PIN, Pair ends on "Set a PIN in Bitkit first, then pair your watch."; set the PIN
       and restart the phone app: the prompt shows again. With two watches with Bitkit, Pair pairs the one offered.
     - 14d. With the phone on Home and no prompt shown since the app started, connect the watch (Bluetooth on, or
-      install Bitkit on it): the prompt shows within a few seconds, without leaving Home. After Later, wipe the phone's wallet and create one: the prompt shows
-      again.
+      install Bitkit on it): the prompt shows within a few seconds, without leaving Home. After Later, wipe the
+      phone's wallet, create one and restart the phone app: the prompt shows again.
     - Not run yet.
 
