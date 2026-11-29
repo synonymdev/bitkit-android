@@ -768,6 +768,8 @@
     <string name="settings__watch__pair_confirm">Associer</string>
     <string name="settings__watch__pair_connecting">Ouvrez Bitkit sur votre montre.</string>
     <string name="settings__watch__pair_done">Votre montre est associée.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit est sur votre montre. Associez-la à ce téléphone pour y utiliser votre portefeuille et garder ses réglages synchronisés.</string>
+    <string name="settings__watch__pair_prompt_title">Associez votre montre</string>
     <string name="settings__watch__pair_sending">Envoi de votre portefeuille à la montre…</string>
     <string name="settings__watch__pair_sends_wallet">Cette montre n\'a pas de portefeuille. L\'association lui envoie votre phrase de récupération : elle contiendra donc votre portefeuille complet.</string>
     <string name="settings__watch__pair_title">Associer la montre</string>

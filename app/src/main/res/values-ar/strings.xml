@@ -911,6 +911,8 @@
     <string name="settings__watch__pair_confirm">إقران</string>
     <string name="settings__watch__pair_connecting">افتح Bitkit على ساعتك.</string>
     <string name="settings__watch__pair_done">تم إقران ساعتك.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit موجود على ساعتك. أقرنها بهذا الهاتف لاستخدام محفظتك عليها ومزامنة إعداداتها.</string>
+    <string name="settings__watch__pair_prompt_title">أقرن ساعتك</string>
     <string name="settings__watch__pair_sending">جارٍ إرسال محفظتك إلى الساعة…</string>
     <string name="settings__watch__pair_sends_wallet">لا توجد محفظة على هذه الساعة. الإقران يرسل إليها عبارة الاسترداد الخاصة بك، فتصبح حاملة لمحفظتك الكاملة.</string>
     <string name="settings__watch__pair_title">إقران الساعة</string>

@@ -768,6 +768,8 @@
     <string name="settings__watch__pair_confirm">Koppeln</string>
     <string name="settings__watch__pair_connecting">Öffne Bitkit auf deiner Uhr.</string>
     <string name="settings__watch__pair_done">Deine Uhr ist gekoppelt.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit ist auf deiner Uhr. Kopple sie mit diesem Handy, um dort dein Wallet zu nutzen und ihre Einstellungen synchron zu halten.</string>
+    <string name="settings__watch__pair_prompt_title">Koppel deine Uhr</string>
     <string name="settings__watch__pair_sending">Dein Wallet wird an die Uhr gesendet…</string>
     <string name="settings__watch__pair_sends_wallet">Diese Uhr hat kein Wallet. Beim Koppeln wird deine Wiederherstellungsphrase an sie gesendet, sodass sie dein vollständiges Wallet enthält.</string>
     <string name="settings__watch__pair_title">Uhr koppeln</string>

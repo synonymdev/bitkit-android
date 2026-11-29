@@ -911,6 +911,8 @@
     <string name="settings__watch__pair_confirm">Σύζευξη</string>
     <string name="settings__watch__pair_connecting">Άνοιξε το Bitkit στο ρολόι σου.</string>
     <string name="settings__watch__pair_done">Το ρολόι σου έχει συζευχθεί.</string>
+    <string name="settings__watch__pair_prompt_text">Το Bitkit είναι στο ρολόι σας. Κάντε σύζευξη με αυτό το τηλέφωνο για να χρησιμοποιείτε εκεί το πορτοφόλι σας και να συγχρονίζονται οι ρυθμίσεις του.</string>
+    <string name="settings__watch__pair_prompt_title">Σύζευξη του ρολογιού σας</string>
     <string name="settings__watch__pair_sending">Αποστολή του πορτοφολιού σου στο ρολόι…</string>
     <string name="settings__watch__pair_sends_wallet">Αυτό το ρολόι δεν έχει πορτοφόλι. Η σύζευξη του στέλνει τη φράση ανάκτησής σου, οπότε θα περιέχει ολόκληρο το πορτοφόλι σου.</string>
     <string name="settings__watch__pair_title">Σύζευξη ρολογιού</string>

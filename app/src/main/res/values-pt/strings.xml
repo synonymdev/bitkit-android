@@ -747,6 +747,8 @@
     <string name="settings__watch__pair_confirm">Emparelhar</string>
     <string name="settings__watch__pair_connecting">Abra a Bitkit no seu relógio.</string>
     <string name="settings__watch__pair_done">O seu relógio está emparelhado.</string>
+    <string name="settings__watch__pair_prompt_text">A Bitkit está no seu relógio. Emparelhe-o com este telemóvel para usar a sua carteira nele e manter as definições sincronizadas.</string>
+    <string name="settings__watch__pair_prompt_title">Emparelhe o seu relógio</string>
     <string name="settings__watch__pair_sending">A enviar a sua carteira para o relógio…</string>
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O emparelhamento envia-lhe a sua frase de recuperação, pelo que ficará com a sua carteira completa.</string>
     <string name="settings__watch__pair_title">Emparelhar relógio</string>

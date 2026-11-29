@@ -312,6 +312,37 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `opened from the prompt to pair, the sheet starts a pairing as pair does`() = test {
+        val sut = WatchSheetViewModel(context, repo)
+
+        sut.onSheetOpen(startsPairing = true)
+
+        verify(repo).startPairing()
+        assertEquals(WatchPairStep.Connecting, sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `opened from settings, the sheet starts no pairing`() = test {
+        val sut = WatchSheetViewModel(context, repo)
+
+        sut.onSheetOpen()
+
+        verify(repo, never()).startPairing()
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `opened from the prompt while a transfer still shows, the sheet starts no other pairing`() = test {
+        val sut = WatchSheetViewModel(context, repo)
+        pairing.update { WatchPairingStatus.Running(PairingState.Transferring) }
+
+        sut.onSheetOpen(startsPairing = true)
+
+        verify(repo, never()).startPairing()
+        assertEquals(WatchPairStep.Sending, sut.uiState.value.pairing)
+    }
+
+    @Test
     fun `the end of an earlier pairing does not show until a pairing is started`() = test {
         val sut = WatchSheetViewModel(context, repo)
 

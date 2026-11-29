@@ -931,6 +931,8 @@
     <string name="settings__watch__pair_confirm">Spárovat</string>
     <string name="settings__watch__pair_connecting">Otevřete Bitkit v hodinkách.</string>
     <string name="settings__watch__pair_done">Hodinky jsou spárovány.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit je na vašich hodinkách. Spárujte je s tímto telefonem, abyste na nich mohli používat peněženku a mít nastavení synchronizované.</string>
+    <string name="settings__watch__pair_prompt_title">Spárujte hodinky</string>
     <string name="settings__watch__pair_sending">Odesílání peněženky do hodinek…</string>
     <string name="settings__watch__pair_sends_wallet">Tyto hodinky nemají peněženku. Spárováním se do nich odešle vaše fráze pro obnovení, takže budou obsahovat vaši celou peněženku.</string>
     <string name="settings__watch__pair_title">Spárovat hodinky</string>

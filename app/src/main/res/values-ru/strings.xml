@@ -945,6 +945,8 @@
     <string name="settings__watch__pair_confirm">Сопрячь</string>
     <string name="settings__watch__pair_connecting">Откройте Bitkit на часах.</string>
     <string name="settings__watch__pair_done">Часы сопряжены.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit уже на ваших часах. Сопрягите их с этим телефоном, чтобы пользоваться на них кошельком и синхронизировать их настройки.</string>
+    <string name="settings__watch__pair_prompt_title">Сопрягите Часы</string>
     <string name="settings__watch__pair_sending">Отправка кошелька на часы…</string>
     <string name="settings__watch__pair_sends_wallet">На этих часах нет кошелька. При сопряжении на них отправляется ваша фраза восстановления, поэтому на них будет храниться ваш кошелёк целиком.</string>
     <string name="settings__watch__pair_title">Сопряжение Часов</string>

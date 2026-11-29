@@ -926,6 +926,8 @@
     <string name="settings__watch__pair_confirm">Koppelen</string>
     <string name="settings__watch__pair_connecting">Open Bitkit op je horloge.</string>
     <string name="settings__watch__pair_done">Je horloge is gekoppeld.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit staat op je horloge. Koppel het aan deze telefoon om daar je wallet te gebruiken en de instellingen gelijk te houden.</string>
+    <string name="settings__watch__pair_prompt_title">Koppel je horloge</string>
     <string name="settings__watch__pair_sending">Je wallet naar het horloge verzenden…</string>
     <string name="settings__watch__pair_sends_wallet">Dit horloge heeft geen wallet. Bij het koppelen wordt je herstelzin ernaartoe gestuurd, zodat het je volledige wallet bevat.</string>
     <string name="settings__watch__pair_title">Horloge koppelen</string>
