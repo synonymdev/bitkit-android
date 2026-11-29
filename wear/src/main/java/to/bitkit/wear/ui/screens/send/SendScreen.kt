@@ -66,6 +66,7 @@ import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.components.rememberHoldToPayState
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.ui.theme.SpendingTheme
 
 /** The size of the icon that tops a status: the check, the cross, the clock, the cloud and the bolt while loading. */
 private val STATUS_ICON_SIZE = 48.dp
@@ -145,16 +146,18 @@ fun TagRefusedScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.Reject) }
-    StatusScreen(
-        icon = R.drawable.ic_close,
-        tint = MaterialTheme.colorScheme.error,
-        text = stringResource(R.string.send__error_unsupported),
-        textTag = "WatchTagRefused",
-        textStyle = MaterialTheme.typography.titleSmall,
-        amount = null,
-        onCloseClick = onClose,
-        modifier = modifier
-    )
+    SpendingTheme {
+        StatusScreen(
+            icon = R.drawable.ic_close,
+            tint = MaterialTheme.colorScheme.error,
+            text = stringResource(R.string.send__error_unsupported),
+            textTag = "WatchTagRefused",
+            textStyle = MaterialTheme.typography.titleSmall,
+            amount = null,
+            onCloseClick = onClose,
+            modifier = modifier
+        )
+    }
 }
 
 @Composable
@@ -166,7 +169,7 @@ internal fun Content(
     onHoldComplete: () -> Unit,
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+) = SpendingTheme {
     val step = uiState.step
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
     val isSent = step is SendStep.Done && step.result == SendResult.Sent
@@ -174,7 +177,7 @@ internal fun Content(
     val isCelebrated = rememberCelebration(key = SENT_KEY.takeIf { isSent }, isAmbient = isAmbient)
     if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
-        return
+        return@SpendingTheme
     }
     when (step) {
         SendStep.Loading -> Loading(modifier = modifier)

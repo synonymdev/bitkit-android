@@ -63,9 +63,7 @@ fun SendOutcomeOverlay(
     BackHandler {}
     // Each outcome pops in, with its own confetti, also when it follows another.
     key(outcome.id) {
-        SpendingTheme {
-            OutcomeContent(outcome = outcome, isCelebrated = isFirstShown && outcome.isSent, modifier = modifier)
-        }
+        OutcomeContent(outcome = outcome, isCelebrated = isFirstShown && outcome.isSent, modifier = modifier)
     }
 }
 
@@ -75,7 +73,7 @@ internal fun OutcomeContent(
     outcome: ShownOutcome,
     modifier: Modifier = Modifier,
     isCelebrated: Boolean = false,
-) {
+) = SpendingTheme {
     val description = stringResource(
         R.string.send__outcome_description,
         stringResource(if (outcome.isSent) R.string.send__sent else R.string.send__error_failed),

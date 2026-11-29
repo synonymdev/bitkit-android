@@ -37,7 +37,6 @@ import to.bitkit.wear.ui.screens.send.SendScreen
 import to.bitkit.wear.ui.screens.send.TagRefusedScreen
 import to.bitkit.wear.ui.screens.settings.AboutScreen
 import to.bitkit.wear.ui.screens.unsupported.UnsupportedScreen
-import to.bitkit.wear.ui.theme.SpendingTheme
 import to.bitkit.wear.utils.Logger
 
 @Composable
@@ -99,7 +98,7 @@ fun WearNavHost(
             AboutScreen()
         }
         composable(Routes.RECEIVE_QR) {
-            SpendingTheme { ReceiveQrScreen() }
+            ReceiveQrScreen()
         }
         composable(
             route = Routes.SEND,
@@ -111,12 +110,10 @@ fun WearNavHost(
                 },
             ),
         ) {
-            SpendingTheme {
-                SendScreen(
-                    onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
-                    onBusyChange = { isSending = it },
-                )
-            }
+            SendScreen(
+                onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
+                onBusyChange = { isSending = it },
+            )
         }
         composable(Routes.TAG_REFUSED) {
             TagRefusedScreen(onClose = { navController.popBackStack(Routes.TAG_REFUSED, inclusive = true) })
