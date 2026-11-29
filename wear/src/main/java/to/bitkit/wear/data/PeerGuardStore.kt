@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
 import to.bitkit.wear.link.WatchLinkStore
+import to.bitkit.wear.utils.Logger
 import to.bitkit.wearlink.InvoicesDoc
 import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.OpenSend
@@ -37,7 +38,10 @@ interface PeerGuardStore {
     /** The phone's last QuickPay count, or null when none arrived. */
     suspend fun quickPay(): QuickPayDoc?
 
-    /** Replaces the phone's open sends with [sends], each one already known keeping its earlier start. */
+    /**
+     * Replaces the phone's open sends with [sends], each one already known keeping its earlier start. A stored list
+     * that cannot be decoded is replaced as if it were empty, so it never blocks the next one.
+     */
     suspend fun setSends(sends: List<OpenSend>)
 
     /** The phone's open sends as it last listed them. */
@@ -59,6 +63,8 @@ class SettingsPeerGuardStore internal constructor(
     private val nowSecs: () -> Long,
 ) : PeerGuardStore {
     companion object {
+        private const val TAG = "PeerGuardStore"
+
         /** Between an invoice's payment hash and its expiry in a stored entry. */
         private const val SEPARATOR = ':'
 
@@ -108,7 +114,10 @@ class SettingsPeerGuardStore internal constructor(
 
     override suspend fun setSends(sends: List<OpenSend>) {
         dataStore.edit { prefs ->
-            prefs[sendsKey] = json.encodeToString(LinkGuards.keptStarts(sends, prefs.sends()))
+            val stored = runCatching { prefs.sends() }
+                .onFailure { Logger.warn("Failed to decode the stored phone sends, replacing them", it, context = TAG) }
+                .getOrDefault(emptyList())
+            prefs[sendsKey] = json.encodeToString(LinkGuards.keptStarts(sends, stored))
         }
     }
 
