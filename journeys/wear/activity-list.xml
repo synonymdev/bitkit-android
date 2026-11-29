@@ -14,18 +14,19 @@
     <action>Swipe the pager left to Receive: `adb shell input swipe 400 227 60 227 300`</action>
     <action>Swipe the pager left to Activity: `adb shell input swipe 400 227 60 227 300`</action>
     <action>Wait up to 10 s until "WatchActivityItem-0" is listed</action>
-    <action>Verify "WatchActivityItem-0" shows "- ₿ 1 000"</action>
-    <action>Verify "WatchActivityItem-0" shows the payment's time alone, such as "3:04 PM" (or "15:04" with the watch set to 24 hours), and no "ago"</action>
+    <action>Verify "WatchActivityItem-0", the newest row, shows "- ₿ 1 000", and note it as &lt;send&gt;</action>
+    <action>Verify &lt;send&gt; shows the payment's time alone, such as "3:04 PM" (or "15:04" with the watch set to 24 hours), and no "ago"</action>
+    <action>Find the row that shows "+ ₿ 50 000", scrolling down with `adb shell input swipe 227 380 227 120 300` until it is listed, and note its "WatchActivityItem-N" tag as &lt;receive&gt;: rows are found by what they show, since an earlier rerun of a send journey adds rows above it</action>
     <action>Verify from a screenshot that each row's icon is a purple arrow on a purple circle, up for the send and down for the receive</action>
-    <action>Verify "WatchActivityItem-1" shows "+ ₿ 50 000"</action>
-    <action>Tap "WatchActivityItem-0"</action>
+    <action>Scroll back up with `adb shell input swipe 227 120 227 380 300` until &lt;send&gt; is listed</action>
+    <action>Tap &lt;send&gt;</action>
     <action>Verify "WatchActivityDetailAmount" reads "1 000"</action>
     <action>Verify "WatchActivityDetailStatus" reads "Completed"</action>
     <action>Verify "WatchActivityDetailTime" shows today's day and the time, such as "November 29, 3:04 PM"</action>
     <action>Verify "WatchActivityDetailMessage" reads "Coffee", the description of the invoice send-deeplink-bolt11.xml paid</action>
     <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>
-    <action>Verify "WatchActivityItem-0" is listed again</action>
-    <action>Tap "WatchActivityItem-1"</action>
+    <action>Verify &lt;send&gt; is listed again</action>
+    <action>Find &lt;receive&gt; as above and tap it</action>
     <action>Verify "WatchActivityDetailStatus" reads "Completed" and "WatchActivityDetailMessage" is not listed: the receive's invoice has no description</action>
     <action>Verify the detail sits in the middle of the screen: the middle of the top of "WatchActivityDetailAmount" and the bottom of "WatchActivityDetailStatus" is within 20 px of y 227</action>
     <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>
