@@ -699,6 +699,31 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a send the watch lists again keeps the start it had when it first arrived`() = test {
+        setUp()
+        pair()
+        val nowSecs = NOW / 1_000
+        val send = OpenSend("key-0", paymentHash = HASH, startedAtSecs = nowSecs + 9_000)
+        watchLink.publishSends(listOf(send))
+        runCurrent()
+
+        nowMs += 60_000
+        watchLink.publishSends(listOf(send, OpenSend("key-1", paymentHash = OWN_HASH, startedAtSecs = nowSecs)))
+        runCurrent()
+
+        assertEquals(listOf(nowSecs, nowSecs), store.watchSends().map { it.startedAtSecs })
+    }
+
+    @Test
+    fun `the phone publishes a count of no day before it spent anything under quickpay`() = test {
+        setUp()
+
+        pair()
+
+        assertEquals(QuickPayDoc(LinkGuards.NO_DAY, 0), watchGot.quickPay)
+    }
+
+    @Test
     fun `a full watch document with endless expiries leaves the phone's own invoices, and the next replaces it`() =
         test {
             setUp()

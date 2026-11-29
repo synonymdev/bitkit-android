@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.WatchLinkSerializer
 import to.bitkit.wearlink.Handshake
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkRecordStore
 import to.bitkit.wearlink.OpenSend
@@ -95,8 +96,9 @@ class WatchLinkStore internal constructor(
         store.updateData { it.copy(watchQuickPay = quickPay) }
     }
 
+    /** Replaces the watch's open sends with [sends], each one already known keeping its earlier start. */
     suspend fun setWatchSends(sends: List<OpenSend>) {
-        store.updateData { it.copy(watchSends = sends) }
+        store.updateData { it.copy(watchSends = LinkGuards.keptStarts(sends, it.watchSends)) }
     }
 
     /** Drops the watch's invoices, count and open sends, as when the pairing ends. */

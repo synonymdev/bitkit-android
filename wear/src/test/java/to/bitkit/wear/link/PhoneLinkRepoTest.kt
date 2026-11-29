@@ -115,6 +115,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         override suspend fun applySends(sends: List<OpenSend>) = run { this.sends = sends }
 
         override suspend fun clearPeerState() {
+            invoices = null
             quickPay = null
             sends = null
         }
@@ -430,6 +431,33 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         verify(sink, times(2)).clearPeerState()
+    }
+
+    @Test
+    fun `a clear of what a phone said that fails does not stop a new pairing or an unpair`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+        whenever { sink.clearPeerState() }.thenThrow(IllegalStateException("disk"))
+
+        pair().getOrThrow()
+        assertNotNull(store.load())
+
+        phoneLink.remove(isErase = false)
+        runCurrent()
+
+        assertNull(store.load())
+        verify(sink, times(2)).clearPeerState()
+    }
+
+    @Test
+    fun `the watch publishes a count of no day before it spent anything under quickpay`() = test {
+        setUp()
+        seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
+
+        pair().getOrThrow()
+        runCurrent()
+
+        assertEquals(QuickPayDoc(LinkGuards.NO_DAY, 0), phonePeer.quickPay)
     }
 
     @Test

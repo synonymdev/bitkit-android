@@ -8,7 +8,9 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.Json
+import to.bitkit.wear.link.WatchLinkStore
 import to.bitkit.wearlink.InvoicesDoc
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.QuickPayDoc
@@ -19,9 +21,9 @@ import javax.inject.Singleton
  * What the paired phone last told the watch for the shared guards: its own unexpired invoices, which the watch
  * refuses to pay, its QuickPay spend of its day, and its open sends. Kept apart from the watch's own stores, so the
  * phone's many invoices never push the watch's own out of [OwnInvoiceStore]. Only [PhoneStateSink] writes it; the
- * guards read it. The link bounds what arrives by the watch's clock (`LinkGuards.MAX_EXPIRY_AHEAD_SECS`), so nothing
- * here outlives a pairing for long: an open send holds for minutes, a count for its day, an invoice for a week at
- * most.
+ * guards read it, and only while a pairing exists, as the phone reads what the watch said. The link bounds what
+ * arrives by the watch's clock (`LinkGuards.MAX_EXPIRY_AHEAD_SECS`): an open send holds for minutes, a count for its
+ * day, an invoice for a week at most.
  */
 interface PeerGuardStore {
     /** Replaces the phone's invoices with [invoices]. */
@@ -35,12 +37,13 @@ interface PeerGuardStore {
     /** The phone's last QuickPay count, or null when none arrived. */
     suspend fun quickPay(): QuickPayDoc?
 
+    /** Replaces the phone's open sends with [sends], each one already known keeping its earlier start. */
     suspend fun setSends(sends: List<OpenSend>)
 
     /** The phone's open sends as it last listed them. */
     suspend fun sends(): List<OpenSend>
 
-    /** Drops the phone's count and open sends, as when the pairing ends. Its invoices stay until they expire. */
+    /** Drops the phone's invoices, count and open sends, as when the pairing ends. */
     suspend fun clear()
 }
 
@@ -56,7 +59,10 @@ class SettingsPeerGuardStore internal constructor(
     private val nowSecs: () -> Long,
 ) : PeerGuardStore {
     companion object {
+        /** Between an invoice's payment hash and its expiry in a stored entry. */
         private const val SEPARATOR = ':'
+
+        /** Milliseconds in a second, for the epoch seconds the phone's documents carry. */
         private const val MILLIS_PER_SEC = 1_000L
         private val json = Json { ignoreUnknownKeys = true }
     }
@@ -82,7 +88,7 @@ class SettingsPeerGuardStore internal constructor(
 
     override suspend fun containsInvoice(paymentHash: String): Boolean {
         val hash = paymentHash.lowercase()
-        val entry = dataStore.data.first()[invoicesKey].orEmpty().firstOrNull { it.substringBefore(SEPARATOR) == hash }
+        val entry = paired()?.get(invoicesKey).orEmpty().firstOrNull { it.substringBefore(SEPARATOR) == hash }
         val expiresAt = entry?.substringAfter(SEPARATOR, "")?.toLongOrNull() ?: return false
         return expiresAt > nowSecs()
     }
@@ -95,25 +101,31 @@ class SettingsPeerGuardStore internal constructor(
     }
 
     override suspend fun quickPay(): QuickPayDoc? {
-        val prefs = dataStore.data.first()
+        val prefs = paired() ?: return null
         val day = prefs[quickPayDayKey] ?: return null
         return QuickPayDoc(day, prefs[quickPayCentsKey] ?: return null)
     }
 
     override suspend fun setSends(sends: List<OpenSend>) {
-        dataStore.edit { it[sendsKey] = json.encodeToString(sends) }
+        dataStore.edit { prefs ->
+            prefs[sendsKey] = json.encodeToString(LinkGuards.keptStarts(sends, prefs.sends()))
+        }
     }
 
-    override suspend fun sends(): List<OpenSend> {
-        val text = dataStore.data.first()[sendsKey] ?: return emptyList()
-        return json.decodeFromString<List<OpenSend>>(text)
-    }
+    override suspend fun sends(): List<OpenSend> = paired()?.sends().orEmpty()
 
     override suspend fun clear() {
         dataStore.edit {
+            it.remove(invoicesKey)
             it.remove(quickPayDayKey)
             it.remove(quickPayCentsKey)
             it.remove(sendsKey)
         }
     }
+
+    private suspend fun paired(): Preferences? =
+        dataStore.data.first().takeIf { it.contains(WatchLinkStore.RECORD_KEY) }
+
+    private fun Preferences.sends(): List<OpenSend> =
+        this[sendsKey]?.let { json.decodeFromString<List<OpenSend>>(it) }.orEmpty()
 }

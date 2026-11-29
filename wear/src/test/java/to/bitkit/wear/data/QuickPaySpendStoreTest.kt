@@ -11,8 +11,10 @@ import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import to.bitkit.wear.link.WatchLinkStore
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.QuickPayDoc
 import java.io.File
 import kotlin.test.assertEquals
@@ -196,6 +198,7 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
     @Test
     fun `the phone's count is read from its store in the same settings file while the watch's is written`() = test {
         val sut = open().first
+        WatchLinkStore(checkNotNull(dataStore)).update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", 1) }
         val peer = SettingsPeerGuardStore(checkNotNull(dataStore)) { 0 }
         val phone: suspend (String) -> Long = { day -> LinkGuards.peerCents(peer.quickPay(), day) }
         peer.setQuickPay(QuickPayDoc(TODAY, 600))

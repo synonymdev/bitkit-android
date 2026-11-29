@@ -203,7 +203,9 @@ class WatchLinkRepo internal constructor(
             Logger.debug("Applied '${sends.size}' open sends of the watch", context = TAG)
         }
 
-        override suspend fun clearPeerState() = store.clearWatchGuards()
+        override suspend fun clearPeerState() = runSuspendCatching { store.clearWatchGuards() }
+            .onFailure { Logger.warn("Failed to clear the watch's guard state", it, context = TAG) }
+            .getOrThrow()
     }
 
     private val link = PhoneLink(
@@ -232,9 +234,7 @@ class WatchLinkRepo internal constructor(
         transport.attach(::onPacket)
         scope.launch { publishSettingsOnChange() }
         scope.launch { publishOnChange({ it.ownInvoices(clock.now().epochSeconds) }) { link.publishInvoices(it) } }
-        scope.launch {
-            publishOnChange({ it.quickPaySpend() }) { quickPay -> quickPay?.let { link.publishQuickPay(it) } }
-        }
+        scope.launch { publishOnChange({ it.quickPaySpend() }) { link.publishQuickPay(it) } }
         scope.launch { publishOnChange({ it.openSparkSends() }) { link.publishSends(it) } }
     }
 
