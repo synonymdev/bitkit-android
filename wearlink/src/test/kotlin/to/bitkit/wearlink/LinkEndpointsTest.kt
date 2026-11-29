@@ -185,26 +185,10 @@ class LinkEndpointsTest {
     }
 
     @Test
-    fun `unpair from the phone ends the pairing on both sides and keeps the watch's wallet`() = runTest {
-        val harness = paired()
-
-        harness.phoneLink.remove(isErase = false)
-        assertEquals(Removal.Unpair, assertNotNull(harness.phoneStore.load()).removal)
-        runCurrent()
-
-        assertNull(harness.watchStore.load())
-        assertNull(harness.phoneStore.load())
-        assertTrue(harness.watchKeys.keys.isEmpty())
-        assertTrue(harness.phoneKeys.keys.isEmpty())
-        assertEquals(1, harness.unpairs)
-        assertEquals(0, harness.erases)
-    }
-
-    @Test
     fun `erase from the phone is acknowledged before the wallet goes, then the keys`() = runTest {
         val harness = paired()
 
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
 
         assertEquals(1, harness.erases)
@@ -223,7 +207,7 @@ class LinkEndpointsTest {
         val harness = paired()
         harness.network.isStateWriteFailing = true
 
-        assertFailsWith<LinkError.Unreachable> { harness.phoneLink.remove(isErase = true) }
+        assertFailsWith<LinkError.Unreachable> { harness.phoneLink.remove() }
         runCurrent()
 
         assertNull(assertNotNull(harness.phoneStore.load()).removal)
@@ -236,7 +220,7 @@ class LinkEndpointsTest {
         val harness = paired()
         harness.network.isConnected = false
 
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
         assertEquals(Removal.Erase, assertNotNull(harness.phoneStore.load()).removal)
         harness.phoneLink.forget()
@@ -254,7 +238,7 @@ class LinkEndpointsTest {
     fun `an erase that failed is run again when the command is delivered again`() = runTest {
         val harness = paired()
         harness.eraseFailure = IllegalStateException("disk")
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
         assertEquals(0, harness.erases)
         assertNotNull(harness.watchStore.load())
@@ -272,7 +256,7 @@ class LinkEndpointsTest {
         val harness = paired()
         val statuses = harness.statePackets(LinkPaths.STATUS).size
 
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
 
         assertEquals(1, harness.eraseNotes)
@@ -288,7 +272,7 @@ class LinkEndpointsTest {
         val harness = paired()
         val statuses = harness.statePackets(LinkPaths.STATUS).size
         harness.noteFailure = IllegalStateException("crash")
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
 
         assertEquals(0, harness.erases)
@@ -313,7 +297,7 @@ class LinkEndpointsTest {
         val harness = paired()
         val statuses = harness.statePackets(LinkPaths.STATUS).size
         harness.crashAfterNote = IllegalStateException("crash")
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
         assertTrue(harness.eraseNotes > 0)
         assertEquals(statuses, harness.statePackets(LinkPaths.STATUS).size)
@@ -332,7 +316,7 @@ class LinkEndpointsTest {
     @Test
     fun `an erase command of an earlier pairing does nothing`() = runTest {
         val harness = paired()
-        harness.phoneLink.remove(isErase = true)
+        harness.phoneLink.remove()
         runCurrent()
         val oldErase = harness.statePackets(LinkPaths.CONTROL).last()
         assertEquals(1, harness.erases)
@@ -404,7 +388,7 @@ class LinkEndpointsTest {
     fun `nothing is published once a removal waits`() = runTest {
         val harness = paired()
         harness.network.isConnected = false
-        harness.phoneLink.remove(isErase = false)
+        harness.phoneLink.remove()
         val sent = harness.network.sent.size
 
         harness.phoneLink.publishSettings(quickPayOn)

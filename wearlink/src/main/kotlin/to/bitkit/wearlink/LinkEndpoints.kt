@@ -194,17 +194,16 @@ class PhoneLink(
     }
 
     /**
-     * Asks the watch to forget the phone, and with [isErase] to delete its wallet too. The record stays, marked,
-     * until the watch acknowledges or [forget] drops it: an erase is best effort, since a watch that never
-     * reconnects never reads it. A removal that could not be stored for the watch is unmarked again and fails, so
-     * the phone never waits for a watch that was told nothing.
+     * Asks the watch to forget the phone and to delete its wallet: the phone's only removal that waits for the
+     * watch. The record stays, marked, until the watch acknowledges or [forget] drops it: an erase is best effort,
+     * since a watch that never reconnects never reads it. An erase that could not be stored for the watch is
+     * unmarked again and fails, so the phone never waits for a watch that was told nothing.
      */
-    suspend fun remove(isErase: Boolean): Unit = locked {
+    suspend fun remove(): Unit = locked {
         val record = store.load() ?: throw LinkError.NotPaired()
-        val state = if (isErase) ControlDoc.State.Erase else ControlDoc.State.Revoked
-        val removal = if (isErase) Removal.Erase else Removal.Unpair
-        store.update { if (it?.pairingId == record.pairingId) it.copy(removal = removal) else it }
-        runSuspendCatching { publish(record, LinkPaths.CONTROL, encode(ControlDoc(state))) }.onFailure { error ->
+        store.update { if (it?.pairingId == record.pairingId) it.copy(removal = Removal.Erase) else it }
+        val erase = encode(ControlDoc(ControlDoc.State.Erase))
+        runSuspendCatching { publish(record, LinkPaths.CONTROL, erase) }.onFailure { error ->
             store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
             throw error
         }
