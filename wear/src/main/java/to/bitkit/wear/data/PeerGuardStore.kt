@@ -1,0 +1,115 @@
+package to.bitkit.wear.data
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.flow.first
+import kotlinx.serialization.json.Json
+import to.bitkit.wearlink.InvoicesDoc
+import to.bitkit.wearlink.OpenSend
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * What the paired phone last told the watch for the shared guards: its own unexpired invoices, which the watch
+ * refuses to pay, its QuickPay spend of its day, and its open sends. Kept apart from the watch's own stores, so the
+ * phone's many invoices never push the watch's own out of [OwnInvoiceStore]. Only [PhoneStateSink] writes it; the
+ * guards read it.
+ */
+interface PeerGuardStore {
+    /** Replaces the phone's invoices with [invoices]. */
+    suspend fun setInvoices(invoices: List<PeerInvoice>)
+
+    /** Whether [paymentHash], in hex of either case, is an unexpired invoice the phone created. */
+    suspend fun containsInvoice(paymentHash: String): Boolean
+
+    suspend fun setQuickPay(quickPay: QuickPayDoc)
+
+    /** The phone's last QuickPay count, or null when none arrived. */
+    suspend fun quickPay(): QuickPayDoc?
+
+    suspend fun setSends(sends: List<OpenSend>)
+
+    /** The phone's open sends as it last listed them. */
+    suspend fun sends(): List<OpenSend>
+
+    /** Drops the phone's count and open sends, as when the pairing ends. Its invoices stay until they expire. */
+    suspend fun clear()
+}
+
+/**
+ * [PeerGuardStore] in the watch's settings file, so the wallet's wipe clears it with the settings. At most
+ * [InvoicesDoc.MAX_INVOICES] invoices are kept, the ones that expire last, and expired ones are dropped on each write.
+ */
+@Singleton
+class SettingsPeerGuardStore internal constructor(
+    private val dataStore: DataStore<Preferences>,
+    private val nowSecs: () -> Long,
+) : PeerGuardStore {
+    companion object {
+        private const val SEPARATOR = ':'
+        private const val MILLIS_PER_SEC = 1_000L
+        private val json = Json { ignoreUnknownKeys = true }
+    }
+
+    @Inject
+    constructor(dataStore: DataStore<Preferences>) : this(dataStore, { System.currentTimeMillis() / MILLIS_PER_SEC })
+
+    private val invoicesKey = stringSetPreferencesKey("peer_invoices")
+    private val quickPayDayKey = stringPreferencesKey("peer_quickpay_day")
+    private val quickPayCentsKey = longPreferencesKey("peer_quickpay_cents")
+    private val sendsKey = stringPreferencesKey("peer_sends")
+
+    override suspend fun setInvoices(invoices: List<PeerInvoice>) {
+        val now = nowSecs()
+        dataStore.edit { prefs ->
+            prefs[invoicesKey] = invoices
+                .filter { it.expiresAtSecs > now }
+                .sortedByDescending { it.expiresAtSecs }
+                .take(InvoicesDoc.MAX_INVOICES)
+                .mapTo(HashSet()) { "${it.paymentHash.lowercase()}$SEPARATOR${it.expiresAtSecs}" }
+        }
+    }
+
+    override suspend fun containsInvoice(paymentHash: String): Boolean {
+        val hash = paymentHash.lowercase()
+        val entry = dataStore.data.first()[invoicesKey].orEmpty().firstOrNull { it.substringBefore(SEPARATOR) == hash }
+        val expiresAt = entry?.substringAfter(SEPARATOR, "")?.toLongOrNull() ?: return false
+        return expiresAt > nowSecs()
+    }
+
+    override suspend fun setQuickPay(quickPay: QuickPayDoc) {
+        dataStore.edit { prefs ->
+            prefs[quickPayDayKey] = quickPay.dayKey
+            prefs[quickPayCentsKey] = quickPay.spentCents
+        }
+    }
+
+    override suspend fun quickPay(): QuickPayDoc? {
+        val prefs = dataStore.data.first()
+        val day = prefs[quickPayDayKey] ?: return null
+        return QuickPayDoc(day, prefs[quickPayCentsKey] ?: return null)
+    }
+
+    override suspend fun setSends(sends: List<OpenSend>) {
+        dataStore.edit { it[sendsKey] = json.encodeToString(sends) }
+    }
+
+    override suspend fun sends(): List<OpenSend> {
+        val text = dataStore.data.first()[sendsKey] ?: return emptyList()
+        return json.decodeFromString<List<OpenSend>>(text)
+    }
+
+    override suspend fun clear() {
+        dataStore.edit {
+            it.remove(quickPayDayKey)
+            it.remove(quickPayCentsKey)
+            it.remove(sendsKey)
+        }
+    }
+}

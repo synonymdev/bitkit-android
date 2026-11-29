@@ -53,6 +53,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WatchGuardState
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
@@ -67,6 +68,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.LinkGuards
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -100,6 +102,7 @@ class SparkRepo @Inject constructor(
     private val coreService: Provider<CoreService>,
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
+    private val watchGuards: WatchGuardState,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -598,7 +601,8 @@ class SparkRepo @Inject constructor(
      * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A failure
      * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
      * it. An invoice this wallet already sends is not sent again: one in flight or
-     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. After a restore, a
+     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. So does one a paired watch
+     * lists as an open send, until the watch drops it or Spark's list shows that attempt failed. After a restore, a
      * still-valid invoice created before it that the Spark operators can't show unsent fails with
      * [SparkError.RestoredInvoiceUnverified], under the same rule as the node's send.
      */
@@ -662,6 +666,11 @@ class SparkRepo @Inject constructor(
             if (readsLocally && isPaidLocally(paymentHash, local, isKeyedRetry)) {
                 Logger.info("Skipped Spark send of '$paymentHash', already paid", context = TAG)
                 return@runSuspendCatching paymentHash
+            }
+            // The paired watch may be paying the invoice under a key Spark does not list yet: it stays pending here.
+            if (isOpenOnWatch(paymentHash, local)) {
+                Logger.info("Skipped Spark send of '$paymentHash', open on the watch", context = TAG)
+                throw PaymentPendingException(paymentHash)
             }
             // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
             // once more right before the send.
@@ -769,6 +778,20 @@ class SparkRepo @Inject constructor(
                 Logger.error("Failed to pay invoice with Spark", it, context = TAG)
             }
         }
+    }
+
+    /**
+     * Whether the paired watch lists an open send of [paymentHash] that still counts: until the watch drops it, Spark's
+     * [local] list shows that attempt failed, or its invoice expired a day ago. A watch list that cannot be read holds
+     * nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
+     */
+    private suspend fun isOpenOnWatch(paymentHash: String, local: List<Payment>?): Boolean {
+        val sends = runSuspendCatching { watchGuards.watchSends() }
+            .onFailure { Logger.warn("Failed to read the watch's open sends", it, context = TAG) }
+            .getOrDefault(emptyList())
+        if (sends.isEmpty()) return false
+        val failed = local.orEmpty().filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
+        return LinkGuards.pendingSend(sends, paymentHash, failed, clock.now().epochSeconds) != null
     }
 
     /**

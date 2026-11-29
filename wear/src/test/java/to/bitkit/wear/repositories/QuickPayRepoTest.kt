@@ -14,12 +14,14 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.FakePeerGuardStore
 import to.bitkit.wear.data.FakeQuickPaySpendStore
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.data.WatchSettings
 import to.bitkit.wear.models.QuickPayLimits
 import to.bitkit.wear.models.rate
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.QuickPayDoc
 import java.io.IOException
 import java.time.ZoneId
 import kotlin.test.assertEquals
@@ -44,6 +46,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val currencyRepo = mock<CurrencyRepo>()
     private val spend = FakeQuickPaySpendStore()
+    private val phone = FakePeerGuardStore()
     private var zone = ZoneId.of("UTC")
     private val settings = MutableStateFlow(WatchSettings(quickPay = LIMITS, phoneSyncedAtMs = NOW))
     private val rates = MutableStateFlow(listOf(rate("100000"), rate("90000", quote = "EUR")))
@@ -56,7 +59,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settings)
         whenever(currencyRepo.rates).thenReturn(rates)
         whenever { currencyRepo.refresh() }.thenReturn(Result.success(Unit))
-        sut = QuickPayRepo(testDispatcher, settingsStore, currencyRepo, spend, { now }, { zone })
+        sut = QuickPayRepo(testDispatcher, settingsStore, currencyRepo, spend, phone, { now }, { zone })
     }
 
     @Test
@@ -286,5 +289,30 @@ class QuickPayRepoTest : BaseUnitTest() {
         spend.failure = null
         whenever(settingsStore.data).thenReturn(flow { throw IOException("disk") })
         assertNull(sut.reserve(1uL))
+    }
+
+    @Test
+    fun `what the phone spent today counts against the one daily limit`() = test {
+        phone.quickPay = QuickPayDoc("2026-11-28", 1_000)
+
+        assertNotNull(sut.reserve(FIVE_DOLLARS))
+        assertNull(sut.reserve(1uL))
+        assertEquals(500L, spend.spentCents)
+    }
+
+    @Test
+    fun `what the phone spent on another day counts for nothing`() = test {
+        phone.quickPay = QuickPayDoc("2026-11-27", 1_500)
+
+        repeat(3) { assertNotNull(sut.reserve(FIVE_DOLLARS)) }
+        assertNull(sut.reserve(1uL))
+    }
+
+    @Test
+    fun `a phone count that cannot be read skips nothing`() = test {
+        phone.failure = IOException("disk")
+
+        assertNull(sut.reserve(1uL))
+        assertEquals(0L, spend.spentCents)
     }
 }

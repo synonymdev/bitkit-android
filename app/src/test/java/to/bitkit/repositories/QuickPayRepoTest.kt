@@ -47,10 +47,12 @@ import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.USD
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.QuickPayDoc
 import java.io.IOException
 import java.math.BigDecimal
 import java.util.Locale
@@ -116,6 +118,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
     private val dataStore = RefundFailingDataStore(InMemoryDataStore(AppCacheData()))
     private val cacheStore = CacheStore(dataStore)
+    private val watchGuards = FakeWatchGuardState()
     private val settingsStore: SettingsStore = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val lightningRepo: LightningRepo = mock()
@@ -597,6 +600,33 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(QuickPayCompletionOutcome.None, outcome)
         assertEquals(500L, spentCents())
         assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
+    }
+
+    @Test
+    fun `what the paired watch spent today counts against the daily limit, and only the phone's is counted`() =
+        test {
+            watchGuards.quickPay = QuickPayDoc("2026-08-15", 2_000)
+
+            assertNotNull(sut.reserveBound("a", 1000u).getOrThrow())
+            assertNull(sut.reserveBound("b", 1u).getOrThrow())
+            assertFalse(sut.canApply(1u).getOrThrow())
+            assertEquals(500L, spentCents())
+        }
+
+    @Test
+    fun `what the paired watch spent on another day counts for nothing`() = test {
+        watchGuards.quickPay = QuickPayDoc("2026-08-14", 2_500)
+
+        assertTrue(sut.canApply(1000u).getOrThrow())
+        assertNotNull(sut.reserveBound("a", 1000u).getOrThrow())
+    }
+
+    @Test
+    fun `a watch count that cannot be read lets nothing skip the swipe`() = test {
+        watchGuards.failure = IllegalStateException("disk")
+
+        assertFalse(sut.canApply(1u).getOrThrow())
+        assertNull(sut.reserveBound("a", 1u).getOrThrow())
     }
 
     @Test
@@ -2217,6 +2247,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             paymentLookup = paymentLookup,
             ioDispatcher = testDispatcher,
             clock = clock,
+            watchGuards = watchGuards,
         )
     }
 
