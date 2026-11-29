@@ -385,7 +385,7 @@ class WatchLinkRepo internal constructor(
      * marked, until it acknowledges: the erase is best effort, since a watch that never reconnects never reads it.
      */
     suspend fun unpair(): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching { link.remove(isErase = true) }
+        runSuspendCatching { link.remove() }
             .onFailure { Logger.warn("Failed to remove the watch", it, context = TAG) }
     }
 

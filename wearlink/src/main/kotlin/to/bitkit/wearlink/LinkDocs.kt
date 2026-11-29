@@ -59,8 +59,8 @@ data class StatusDoc(
     }
 }
 
-/** A removal the phone asked for and the watch has not acknowledged. */
-enum class Removal { Unpair, Erase }
+/** A removal the phone asked for and the watch has not acknowledged: the phone only ever asks for an erase. */
+enum class Removal { Erase }
 
 /**
  * One device's note of its pairing. It holds nothing secret: the keys are in the key store, under [pairingId].
