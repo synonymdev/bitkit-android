@@ -1,0 +1,143 @@
+package to.bitkit.wearlink
+
+import kotlinx.serialization.Serializable
+
+/**
+ * The guard documents of a pairing: what each device tells the other so the two do not pay the wallet itself, stay
+ * within one QuickPay daily limit, and do not pay one invoice twice. Each device writes its own three, as full
+ * snapshots, and reads the other's. `docs/wear.md`, Pairing › Shared guards, describes the rules.
+ */
+object LinkGuards {
+    const val INVOICES = "invoices"
+    const val QUICKPAY = "quickpay"
+    const val SENDS = "sends"
+
+    /** The kinds of guard document each device writes once. */
+    val KINDS = listOf(INVOICES, QUICKPAY, SENDS)
+
+    /** How long past its invoice's expiry a peer's open send still counts, in seconds, as each device keeps its own. */
+    const val EXPIRED_KEPT_SECS = 86_400L
+
+    /** Above any day's QuickPay spend, so adding a peer's count to a device's own can never overflow. */
+    const val MAX_CENTS = 1_000_000_000_000_000L
+
+    /** The cents the peer spent under QuickPay on [dayKey], the reader's own day, or 0 for any other day. */
+    fun peerCents(peer: QuickPayDoc?, dayKey: String): Long =
+        peer?.takeIf { it.dayKey == dayKey }?.spentCents?.coerceIn(0, MAX_CENTS) ?: 0
+
+    /**
+     * The peer's open send of the invoice with [paymentHash] that still counts, or null. One counts until the peer
+     * drops it, unless Spark's own list shows its attempt failed ([failedIds], the ids of failed payments, which are
+     * the keys they went out under), or its invoice expired more than [EXPIRED_KEPT_SECS] before [nowSecs].
+     */
+    fun pendingSend(peer: List<OpenSend>, paymentHash: String, failedIds: Set<String>, nowSecs: Long): OpenSend? =
+        peer.firstOrNull { send ->
+            send.paymentHash.equals(paymentHash, ignoreCase = true) &&
+                send.key !in failedIds &&
+                send.expiresAtSecs?.let { it + EXPIRED_KEPT_SECS > nowSecs } != false
+        }
+
+    /** The keys of the peer's open transfers to the Spark wallet with the identity key [sparkPayee]. */
+    fun transferKeys(peer: List<OpenSend>, sparkPayee: String): List<String> =
+        peer.filter { it.sparkPayee.equals(sparkPayee, ignoreCase = true) }.map { it.key }
+}
+
+/** An unexpired invoice the writer created: its payment hash in lowercase hex and its expiry in epoch seconds. */
+data class PeerInvoice(val paymentHash: String, val expiresAtSecs: Long)
+
+/**
+ * The writer's own unexpired invoices, which the reader refuses to pay. In binary, 40 bytes an invoice, so the
+ * newest [MAX_INVOICES] stay well under the carrier's 100 KB.
+ */
+class InvoicesDoc(val invoices: List<PeerInvoice>) {
+    companion object {
+        const val MAX_INVOICES = 1_000
+        private const val HASH_BYTES = 32
+
+        fun decode(body: ByteArray): InvoicesDoc {
+            val reader = WireReader(body)
+            val count = reader.int()
+            if (count !in 0..MAX_INVOICES) throw LinkError.Malformed()
+            val invoices = List(count) { PeerInvoice(reader.fixed(HASH_BYTES).toHex(), reader.long()) }
+            reader.end()
+            return InvoicesDoc(invoices)
+        }
+    }
+
+    /** The invoices that expire last, at most [MAX_INVOICES]; one whose hash is not 32 bytes of hex is left out. */
+    fun encode(): ByteArray {
+        val kept = invoices
+            .mapNotNull { invoice -> hashBytes(invoice.paymentHash)?.let { it to invoice.expiresAtSecs } }
+            .sortedByDescending { it.second }
+            .take(MAX_INVOICES)
+        val writer = WireWriter().int(kept.size)
+        kept.forEach { (hash, expiresAt) -> writer.fixed(hash).long(expiresAt) }
+        return writer.toByteArray()
+    }
+
+    private fun hashBytes(hex: String): ByteArray? =
+        runCatching { hex.lowercase().hexToBytes() }.getOrNull()?.takeIf { it.size == HASH_BYTES }
+}
+
+/** What the writer spent under QuickPay on [dayKey], an ISO date by its own clock, in US cents. */
+@Serializable
+data class QuickPayDoc(val dayKey: String, val spentCents: Long) {
+    internal fun validated(): QuickPayDoc {
+        if (dayKey.length > MAX_DAY_KEY || spentCents < 0) throw LinkError.Malformed()
+        return this
+    }
+}
+
+/** An ISO date's length. */
+private const val MAX_DAY_KEY = 10
+
+/**
+ * A send the writer handed to Spark, or is about to, whose outcome it has not learned. [key] is the idempotency key
+ * it goes out under, which Spark keeps as the payment's id. An invoice's send has its [paymentHash] and
+ * [expiresAtSecs]; a transfer to a Spark address has the [sparkPayee] identity key it pays, in hex.
+ */
+@Serializable
+data class OpenSend(
+    val key: String,
+    val paymentHash: String? = null,
+    val sparkPayee: String? = null,
+    val expiresAtSecs: Long? = null,
+    val startedAtSecs: Long = 0,
+)
+
+/** The writer's open sends, at most [MAX_SENDS]: the newest. */
+@Serializable
+data class SendsDoc(val sends: List<OpenSend>) {
+    companion object {
+        const val MAX_SENDS = 200
+    }
+
+    internal fun validated(): SendsDoc {
+        val isMalformed = sends.size > MAX_SENDS || sends.any { send ->
+            listOfNotNull(send.key, send.paymentHash, send.sparkPayee).any { it.length > MAX_SEND_FIELD }
+        }
+        if (isMalformed) throw LinkError.Malformed()
+        return this
+    }
+
+    internal fun newest(): SendsDoc = SendsDoc(sends.sortedByDescending { it.startedAtSecs }.take(MAX_SENDS))
+}
+
+/**
+ * What a device does with the peer's guard documents. Each replaces what the last one of its kind said. The
+ * implementations store them where the device's own guards read them.
+ */
+interface PeerStateListener {
+    /** The peer's unexpired invoices, which this device refuses to pay. */
+    suspend fun applyInvoices(invoices: List<PeerInvoice>)
+
+    suspend fun applyQuickPay(quickPay: QuickPayDoc)
+
+    suspend fun applySends(sends: List<OpenSend>)
+
+    /** The pairing ended or another replaced it: the peer's count and open sends are dropped. */
+    suspend fun clearPeerState()
+}
+
+/** Longer than any key, hash or identity key an open send names. */
+private const val MAX_SEND_FIELD = 200
