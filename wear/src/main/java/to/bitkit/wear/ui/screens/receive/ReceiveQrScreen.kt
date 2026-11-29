@@ -60,6 +60,7 @@ import to.bitkit.wear.ui.components.SmallAmountRow
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.components.WearPreviewDevices
 import to.bitkit.wear.ui.components.isAmbient
+import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.modifiers.clickableAlpha
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
@@ -214,9 +215,12 @@ internal fun ReceiveQrContent(
 ) {
     val qrContent = uiState.qrContent
     val paidAmount = uiState.paidAmount
+    // Kept here, above the paid check, so that the decision outlives ambient mode.
+    val isCelebrated = rememberCelebration(key = uiState.paidId, isAmbient = isAmbient)
     when {
         paidAmount != null -> Paid(
             amount = paidAmount.takeUnless { isAmbient },
+            isCelebrated = isCelebrated,
             onClick = onRefreshClick,
             modifier = modifier
         )
@@ -316,17 +320,18 @@ private fun QrIcon(modifier: Modifier = Modifier) {
     )
 }
 
+/** [isCelebrated] pops the check in under the confetti, on the frame its haptic plays; see [rememberCelebration]. */
 @Composable
 private fun Paid(
     amount: DisplayAmount?,
+    isCelebrated: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isDimmed = amount == null
     CenteredScreen(
         edgeButton = amount?.let { { NewInvoiceButton(onClick) } },
-        // The check pops in under the confetti on the frame its haptic plays; never on the always-on screen.
-        overlay = { if (!isDimmed) Confetti() },
+        overlay = { if (isCelebrated) Confetti() },
         modifier = modifier
     ) {
         Column(
@@ -336,10 +341,10 @@ private fun Paid(
                 .semantics(mergeDescendants = true) {}
                 .testTag("WatchReceivePaid")
         ) {
-            if (isDimmed) {
-                PaidCheck(tint = Colors.White.copy(alpha = HIDDEN_ALPHA))
-            } else {
-                PopIn { PaidCheck(tint = MaterialTheme.colorScheme.primary) }
+            when {
+                isDimmed -> PaidCheck(tint = Colors.White.copy(alpha = HIDDEN_ALPHA))
+                isCelebrated -> PopIn { PaidCheck(tint = MaterialTheme.colorScheme.primary) }
+                else -> PaidCheck(tint = MaterialTheme.colorScheme.primary)
             }
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
         }
@@ -436,7 +441,7 @@ private fun PreviewNfcOff() {
 private fun PreviewPaid() {
     WearPreview {
         ReceiveQrContent(
-            uiState = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
+            uiState = ReceiveUiState(paidId = "id", paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
             isAmbient = false,
             onRefreshClick = {},
         )
@@ -448,7 +453,7 @@ private fun PreviewPaid() {
 private fun PreviewPaidAmbient() {
     WearPreview {
         ReceiveQrContent(
-            uiState = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
+            uiState = ReceiveUiState(paidId = "id", paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
             isAmbient = true,
             onRefreshClick = {},
         )

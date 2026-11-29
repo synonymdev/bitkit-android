@@ -10,9 +10,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -80,6 +84,29 @@ fun Confetti(
             }
         }
     }
+}
+
+/**
+ * Whether the success [key] names is celebrated right now, with [Confetti] and [PopIn]. That is decided once per
+ * success, on the frame it is first shown, the frame its haptic plays: only a success first shown awake is
+ * celebrated, and only until the screen next goes ambient, so waking the watch never plays it again, without its
+ * haptic. The decision outlives the screen being made again, so a success is celebrated at most once. A null [key]
+ * is no success; a caller whose success does not show in ambient mode passes null meanwhile.
+ */
+@Composable
+fun rememberCelebration(key: String?, isAmbient: Boolean): Boolean {
+    var shownKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var celebratedKey by remember { mutableStateOf<String?>(null) }
+    val isNew = key != null && key != shownKey
+    SideEffect {
+        if (isNew) {
+            shownKey = key
+            if (!isAmbient) celebratedKey = key
+        }
+        if (isAmbient) celebratedKey = null
+    }
+    // Answered on the first frame already, so the confetti starts on the same frame as the haptic.
+    return key != null && !isAmbient && (isNew || key == celebratedKey)
 }
 
 /** The thinnest a flipping piece gets, so it never vanishes edge on. */

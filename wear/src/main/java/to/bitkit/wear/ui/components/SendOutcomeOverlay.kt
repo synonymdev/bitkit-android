@@ -49,21 +49,32 @@ fun SendOutcomeOverlay(
     viewModel: SendOutcomeViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isAmbient = isAmbient()
+    // Decided above the returns, as the outcome is first shown awake, so that waking the watch while it still shows
+    // neither plays its haptic nor its confetti again.
+    val isFirstShown = rememberCelebration(key = uiState.outcome?.id?.takeUnless { isAmbient }, isAmbient = isAmbient)
     val outcome = uiState.outcome ?: return
-    if (isAmbient()) return
+    if (isAmbient) return
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(outcome.id) {
+        if (!isFirstShown) return@LaunchedEffect
         haptic.performHapticFeedback(if (outcome.isSent) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
     }
     BackHandler {}
     // Each outcome pops in, with its own confetti, also when it follows another.
-    key(outcome.id) { SpendingTheme { OutcomeContent(outcome = outcome, modifier = modifier) } }
+    key(outcome.id) {
+        SpendingTheme {
+            OutcomeContent(outcome = outcome, isCelebrated = isFirstShown && outcome.isSent, modifier = modifier)
+        }
+    }
 }
 
+/** [isCelebrated] pops a sent outcome's check in under the confetti; see [rememberCelebration]. */
 @Composable
 internal fun OutcomeContent(
     outcome: ShownOutcome,
     modifier: Modifier = Modifier,
+    isCelebrated: Boolean = false,
 ) {
     val description = stringResource(
         R.string.send__outcome_description,
@@ -93,7 +104,7 @@ internal fun OutcomeContent(
                     paneTitle = description
                 }
         ) {
-            if (outcome.isSent) {
+            if (isCelebrated) {
                 // The check pops in under the confetti on the frame the confirm haptic plays.
                 PopIn { OutcomeIcon(outcome) }
             } else {
@@ -101,7 +112,7 @@ internal fun OutcomeContent(
             }
             SmallAmountRow(amount = outcome.amount, amountTag = "WatchOutcomeAmount")
         }
-        if (outcome.isSent) Confetti()
+        if (isCelebrated) Confetti()
     }
 }
 
@@ -119,7 +130,10 @@ private fun OutcomeIcon(outcome: ShownOutcome) {
 @Composable
 private fun PreviewSent() {
     WearPreview {
-        OutcomeContent(outcome = ShownOutcome("id", isSent = true, DisplayAmount(symbol = "₿", text = "21 000")))
+        OutcomeContent(
+            outcome = ShownOutcome("id", isSent = true, DisplayAmount(symbol = "₿", text = "21 000")),
+            isCelebrated = true,
+        )
     }
 }
 

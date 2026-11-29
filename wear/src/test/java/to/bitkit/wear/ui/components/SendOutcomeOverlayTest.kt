@@ -1,6 +1,10 @@
 package to.bitkit.wear.ui.components
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
@@ -24,12 +28,22 @@ import to.bitkit.wear.ui.screens.home.DisplayAmount
 class SendOutcomeOverlayTest {
     private companion object {
         val AMOUNT = DisplayAmount(symbol = "₿", text = "1 000")
+
+        /** A few frames, enough for a change of state to show, well within the confetti's 2 s. */
+        const val FRAMES_MS = 100L
+
         fun isPane(title: String) = SemanticsMatcher.expectValue(SemanticsProperties.PaneTitle, title)
         val isLiveRegion = SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion)
     }
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    /** Tells Compose of the test's own changes of state, then lets a few frames run, as the clock is driven here. */
+    private fun advanceFrames() {
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeBy(FRAMES_MS)
+    }
 
     @Test
     fun `a sent outcome is a pane titled with its status and amount`() {
@@ -50,6 +64,29 @@ class SendOutcomeOverlayTest {
         composeRule.onNodeWithTag("WatchOutcomeFailed")
             .assertContentDescriptionEquals("Payment failed, ₿ 1 000")
             .assert(isPane("Payment failed, ₿ 1 000"))
+    }
+
+    @Test
+    fun `a sent outcome shown for the first time lets the confetti fall, and a failed one has none`() {
+        composeRule.mainClock.autoAdvance = false
+        var outcome by mutableStateOf(ShownOutcome("id", isSent = true, AMOUNT))
+        composeRule.setContent { WearPreview { OutcomeContent(outcome, isCelebrated = outcome.isSent) } }
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchConfetti").assertExists()
+
+        outcome = ShownOutcome("id-1", isSent = false, AMOUNT)
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `an outcome that is not celebrated, as one shown again after ambient mode, has no confetti`() {
+        composeRule.mainClock.autoAdvance = false
+        composeRule.setContent { WearPreview { OutcomeContent(ShownOutcome("id", isSent = true, AMOUNT)) } }
+        advanceFrames()
+
+        composeRule.onNodeWithTag("WatchOutcomeSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
     }
 
     @Test
