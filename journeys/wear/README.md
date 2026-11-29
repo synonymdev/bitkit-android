@@ -244,8 +244,7 @@ adb shell pm clear to.bitkit.dev
 adb shell am start -n to.bitkit.dev/to.bitkit.wear.ui.MainActivity
 ```
 
-`android layout` lists `WatchOnboardingLogo`, `WatchOnboardingStartOnPhone` ("Start on phone") and
-`WatchOnboardingRestore`.
+`android layout` lists `WatchOnboardingLogo` and `WatchOnboardingRestore`, and nothing else.
 
 ### Restored wallet
 

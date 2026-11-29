@@ -1376,8 +1376,8 @@ icon (`ic_watch`) instead, enlarged and centred in the illustration's place, in 
 
 Watch:
 
-- **Onboarding** (`OnboardingScreen`): the Bitkit mark (`WatchOnboardingLogo`), the phone icon with "Start on
-  phone" (`WatchOnboardingStartOnPhone`), which is text and no button, and Restore (`WatchOnboardingRestore`).
+- **Onboarding** (`OnboardingScreen`): the Bitkit mark (`WatchOnboardingLogo`) and Restore
+  (`WatchOnboardingRestore`), nothing else: pairing starts on the phone.
 - **Pair** (`PairScreen`, `WatchPairScreen`): "Connecting…" (`WatchPairWaiting`) while it waits for the phone's
   hello, then the phone's name
   (`WatchPairPhone`), the code (`WatchPairCode`) and one `EdgeButton` that says "Match" (`WatchPairConfirm`), then
