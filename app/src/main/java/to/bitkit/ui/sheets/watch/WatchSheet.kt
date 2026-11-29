@@ -36,6 +36,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.R
+import to.bitkit.models.FIAT_DECIMALS
+import to.bitkit.models.formatCurrency
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
@@ -461,8 +463,9 @@ private fun ColumnScope.WatchQuickPay(
     }
 }
 
-/** [cents] as dollars with two decimals, as the QuickPay limits read. */
-private fun dollars(cents: Long): String = BigDecimal.valueOf(cents, 2).toPlainString()
+private fun dollars(cents: Long): String = BigDecimal.valueOf(cents, FIAT_DECIMALS).let {
+    it.formatCurrency() ?: it.toPlainString()
+}
 
 @Composable
 private fun ColumnScope.Pairing(
