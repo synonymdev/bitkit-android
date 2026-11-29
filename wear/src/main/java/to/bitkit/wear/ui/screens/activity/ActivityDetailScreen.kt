@@ -1,6 +1,5 @@
 package to.bitkit.wear.ui.screens.activity
 
-import android.text.format.DateUtils
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
@@ -9,7 +8,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -18,6 +16,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import to.bitkit.wear.R
+import to.bitkit.wear.ext.UiDateStyle
+import to.bitkit.wear.ext.uiDateText
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PaymentState
 import to.bitkit.wear.models.WatchPayment
@@ -91,13 +91,9 @@ private fun Content(
                 modifier = Modifier.testTag("WatchActivityDetailFee")
             )
         }
-        val context = LocalContext.current
+        // The phone's activity detail writes the day and the time, without the year.
         Line(
-            text = DateUtils.formatDateTime(
-                context,
-                payment.timestampSecs.toLong() * DateUtils.SECOND_IN_MILLIS,
-                DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_ABBREV_MONTH,
-            ),
+            text = uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, rememberIs24HourFormat()),
             modifier = Modifier.testTag("WatchActivityDetailTime")
         )
         Row(
