@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -35,13 +34,12 @@ private val SHEET_INTRO_ICON_SIZE = 160.dp
 
 /**
  * A one-colour [icon] that stands in for intro sheet artwork where none exists, enlarged and centred in the artwork's
- * slot, in [tint]: Brand orange, as the intro sheets' accented titles.
+ * slot, in Brand orange, as the intro sheets' accented titles.
  */
 @Composable
 fun ColumnScope.SheetIntroIcon(
     @DrawableRes icon: Int,
     modifier: Modifier = Modifier,
-    tint: Color = Colors.Brand,
 ) {
     Box(
         contentAlignment = Alignment.Center,
@@ -53,7 +51,7 @@ fun ColumnScope.SheetIntroIcon(
             painter = painterResource(icon),
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            colorFilter = ColorFilter.tint(tint),
+            colorFilter = ColorFilter.tint(Colors.Brand),
             modifier = modifier.size(SHEET_INTRO_ICON_SIZE)
         )
     }
