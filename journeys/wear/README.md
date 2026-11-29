@@ -24,18 +24,18 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
 - **Screens with `FLAG_SECURE`.** The word, passphrase and Pair screens block screenshots and screen recordings in
   release builds only, as on the phone; debug builds capture them. Never capture the word or passphrase screens with
   a recovery phrase on them.
-
-Not yet confirmed on an emulator:
-
-- **The confetti.** `WatchConfetti`, the canvas the confetti of a success falls on, has no text or action, so
-  `android layout` leaves it out; `adb shell uiautomator dump` should list it while it falls, for under 2 s. That is
-  too short for a wait in one step and a dump in the next, so a journey waits for the success and looks for the
-  confetti in the same dump, in one `adb shell` loop that runs on the watch. Each `uiautomator dump` waits about 1 s
-  for the screen to settle before its snapshot, so a pass of the loop takes about 2 s. The Sent screen closes 2 s after
-  it shows, so the send journey reads its amount from that dump and takes its screenshot with `screencap` in the same
-  command. That waking plays no confetti is checked only best-effort, by dumping a few times after the wake: the
-  first snapshot can land after the 2 s. A screenshot rarely catches the pieces in time: check the confetti with the
-  dump and the colours from a screenshot.
+- **The confetti.** `WatchConfetti`, the canvas the confetti of a success falls on for 2 s, has no text or action,
+  and no screen dump catches it: `uiautomator dump`, and `android layout` with it, waits for the screen to go idle,
+  and the falling confetti keeps it busy, so the dump lands once the confetti has ended, and on the Sent screen,
+  which closes 2 s after it shows, often once the screen has closed too (seen on the API 37 emulator). Check the log
+  instead: the watch logs one debug line as a celebration starts, `[Confetti] Showed the success celebration for
+  '<key>'`, the key being the paid payment's id on Receive, `sent` on a send's flow and the outcome's id on a send result shown
+  outside it. A journey clears the log with
+  `adb logcat -c` before the payment, then checks `adb logcat -d -s BitkitWear | grep "Showed the success
+  celebration"`: one line where the confetti plays, none in ambient mode or after a wake. A send's Sent screen is
+  checked from the log too, by "Finished send with outcome 'Sent'". The one screenshot of the confetti, for the
+  colours, comes from one `adb shell` loop that runs on the watch, polls the log for that line and runs `screencap`
+  the moment it appears. A dump taken after the 2 s shows that the confetti is gone.
 
 ## Emulators
 
