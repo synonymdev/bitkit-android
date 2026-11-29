@@ -710,6 +710,31 @@ class LightningRepoTest : BaseUnitTest() {
         sut.cancelPendingStop()
     }
 
+    @Test
+    fun `restarting a stopped node retries while the store is busy`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        var hasNode = true
+        var hasStoppedNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) mock<Node>() else null }
+        whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }
+        whenever(lightningService.stop()).doSuspendableAnswer {
+            hasNode = false
+            hasStoppedNode = false
+        }
+        var setups = 0
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            if (setups++ == 0) throw AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
+            hasNode = true
+        }
+
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        assertEquals(2, setups)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
     private suspend fun stubStoppedNode() {
         var hasStoppedNode = true
         whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }

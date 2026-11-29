@@ -315,13 +315,22 @@ class LightningRepo @Inject constructor(
 
         Logger.warn("LDK node stopped itself, restarting it", context = TAG)
         scope.launch {
-            startNode(
-                walletIndex = lightningService.currentWalletIndex,
-                // A retry would cancel a pending background stop; the next trigger starts it again.
-                shouldRetry = false,
-                shouldCancelPendingStop = false,
-                stopRequestsSeen = stops,
-            )
+            var attempt = 0
+            // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
+            do {
+                attempt++
+                if (attempt > 1) {
+                    if (pendingStopJob.get()?.isActive == true) break
+                    Logger.warn("Retrying stopped node restart '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
+                }
+                val result = startNode(
+                    walletIndex = lightningService.currentWalletIndex,
+                    // A retry would cancel a pending background stop.
+                    shouldRetry = false,
+                    shouldCancelPendingStop = false,
+                    stopRequestsSeen = stops,
+                )
+            } while (result.exceptionOrNull().isKvStoreSetupFailure() && attempt < BUSY_STORE_START_ATTEMPTS)
         }.invokeOnCompletion { pendingStartCount.update { it - 1 } }
         return true
     }

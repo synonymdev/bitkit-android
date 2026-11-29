@@ -1654,9 +1654,10 @@ class LightningService internal constructor(
                 .onSuccess { Logger.verbose("LDK eventHandled: '$event'", context = TAG) }
                 .onFailure {
                     Logger.verbose("LDK eventHandled error: '$event'", it, context = TAG)
-                    // A refused event stays first in the queue and would come back at once. A node that panicked
-                    // refuses, so leave the event for the next node.
-                    if (node.nextEvent() == event) {
+                    // A node that panicked refuses the event, which stays first in the queue and would come back at
+                    // once, so leave it for the next node. A running node whose write failed has removed it, and an
+                    // equal event may follow.
+                    if (node.nextEvent() == event && !node.status().isRunning) {
                         Logger.warn("Event listener stopping: node refused a handled event", it, context = TAG)
                         return@withContext
                     }

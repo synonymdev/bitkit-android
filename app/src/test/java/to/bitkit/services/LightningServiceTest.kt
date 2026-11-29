@@ -884,6 +884,8 @@ class LightningServiceTest : BaseUnitTest() {
         whenever(node.nextEventAsync()).thenReturn(event)
         whenever(node.nextEvent()).thenReturn(event)
         whenever(node.eventHandled()).thenThrow(IllegalStateException("refused"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
         var delivered = 0
 
         sut.startEventListener { delivered++ }
@@ -907,6 +909,27 @@ class LightningServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         assertEquals(1, delivered)
+        sut.stop()
+    }
+
+    @Test
+    fun `listener keeps running when an equal event follows a failed write on a running node`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn true }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        assertEquals(2, polls)
         sut.stop()
     }
 
