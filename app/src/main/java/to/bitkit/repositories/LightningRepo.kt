@@ -320,7 +320,7 @@ class LightningRepo @Inject constructor(
             do {
                 attempt++
                 if (attempt > 1) {
-                    if (pendingStopJob.get()?.isActive == true) break
+                    if (pendingStopJob.get()?.isActive == true || stopRequestCount.get() != stops) break
                     Logger.warn("Retrying stopped node restart '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
                 }
                 val result = startNode(
