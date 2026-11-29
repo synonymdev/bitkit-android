@@ -6,9 +6,15 @@ import to.bitkit.wearlink.QuickPayDoc
 
 /** What a paired watch said for the shared guards, set by the test. [failure] makes every read fail. */
 class FakeWatchGuardState : WatchGuardState {
+    var invoices: Set<String> = emptySet()
     var quickPay: QuickPayDoc? = null
     var sends: List<OpenSend> = emptyList()
     var failure: Throwable? = null
+
+    override suspend fun hasWatchInvoice(paymentHash: String, now: Long): Boolean {
+        failure?.let { throw it }
+        return paymentHash.lowercase() in invoices
+    }
 
     override suspend fun watchQuickPay(): QuickPayDoc? {
         failure?.let { throw it }

@@ -14,7 +14,7 @@ import javax.inject.Singleton
 
 /**
  * The payment hashes of the invoices this wallet created and that can still be paid, which the wallet refuses to pay
- * itself. The watch adds each invoice it creates; a paired phone's hashes can be merged in with [add] too.
+ * itself. The watch adds each invoice it creates; a paired phone's are kept apart, in [PeerGuardStore].
  */
 interface OwnInvoiceStore {
     /** Remembers the invoice with [paymentHash], in hex, until [expiresAtSecs], its expiry in epoch seconds. */

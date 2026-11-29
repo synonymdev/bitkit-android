@@ -65,6 +65,7 @@ import to.bitkit.wear.services.WalletSelfSendGuard
 import to.bitkit.wear.services.WatchSparkService
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.LaunchRequest
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.OpenSend
 import java.math.BigInteger
 import kotlin.test.assertEquals
@@ -1840,7 +1841,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     @Test
     fun `an invoice the phone has an open send of is pending, before the review and at the send`() = test {
         val prepared = preparedSend()
-        phone.sends = listOf(OpenSend("key-0", paymentHash = PAYMENT_HASH.uppercase(), expiresAtSecs = FAR_FUTURE))
+        phone.sends = listOf(openByPhone("key-0", paymentHash = PAYMENT_HASH.uppercase()))
 
         assertIs<SendError.InFlight>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
         assertIs<SendError.InFlight>(sut.send(prepared).exceptionOrNull())
@@ -1851,7 +1852,7 @@ class PaymentsRepoTest : BaseUnitTest() {
 
     @Test
     fun `a phone send whose attempt spark lists failed no longer holds the invoice, which goes out next`() = test {
-        phone.sends = listOf(OpenSend("key-0", paymentHash = PAYMENT_HASH, expiresAtSecs = FAR_FUTURE))
+        phone.sends = listOf(openByPhone("key-0"))
         whenever(sparkService.listPayments(anyOrNull()))
             .thenReturn(listOf(payment("key-0", PaymentStatus.FAILED)))
         whenever(sparkService.send(any(), eq("key-1"))).thenReturn(payment("key-1", PaymentStatus.COMPLETED))
@@ -1864,12 +1865,26 @@ class PaymentsRepoTest : BaseUnitTest() {
     @Test
     fun `a phone send a day past its invoice's expiry, or of another invoice, holds nothing`() = test {
         phone.sends = listOf(
-            OpenSend("key-0", paymentHash = PAYMENT_HASH, expiresAtSecs = 1),
-            OpenSend("other", paymentHash = "cc".repeat(32), expiresAtSecs = FAR_FUTURE),
+            openByPhone("key-0").copy(expiresAtSecs = 1),
+            openByPhone("other", paymentHash = "cc".repeat(32)),
         )
         whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
 
         sut.send(preparedSend()).getOrThrow()
+    }
+
+    @Test
+    fun `a phone send spark never listed stops holding the invoice five minutes after its start`() = test {
+        val started = System.currentTimeMillis() / 1_000 - LinkGuards.OPEN_SEND_HOLD_SECS
+        phone.sends = listOf(openByPhone("key-0").copy(startedAtSecs = started + 60))
+        assertIs<SendError.InFlight>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+
+        phone.sends = listOf(openByPhone("key-0").copy(startedAtSecs = started))
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
+
+        sut.send(preparedSend()).getOrThrow()
+
+        verify(sparkService).send(any(), eq("key-0"))
     }
 
     @Test
@@ -1899,7 +1914,8 @@ class PaymentsRepoTest : BaseUnitTest() {
     fun `a transfer the phone has open to the same payee is told as under way, paid or over`() = test {
         stubTransfer()
         val request = SendRequest.SparkAddress(SPARK_ADDRESS)
-        phone.sends = listOf(OpenSend("phone-key", sparkPayee = OTHER_IDENTITY.uppercase()))
+        val nowSecs = System.currentTimeMillis() / 1_000
+        phone.sends = listOf(OpenSend("phone-key", sparkPayee = OTHER_IDENTITY.uppercase(), startedAtSecs = nowSecs))
 
         assertIs<SendError.InFlight>(sut.prepare(request, 500uL).exceptionOrNull())
 
@@ -1912,7 +1928,29 @@ class PaymentsRepoTest : BaseUnitTest() {
         sut.prepare(request, 500uL).getOrThrow()
     }
 
+    @Test
+    fun `a phone transfer spark never listed stops holding the payee five minutes after its start`() = test {
+        stubTransfer()
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+        val started = System.currentTimeMillis() / 1_000 - LinkGuards.OPEN_SEND_HOLD_SECS
+        phone.sends = listOf(OpenSend("phone-key", sparkPayee = OTHER_IDENTITY, startedAtSecs = started))
+
+        sut.prepare(request, 500uL).getOrThrow()
+
+        // One Spark does list as pending is under way however old its note is.
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("phone-key", PaymentStatus.PENDING, paymentHash = null)))
+        assertIs<SendError.InFlight>(sut.prepare(request, 500uL).exceptionOrNull())
+    }
+
     // endregion
+
+    private fun openByPhone(key: String, paymentHash: String = PAYMENT_HASH) = OpenSend(
+        key = key,
+        paymentHash = paymentHash,
+        expiresAtSecs = FAR_FUTURE,
+        startedAtSecs = System.currentTimeMillis() / 1_000,
+    )
 
     private suspend fun stubLnurlInvoice() {
         decoder.lnurlInvoices[15_000uL] = LNURL_BOLT11

@@ -17,6 +17,7 @@ abstract class LinkEndpoint internal constructor(
     protected val keys: LinkKeyStore,
     protected val store: LinkRecordStore,
     private val peer: PeerStateListener,
+    protected val nowMs: () -> Long,
 ) {
     private val mutex = Mutex()
     private val _pairingPackets = MutableSharedFlow<LinkPacket>(extraBufferCapacity = PAIRING_BUFFER)
@@ -46,12 +47,14 @@ abstract class LinkEndpoint internal constructor(
 
     internal abstract suspend fun apply(record: LinkRecord, name: String, body: ByteArray, counter: Long)
 
-    /** Hands the peer's guard document [name] to [peer]; returns whether [name] is one. */
     private suspend fun applyGuard(name: String, body: ByteArray): Boolean {
+        val nowSecs = nowMs() / MILLIS_PER_SEC
         when (name) {
-            LinkPaths.guard(role.peer, LinkGuards.INVOICES) -> peer.applyInvoices(InvoicesDoc.decode(body).invoices)
+            LinkPaths.guard(role.peer, LinkGuards.INVOICES) ->
+                peer.applyInvoices(LinkGuards.bounded(InvoicesDoc.decode(body).invoices, nowSecs))
             LinkPaths.guard(role.peer, LinkGuards.QUICKPAY) -> peer.applyQuickPay(decode<QuickPayDoc>(body).validated())
-            LinkPaths.guard(role.peer, LinkGuards.SENDS) -> peer.applySends(decode<SendsDoc>(body).validated().sends)
+            LinkPaths.guard(role.peer, LinkGuards.SENDS) ->
+                peer.applySends(LinkGuards.boundedSends(decode<SendsDoc>(body).validated().sends, nowSecs))
             else -> return false
         }
         return true
@@ -64,10 +67,12 @@ abstract class LinkEndpoint internal constructor(
     /** Publishes what this device spent under QuickPay on its own day. */
     suspend fun publishQuickPay(quickPay: QuickPayDoc) = publishGuard(LinkGuards.QUICKPAY, encode(quickPay))
 
-    /** Publishes this device's open sends, the newest [SendsDoc.MAX_SENDS]. */
+    /**
+     * Publishes this device's open sends, the newest [SendsDoc.MAX_SENDS]. Like the other guard documents, nothing
+     * is published without a pairing, or while the phone waits for a removal.
+     */
     suspend fun publishSends(sends: List<OpenSend>) = publishGuard(LinkGuards.SENDS, encode(SendsDoc(sends).newest()))
 
-    /** Nothing is published without a pairing, or while the phone waits for a removal. */
     private suspend fun publishGuard(kind: String, body: ByteArray): Unit = locked {
         val record = store.load()?.takeIf { it.removal == null } ?: return@locked
         publish(record, LinkPaths.guard(role, kind), body)
@@ -87,7 +92,10 @@ abstract class LinkEndpoint internal constructor(
         return sealed.counter
     }
 
-    /** Replaces the record with the one of a pairing that just finished, dropping the keys of the one before. */
+    /**
+     * Replaces the record with the one of a pairing that just finished, dropping the keys of the one before and
+     * whatever an earlier pairing's peer said for the guards.
+     */
     protected suspend fun replace(link: PairedLink, nowMs: Long): LinkRecord {
         val old = store.load()
         val record = LinkRecord(
@@ -102,17 +110,20 @@ abstract class LinkEndpoint internal constructor(
             lastSeenMs = nowMs,
         )
         store.update { record }
-        if (old != null && old.pairingId != link.pairingId) {
-            deleteKeys(old.pairingId)
-            peer.clearPeerState()
+        if (old?.pairingId != link.pairingId) {
+            old?.let { deleteKeys(it.pairingId) }
+            runSuspendCatching { peer.clearPeerState() }
         }
         return record
     }
 
-    /** Deletes the record, then the documents [staleStates] this device published, then the keys. */
+    /**
+     * Deletes the record, drops what the peer said for the guards, then deletes the documents [staleStates] this
+     * device published and the keys. Each step runs whether or not the one before it failed.
+     */
     protected suspend fun drop(record: LinkRecord, staleStates: List<String> = emptyList()) {
         store.update { if (it?.pairingId == record.pairingId) null else it }
-        peer.clearPeerState()
+        runSuspendCatching { peer.clearPeerState() }
         staleStates.forEach { name ->
             runSuspendCatching { transport.deleteState(LinkPaths.state(record.pairingId, name)) }
         }
@@ -127,6 +138,7 @@ abstract class LinkEndpoint internal constructor(
 
     private companion object {
         const val PAIRING_BUFFER = 32
+        const val MILLIS_PER_SEC = 1_000L
     }
 }
 
@@ -136,8 +148,11 @@ abstract class LinkEndpoint internal constructor(
  *
  * [onSettingsMissed] is called, without waiting for it, when the watch reports that it has applied no settings
  * though some were published: the phone finished pairing and published before the watch had noted the pairing, so
- * the watch dropped them. The phone app then publishes its settings and its guard documents again. It happens at
- * most once per pairing.
+ * the watch dropped them. The phone app then publishes its settings again.
+ *
+ * [onWatchPaired] is called, without waiting for it, at the first status of a pairing that says it stands: the watch
+ * has noted the pairing, so guard documents the phone published before that, which the watch dropped, are published
+ * again by the phone app. The carrier does not replay them by itself.
  *
  * [peer] takes the watch's guard documents (see [LinkGuards]).
  */
@@ -147,8 +162,9 @@ class PhoneLink(
     store: LinkRecordStore,
     peer: PeerStateListener,
     private val onSettingsMissed: () -> Unit = {},
-    private val nowMs: () -> Long,
-) : LinkEndpoint(LinkRole.Phone, transport, keys, store, peer) {
+    private val onWatchPaired: () -> Unit = {},
+    nowMs: () -> Long,
+) : LinkEndpoint(LinkRole.Phone, transport, keys, store, peer, nowMs) {
     /** Notes the finished pairing with [link], replacing any earlier watch, and tells the watch it stands. */
     suspend fun onPaired(link: PairedLink): LinkRecord = locked {
         val record = replace(link, nowMs())
@@ -211,6 +227,7 @@ class PhoneLink(
                 lastSeenMs = nowMs(),
             )
         }
+        if (LinkPaths.state(record.pairingId, LinkPaths.STATUS) !in record.received) onWatchPaired()
         if (status.settingsCounter == 0L && record.settingsSent > 0) onSettingsMissed()
     }
 }
@@ -250,8 +267,8 @@ class WatchLink(
     store: LinkRecordStore,
     private val listener: WatchLinkListener,
     private val info: suspend () -> WatchInfo,
-    private val nowMs: () -> Long,
-) : LinkEndpoint(LinkRole.Watch, transport, keys, store, listener) {
+    nowMs: () -> Long,
+) : LinkEndpoint(LinkRole.Watch, transport, keys, store, listener, nowMs) {
     /** Notes the finished pairing with [link]; the watch keeps one phone, so it replaces any earlier one. */
     suspend fun onPaired(link: PairedLink): LinkRecord = locked {
         val record = replace(link, nowMs())
@@ -310,7 +327,6 @@ class WatchLink(
     }
 }
 
-/** The names of the guard documents [writer] publishes, which are withdrawn when the pairing ends. */
 private fun guardStates(writer: LinkRole): List<String> = LinkGuards.KINDS.map { LinkPaths.guard(writer, it) }
 
 private inline fun <reified T> encode(value: T): ByteArray = linkJson.encodeToString(value).encodeToByteArray()

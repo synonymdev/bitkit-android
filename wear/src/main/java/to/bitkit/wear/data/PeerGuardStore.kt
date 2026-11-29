@@ -19,7 +19,9 @@ import javax.inject.Singleton
  * What the paired phone last told the watch for the shared guards: its own unexpired invoices, which the watch
  * refuses to pay, its QuickPay spend of its day, and its open sends. Kept apart from the watch's own stores, so the
  * phone's many invoices never push the watch's own out of [OwnInvoiceStore]. Only [PhoneStateSink] writes it; the
- * guards read it.
+ * guards read it. The link bounds what arrives by the watch's clock (`LinkGuards.MAX_EXPIRY_AHEAD_SECS`), so nothing
+ * here outlives a pairing for long: an open send holds for minutes, a count for its day, an invoice for a week at
+ * most.
  */
 interface PeerGuardStore {
     /** Replaces the phone's invoices with [invoices]. */
@@ -45,6 +47,8 @@ interface PeerGuardStore {
 /**
  * [PeerGuardStore] in the watch's settings file, so the wallet's wipe clears it with the settings. At most
  * [InvoicesDoc.MAX_INVOICES] invoices are kept, the ones that expire last, and expired ones are dropped on each write.
+ * A full set is about 75 KB of that file, which every settings write then rewrites; a file of its own would need
+ * the wipe to clear a second file under the same note, so it stays here while that costs nothing a wearer notices.
  */
 @Singleton
 class SettingsPeerGuardStore internal constructor(

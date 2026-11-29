@@ -462,7 +462,8 @@ class PaymentsRepo @Inject constructor(
     /**
      * Refuses the invoice with [paymentHash] as under way ([SendError.InFlight], shown as pending) while the paired
      * phone lists an open send of it, until the phone drops it or Spark's [listed] payments show that attempt failed.
-     * A phone send a day past its invoice's expiry no longer counts. A phone list that cannot be read refuses
+     * A phone send started [LinkGuards.OPEN_SEND_HOLD_SECS] ago that Spark still does not list never reached it and
+     * no longer counts, nor does one a day past its invoice's expiry. A phone list that cannot be read refuses
      * nothing: the two then still share the invoice's idempotency keys, which Spark pays once.
      */
     private suspend fun ensureNotSentByPhone(listed: List<Payment>, paymentHash: String) {
@@ -472,6 +473,12 @@ class PaymentsRepo @Inject constructor(
             Logger.info("Refused a send the phone has open", context = TAG)
             throw SendError.InFlight()
         }
+    }
+
+    private fun isUnderWay(status: PaymentStatus?, isStale: Boolean): Boolean = when (status) {
+        PaymentStatus.FAILED -> false
+        null -> !isStale
+        else -> true
     }
 
     private suspend fun phoneSends(): List<OpenSend> = runSuspendCatching { peerGuardStore.sends() }
@@ -620,22 +627,24 @@ class PaymentsRepo @Inject constructor(
      * does not show goes out again under its key, which pays once. Every noted transfer is asked about, so one that
      * could not be dropped never hides another. A store or a list that cannot be read refuses the send. A transfer
      * the paired phone lists as open to the same payee is the phone's to settle: completed, it is paid; failed, it is
-     * over; otherwise it is under way.
+     * over; pending, or not listed and started within [LinkGuards.OPEN_SEND_HOLD_SECS], it is under way. One Spark
+     * does not list after that never reached it, and no longer holds the watch back.
      */
     private suspend fun earlierTransferKey(sparkPayee: String): String? {
         val earlier = runSuspendCatching { uncertainSendStore.transferKeys(sparkPayee) }
             .getOrElse { throw SendError.Failed(it) }
-        val phone = LinkGuards.transferKeys(phoneSends(), sparkPayee) - earlier.toSet()
+        val phone = LinkGuards.transfers(phoneSends(), sparkPayee).filter { it.key !in earlier }
         if (earlier.isEmpty() && phone.isEmpty()) return null
         syncForSend()
-        val keys = earlier + phone
+        val keys = earlier + phone.map { it.key }
         val listed = runSuspendCatching { sparkService.listPayments().filter { it.id in keys } }
             .getOrElse { throw SendError.NotReady() }
             .associate { it.id to it.status }
         // The phone's transfers are its own to settle: one it shows completed is paid, and one still open is under way.
-        if (phone.any { listed[it] == PaymentStatus.COMPLETED }) throw SendError.AlreadyPaid()
-        phone.firstOrNull { listed[it] != PaymentStatus.FAILED }
-            ?.let { throw SendError.InFlight(it.takeIf { key -> listed[key] == PaymentStatus.PENDING }) }
+        if (phone.any { listed[it.key] == PaymentStatus.COMPLETED }) throw SendError.AlreadyPaid()
+        val nowSecs = System.currentTimeMillis() / MILLIS_PER_SEC
+        phone.firstOrNull { isUnderWay(listed[it.key], LinkGuards.isStale(it, nowSecs)) }
+            ?.let { throw SendError.InFlight(it.key.takeIf { key -> listed[key] == PaymentStatus.PENDING }) }
         earlier.filter { listed[it] == PaymentStatus.FAILED }.forEach { settle(it) }
         val completed = earlier.filter { listed[it] == PaymentStatus.COMPLETED }
         if (completed.isNotEmpty()) {
