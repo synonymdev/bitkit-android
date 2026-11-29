@@ -731,11 +731,7 @@
     <string name="settings__general__tags_previously">Étiquettes précédemment utilisées</string>
     <string name="settings__general__section_interface">Interface</string>
     <string name="settings__general__section_payments">Paiements</string>
-    <string name="settings__watch__erase">Dissocier et effacer la montre</string>
-    <string name="settings__watch__erase_confirm">Effacer</string>
     <string name="settings__watch__erase_pending">En attente de l\'effacement du portefeuille par la montre. Une montre qui ne se reconnecte jamais le conserve.</string>
-    <string name="settings__watch__erase_text">La montre oubliera ce téléphone et supprimera son portefeuille à sa prochaine connexion. Une montre qui ne se reconnecte jamais conserve le portefeuille : transférez donc vos fonds vers un nouveau portefeuille si la montre est perdue.</string>
-    <string name="settings__watch__erase_title">Effacer la montre ?</string>
     <string name="settings__watch__error_cancelled">Association annulée.</string>
     <string name="settings__watch__error_cancelled_watch">L\'association a été annulée sur la montre.</string>
     <string name="settings__watch__error_different_wallet">La montre contient un autre portefeuille.</string>
@@ -779,8 +775,7 @@
     <string name="settings__watch__settings_synced">Paramètres de la montre à jour.</string>
     <string name="settings__watch__stop_waiting">Ne plus attendre</string>
     <string name="settings__watch__unpair">Dissocier</string>
-    <string name="settings__watch__unpair_pending">En attente de la dissociation de la montre.</string>
-    <string name="settings__watch__unpair_text">La montre oubliera ce téléphone. Le portefeuille reste sur la montre.</string>
+    <string name="settings__watch__unpair_text">La montre oubliera ce téléphone et supprimera son portefeuille à sa prochaine connexion. Une montre qui ne se reconnecte jamais conserve le portefeuille : transférez donc vos fonds vers un nouveau portefeuille si la montre est perdue.</string>
     <string name="settings__watch__unpair_title">Dissocier la montre ?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

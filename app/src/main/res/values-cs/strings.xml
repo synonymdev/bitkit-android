@@ -894,11 +894,7 @@
     <string name="settings__support__title_unsuccess">Odeslání se nezdařilo</string>
     <string name="settings__support__copyright">Bitkit vytvořila společnost Synonym Software, S.A. DE C.V. ©2025. Všechna práva vyhrazena.</string>
     <string name="settings__support_title">Podpora</string>
-    <string name="settings__watch__erase">Zrušit spárování a vymazat hodinky</string>
-    <string name="settings__watch__erase_confirm">Vymazat</string>
     <string name="settings__watch__erase_pending">Čeká se, až hodinky vymažou svou peněženku. Hodinky, které se už nepřipojí, si ji ponechají.</string>
-    <string name="settings__watch__erase_text">Hodinky zapomenou tento telefon a při příštím připojení smažou svou peněženku. Hodinky, které se už nepřipojí, si peněženku ponechají, proto při ztrátě hodinek přesuňte prostředky do nové peněženky.</string>
-    <string name="settings__watch__erase_title">Vymazat hodinky?</string>
     <string name="settings__watch__error_cancelled">Párování zrušeno.</string>
     <string name="settings__watch__error_cancelled_watch">Párování bylo zrušeno na hodinkách.</string>
     <string name="settings__watch__error_different_wallet">Hodinky obsahují jinou peněženku.</string>
@@ -942,8 +938,7 @@
     <string name="settings__watch__settings_synced">Nastavení hodinek je aktuální.</string>
     <string name="settings__watch__stop_waiting">Přestat čekat</string>
     <string name="settings__watch__unpair">Zrušit spárování</string>
-    <string name="settings__watch__unpair_pending">Čeká se na zrušení spárování hodinek.</string>
-    <string name="settings__watch__unpair_text">Hodinky zapomenou tento telefon. Peněženka v hodinkách zůstane.</string>
+    <string name="settings__watch__unpair_text">Hodinky zapomenou tento telefon a při příštím připojení smažou svou peněženku. Hodinky, které se už nepřipojí, si peněženku ponechají, proto při ztrátě hodinek přesuňte prostředky do nové peněženky.</string>
     <string name="settings__watch__unpair_title">Zrušit spárování hodinek?</string>
     <string name="settings__widgets__nav_title">Widgety</string>
     <string name="settings__widgets__showWidgets">Widgety</string>

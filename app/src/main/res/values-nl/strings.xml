@@ -889,11 +889,7 @@
     <string name="settings__support__title_unsuccess">Verzenden mislukt</string>
     <string name="settings__support__copyright">Bitkit is gemaakt door Synonym Software, S.A. DE C.V. ©2025. Alle rechten voorbehouden.</string>
     <string name="settings__support_title">Ondersteuning</string>
-    <string name="settings__watch__erase">Ontkoppelen en horloge wissen</string>
-    <string name="settings__watch__erase_confirm">Wissen</string>
     <string name="settings__watch__erase_pending">Wachten tot het horloge zijn wallet wist. Een horloge dat nooit meer verbinding maakt, behoudt de wallet.</string>
-    <string name="settings__watch__erase_text">Het horloge vergeet deze telefoon en verwijdert zijn wallet zodra het weer verbinding maakt. Een horloge dat nooit meer verbinding maakt, behoudt de wallet. Verplaats je geld dus naar een nieuwe wallet als je het horloge kwijt bent.</string>
-    <string name="settings__watch__erase_title">Horloge wissen?</string>
     <string name="settings__watch__error_cancelled">Koppelen geannuleerd.</string>
     <string name="settings__watch__error_cancelled_watch">Het koppelen is op het horloge geannuleerd.</string>
     <string name="settings__watch__error_different_wallet">Het horloge bevat een andere wallet.</string>
@@ -937,8 +933,7 @@
     <string name="settings__watch__settings_synced">Horloge-instellingen zijn up-to-date.</string>
     <string name="settings__watch__stop_waiting">Stoppen met wachten</string>
     <string name="settings__watch__unpair">Ontkoppelen</string>
-    <string name="settings__watch__unpair_pending">Wachten tot het horloge is ontkoppeld.</string>
-    <string name="settings__watch__unpair_text">Het horloge vergeet deze telefoon. De wallet blijft op het horloge.</string>
+    <string name="settings__watch__unpair_text">Het horloge vergeet deze telefoon en verwijdert zijn wallet zodra het weer verbinding maakt. Een horloge dat nooit meer verbinding maakt, behoudt de wallet. Verplaats je geld dus naar een nieuwe wallet als je het horloge kwijt bent.</string>
     <string name="settings__watch__unpair_title">Horloge ontkoppelen?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

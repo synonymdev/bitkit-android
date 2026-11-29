@@ -892,11 +892,7 @@
     <string name="settings__support__title_unsuccess">Error al enviar</string>
     <string name="settings__support__copyright">Bitkit fue creado por Synonym Software, S.A. DE C.V. ©2025. Todos los derechos reservados.</string>
     <string name="settings__support_title">Soporte</string>
-    <string name="settings__watch__erase">Desvincular y borrar el reloj</string>
-    <string name="settings__watch__erase_confirm">Borrar</string>
     <string name="settings__watch__erase_pending">Esperando a que el reloj borre la cartera. Un reloj que no vuelva a conectarse la conservará.</string>
-    <string name="settings__watch__erase_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueve tus fondos a una cartera nueva si pierdes el reloj.</string>
-    <string name="settings__watch__erase_title">¿Borrar el reloj?</string>
     <string name="settings__watch__error_cancelled">Vinculación cancelada.</string>
     <string name="settings__watch__error_cancelled_watch">La vinculación se canceló en el reloj.</string>
     <string name="settings__watch__error_different_wallet">El reloj contiene una cartera distinta.</string>
@@ -940,8 +936,7 @@
     <string name="settings__watch__settings_synced">Ajustes del reloj actualizados.</string>
     <string name="settings__watch__stop_waiting">Dejar de esperar</string>
     <string name="settings__watch__unpair">Desvincular</string>
-    <string name="settings__watch__unpair_pending">Esperando a que el reloj se desvincule.</string>
-    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono. La cartera permanece en el reloj.</string>
+    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueve tus fondos a una cartera nueva si pierdes el reloj.</string>
     <string name="settings__watch__unpair_title">¿Desvincular el reloj?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>
