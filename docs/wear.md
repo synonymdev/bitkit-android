@@ -496,8 +496,9 @@ usual result screens, only when every one of these holds:
   amount the wearer typed always gets the review and the hold, and so does a Spark address, which names no amount.
 - QuickPay on Watch is on, and so is the phone's own QuickPay, in the settings last imported from the phone. They
   count however long ago the import was, as the phone's own settings do on the phone.
-- The amount, without the fee, is no more than the watch's QuickPay amount, which may be above or below the phone's
-  own. As on the phone, the QuickPay amount is
+- The amount, without the fee, is no more than the lower of the watch's QuickPay amount and the phone's own: the
+  watch's may be set above the phone's, but the watch never skips the hold for a payment the phone itself would ask
+  about. As on the phone, that amount is
   turned into sats at the dollar rate, rounded half up, and the invoice's sats are compared with that. The
   invoice's unrounded dollar value is compared with the QuickPay amount too, which is the phone's check when it
   pays: where the sats rounded up, the last sat is worth a fraction of a cent too much and is reviewed.
@@ -578,7 +579,8 @@ or a count that cannot be read.
   phone. A tapped NFC tag is measured the same way: the tap itself is the wearer's act, and Android reads a tag
   only with the screen on and the watch unlocked. With the watch on the wrist and unlocked, and the screen lit by the launch, that send counts as attended
   and goes out under QuickPay with no touch on the watch, as a link from another app on the watch does. It is
-  bounded by the watch's QuickPay amount per payment and its daily limit, and by the two counts above. Whether
+  bounded by the lower of the watch's and the phone's QuickPay amounts per payment and the watch's daily limit, and
+  by the two counts above. Whether
   a remote launch lights the screen was not tried on a device. Nothing in V1 tells such a launch from a tap on
   the watch; QuickPay on Watch is off until the user turns it on, and turning it off is the way to rule it out.
 - **The phone's PIN guards the watch's limits.** The watch has no PIN. Turning QuickPay on for the watch or raising
@@ -1278,7 +1280,7 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   saves the change. Turning it off or lowering a limit saves at once. The phone's own QuickPay asks only while
   payments need the PIN, as before.
 - **On the watch** (`QuickPayRepo`): QuickPay holds only while it is on for the watch and on the phone; one payment
-  is held to the watch's amount, and the day's payments to the watch's own daily limit for its own count and to the
+  is held to the lower of the watch's amount and the phone's, and the day's payments to the watch's own daily limit for its own count and to the
   phone's daily limit for its count with the phone's (`QuickPaySpendStore.reserve`, `ownCapCents`).
 - **Defaults.** Off, $5 and 5×. A watch that was paired before part 3 follows the phone's QuickPay no longer: its
   QuickPay is off until the user turns it on for the watch.

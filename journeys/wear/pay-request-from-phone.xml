@@ -2,9 +2,10 @@
   <description>
     A Lightning invoice under review on the phone can be handed to the paired watch (docs/wear.md › Pairing ›
     Payment handoff): Pay on Watch sends it over the link, the watch opens its own review with the hold to pay, and
-    the phone shows one line. A handed-off request never goes out under QuickPay: QuickPay on Watch is on here and
-    the invoice is under the watch's QuickPay amount, so the hold proves the handoff skipped it. Two emulators over
-    the debug socket.
+    the phone shows one line. The watch asks for its hold with QuickPay on Watch on. That a handed-off request never
+    goes out under QuickPay is held by unit tests (SendViewModelTest, LaunchGateTest), not proven here: an invoice
+    the phone reviews is above the phone's QuickPay amount, which also caps one QuickPay payment on the watch. Two
+    emulators over the debug socket.
 
     Both apps are open on one wallet and the watch pays, which is unsafe on a wallet you keep (#2152): run this only
     on the local ./spark stack with throwaway funds, never on hosted regtest (journeys/wear/README.md › Two apps on
@@ -16,7 +17,7 @@
     QuickPay on Watch on at $5 and 5× (README › Phone settings on VSS, step 3), Local Currency USD, on Home. Watch: on
     the Balance page with the loading ring stopped and a fiat value showing. Note N, the sats worth about $2 at the
     dollar rate the phone shows (Settings › Local Currency): above the phone's QuickPay amount, so the phone shows
-    its review, and below the watch's.
+    its review.
   </description>
   <actions>
     <action>Run `adb -s $WATCH logcat -c`, then `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
