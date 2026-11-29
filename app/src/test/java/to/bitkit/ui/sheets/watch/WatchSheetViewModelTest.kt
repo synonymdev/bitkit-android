@@ -77,7 +77,8 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         sut.refresh()
 
-        assertEquals(ConnectedWatch("Pixel Watch", hasApp = true, isNearby = true, id = "n"), sut.uiState.value.connected)
+        val expected = ConnectedWatch("Pixel Watch", hasApp = true, isNearby = true, id = "n")
+        assertEquals(expected, sut.uiState.value.connected)
         assertTrue(sut.uiState.value.connected?.canPair == true)
         assertFalse(sut.uiState.value.isLoading)
     }

@@ -13,7 +13,8 @@ import kotlin.test.assertEquals
 
 /**
  * `phone-backup-contract.json` holds what the watch needs the phone to keep writing: the backup's key, the nine
- * settings in the phone's own encoding (six the phone uses itself and the watch's three QuickPay limits), and where each network's backups live. The phone's `WatchBackupContractTest`
+ * settings in the phone's own encoding (six the phone uses itself and the watch's three QuickPay limits), and where
+ * each network's backups live. The phone's `WatchBackupContractTest`
  * compares the same file with what the phone app really writes and uses, so a renamed field or a moved server fails
  * a test instead of silently turning QuickPay off on the watch.
  */

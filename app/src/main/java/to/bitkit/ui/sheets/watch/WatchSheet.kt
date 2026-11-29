@@ -669,10 +669,14 @@ private fun PreviewQuickPay() {
         BottomSheetPreview {
             Content(
                 uiState = WatchSheetUiState(isLoading = false, isQuickPayShown = true),
-                quickPay = WatchQuickPayUiState(isEnabled = true, amount = 5, dailyLimitMultiplier = 3, spentTodayCents = 125),
+                quickPay = WatchQuickPayUiState(
+                    isEnabled = true,
+                    amount = 5,
+                    dailyLimitMultiplier = 3,
+                    spentTodayCents = 125,
+                ),
                 modifier = Modifier.sheetHeight(),
             )
         }
     }
 }
-

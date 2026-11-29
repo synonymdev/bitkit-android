@@ -111,6 +111,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         var quickPay: QuickPayDoc? = null
         var sends: List<OpenSend>? = null
     }
+
     /** The payment requests the watch was handed, and what it answers. */
     private val payRequests = mutableListOf<PayRequestDoc>()
     private var payAnswer = PayResult.Received
