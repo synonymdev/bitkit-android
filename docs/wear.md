@@ -1268,22 +1268,30 @@ the invoice is handed over, so the amount typed on the phone would be lost and t
 Nor do LNURL, a contact's payment request or one that goes over a Spark leg or a swap, a subscription and a hardware
 wallet's send. A tap hands the request to the watch, which reviews it and asks
 for its hold to pay; the phone's swipe stays, and the phone shows one line (`SendPayOnWatchResult`): "Sent to your
-watch. Hold to pay there.", "Your watch is busy with another payment." or "Your watch is not reachable."
+watch. Hold to pay there.", "Your watch is busy with another payment.", "Your watch couldn't take this payment." or
+"Your watch is not reachable."
 
 1. **The request** goes over the link as a one-shot message, `p2w/pay` (`PayRequestDoc`: a random 16-byte id and
    the invoice as the phone read it), in the envelope, so it is authenticated, encrypted and never stored by the
    carrier. A watch that is away fails it at once.
-2. **The watch** (`PhoneLinkRepo.onPayRequest`) refuses what is not a Lightning request, and anything without a
-   wallet; answers busy while a send is under way; and otherwise keeps it in memory (`HandoffStore`, over
+2. **The watch** (`PhoneLinkRepo.onPayRequest`) takes only a BOLT11 invoice that carries its amount, with or without
+   the `lightning:` scheme (`HandoffStore.lightningLink`, which reads the invoice's human-readable part: mainnet,
+   testnet, signet or regtest, and an amount). It refuses everything else, as an invoice without an amount, an
+   LNURL, a Lightning address or another scheme, and anything without a wallet; answers busy while a send is under way; and otherwise keeps it in memory (`HandoffStore`, over
    `:wearlink`'s `HandoffInbox`) and answers `w2p/pay` received. It takes a request once, only within 60 s of its
    arrival, and remembers the last 20 ids; the counters of the envelope already refuse a replay.
 3. **The link.** A listener service may not start an activity on Wear OS, so the phone then opens
    `bitkitwear://pay?id=<id>` on the watch (`RemoteActivityHelper`). The link carries the id alone, so any app may
    send it: without the request that arrived over the link it opens nothing.
-4. **On the watch** `LaunchGate` takes the request by its id and opens the existing Send flow with it; during a send
-   it drops it and the watch tells the phone busy, which turns the phone's line. The flow ends on the review and the
-   hold whatever QuickPay says (`SendViewModel`, `Routes.SEND_HANDOFF`): the wearer did not start it on the watch.
-5. **No answer** within 10 s, or a refusal, reads as not reachable on the phone.
+4. **On the watch** `LaunchGate` takes the request by its id and opens the existing Send flow with it. The flow ends
+   on the review and the hold whatever QuickPay says (`SendViewModel`, `Routes.SEND_HANDOFF`): the wearer did not
+   start it on the watch. A request the watch kept and then drops is answered again, which turns the phone's line
+   while the phone still listens, 60 s: busy for a send under way (`LaunchGate.admit`, and the screens' own check
+   of a send that started a frame before, `LaunchGate.onDrop`), and refused where nothing can show it, as outside
+   Home during the restore or on the Wallet removed notice.
+5. **The phone's line** follows the answer: received and the link opened reads sent; busy reads busy; a refusal,
+   at once or later, reads "Your watch couldn't take this payment."; no answer within 10 s, a watch that is away
+   and a link that cannot be opened read not reachable.
 
 Not logged: the invoice. The apps log the answer.
 
@@ -1408,9 +1416,16 @@ Watch:
   reconnect (Shared guards). A send started on both within the moment it takes a document to cross is refused by
   neither, and neither is one started more than 5 minutes after the other's that Spark never listed; Spark's shared
   idempotency key for an invoice still pays it once.
-- A handed-off request that the watch kept and then dropped for a send under way turns the phone's line to busy
-  only while the phone still listens, 60 s; one the watch could not open, as a link that never reached it, shows
-  "Sent" on the phone and opens nothing on the watch.
+- A handed-off request that the watch kept and then dropped, for a send under way or outside Home, turns the
+  phone's line to busy or refused only while the phone still listens, 60 s, and only when the watch's later answer
+  reaches the phone. The phone still shows "Sent" for a request that opens nothing on the watch when the watch's app
+  never sees the link in time: a link Wear OS did not deliver or a remote launch it ignored, and a link that arrives
+  more than 60 s after the request. Nothing is paid in any of these: the request is only ever paid by the hold on the
+  watch.
+- **Unreleased version skew.** A watch still on a part 2 build, paired with a phone on part 3, does not know the
+  three watch keys: it ignores QuickPay on Watch and follows the phone's own QuickPay as before, also while QuickPay
+  on Watch is off. No such build was released (the link is off on mainnet), so the two parts ship together and no
+  compatibility code exists for it.
 - The install prompt opens a Play listing that has no watch build until #2152 is resolved.
 
 ## Seed storage

@@ -1267,6 +1267,7 @@
     <string name="wallet__send_max_spending__title">Saldo de reserva</string>
     <string name="wallet__send_pay_on_watch">Paga al rellotge</string>
     <string name="wallet__send_pay_on_watch_busy">El rellotge està ocupat amb un altre pagament.</string>
+    <string name="wallet__send_pay_on_watch_refused">El rellotge no ha pogut rebre aquest pagament.</string>
     <string name="wallet__send_pay_on_watch_sent">Enviat al rellotge. Mantén premut allà per pagar.</string>
     <string name="wallet__send_pay_on_watch_unreachable">El rellotge no és accessible.</string>
     <string name="wallet__send_paykit_no_route__description">Aquest contacte no té cap mètode de pagament que Bitkit pugui fer servir ara.</string>

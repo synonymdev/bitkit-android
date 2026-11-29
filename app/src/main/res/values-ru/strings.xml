@@ -1286,6 +1286,7 @@
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
     <string name="wallet__send_pay_on_watch">Оплатить на часах</string>
     <string name="wallet__send_pay_on_watch_busy">Часы заняты другим платежом.</string>
+    <string name="wallet__send_pay_on_watch_refused">Часы не смогли принять этот платёж.</string>
     <string name="wallet__send_pay_on_watch_sent">Отправлено на часы. Удерживайте там для оплаты.</string>
     <string name="wallet__send_pay_on_watch_unreachable">Часы недоступны.</string>
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>

@@ -891,11 +891,13 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a watch that is away, or refuses, is not reachable`() = test {
+    fun `a watch that refuses is said to have refused, and one that is away is not reachable`() = test {
         setUp()
         pair()
         payAnswer = PayResult.Refused
-        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+        val opened = network.opened.size
+        assertEquals(listOf(PayOnWatchResult.Refused), handOff())
+        assertEquals(opened, network.opened.size)
 
         network.isConnected = false
         assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
@@ -925,6 +927,30 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         assertEquals(listOf(PayOnWatchResult.Sent, PayOnWatchResult.Busy), results)
+    }
+
+    @Test
+    fun `a request the watch dropped later where it cannot show it turns the line to refused`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay(payRequests.single().id, PayResult.Refused)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent, PayOnWatchResult.Refused), results)
+    }
+
+    @Test
+    fun `the answer to another request never turns the line`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay("ef".repeat(16), PayResult.Refused)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent), results)
     }
 
     @Test

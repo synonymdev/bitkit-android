@@ -1242,6 +1242,7 @@
     <string name="wallet__send_max_spending__title">الرصيد الاحتياطي</string>
     <string name="wallet__send_pay_on_watch">ادفع على الساعة</string>
     <string name="wallet__send_pay_on_watch_busy">ساعتك مشغولة بدفعة أخرى.</string>
+    <string name="wallet__send_pay_on_watch_refused">تعذّر على ساعتك استلام هذه الدفعة.</string>
     <string name="wallet__send_pay_on_watch_sent">أُرسل إلى ساعتك. اضغط مطولًا هناك للدفع.</string>
     <string name="wallet__send_pay_on_watch_unreachable">تعذّر الوصول إلى ساعتك.</string>
     <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>

@@ -1107,6 +1107,7 @@
     <string name="wallet__send_bitcoin">Envoyer des bitcoins</string>
     <string name="wallet__send_pay_on_watch">Payer sur la montre</string>
     <string name="wallet__send_pay_on_watch_busy">Votre montre traite un autre paiement.</string>
+    <string name="wallet__send_pay_on_watch_refused">Votre montre n\'a pas pu prendre ce paiement.</string>
     <string name="wallet__send_pay_on_watch_sent">Envoyé à votre montre. Maintenez pour payer sur la montre.</string>
     <string name="wallet__send_pay_on_watch_unreachable">Votre montre est injoignable.</string>
     <string name="wallet__send_paykit_no_route__description">Ce contact n\'a aucun moyen de paiement que Bitkit peut utiliser pour le moment.</string>

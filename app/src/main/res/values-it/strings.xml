@@ -1269,6 +1269,7 @@
     <string name="wallet__send_max_spending__title">Saldo di Riserva</string>
     <string name="wallet__send_pay_on_watch">Paga sull\'orologio</string>
     <string name="wallet__send_pay_on_watch_busy">L\'orologio è impegnato con un altro pagamento.</string>
+    <string name="wallet__send_pay_on_watch_refused">L\'orologio non ha potuto accettare questo pagamento.</string>
     <string name="wallet__send_pay_on_watch_sent">Inviato all\'orologio. Tieni premuto lì per pagare.</string>
     <string name="wallet__send_pay_on_watch_unreachable">L\'orologio non è raggiungibile.</string>
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>

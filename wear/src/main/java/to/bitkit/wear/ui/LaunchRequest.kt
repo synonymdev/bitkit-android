@@ -14,9 +14,12 @@ import to.bitkit.wearlink.LinkPaths
 sealed interface LaunchRequest {
     /**
      * Pay the payment input of a `bitcoin:`, `lightning:`, `lnurl:`, `lnurlp:` or `spark:` link, in any case, or
-     * the one read from an NFC tag.
+     * the one read from an NFC tag. [handoffId] is the id of the request the paired phone handed over, when it is
+     * one: such a send never goes out under QuickPay, and the phone is told when it is dropped.
      */
-    data class Send(val input: String, val isHandoff: Boolean = false) : LaunchRequest
+    data class Send(val input: String, val handoffId: String? = null) : LaunchRequest {
+        val isHandoff: Boolean get() = handoffId != null
+    }
 
     /**
      * Open the payment request the paired phone handed over under [id], which the link names alone: the request is
@@ -74,14 +77,15 @@ sealed interface LaunchRequest {
         }
 
         /**
-         * The send of a payment request the paired phone handed over, [input] as the phone read it: a Lightning
-         * request, a BOLT11 invoice with or without its `lightning:` scheme. Null for anything else, which the
-         * watch refuses. It never goes out under QuickPay.
+         * The send of the payment request the paired phone handed over under [id], [input] as the phone read it: a
+         * BOLT11 invoice that carries its amount, with or without its `lightning:` scheme
+         * ([HandoffStore.lightningLink]). Null for anything else, which the watch refuses. It never goes out under
+         * QuickPay.
          */
-        fun handedOff(input: String): Send? {
+        fun handedOff(id: String, input: String): Send? {
             val link = HandoffStore.lightningLink(input) ?: return null
             val send = from(Intent.ACTION_VIEW, link, open = null) as? Send ?: return null
-            return send.copy(isHandoff = true)
+            return send.copy(handoffId = id)
         }
 
         /** The request id the handoff link [data] names, or null for a link without one the phone makes. */

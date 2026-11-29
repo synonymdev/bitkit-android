@@ -331,7 +331,7 @@ class WatchLink(
 
     /**
      * Tells the phone what became of the handed-off request [id] after the watch first answered it, as when the
-     * watch's app dropped it for a send under way. Nothing is sent without a pairing, or when the phone is away.
+     * watch's app dropped it: busy for a send under way, refused where it could not show it. Nothing is sent without a pairing, or when the phone is away.
      */
     suspend fun answerPay(id: String, result: PayResult): Unit = locked {
         val record = store.load() ?: return@locked
