@@ -935,4 +935,29 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     // endregion
+
+    // region install prompt
+
+    @Test
+    fun `a connected watch without bitkit is found, and the play listing opens on it`() = test {
+        setUp()
+        network.hasWatchApp = false
+
+        val watch = assertNotNull(sut.watchWithoutApp())
+        sut.installOnWatch(watch.id).getOrThrow()
+
+        assertEquals("market://details?id=$APP_ID", network.opened.last())
+    }
+
+    @Test
+    fun `a watch with bitkit, or none, is no watch to install on`() = test {
+        setUp()
+        assertNull(sut.watchWithoutApp())
+
+        network.isConnected = false
+        assertNull(sut.watchWithoutApp())
+        assertTrue(sut.installOnWatch("watch-node").isFailure)
+    }
+
+    // endregion
 }

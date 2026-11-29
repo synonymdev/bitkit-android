@@ -127,7 +127,8 @@ enum class TimedSheetType(val priority: Int) {
     NOTIFICATIONS(priority = 3),
     NFC(priority = 2),
     QUICK_PAY(priority = 2),
-    HIGH_BALANCE(priority = 1)
+    HIGH_BALANCE(priority = 1),
+    WATCH_INSTALL(priority = 0),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

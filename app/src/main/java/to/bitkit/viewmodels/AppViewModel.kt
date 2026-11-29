@@ -311,6 +311,7 @@ import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -383,6 +384,7 @@ class AppViewModel @Inject constructor(
     private val usdtPreferences: UsdtPreferencesRepo,
     private val highBalanceSheet: HighBalanceTimedSheet,
     private val moveToSparkSheet: MoveToSparkTimedSheet,
+    private val watchInstallSheet: WatchInstallTimedSheet,
     private val moveToSparkRepo: MoveToSparkRepo,
     private val closeChannelUseCase: CloseChannelUseCase,
     private val formatMoneyValue: FormatMoneyValue,
@@ -735,6 +737,7 @@ class AppViewModel @Inject constructor(
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
         registerSheet(highBalanceSheet)
+        registerSheet(watchInstallSheet)
     }
     private var isCompletingMigration = false
     private var isCompletingRestoreHold = false

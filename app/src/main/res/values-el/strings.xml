@@ -908,6 +908,10 @@
     <string name="settings__watch__error_unverified">Το ασφαλές υλικό αυτού του ρολογιού δεν μπόρεσε να επαληθευτεί, οπότε το πορτοφόλι σου δεν στάλθηκε.</string>
     <string name="settings__watch__error_update">Ενημέρωσε το Bitkit στο τηλέφωνο και στο ρολόι σου.</string>
     <string name="settings__watch__full_wallet">Αυτό το ρολόι περιέχει ολόκληρο το πορτοφόλι σου και μπορεί να ξοδέψει από αυτό.</string>
+    <string name="settings__watch__install_button">Εγκατάσταση</string>
+    <string name="settings__watch__install_on_watch">Εγκατάσταση στο ρολόι</string>
+    <string name="settings__watch__install_text">Το {name} δεν έχει ακόμη Bitkit. Εγκαταστήστε το για να πληρώνετε από τον καρπό σας.</string>
+    <string name="settings__watch__install_title">Το Bitkit στο ρολόι σας</string>
     <string name="settings__watch__key_strongbox">Τα κλειδιά του ρολογιού επαληθεύτηκαν στο StrongBox.</string>
     <string name="settings__watch__key_tee">Τα κλειδιά του ρολογιού επαληθεύτηκαν σε ασφαλές υλικό.</string>
     <string name="settings__watch__key_unverified">Το ασφαλές υλικό του ρολογιού δεν επαληθεύτηκε.</string>

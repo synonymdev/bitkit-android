@@ -923,6 +923,10 @@
     <string name="settings__watch__error_unverified">De veilige hardware van dit horloge kon niet worden geverifieerd, dus je wallet is niet verzonden.</string>
     <string name="settings__watch__error_update">Werk Bitkit bij op je telefoon en je horloge.</string>
     <string name="settings__watch__full_wallet">Dit horloge bevat je volledige wallet en kan ermee betalen.</string>
+    <string name="settings__watch__install_button">Installeren</string>
+    <string name="settings__watch__install_on_watch">Op horloge installeren</string>
+    <string name="settings__watch__install_text">{name} heeft nog geen Bitkit. Installeer het om vanaf je pols te betalen.</string>
+    <string name="settings__watch__install_title">Bitkit op je horloge</string>
     <string name="settings__watch__key_strongbox">Sleutels van het horloge geverifieerd in StrongBox.</string>
     <string name="settings__watch__key_tee">Sleutels van het horloge geverifieerd in veilige hardware.</string>
     <string name="settings__watch__key_unverified">Veilige hardware van het horloge niet geverifieerd.</string>

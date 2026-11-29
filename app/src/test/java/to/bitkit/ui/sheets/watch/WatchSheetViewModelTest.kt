@@ -77,7 +77,7 @@ class WatchSheetViewModelTest : BaseUnitTest() {
 
         sut.refresh()
 
-        assertEquals(ConnectedWatch("Pixel Watch", hasApp = true, isNearby = true), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Pixel Watch", hasApp = true, isNearby = true, id = "n"), sut.uiState.value.connected)
         assertTrue(sut.uiState.value.connected?.canPair == true)
         assertFalse(sut.uiState.value.isLoading)
     }
@@ -87,12 +87,12 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         val sut = WatchSheetViewModel(repo)
         whenever { repo.watches() }.thenReturn(Result.success(listOf(LinkNode("n", "Watch", true, hasApp = false))))
         sut.refresh()
-        assertEquals(ConnectedWatch("Watch", hasApp = false, isNearby = true), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Watch", hasApp = false, isNearby = true, id = "n"), sut.uiState.value.connected)
         assertFalse(sut.uiState.value.connected?.canPair == true)
 
         whenever { repo.watches() }.thenReturn(Result.success(listOf(LinkNode("n", "Watch", false, hasApp = true))))
         sut.refresh()
-        assertEquals(ConnectedWatch("Watch", hasApp = true, isNearby = false), sut.uiState.value.connected)
+        assertEquals(ConnectedWatch("Watch", hasApp = true, isNearby = false, id = "n"), sut.uiState.value.connected)
         assertFalse(sut.uiState.value.connected?.canPair == true)
     }
 
@@ -542,4 +542,17 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     // endregion
+
+    @Test
+    fun `install opens the play listing on the connected watch without bitkit, and only on one`() = test {
+        val watch = LinkNode("node", "Pixel Watch", isNearby = true, hasApp = false)
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
+        whenever { repo.installOnWatch(any()) }.thenReturn(Result.success(Unit))
+        val sut = WatchSheetViewModel(repo)
+        sut.refresh()
+
+        sut.onInstallClick()
+
+        verify(repo).installOnWatch("node")
+    }
 }

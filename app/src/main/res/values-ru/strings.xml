@@ -942,6 +942,10 @@
     <string name="settings__watch__error_unverified">Не удалось проверить защищённый модуль этих часов, поэтому ваш кошелёк не был отправлен.</string>
     <string name="settings__watch__error_update">Обновите Bitkit на телефоне и на часах.</string>
     <string name="settings__watch__full_wallet">На этих часах хранится ваш кошелёк целиком, и с них можно тратить средства.</string>
+    <string name="settings__watch__install_button">Установить</string>
+    <string name="settings__watch__install_on_watch">Установить на часы</string>
+    <string name="settings__watch__install_text">На {name} ещё нет Bitkit. Установите его, чтобы платить с запястья.</string>
+    <string name="settings__watch__install_title">Bitkit на ваших часах</string>
     <string name="settings__watch__key_strongbox">Ключи часов проверены в StrongBox.</string>
     <string name="settings__watch__key_tee">Ключи часов проверены в защищённом модуле.</string>
     <string name="settings__watch__key_unverified">Защищённый модуль часов не проверен.</string>

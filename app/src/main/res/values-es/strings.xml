@@ -762,6 +762,10 @@
     <string name="settings__watch__error_unverified">No se pudo verificar el hardware seguro de este reloj, por lo que no se envió su cartera.</string>
     <string name="settings__watch__error_update">Actualice Bitkit en su teléfono y en su reloj.</string>
     <string name="settings__watch__full_wallet">Este reloj contiene su cartera completa y puede gastar sus fondos.</string>
+    <string name="settings__watch__install_button">Instalar</string>
+    <string name="settings__watch__install_on_watch">Instalar en el reloj</string>
+    <string name="settings__watch__install_text">{name} aún no tiene Bitkit. Instálalo para pagar desde tu muñeca.</string>
+    <string name="settings__watch__install_title">Bitkit en tu reloj</string>
     <string name="settings__watch__key_strongbox">Claves del reloj verificadas en StrongBox.</string>
     <string name="settings__watch__key_tee">Claves del reloj verificadas en hardware seguro.</string>
     <string name="settings__watch__key_unverified">Hardware seguro del reloj no verificado.</string>

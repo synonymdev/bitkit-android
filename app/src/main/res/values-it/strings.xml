@@ -925,6 +925,10 @@
     <string name="settings__watch__error_unverified">Non è stato possibile verificare l\'hardware sicuro di questo orologio, quindi il tuo wallet non è stato inviato.</string>
     <string name="settings__watch__error_update">Aggiorna Bitkit sul telefono e sull\'orologio.</string>
     <string name="settings__watch__full_wallet">Questo orologio contiene il tuo wallet completo e può spenderne i fondi.</string>
+    <string name="settings__watch__install_button">Installa</string>
+    <string name="settings__watch__install_on_watch">Installa sull\'orologio</string>
+    <string name="settings__watch__install_text">{name} non ha ancora Bitkit. Installalo per pagare dal polso.</string>
+    <string name="settings__watch__install_title">Bitkit sul tuo orologio</string>
     <string name="settings__watch__key_strongbox">Chiavi dell\'orologio verificate in StrongBox.</string>
     <string name="settings__watch__key_tee">Chiavi dell\'orologio verificate nell\'hardware sicuro.</string>
     <string name="settings__watch__key_unverified">Hardware sicuro dell\'orologio non verificato.</string>

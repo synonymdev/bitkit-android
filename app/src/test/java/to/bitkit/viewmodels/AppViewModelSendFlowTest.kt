@@ -1086,6 +1086,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         usdtPreferences = usdtPreferences,
         highBalanceSheet = mock { on { type } doReturn TimedSheetType.HIGH_BALANCE },
+        watchInstallSheet = mock { on { type } doReturn TimedSheetType.WATCH_INSTALL },
         moveToSparkSheet = mock {
             on { type } doReturn TimedSheetType.MOVE_TO_SPARK
             onBlocking { shouldShow() } doReturn false

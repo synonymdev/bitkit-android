@@ -908,6 +908,10 @@
     <string name="settings__watch__error_unverified">تعذّر التحقق من العتاد الآمن لهذه الساعة، لذا لم تُرسَل محفظتك.</string>
     <string name="settings__watch__error_update">حدّث Bitkit على هاتفك وساعتك.</string>
     <string name="settings__watch__full_wallet">هذه الساعة تحتوي على محفظتك الكاملة ويمكنها الإنفاق منها.</string>
+    <string name="settings__watch__install_button">تثبيت</string>
+    <string name="settings__watch__install_on_watch">ثبّت على الساعة</string>
+    <string name="settings__watch__install_text">لا يوجد Bitkit على {name} بعد. ثبّته للدفع من معصمك.</string>
+    <string name="settings__watch__install_title">Bitkit على ساعتك</string>
     <string name="settings__watch__key_strongbox">تم التحقق من مفاتيح الساعة في StrongBox.</string>
     <string name="settings__watch__key_tee">تم التحقق من مفاتيح الساعة في العتاد الآمن.</string>
     <string name="settings__watch__key_unverified">لم يتم التحقق من العتاد الآمن للساعة.</string>

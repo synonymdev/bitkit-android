@@ -136,6 +136,9 @@ class WatchLinkRepo internal constructor(
 
         private const val READ_BUFFER_BYTES = 8 * 1024
 
+        /** The Play listing of an app, completed with its application id. */
+        private const val MARKET_URI = "market://details?id="
+
         /** How long the phone waits for the watch to answer a handed-off request before it calls it unreachable. */
         private val HANDOFF_ANSWER_TIMEOUT = 10.seconds
 
@@ -339,6 +342,18 @@ class WatchLinkRepo internal constructor(
     suspend fun confirmPairing(code: String, isAuthenticated: Boolean) {
         val isChecked = isAuthenticated && isPinSet()
         synchronized(lock) { if (!isEnding) session?.confirm(code, isChecked) }
+    }
+
+    /** The first connected watch that has no Bitkit, or null, also when the watches cannot be listed. */
+    suspend fun watchWithoutApp(): LinkNode? = watches().getOrNull()?.firstOrNull { !it.hasApp }
+
+    /**
+     * Opens Bitkit's Play listing on the watch [nodeId] (`market://details?id=<application id>`), which the watch
+     * build shares with the phone's.
+     */
+    suspend fun installOnWatch(nodeId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { transport.open(nodeId, "$MARKET_URI$appId") }
+            .onFailure { Logger.warn("Failed to open the Play listing on the watch", it, context = TAG) }
     }
 
     /** Whether the paired watch, with Bitkit, is connected to this phone now. */
