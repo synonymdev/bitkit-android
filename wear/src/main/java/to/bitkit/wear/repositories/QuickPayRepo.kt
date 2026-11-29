@@ -13,7 +13,6 @@ import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BTC_SCALE
 import to.bitkit.wear.models.FxRate
-import to.bitkit.wear.models.QuickPayLimits
 import to.bitkit.wear.models.SATS_IN_BTC
 import to.bitkit.wear.models.USD
 import to.bitkit.wear.models.fiatValue
@@ -28,12 +27,14 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
 /**
- * Decides whether a payment goes out under the phone's QuickPay settings, which the watch imports and never sets, by
- * the rules of the phone's own `QuickPayRepo`: the same amount, rate, rounding and daily count. It reads the settings
- * as last imported, however long ago. Everything that is missing or unreadable answers no.
- *
- * The daily limit is the wallet's: what a paired phone last said it spent under QuickPay on the watch's day counts
- * too, so the two together stay within the phone's daily limit (`docs/wear.md`, Pairing › Shared guards).
+ * Decides whether a payment goes out under QuickPay on the watch, by the settings the phone sets and the watch
+ * imports and never sets, and by the rules of the phone's own `QuickPayRepo`: the same rate, rounding and daily
+ * count. QuickPay is off on the watch until the phone's user turns it on for the watch, and holds only while the
+ * phone's own QuickPay is on too. The amount of one payment is held to the watch's own QuickPay amount, and the day's
+ * payments to two limits: the watch's own daily limit for what the watch spent, and the phone's daily limit, which is
+ * the wallet's, for what the watch spent with what a paired phone last said it spent on the watch's day
+ * (`docs/wear.md`, QuickPay, and Pairing › Shared guards). It reads the settings as last imported, however long ago.
+ * Everything that is missing or unreadable answers no.
  */
 @Singleton
 class QuickPayRepo internal constructor(
@@ -79,7 +80,7 @@ class QuickPayRepo internal constructor(
      */
     suspend fun awaitRate(): Unit = withContext(ioDispatcher) {
         runSuspendCatching {
-            if (settingsStore.data.first().quickPay?.isEnabled != true) return@runSuspendCatching
+            if (settingsStore.data.first().quickPay?.watchLimits == null) return@runSuspendCatching
             if (currencyRepo.rates.value.rateFor(USD) != null) return@runSuspendCatching
             withTimeoutOrNull(RATE_TIMEOUT) { currencyRepo.refresh() }
         }.onFailure { Logger.warn("Failed to fetch the rate QuickPay reads", it, context = TAG) }
@@ -87,11 +88,12 @@ class QuickPayRepo internal constructor(
 
     /**
      * Whether a payment of [amountSats], its fee not counted, may skip the hold to pay; if so it is counted against
-     * today's limit and returned as what [release] takes back. It may when QuickPay is on in the last import, the
-     * amount is no more than the phone's QuickPay amount, in sats and in unrounded dollars at the dollar rate (the
-     * phone checks the one when it offers QuickPay and the other when it pays), and today's QuickPay payments
-     * from this watch and the paired phone stay within the phone's daily limit with it. Any failure to read or count,
-     * also of the phone's count, answers null.
+     * today's limits and returned as what [release] takes back. It may when QuickPay is on for the watch and on the
+     * phone in the last import, the amount is no more than the watch's QuickPay amount, in sats and in unrounded
+     * dollars at the dollar rate (the phone checks the one when it offers QuickPay and the other when it pays), today's
+     * QuickPay payments from this watch stay within the watch's daily limit with it, and those from this watch and the
+     * paired phone stay within the phone's daily limit with it. Any failure to read or count, also of the phone's
+     * count, answers null.
      */
     suspend fun reserve(amountSats: ULong): QuickPayReservation? = withContext(ioDispatcher) {
         runSuspendCatching { mutex.withLock { reserveLocked(amountSats) } }
@@ -109,25 +111,31 @@ class QuickPayRepo internal constructor(
     }
 
     private suspend fun reserveLocked(amountSats: ULong): QuickPayReservation? {
-        val quickPay = settingsStore.data.first().quickPay?.takeIf { it.isEnabled } ?: return null
+        val quickPay = settingsStore.data.first().quickPay ?: return null
+        val watch = quickPay.watchLimits ?: return null
         if (amountSats == 0uL || amountSats > Long.MAX_VALUE.toULong()) return null
         val rate = currencyRepo.rates.value.rateFor(USD) ?: return null
-        val thresholdSats = thresholdSats(quickPay, rate) ?: return null
+        val thresholdSats = thresholdSats(watch.amountUsd, rate) ?: return null
         if (thresholdSats == 0uL || amountSats > thresholdSats) return null
         val fiatCents = fiatValue(amountSats.toLong(), rate)?.movePointRight(CENTS_SCALE) ?: return null
         // The threshold in sats may have rounded up, so its last sat can be worth a fraction of a cent too much.
-        if (fiatCents > BigDecimal.valueOf(quickPay.thresholdCents)) return null
+        if (fiatCents > BigDecimal.valueOf(watch.thresholdCents)) return null
         val cents = fiatCents.setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(1L)
         val today = Instant.ofEpochMilli(nowMs()).atZone(zone()).toLocalDate().toString()
-        val dayKey = spendStore.reserve(today, cents, quickPay.dailyCapCents) { day ->
+        val dayKey = spendStore.reserve(
+            dayKey = today,
+            cents = cents,
+            capCents = quickPay.dailyCapCents,
+            ownCapCents = watch.dailyCapCents,
+        ) { day ->
             LinkGuards.pairedPeerCents(peerGuardStore.isPaired(), peerGuardStore.quickPay(), day)
         } ?: return null
         return QuickPayReservation(dayKey, cents)
     }
 
-    private fun thresholdSats(quickPay: QuickPayLimits, rate: FxRate): ULong? {
+    private fun thresholdSats(amountUsd: Int, rate: FxRate): ULong? {
         if (rate.rate <= 0.0) return null
-        val sats = BigDecimal.valueOf(quickPay.amountUsd.toDouble())
+        val sats = BigDecimal.valueOf(amountUsd.toDouble())
             .divide(BigDecimal.valueOf(rate.rate), BTC_SCALE, RoundingMode.HALF_UP)
             .multiply(BigDecimal(SATS_IN_BTC))
             .setScale(0, RoundingMode.HALF_UP)

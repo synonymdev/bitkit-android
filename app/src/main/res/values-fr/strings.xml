@@ -767,6 +767,11 @@
     <string name="settings__watch__pair_sends_wallet">Cette montre n\'a pas de portefeuille. L\'association lui envoie votre phrase de récupération : elle contiendra donc votre portefeuille complet.</string>
     <string name="settings__watch__pair_title">Associer la montre</string>
     <string name="settings__watch__pair_waiting">Confirmez le code sur votre montre.</string>
+    <string name="settings__watch__quickpay">QuickPay sur la montre</string>
+    <string name="settings__watch__quickpay_daily_text">Votre montre paie ainsi jusqu\'à ${limit} par jour. Avec ce téléphone, elle reste dans la limite QuickPay quotidienne de ce téléphone.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay est désactivé sur ce téléphone, donc aussi sur votre montre.</string>
+    <string name="settings__watch__quickpay_spent">Dépensé avec QuickPay sur votre montre aujourd\'hui : ${spent}</string>
+    <string name="settings__watch__quickpay_text">Les paiements jusqu\'à ${amount} sur votre montre se passent du maintien pour payer. Votre montre n\'a pas de PIN : gardez ce montant bas.</string>
     <string name="settings__watch__ready">Vous pouvez associer {name}.</string>
     <string name="settings__watch__settings_pending">Paramètres pas encore sur la montre.</string>
     <string name="settings__watch__settings_synced">Paramètres de la montre à jour.</string>

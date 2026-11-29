@@ -12,8 +12,8 @@ import to.bitkit.wear.repositories.SettingsSyncRepo
 import kotlin.test.assertEquals
 
 /**
- * `phone-backup-contract.json` holds what the watch needs the phone to keep writing: the backup's key, the six
- * settings in the phone's own encoding, and where each network's backups live. The phone's `WatchBackupContractTest`
+ * `phone-backup-contract.json` holds what the watch needs the phone to keep writing: the backup's key, the nine
+ * settings in the phone's own encoding (six the phone uses itself and the watch's three QuickPay limits), and where each network's backups live. The phone's `WatchBackupContractTest`
  * compares the same file with what the phone app really writes and uses, so a renamed field or a moved server fails
  * a test instead of silently turning QuickPay off on the watch.
  */
@@ -29,14 +29,19 @@ class PhoneBackupContractTest {
     }
 
     @Test
-    fun `the watch reads all six settings as the phone writes them`() {
+    fun `the watch reads all nine settings as the phone writes them`() {
         val backup = contract.getValue("settingsBackup").toString().toByteArray()
 
         val expected = PhoneSettings(
             PrimaryDisplay.FIAT,
             BitcoinDisplayUnit.CLASSIC,
             "EUR",
-            QuickPayLimits(isEnabled = true, amountUsd = 10, dailyMultiplier = 3),
+            QuickPayLimits(
+                isEnabled = true,
+                amountUsd = 10,
+                dailyMultiplier = 3,
+                watch = WatchQuickPayLimits(isEnabled = true, amountUsd = 1, dailyMultiplier = 5),
+            ),
         )
         assertEquals(expected, PhoneSettingsParser.parse(backup))
     }

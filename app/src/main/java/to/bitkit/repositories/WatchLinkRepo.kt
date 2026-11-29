@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -47,6 +49,7 @@ import to.bitkit.wearlink.AttestationPolicy
 import to.bitkit.wearlink.AttestationStatusList
 import to.bitkit.wearlink.AttestationVerifier
 import to.bitkit.wearlink.LinkCrypto
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.LinkKeyStore
 import to.bitkit.wearlink.LinkNode
 import to.bitkit.wearlink.LinkPacket
@@ -84,6 +87,7 @@ import kotlin.time.ExperimentalTime
  * wallet and pushes it the settings: nothing secret is sent then.
  *
  * The phone's settings are published to the paired watch when the pairing is made and whenever one of them changes,
+ * the watch's own QuickPay limits with them,
  * and so are the shared guards' documents: the phone's own unexpired Spark invoices, its QuickPay count of its day,
  * and its open Spark sends. Each document has one publisher, which also publishes it again once the watch's first
  * status shows it noted the pairing, since the watch drops what arrives before that. What the watch publishes of its
@@ -220,6 +224,14 @@ class WatchLinkRepo internal constructor(
 
     /** The paired watch, or null. */
     val record: Flow<LinkRecord?> = store.record
+
+    /**
+     * What the paired watch spent under QuickPay on this phone's day, in US cents, as it last said: 0 before its first
+     * count or for a count of another day, and null without a paired watch.
+     */
+    val watchSpentTodayCents: Flow<Long?> = combine(store.record, store.watchQuickPayUpdates) { record, quickPay ->
+        record?.let { LinkGuards.peerCents(quickPay, todayKey()) }
+    }.distinctUntilChanged()
 
     private val _pairing = MutableStateFlow<WatchPairingStatus>(WatchPairingStatus.Idle)
     val pairing: StateFlow<WatchPairingStatus> = _pairing.asStateFlow()
@@ -388,7 +400,13 @@ class WatchLinkRepo internal constructor(
         isQuickPayEnabled = isQuickPayEnabled,
         quickPayAmount = quickPayAmount,
         quickPayDailyLimitMultiplier = quickPayDailyLimitMultiplier,
+        isWatchQuickPayEnabled = isWatchQuickPayEnabled,
+        watchQuickPayAmount = watchQuickPayAmount,
+        watchQuickPayDailyLimitMultiplier = watchQuickPayDailyLimitMultiplier,
     )
+
+    /** The phone's day as its QuickPay count names it: the ISO date of the device's own time zone. */
+    private fun todayKey(): String = clock.now().toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
 
     private inner class PairingEnv : PhonePairingEnv {
         override val appId: String = this@WatchLinkRepo.appId

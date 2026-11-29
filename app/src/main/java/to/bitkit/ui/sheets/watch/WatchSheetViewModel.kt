@@ -79,7 +79,9 @@ class WatchSheetViewModel @Inject constructor(
             else -> null
         }
         isTransferLeft = false
-        _uiState.update { it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false) }
+        _uiState.update {
+            it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false, isQuickPayShown = false)
+        }
         lookForWatch()
     }
 
@@ -104,7 +106,7 @@ class WatchSheetViewModel @Inject constructor(
     /** Starts a pairing with the connected watch. */
     fun onPairClick() {
         watchLinkRepo.cancelPairing()
-        _uiState.update { it.copy(pairing = WatchPairStep.Connecting, isAuthShown = false) }
+        _uiState.update { it.copy(pairing = WatchPairStep.Connecting, isAuthShown = false, isQuickPayShown = false) }
         watchLinkRepo.startPairing()
     }
 
@@ -148,8 +150,13 @@ class WatchSheetViewModel @Inject constructor(
         refreshJob?.cancel()
         isTransferLeft = _uiState.value.pairing == WatchPairStep.Sending
         if (!isTransferLeft) watchLinkRepo.cancelPairing()
-        _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null) }
+        _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null, isQuickPayShown = false) }
     }
+
+    /** Shows the watch's own QuickPay limits in the sheet. */
+    fun onQuickPayClick() = _uiState.update { it.copy(isQuickPayShown = true) }
+
+    fun onQuickPayBack() = _uiState.update { it.copy(isQuickPayShown = false) }
 
     fun onUnpairClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Unpair) }
 
@@ -225,6 +232,7 @@ class WatchSheetViewModel @Inject constructor(
 /**
  * [pairing] is the step of the pairing the user started from the sheet, or null while none shows. [isAuthShown]
  * while the app's PIN or biometric check covers the code, before a confirmation that sends the wallet.
+ * [isQuickPayShown] while the sheet shows the watch's own QuickPay limits instead of the watch.
  */
 @Immutable
 data class WatchSheetUiState(
@@ -235,6 +243,7 @@ data class WatchSheetUiState(
     val pairing: WatchPairStep? = null,
     val isAuthShown: Boolean = false,
     val dialog: WatchRemoveDialog? = null,
+    val isQuickPayShown: Boolean = false,
 )
 
 /** A watch connected to this phone, with whether it has Bitkit and whether it is reached directly. */

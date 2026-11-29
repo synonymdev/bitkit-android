@@ -768,6 +768,11 @@
     <string name="settings__watch__pair_sends_wallet">Ten zegarek nie ma portfela. Parowanie wyśle do niego Twoją frazę odzyskiwania, więc będzie przechowywał Twój pełny portfel.</string>
     <string name="settings__watch__pair_title">Sparuj zegarek</string>
     <string name="settings__watch__pair_waiting">Potwierdź kod na zegarku.</string>
+    <string name="settings__watch__quickpay">QuickPay na zegarku</string>
+    <string name="settings__watch__quickpay_daily_text">Zegarek płaci w ten sposób do ${limit} dziennie. Razem z tym telefonem mieści się w dziennym limicie QuickPay tego telefonu.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay jest wyłączony na tym telefonie, więc również na zegarku.</string>
+    <string name="settings__watch__quickpay_spent">Wydano dziś przez QuickPay na zegarku: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Płatności do ${amount} na zegarku nie wymagają przytrzymania. Zegarek nie ma PIN-u, więc ustaw niską kwotę.</string>
     <string name="settings__watch__ready">{name} jest gotowy do sparowania.</string>
     <string name="settings__watch__settings_pending">Ustawień nie ma jeszcze na zegarku.</string>
     <string name="settings__watch__settings_synced">Ustawienia zegarka są aktualne.</string>

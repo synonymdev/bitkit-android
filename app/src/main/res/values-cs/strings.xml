@@ -930,6 +930,11 @@
     <string name="settings__watch__pair_sends_wallet">Tyto hodinky nemají peněženku. Spárováním se do nich odešle vaše fráze pro obnovení, takže budou obsahovat vaši celou peněženku.</string>
     <string name="settings__watch__pair_title">Spárovat hodinky</string>
     <string name="settings__watch__pair_waiting">Potvrďte kód na hodinkách.</string>
+    <string name="settings__watch__quickpay">QuickPay na hodinkách</string>
+    <string name="settings__watch__quickpay_daily_text">Hodinky takto zaplatí až ${limit} denně. Spolu s tímto telefonem zůstávají v denním limitu QuickPay tohoto telefonu.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay je na tomto telefonu vypnutý, takže i na hodinkách.</string>
+    <string name="settings__watch__quickpay_spent">Dnes utraceno přes QuickPay na hodinkách: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Platby do ${amount} na hodinkách nevyžadují podržení. Hodinky nemají PIN, proto nechte částku nízkou.</string>
     <string name="settings__watch__ready">Zařízení {name} je připraveno ke spárování.</string>
     <string name="settings__watch__settings_pending">Nastavení zatím není v hodinkách.</string>
     <string name="settings__watch__settings_synced">Nastavení hodinek je aktuální.</string>

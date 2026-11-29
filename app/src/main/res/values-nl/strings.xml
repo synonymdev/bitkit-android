@@ -925,6 +925,11 @@
     <string name="settings__watch__pair_sends_wallet">Dit horloge heeft geen wallet. Bij het koppelen wordt je herstelzin ernaartoe gestuurd, zodat het je volledige wallet bevat.</string>
     <string name="settings__watch__pair_title">Horloge koppelen</string>
     <string name="settings__watch__pair_waiting">Bevestig de code op je horloge.</string>
+    <string name="settings__watch__quickpay">QuickPay op horloge</string>
+    <string name="settings__watch__quickpay_daily_text">Je horloge betaalt zo tot ${limit} per dag. Samen met deze telefoon blijft het binnen de dagelijkse QuickPay-limiet van deze telefoon.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay staat uit op deze telefoon, dus ook op je horloge.</string>
+    <string name="settings__watch__quickpay_spent">Vandaag met QuickPay op je horloge uitgegeven: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Betalingen tot ${amount} op je horloge slaan het ingedrukt houden over. Je horloge heeft geen pincode, dus houd dit laag.</string>
     <string name="settings__watch__ready">{name} is klaar om te koppelen.</string>
     <string name="settings__watch__settings_pending">Instellingen nog niet op het horloge.</string>
     <string name="settings__watch__settings_synced">Horloge-instellingen zijn up-to-date.</string>

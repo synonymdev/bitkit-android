@@ -12,10 +12,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
@@ -30,18 +33,25 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.ui.components.AuthCheckView
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheetPreview
+import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.Display
+import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SheetSize
+import to.bitkit.ui.components.Slider
 import to.bitkit.ui.components.Title
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.settings.SettingsButtonRow
+import to.bitkit.ui.components.settings.SettingsButtonValue
+import to.bitkit.ui.components.settings.SettingsSwitchRow
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.settingsViewModel
@@ -51,6 +61,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.wearlink.KeyLevel
+import java.math.BigDecimal
 import kotlin.time.Duration.Companion.seconds
 
 /** How often the sheet looks for a connected watch while it has none to pair. */
@@ -67,9 +78,12 @@ private val REFRESH_INTERVAL = 3.seconds
 fun WatchSheet(
     app: AppViewModel,
     viewModel: WatchSheetViewModel = hiltViewModel(),
+    quickPayViewModel: WatchQuickPayViewModel = hiltViewModel(),
 ) {
     val settings = settingsViewModel ?: return
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val quickPay by quickPayViewModel.uiState.collectAsStateWithLifecycle()
+    val authorization = quickPay.authorization
     val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
 
     LaunchedEffect(viewModel) { viewModel.onSheetOpen() }
@@ -88,19 +102,34 @@ fun WatchSheet(
         onDispose { viewModel.onSheetClose() }
     }
 
+    // Back leaves the watch's QuickPay for the watch; the PIN check, composed after this, takes Back first.
+    BackHandler(enabled = uiState.isQuickPayShown, onBack = viewModel::onQuickPayBack)
     Box {
-        Content(
-            uiState = uiState,
-            onPairClick = viewModel::onPairClick,
-            onPairClose = viewModel::onPairClose,
-            onPairConfirm = viewModel::onPairConfirm,
-            onUnpairClick = viewModel::onUnpairClick,
-            onEraseClick = viewModel::onEraseClick,
-            onStopWaitingClick = viewModel::onStopWaitingClick,
-            onDialogConfirm = viewModel::onDialogConfirm,
-            onDialogDismiss = viewModel::onDialogDismiss,
-            onDismiss = { app.hideSheet() },
-        )
+        PaymentAuthorizationHost(
+            useBiometrics = authorization?.useBiometrics,
+            pinDescriptionRes = R.string.security__pin_quickpay,
+            onCancel = quickPayViewModel::onAuthorizationCancelled,
+            onVerify = { authorization?.let(quickPayViewModel::onAuthorized) },
+        ) {
+            Content(
+                uiState = uiState,
+                quickPay = quickPay,
+                onPairClick = viewModel::onPairClick,
+                onPairClose = viewModel::onPairClose,
+                onPairConfirm = viewModel::onPairConfirm,
+                onUnpairClick = viewModel::onUnpairClick,
+                onEraseClick = viewModel::onEraseClick,
+                onStopWaitingClick = viewModel::onStopWaitingClick,
+                onDialogConfirm = viewModel::onDialogConfirm,
+                onDialogDismiss = viewModel::onDialogDismiss,
+                onQuickPayClick = viewModel::onQuickPayClick,
+                onQuickPayBack = viewModel::onQuickPayBack,
+                onQuickPayToggle = { quickPayViewModel.setEnabled(!quickPay.isEnabled) },
+                onQuickPayAmountChange = quickPayViewModel::setAmount,
+                onQuickPayLimitChange = quickPayViewModel::setDailyLimitMultiplier,
+                onDismiss = { app.hideSheet() },
+            )
+        }
         if (uiState.isAuthShown) {
             AuthCheckView(
                 appViewModel = app,
@@ -119,6 +148,7 @@ fun WatchSheet(
 private fun Content(
     uiState: WatchSheetUiState,
     modifier: Modifier = Modifier,
+    quickPay: WatchQuickPayUiState = WatchQuickPayUiState(),
     onPairClick: () -> Unit = {},
     onPairClose: () -> Unit = {},
     onPairConfirm: () -> Unit = {},
@@ -127,10 +157,16 @@ private fun Content(
     onStopWaitingClick: () -> Unit = {},
     onDialogConfirm: () -> Unit = {},
     onDialogDismiss: () -> Unit = {},
+    onQuickPayClick: () -> Unit = {},
+    onQuickPayBack: () -> Unit = {},
+    onQuickPayToggle: () -> Unit = {},
+    onQuickPayAmountChange: (Int) -> Unit = {},
+    onQuickPayLimitChange: (Int) -> Unit = {},
     onDismiss: () -> Unit = {},
 ) {
     val pairing = uiState.pairing
     val paired = uiState.paired
+    val isQuickPayShown = uiState.isQuickPayShown && pairing == null
     Column(
         modifier = modifier
             .sheetHeight(SheetSize.LARGE)
@@ -141,20 +177,38 @@ private fun Content(
     ) {
         SheetTopBar(
             titleText = stringResource(
-                if (pairing == null) R.string.settings__watch__nav_title else R.string.settings__watch__pair_title,
+                when {
+                    isQuickPayShown -> R.string.settings__watch__quickpay
+                    pairing == null -> R.string.settings__watch__nav_title
+                    else -> R.string.settings__watch__pair_title
+                },
             ),
+            onBack = onQuickPayBack.takeIf { isQuickPayShown },
         )
         VerticalSpacer(16.dp)
         when {
+            isQuickPayShown -> WatchQuickPay(
+                state = quickPay,
+                onToggle = onQuickPayToggle,
+                onAmountChange = onQuickPayAmountChange,
+                onLimitChange = onQuickPayLimitChange,
+            )
             pairing != null -> Pairing(step = pairing, onClose = onPairClose, onConfirm = onPairConfirm)
             paired != null -> Paired(
                 watch = paired,
+                isQuickPayEnabled = quickPay.isEnabled,
+                onQuickPayClick = onQuickPayClick,
                 onUnpairClick = onUnpairClick,
                 onEraseClick = onEraseClick,
                 onStopWaitingClick = onStopWaitingClick,
                 onDismiss = onDismiss,
             )
-            else -> Unpaired(uiState = uiState, onPairClick = onPairClick)
+            else -> Unpaired(
+                uiState = uiState,
+                isQuickPayEnabled = quickPay.isEnabled,
+                onQuickPayClick = onQuickPayClick,
+                onPairClick = onPairClick,
+            )
         }
         VerticalSpacer(16.dp)
     }
@@ -182,6 +236,8 @@ private fun Content(
 @Composable
 private fun ColumnScope.Unpaired(
     uiState: WatchSheetUiState,
+    isQuickPayEnabled: Boolean,
+    onQuickPayClick: () -> Unit,
     onPairClick: () -> Unit,
 ) {
     val connected = uiState.connected
@@ -197,6 +253,8 @@ private fun ColumnScope.Unpaired(
         color = Colors.White64,
         modifier = Modifier.testTag("PairedWatchStatus")
     )
+    VerticalSpacer(16.dp)
+    QuickPayRow(isEnabled = isQuickPayEnabled, onClick = onQuickPayClick)
     Illustration(R.drawable.phone)
     PrimaryButton(
         text = stringResource(R.string.settings__watch__pair_button),
@@ -211,6 +269,8 @@ private fun ColumnScope.Unpaired(
 @Composable
 private fun ColumnScope.Paired(
     watch: PairedWatch,
+    isQuickPayEnabled: Boolean,
+    onQuickPayClick: () -> Unit,
     onUnpairClick: () -> Unit,
     onEraseClick: () -> Unit,
     onStopWaitingClick: () -> Unit,
@@ -268,6 +328,8 @@ private fun ColumnScope.Paired(
         )
         return
     }
+    VerticalSpacer(16.dp)
+    QuickPayRow(isEnabled = isQuickPayEnabled, onClick = onQuickPayClick)
     Illustration(if (watch.keyLevel == null) R.drawable.shield else R.drawable.shield_check)
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         SecondaryButton(
@@ -294,6 +356,99 @@ private fun ColumnScope.Paired(
         testTag = "PairedWatchErase",
     )
 }
+
+@Composable
+private fun QuickPayRow(
+    isEnabled: Boolean,
+    onClick: () -> Unit,
+) {
+    SettingsButtonRow(
+        title = stringResource(R.string.settings__watch__quickpay),
+        value = SettingsButtonValue.StringValue(
+            stringResource(if (isEnabled) R.string.settings__bg__on else R.string.settings__bg__off),
+        ),
+        onClick = onClick,
+        modifier = Modifier.testTag("PairedWatchQuickPay")
+    )
+}
+
+/**
+ * The watch's own QuickPay: the switch, the amount of one payment and the daily limit, with the sliders of the
+ * phone's QuickPay settings, and what the paired watch spent under QuickPay today.
+ */
+@Composable
+private fun ColumnScope.WatchQuickPay(
+    state: WatchQuickPayUiState,
+    onToggle: () -> Unit,
+    onAmountChange: (Int) -> Unit,
+    onLimitChange: (Int) -> Unit,
+) {
+    val amountSteps = remember { persistentListOf(1, 5, 10, 20, 50) }
+    val limitSteps = remember { persistentListOf(1, 3, 5, 10, 50) }
+    val multiplierFormat = stringResource(R.string.settings__quickpay__settings__multiplier_format)
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .verticalScroll(rememberScrollState())
+    ) {
+        SettingsSwitchRow(
+            title = stringResource(R.string.settings__watch__quickpay),
+            isChecked = state.isEnabled,
+            onClick = onToggle,
+            modifier = Modifier.testTag("PairedWatchQuickPayToggle")
+        )
+        VerticalSpacer(16.dp)
+        if (!state.isPhoneQuickPayEnabled) {
+            BodyMSB(
+                text = stringResource(R.string.settings__watch__quickpay_phone_off),
+                modifier = Modifier.testTag("PairedWatchQuickPayPhoneOff")
+            )
+            VerticalSpacer(16.dp)
+        }
+        BodyM(
+            text = stringResource(R.string.settings__watch__quickpay_text).replace("{amount}", "${state.amount}"),
+            color = Colors.White64,
+        )
+        VerticalSpacer(32.dp)
+        Caption13Up(text = stringResource(R.string.settings__quickpay__settings__label), color = Colors.White64)
+        VerticalSpacer(16.dp)
+        Slider(
+            value = state.amount,
+            steps = amountSteps,
+            onValueChange = onAmountChange,
+            stopTestTag = { "PairedWatchQuickPayAmountStop-${amountSteps[it]}" },
+            modifier = Modifier.testTag("PairedWatchQuickPayAmount")
+        )
+        VerticalSpacer(32.dp)
+        Caption13Up(text = stringResource(R.string.settings__quickpay__settings__daily_label), color = Colors.White64)
+        VerticalSpacer(16.dp)
+        BodyM(
+            text = stringResource(R.string.settings__watch__quickpay_daily_text)
+                .replace("{limit}", "${state.amount * state.dailyLimitMultiplier}"),
+            color = Colors.White64,
+        )
+        VerticalSpacer(16.dp)
+        Slider(
+            value = state.dailyLimitMultiplier,
+            steps = limitSteps,
+            onValueChange = onLimitChange,
+            formatLabel = { multiplierFormat.replace("{multiplier}", it.toString()) },
+            stopTestTag = { "PairedWatchQuickPayLimitStop-${limitSteps[it]}" },
+            modifier = Modifier.testTag("PairedWatchQuickPayLimit")
+        )
+        state.spentTodayCents?.let { cents ->
+            VerticalSpacer(32.dp)
+            BodyM(
+                text = stringResource(R.string.settings__watch__quickpay_spent).replace("{spent}", dollars(cents)),
+                color = Colors.White64,
+                modifier = Modifier.testTag("PairedWatchSpentToday")
+            )
+        }
+    }
+}
+
+/** [cents] as dollars with two decimals, as the QuickPay limits read. */
+private fun dollars(cents: Long): String = BigDecimal.valueOf(cents, 2).toPlainString()
 
 @Composable
 private fun ColumnScope.Pairing(
@@ -492,3 +647,18 @@ private fun PreviewPaired() {
         }
     }
 }
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewQuickPay() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            Content(
+                uiState = WatchSheetUiState(isLoading = false, isQuickPayShown = true),
+                quickPay = WatchQuickPayUiState(isEnabled = true, amount = 5, dailyLimitMultiplier = 3, spentTodayCents = 125),
+                modifier = Modifier.sheetHeight(),
+            )
+        }
+    }
+}
+

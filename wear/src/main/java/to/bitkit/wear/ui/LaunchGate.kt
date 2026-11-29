@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui
 
+import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.nfc.NfcTapFilter
 import to.bitkit.wear.utils.Logger
@@ -15,6 +16,7 @@ import javax.inject.Singleton
 class LaunchGate @Inject constructor(
     private val tapFilter: NfcTapFilter,
     private val sendMonitor: SendMonitor,
+    private val handoffs: HandoffStore,
 ) {
     companion object {
         private const val TAG = "LaunchGate"
@@ -26,9 +28,12 @@ class LaunchGate @Inject constructor(
     /**
      * What to show for [request], read from an intent, or null for nothing. For a tapped tag, [isTap], a request
      * that is no [LaunchRequest.Send] becomes the tag's refusal, and a repeat of the last tap, told by the request
-     * or else by [tapData], the tag's first record, is dropped.
+     * or else by [tapData], the tag's first record, is dropped. A [LaunchRequest.Handoff] becomes the send of the
+     * request the phone handed over under its id, taken once; one dropped for a send under way is reported to the
+     * phone as busy.
      */
     fun admit(request: LaunchRequest?, isTap: Boolean = false, tapData: String? = null): LaunchRequest? {
+        if (request is LaunchRequest.Handoff && !isTap) return admitHandoff(request)
         val asked = if (isTap) request as? LaunchRequest.Send ?: LaunchRequest.TagRefused else request
         if (isTap) {
             val tapped = (asked as? LaunchRequest.Send)?.input ?: tapData.orEmpty()
@@ -47,5 +52,18 @@ class LaunchGate @Inject constructor(
             return null
         }
         return asked
+    }
+
+    private fun admitHandoff(request: LaunchRequest.Handoff): LaunchRequest? {
+        val input = handoffs.take(request.id) ?: run {
+            Logger.info("Dropped a handed-off request that is unknown, taken or too late", context = TAG)
+            return null
+        }
+        if (isSending) {
+            Logger.info("Dropped a handed-off request during a send", context = TAG)
+            handoffs.onDropped(request.id)
+            return null
+        }
+        return LaunchRequest.handedOff(input)
     }
 }

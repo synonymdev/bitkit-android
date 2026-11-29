@@ -4,8 +4,10 @@ import android.content.Intent
 import android.nfc.NdefMessage
 import android.nfc.NfcAdapter
 import androidx.core.content.IntentCompat
+import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentRequest
+import to.bitkit.wearlink.LinkHandoff
 import to.bitkit.wearlink.LinkPaths
 
 /** What an intent that opened the app asks for, beyond showing it. */
@@ -16,7 +18,13 @@ sealed interface LaunchRequest {
      * or tap arrived, so QuickPay can tell whether the wearer left since; 0 until the activity sets it, which counts
      * every pause.
      */
-    data class Send(val input: String, val pausesAtArrival: Long = 0) : LaunchRequest
+    data class Send(val input: String, val pausesAtArrival: Long = 0, val isHandoff: Boolean = false) : LaunchRequest
+
+    /**
+     * Open the payment request the paired phone handed over under [id], which the link names alone: the request is
+     * taken from what arrived over the link ([to.bitkit.wear.data.HandoffStore]), so any app may send the link.
+     */
+    data class Handoff(val id: String) : LaunchRequest
 
     /** Show the receive QR, as from the tile. */
     data object Receive : LaunchRequest
@@ -43,6 +51,9 @@ sealed interface LaunchRequest {
         fun from(action: String?, data: String?, open: String?, tagTexts: List<String>? = null): LaunchRequest? {
             if (open == OPEN_RECEIVE) return Receive
             if (action == Intent.ACTION_VIEW && data?.lowercase()?.startsWith(LinkPaths.PAIR_URI) == true) return Pair
+            if (action == Intent.ACTION_VIEW && data?.lowercase()?.startsWith("${LinkPaths.PAY_URI}?") == true) {
+                return handoffId(data)?.let(::Handoff)
+            }
             val input = when (action) {
                 Intent.ACTION_VIEW -> data
                 NfcAdapter.ACTION_NDEF_DISCOVERED -> tagInput(data, tagTexts)
@@ -63,6 +74,23 @@ sealed interface LaunchRequest {
             val text = if (tagTexts != null) NdefCodec.payableText(tagTexts) else data
             return text?.takeIf { it.isNotBlank() }?.let(::nfcPaymentRequest)
         }
+
+        /**
+         * The send of a payment request the paired phone handed over, [input] as the phone read it: a Lightning
+         * request, a BOLT11 invoice with or without its `lightning:` scheme. Null for anything else, which the
+         * watch refuses. It never goes out under QuickPay.
+         */
+        fun handedOff(input: String): Send? {
+            val link = HandoffStore.lightningLink(input) ?: return null
+            val send = from(Intent.ACTION_VIEW, link, open = null) as? Send ?: return null
+            return send.copy(isHandoff = true)
+        }
+
+        /** The request id the handoff link [data] names, or null for a link without one the phone makes. */
+        private fun handoffId(data: String): String? = data.substringAfter('?').split('&')
+            .firstOrNull { it.startsWith("${LinkPaths.PAY_ID}=") }
+            ?.substringAfter('=')
+            ?.takeIf(LinkHandoff::isId)
 
         fun from(intent: Intent?): LaunchRequest? =
             intent?.let { from(it.action, it.dataString, it.getStringExtra(EXTRA_OPEN), it.tagTexts()) }

@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -269,6 +271,40 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(true, false), appliedSettings.map { it.isQuickPayEnabled })
         assertEquals(NOW + 5_000, appliedSettings.last().changedAtMs)
+    }
+
+    @Test
+    fun `the watch's own quickpay limits are pushed with the settings`() = test {
+        setUp()
+        pair()
+        nowMs += 5_000
+
+        settings.update { it.copy(isWatchQuickPayEnabled = true, watchQuickPayAmount = 1) }
+        runCurrent()
+        settings.update { it.copy(watchQuickPayDailyLimitMultiplier = 3) }
+        runCurrent()
+
+        assertEquals(listOf(false, true, true), appliedSettings.map { it.isWatchQuickPayEnabled })
+        assertEquals(5, appliedSettings.first().watchQuickPayAmount)
+        assertEquals(1, appliedSettings.last().watchQuickPayAmount)
+        assertEquals(3, appliedSettings.last().watchQuickPayDailyLimitMultiplier)
+    }
+
+    @Test
+    fun `the watch's spend today is what it said for the phone's day, and nothing without a pairing`() = test {
+        setUp()
+        assertNull(sut.watchSpentTodayCents.first())
+        pair()
+        assertEquals(0L, sut.watchSpentTodayCents.first())
+        val today = clock.now().toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
+
+        watchLink.publishQuickPay(QuickPayDoc(today, 250))
+        runCurrent()
+        assertEquals(250L, sut.watchSpentTodayCents.first())
+
+        watchLink.publishQuickPay(QuickPayDoc("2000-01-01", 900))
+        runCurrent()
+        assertEquals(0L, sut.watchSpentTodayCents.first())
     }
 
     @Test

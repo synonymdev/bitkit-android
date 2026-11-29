@@ -167,8 +167,9 @@ class QuickPayRepo @Inject constructor(
     }
 
     /**
-     * Queues [change] behind every earlier settings call, so changes are decided in call order. When payments need a
-     * PIN and [change] enables QuickPay or raises one of its limits against the settings current at that point, it
+     * Queues [change] behind every earlier settings call, so changes are decided in call order. When [change] needs
+     * the PIN ([QuickPayChange.needsAuth]) and enables QuickPay or raises one of its limits against the settings
+     * current at that point, it
      * saves nothing and opens a check in [pendingSettingsChange], or is ignored while a check is already open. Any
      * other change saves at once and closes an open check. The result completes once the change is decided.
      */
@@ -211,7 +212,7 @@ class QuickPayRepo @Inject constructor(
         var next = open
         settingsStore.update { settings ->
             when {
-                !settings.requiresPaymentAuth || !change.isRaise(settings) -> {
+                !change.needsAuth(settings) || !change.isRaise(settings) -> {
                     next = null
                     change.applyTo(settings)
                 }
@@ -1105,10 +1106,15 @@ class QuickPayAuthorization(
     val useBiometrics: Boolean,
 )
 
-/** One QuickPay setting the user asked to change, with its new value. */
+/**
+ * One QuickPay setting the user asked to change, with its new value. A raise asks for the PIN or biometric check
+ * when [needsAuth]: for the phone's own QuickPay while payments need the PIN, for the watch's whenever the app has a
+ * PIN, since the watch has none of its own to ask for.
+ */
 sealed interface QuickPayChange {
     fun isRaise(settings: SettingsData): Boolean
     fun applyTo(settings: SettingsData): SettingsData
+    fun needsAuth(settings: SettingsData): Boolean = settings.requiresPaymentAuth
 
     data class Enabled(val value: Boolean) : QuickPayChange {
         override fun isRaise(settings: SettingsData) = value && !settings.isQuickPayEnabled
@@ -1123,6 +1129,24 @@ sealed interface QuickPayChange {
     data class DailyLimitMultiplier(val value: Int) : QuickPayChange {
         override fun isRaise(settings: SettingsData) = value > settings.quickPayDailyLimitMultiplier
         override fun applyTo(settings: SettingsData) = settings.copy(quickPayDailyLimitMultiplier = value)
+    }
+
+    data class WatchEnabled(val value: Boolean) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value && !settings.isWatchQuickPayEnabled
+        override fun applyTo(settings: SettingsData) = settings.copy(isWatchQuickPayEnabled = value)
+        override fun needsAuth(settings: SettingsData) = settings.isPinEnabled
+    }
+
+    data class WatchAmount(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayAmount
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayAmount = value)
+        override fun needsAuth(settings: SettingsData) = settings.isPinEnabled
+    }
+
+    data class WatchDailyLimitMultiplier(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayDailyLimitMultiplier
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayDailyLimitMultiplier = value)
+        override fun needsAuth(settings: SettingsData) = settings.isPinEnabled
     }
 }
 
