@@ -19,7 +19,6 @@
     <string name="home__toggle_unit">Сменить единицу</string>
     <string name="nfc__open_settings">Открыть настройки NFC</string>
     <string name="nfc__service_description">Запрос на оплату Bitkit</string>
-    <string name="onboarding__from_phone">С телефона</string>
     <string name="onboarding__restore">Восстановить</string>
     <string name="pair__confirm">Совпадают</string>
     <string name="pair__done">Сопряжено</string>
@@ -80,7 +79,6 @@
     <string name="send__sent">Отправлено</string>
     <string name="send__unknown">Проверьте активность</string>
     <string name="send__waiting">Ожидание сети</string>
-    <string name="settings__pair">Сопрячь телефон</string>
     <string name="settings__phone">Телефон</string>
     <string name="settings__phone_settings">Настройки телефона</string>
     <string name="settings__phone_settings_failed">Не удалось импортировать</string>

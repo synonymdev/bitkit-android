@@ -19,7 +19,6 @@
     <string name="home__toggle_unit">Eenheid wisselen</string>
     <string name="nfc__open_settings">NFC-instellingen openen</string>
     <string name="nfc__service_description">Bitkit-betaalverzoek</string>
-    <string name="onboarding__from_phone">Vanaf telefoon</string>
     <string name="onboarding__restore">Herstellen</string>
     <string name="pair__confirm">Gelijk</string>
     <string name="pair__done">Gekoppeld</string>
@@ -78,7 +77,6 @@
     <string name="send__sent">Verzonden</string>
     <string name="send__unknown">Bekijk activiteit</string>
     <string name="send__waiting">Wachten op netwerk</string>
-    <string name="settings__pair">Telefoon koppelen</string>
     <string name="settings__phone">Telefoon</string>
     <string name="settings__phone_settings">Telefooninstellingen</string>
     <string name="settings__phone_settings_failed">Importeren mislukt</string>

@@ -19,7 +19,6 @@
     <string name="home__toggle_unit">Canvia la unitat</string>
     <string name="nfc__open_settings">Obre la configuració de l\'NFC</string>
     <string name="nfc__service_description">Sol·licitud de pagament de Bitkit</string>
-    <string name="onboarding__from_phone">Des del telèfon</string>
     <string name="onboarding__restore">Restaurar</string>
     <string name="pair__confirm">Coincideixen</string>
     <string name="pair__done">Vinculat</string>
@@ -79,7 +78,6 @@
     <string name="send__sent">Enviat</string>
     <string name="send__unknown">Revisa l\'activitat</string>
     <string name="send__waiting">Esperant la xarxa</string>
-    <string name="settings__pair">Vincula el telèfon</string>
     <string name="settings__phone">Telèfon</string>
     <string name="settings__phone_settings">Configuració del telèfon</string>
     <string name="settings__phone_settings_failed">No s\'ha pogut importar</string>

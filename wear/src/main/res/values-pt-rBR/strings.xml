@@ -19,7 +19,6 @@
     <string name="home__toggle_unit">Alternar unidade</string>
     <string name="nfc__open_settings">Abrir configurações de NFC</string>
     <string name="nfc__service_description">Solicitação de pagamento Bitkit</string>
-    <string name="onboarding__from_phone">Do celular</string>
     <string name="onboarding__restore">Restaurar</string>
     <string name="pair__confirm">Coincidem</string>
     <string name="pair__done">Pareado</string>
@@ -79,7 +78,6 @@
     <string name="send__sent">Enviado</string>
     <string name="send__unknown">Veja a atividade</string>
     <string name="send__waiting">Aguardando a rede</string>
-    <string name="settings__pair">Parear celular</string>
     <string name="settings__phone">Celular</string>
     <string name="settings__phone_settings">Ajustes do celular</string>
     <string name="settings__phone_settings_failed">Não foi possível importar</string>
