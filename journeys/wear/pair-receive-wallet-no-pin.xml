@@ -9,11 +9,10 @@
     the watch's serial.
   </description>
   <actions>
-    <action>On the watch, tap From phone (tag "WatchOnboardingFromPhone") and verify "WatchPairWaiting" is listed</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchPairError" reading "Set a PIN in Bitkit first, then pair your watch."</action>
     <action>Verify the phone never listed "PairedWatchCode"</action>
-    <action>Verify the watch lists "WatchPairError" reading "Couldn't pair", or already "WatchOnboardingFromPhone" again</action>
+    <action>Verify the watch lists "WatchPairError" reading "Couldn't pair", or "WatchOnboardingRestore" (the Pair screen may have closed already, or never opened, as the phone ends before the code)</action>
     <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists no seed file</action>
     <action>On the phone, tap OK (tag "PairedWatchPairClose") and verify "PairedWatchPair" is listed, not "PairedWatchName"</action>
   </actions>
