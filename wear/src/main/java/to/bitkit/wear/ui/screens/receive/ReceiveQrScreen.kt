@@ -64,6 +64,7 @@ import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.modifiers.clickableAlpha
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.ui.theme.SpendingTheme
 import kotlin.time.Duration.Companion.minutes
 
 /** The QR's side as a share of the screen: the largest square inside the round screen (1/√2). */
@@ -212,7 +213,7 @@ internal fun ReceiveQrContent(
     onQrTouch: () -> Unit = {},
     onShowClick: () -> Unit = {},
     onNfcSettingsClick: () -> Unit = {},
-) {
+) = SpendingTheme {
     val qrContent = uiState.qrContent
     val paidAmount = uiState.paidAmount
     // Kept here, above the paid check, so that the decision outlives ambient mode.
