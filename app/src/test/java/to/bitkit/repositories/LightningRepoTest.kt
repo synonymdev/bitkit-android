@@ -163,6 +163,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val lnurlService = mock<LnurlService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
+    private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val electrumProbeService = mock<ElectrumProbeService>()
     private val urlValidator = UrlValidator { Result.success(Unit) }
@@ -180,7 +181,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.start(anyOrNull(), any())).thenReturn(Unit)
         whenever { electrumProbeService.probe(any(), any()) }.thenReturn(Result.success(Unit))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.CONNECTED))
+        whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(true)
         sut = LightningRepo(
@@ -634,6 +635,52 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(event, update.event)
         assertNull(update.settledReceiveAddress)
         verify(cacheStore, never()).invalidateReceiveOnchainAddress(any())
+    }
+
+    @Test
+    fun `start drops a node that stopped itself`() = test {
+        startNodeForTesting()
+        stubStoppedNode()
+
+        sut.start(shouldRetry = false)
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `sync retry restarts a node that stopped itself`() = test {
+        startNodeForTesting()
+        stubStoppedNode()
+        var isSyncFailing = true
+        whenever(lightningService.sync()).doSuspendableAnswer { check(!isSyncFailing) { "node not running" } }
+
+        sut.sync()
+        isSyncFailing = false
+        testScheduler.advanceTimeBy(16.seconds)
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a returning network restarts a node that stopped itself`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        stubStoppedNode()
+
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    private suspend fun stubStoppedNode() {
+        var hasStoppedNode = true
+        whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }
+        whenever(lightningService.stop()).doSuspendableAnswer { hasStoppedNode = false }
     }
 
     @Test

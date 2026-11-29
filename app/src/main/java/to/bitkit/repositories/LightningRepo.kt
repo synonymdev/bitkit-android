@@ -249,6 +249,8 @@ class LightningRepo @Inject constructor(
                         return@collect
                     }
 
+                    if (restartStoppedNode()) return@collect
+
                     if (_lightningState.value.nodeLifecycleState.isRunning()) {
                         scheduleOrdinaryFollowupRetry()
                     }
@@ -285,6 +287,7 @@ class LightningRepo @Inject constructor(
                 }
 
                 delay(SYNC_RETRY_DELAY_MS)
+                if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
                 sync().onSuccess {
                     Logger.info("Sync retry succeeded", context = TAG)
@@ -294,6 +297,30 @@ class LightningRepo @Inject constructor(
             }
         }
         syncRetryJob.set(job)
+    }
+
+    /**
+     * Replaces a node that stopped itself, which ldk-node does after a panic: the lifecycle still reads as running.
+     *
+     * @return true when the node had stopped and a new start was launched
+     */
+    private fun restartStoppedNode(): Boolean {
+        if (!_lightningState.value.nodeLifecycleState.isRunning() || !lightningService.hasStoppedNode) return false
+
+        Logger.warn("LDK node stopped itself, restarting it", context = TAG)
+        val stops = stopRequestCount.get()
+        scope.launch {
+            whileStartPending {
+                startNode(
+                    walletIndex = lightningService.currentWalletIndex,
+                    // A retry would cancel a pending background stop; the next trigger starts it again.
+                    shouldRetry = false,
+                    shouldCancelPendingStop = false,
+                    stopRequestsSeen = stops,
+                )
+            }
+        }
+        return true
     }
 
     /**
@@ -448,6 +475,7 @@ class LightningRepo @Inject constructor(
                 Logger.info("Skipped start because a stop was requested", context = TAG)
                 return@withLock Result.failure(NodeStartYieldedToStopError(null))
             }
+            dropStoppedNode()
             initialLifecycleState = _lightningState.value.nodeLifecycleState
             if (initialLifecycleState.isRunningOrStarting()) {
                 return@withLock skipStartForRunningNode(
@@ -610,6 +638,11 @@ class LightningRepo @Inject constructor(
         }
 
         result
+    }
+
+    // A node that panicked stopped itself and refuses to start again, so drop it and build a new one.
+    private suspend fun dropStoppedNode() {
+        if (lightningService.hasStoppedNode) stopLocked()
     }
 
     private suspend fun adoptRunningNode(): Result<Unit> {
