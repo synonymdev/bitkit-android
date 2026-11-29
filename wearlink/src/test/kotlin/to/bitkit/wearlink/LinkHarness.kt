@@ -214,6 +214,7 @@ class RecordingPeer : PeerStateListener {
 
     override suspend fun clearPeerState() {
         clearFailure?.let { throw it }
+        invoices = null
         quickPay = null
         sends = null
         clears++

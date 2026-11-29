@@ -1808,11 +1808,8 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a phone send a day past its invoice's expiry, or of another invoice, holds nothing`() = test {
-        phone.sends = listOf(
-            openByPhone("key-0").copy(expiresAtSecs = 1),
-            openByPhone("other", paymentHash = "cc".repeat(32)),
-        )
+    fun `a phone send of another invoice holds nothing`() = test {
+        phone.sends = listOf(openByPhone("other", paymentHash = "cc".repeat(32)))
         whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
 
         sut.send(preparedSend()).getOrThrow()

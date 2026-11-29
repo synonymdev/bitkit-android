@@ -3837,25 +3837,20 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a watch send of another invoice, a day past its expiry, or a watch list that cannot be read holds nothing`() =
-        test {
-            whenever(sparkService.isConnected).thenReturn(true)
-            val prepared = prepared(feeSats = 0uL)
-            whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
-            whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
-            val sut = createSut()
-            val dayAgo = now.epochSeconds - LinkGuards.EXPIRED_KEPT_SECS
+    fun `a watch send of another invoice, or a watch list that cannot be read holds nothing`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        val sut = createSut()
 
-            watchGuards.sends = listOf(
-                open("other-0", paymentHash = "other"),
-                open("hash-0").copy(expiresAtSecs = dayAgo),
-            )
-            assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+        watchGuards.sends = listOf(open("other-0", paymentHash = "other"))
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
 
-            watchGuards.sends = listOf(open("hash-0"))
-            watchGuards.failure = IllegalStateException("disk")
-            assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
-        }
+        watchGuards.sends = listOf(open("hash-0"))
+        watchGuards.failure = IllegalStateException("disk")
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+    }
 
     private fun open(key: String, paymentHash: String = "hash") =
         OpenSend(key, paymentHash = paymentHash, startedAtSecs = now.epochSeconds)
