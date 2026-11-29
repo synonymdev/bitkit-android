@@ -26,7 +26,9 @@ data class ControlDoc(val state: State) {
 
 /**
  * Phone to watch: the phone's settings the watch adopts, as the phone's settings backup names them, and when the
- * phone last changed them, by the phone's clock in epoch milliseconds.
+ * phone last changed them, by the phone's clock in epoch milliseconds. The three `watch…` values are the watch's own
+ * QuickPay limits, set on the phone; a phone that predates them sends none, and their defaults leave QuickPay off on
+ * the watch.
  */
 @Serializable
 data class SettingsDoc(
@@ -37,7 +39,35 @@ data class SettingsDoc(
     val quickPayAmount: Int = 0,
     val quickPayDailyLimitMultiplier: Int = 0,
     val changedAtMs: Long = 0,
+    val isWatchQuickPayEnabled: Boolean = false,
+    val watchQuickPayAmount: Int = 0,
+    val watchQuickPayDailyLimitMultiplier: Int = 0,
 )
+
+/**
+ * Phone to watch, a one-shot message: a payment request the phone's user handed to the watch, [input] as the phone
+ * read it, to be reviewed and held to pay there, never paid under QuickPay. [id] is random per request and names it
+ * in the answer and in the link that brings the watch app up.
+ */
+@Serializable
+data class PayRequestDoc(val id: String, val input: String) {
+    override fun toString(): String = "PayRequestDoc(id=$id)"
+}
+
+/** Watch to phone, a one-shot message: what the watch did with the request [id]. Not the payment's outcome. */
+@Serializable
+data class PayResultDoc(val id: String, val result: PayResult)
+
+enum class PayResult {
+    /** Kept for the link that brings the watch app up on the request's review. */
+    Received,
+
+    /** A send is under way on the watch, so the request was dropped. */
+    Busy,
+
+    /** Not a request the watch takes, or one it already took or that came too late. */
+    Refused,
+}
 
 /** Watch to phone: what the watch has applied, and whether it still holds the pairing. */
 @Serializable
