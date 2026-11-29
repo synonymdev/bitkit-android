@@ -9,7 +9,8 @@ import java.util.WeakHashMap
 
 /**
  * Blocks screenshots, screen recording and the recents preview while the calling screen is shown, as the phone's
- * `BlockScreenshots` does. Only applies in release builds, as on the phone, so debug builds can be captured for testing.
+ * `BlockScreenshots` does. Only applies in release builds, as on the phone, so debug builds can be captured for
+ * testing.
  */
 @Composable
 fun BlockScreenshots() {
