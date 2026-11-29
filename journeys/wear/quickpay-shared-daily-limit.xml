@@ -24,11 +24,11 @@
     <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
     <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;first&gt;</action>
     <action>Run `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;first&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 20 s until "WatchSendSent" is listed on the watch, touching nothing, and verify `adb -s $WATCH logcat -d -s BitkitWear` lists "Skipped the hold to pay under QuickPay": the watch paid by QuickPay</action>
+    <action>Wait up to 20 s, touching nothing, until `adb -s $WATCH logcat -d -s BitkitWear` lists "Finished send with outcome 'Sent'", and verify it also lists "Skipped the hold to pay under QuickPay": the watch paid by QuickPay. Read the log, not a dump: the Sent screen's confetti keeps a dump waiting past the 2 s it shows (README › The confetti)</action>
     <action>Wait 5 s for the watch's count to reach the phone</action>
     <action>Run `../bitkit-docker/spark invoice N` and note the BOLT11 invoice it prints as &lt;second&gt;</action>
     <action>Run `adb -s $PHONE shell am start -a android.intent.action.VIEW -d "lightning:&lt;second&gt;" to.bitkit.dev`</action>
     <action>Wait up to 15 s until the phone shows the review with the swipe (tags "SendConfirm" and "GRAB"), and verify `adb -s $PHONE logcat -d -s APP` lists "Skipping QuickPay: daily spend '&lt;about 300&gt;' + '&lt;about 300&gt;' exceeds cap '500'": the day's limit counts the watch's payment, not an unreadable count (which shows as 10^18)</action>
-    <action>Swipe "GRAB" to pay, complete authorization if requested, and verify it ends on the sent sheet</action>
+    <action>Swipe "GRAB" to pay; if the "Are You Sure?" dialog then warns about sending over 50% of the balance, tap "Yes, Send" (tag "DialogConfirm"). Complete authorization if requested, and verify it ends on the sent sheet</action>
   </actions>
 </journey>
