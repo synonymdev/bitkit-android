@@ -307,22 +307,22 @@ class LightningRepo @Inject constructor(
     private fun restartStoppedNode(): Boolean {
         // Read before the checks, so a stop that lands after them wins over this start.
         val stops = stopRequestCount.get()
-        // A pending background stop or a start in flight already takes care of the node.
-        if (pendingStopJob.get()?.isActive == true || pendingStartCount.value > 0) return false
+        // A pending background stop takes care of the node.
+        if (pendingStopJob.get()?.isActive == true) return false
         if (!_lightningState.value.nodeLifecycleState.isRunning() || !lightningService.hasStoppedNode) return false
+        // Counted before launching, so neither a start in flight nor a second trigger gets another start.
+        if (!pendingStartCount.compareAndSet(expect = 0, update = 1)) return false
 
         Logger.warn("LDK node stopped itself, restarting it", context = TAG)
         scope.launch {
-            whileStartPending {
-                startNode(
-                    walletIndex = lightningService.currentWalletIndex,
-                    // A retry would cancel a pending background stop; the next trigger starts it again.
-                    shouldRetry = false,
-                    shouldCancelPendingStop = false,
-                    stopRequestsSeen = stops,
-                )
-            }
-        }
+            startNode(
+                walletIndex = lightningService.currentWalletIndex,
+                // A retry would cancel a pending background stop; the next trigger starts it again.
+                shouldRetry = false,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stops,
+            )
+        }.invokeOnCompletion { pendingStartCount.update { it - 1 } }
         return true
     }
 

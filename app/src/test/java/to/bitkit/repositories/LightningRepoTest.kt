@@ -677,6 +677,39 @@ class LightningRepoTest : BaseUnitTest() {
         verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
     }
 
+    @Test
+    fun `a second trigger does not restart a stopped node while a restart is in flight`() = test {
+        startNodeForTesting()
+        val startGate = CompletableDeferred<Unit>()
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { startGate.await() }
+        whenever(lightningService.hasStoppedNode).thenReturn(true)
+
+        repeat(2) {
+            isOnline.value = ConnectivityState.DISCONNECTED
+            testScheduler.runCurrent()
+            isOnline.value = ConnectivityState.CONNECTED
+            testScheduler.runCurrent()
+        }
+        startGate.complete(Unit)
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a pending background stop wins over restarting a stopped node`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        stubStoppedNode()
+
+        sut.stopDebounced()
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        sut.cancelPendingStop()
+    }
+
     private suspend fun stubStoppedNode() {
         var hasStoppedNode = true
         whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }

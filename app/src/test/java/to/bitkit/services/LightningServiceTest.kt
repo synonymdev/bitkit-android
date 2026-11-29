@@ -922,6 +922,19 @@ class LightningServiceTest : BaseUnitTest() {
         assertEquals(true, sut.hasStoppedNode)
     }
 
+    @Test
+    fun `a node the app is stopping does not count as stopped by itself`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        sut.start()
+        var wasStoppedDuringStop: Boolean? = null
+        whenever(node.stop()).thenAnswer { wasStoppedDuringStop = sut.hasStoppedNode }
+
+        sut.stop()
+
+        assertEquals(false, wasStoppedDuringStop)
+    }
+
     private class GateFixture(
         scope: CoroutineScope,
         val gated: LightningService,
