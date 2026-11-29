@@ -20,7 +20,9 @@
     <string name="nfc__open_settings">Открыть настройки NFC</string>
     <string name="nfc__service_description">Запрос на оплату Bitkit</string>
     <string name="onboarding__restore">Восстановить</string>
+    <string name="onboarding__start_on_phone">Начните на телефоне</string>
     <string name="pair__confirm">Совпадают</string>
+    <string name="pair__connecting">Подключение…</string>
     <string name="pair__done">Сопряжено</string>
     <string name="pair__error_cancelled">Отменено</string>
     <string name="pair__error_different_wallet">Другой кошелёк</string>
@@ -28,7 +30,6 @@
     <string name="pair__error_timeout">Время истекло</string>
     <string name="pair__error_unverified">Часы не проверены</string>
     <string name="pair__error_update">Обновите Bitkit</string>
-    <string name="pair__waiting">Начните на телефоне</string>
     <string name="receive__error">Счёт не создан</string>
     <string name="receive__hidden">QR скрыт</string>
     <string name="receive__new">Новый счёт</string>

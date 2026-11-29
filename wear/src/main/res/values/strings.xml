@@ -20,7 +20,9 @@
     <string name="nfc__open_settings">Open NFC settings</string>
     <string name="nfc__service_description">Bitkit payment request</string>
     <string name="onboarding__restore">Restore</string>
+    <string name="onboarding__start_on_phone">Start on phone</string>
     <string name="pair__confirm">Match</string>
+    <string name="pair__connecting">Connecting…</string>
     <string name="pair__done">Paired</string>
     <string name="pair__error_cancelled">Cancelled</string>
     <string name="pair__error_different_wallet">Different wallet</string>
@@ -28,7 +30,6 @@
     <string name="pair__error_timeout">Timed out</string>
     <string name="pair__error_unverified">Watch not verified</string>
     <string name="pair__error_update">Update Bitkit</string>
-    <string name="pair__waiting">Start on phone</string>
     <string name="receive__error">Couldn\'t create invoice</string>
     <string name="receive__hidden">QR hidden</string>
     <string name="receive__new">New invoice</string>

@@ -20,7 +20,9 @@
     <string name="nfc__open_settings">Άνοιγμα ρυθμίσεων NFC</string>
     <string name="nfc__service_description">Αίτημα πληρωμής Bitkit</string>
     <string name="onboarding__restore">Επαναφορά</string>
+    <string name="onboarding__start_on_phone">Ξεκίνα στο τηλέφωνο</string>
     <string name="pair__confirm">Ταιριάζουν</string>
+    <string name="pair__connecting">Σύνδεση…</string>
     <string name="pair__done">Συζεύχθηκε</string>
     <string name="pair__error_cancelled">Ακυρώθηκε</string>
     <string name="pair__error_different_wallet">Άλλο πορτοφόλι</string>
@@ -28,7 +30,6 @@
     <string name="pair__error_timeout">Έληξε ο χρόνος</string>
     <string name="pair__error_unverified">Μη επαληθευμένο</string>
     <string name="pair__error_update">Ενημέρωση Bitkit</string>
-    <string name="pair__waiting">Ξεκίνα στο τηλέφωνο</string>
     <string name="receive__error">Αποτυχία τιμολογίου</string>
     <string name="receive__hidden">QR κρυφό</string>
     <string name="receive__new">Νέο τιμολόγιο</string>
