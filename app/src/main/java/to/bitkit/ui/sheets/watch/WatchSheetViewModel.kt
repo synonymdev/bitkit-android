@@ -98,7 +98,9 @@ class WatchSheetViewModel @Inject constructor(
             val watch = watches.firstOrNull { it.hasApp && it.isNearby }
                 ?: watches.firstOrNull { it.hasApp }
                 ?: watches.firstOrNull()
-            val connected = watch?.let { ConnectedWatch(it.name, hasApp = it.hasApp, isNearby = it.isNearby) }
+            val connected = watch?.let {
+                ConnectedWatch(it.name, hasApp = it.hasApp, isNearby = it.isNearby, id = it.id)
+            }
             _uiState.update { it.copy(isLoading = false, connected = connected) }
         }
     }
@@ -157,6 +159,12 @@ class WatchSheetViewModel @Inject constructor(
     fun onQuickPayClick() = _uiState.update { it.copy(isQuickPayShown = true) }
 
     fun onQuickPayBack() = _uiState.update { it.copy(isQuickPayShown = false) }
+
+    /** Opens Bitkit's Play listing on the connected watch that has no Bitkit. */
+    fun onInstallClick() {
+        val watch = _uiState.value.connected?.takeIf { !it.hasApp } ?: return
+        viewModelScope.launch { watchLinkRepo.installOnWatch(watch.id) }
+    }
 
     fun onUnpairClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Unpair) }
 
@@ -248,7 +256,7 @@ data class WatchSheetUiState(
 
 /** A watch connected to this phone, with whether it has Bitkit and whether it is reached directly. */
 @Immutable
-data class ConnectedWatch(val name: String, val hasApp: Boolean, val isNearby: Boolean) {
+data class ConnectedWatch(val name: String, val hasApp: Boolean, val isNearby: Boolean, val id: String = "") {
     val canPair: Boolean get() = hasApp && isNearby
 }
 

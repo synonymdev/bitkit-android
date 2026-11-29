@@ -913,6 +913,10 @@
     <string name="settings__watch__error_unverified">Bezpečný hardware těchto hodinek se nepodařilo ověřit, proto vaše peněženka nebyla odeslána.</string>
     <string name="settings__watch__error_update">Aktualizujte Bitkit v telefonu i v hodinkách.</string>
     <string name="settings__watch__full_wallet">Tyto hodinky obsahují vaši celou peněženku a mohou z ní utrácet.</string>
+    <string name="settings__watch__install_button">Instalovat</string>
+    <string name="settings__watch__install_on_watch">Instalovat na hodinky</string>
+    <string name="settings__watch__install_text">{name} zatím nemá Bitkit. Nainstalujte ho a plaťte ze zápěstí.</string>
+    <string name="settings__watch__install_title">Bitkit na vašich hodinkách</string>
     <string name="settings__watch__key_strongbox">Klíče hodinek ověřeny ve StrongBox.</string>
     <string name="settings__watch__key_tee">Klíče hodinek ověřeny v bezpečném hardwaru.</string>
     <string name="settings__watch__key_unverified">Bezpečný hardware hodinek nebyl ověřen.</string>

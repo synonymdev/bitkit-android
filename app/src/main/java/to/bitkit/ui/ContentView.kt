@@ -242,6 +242,7 @@ import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.watch.WatchInstallSheet
 import to.bitkit.ui.sheets.watch.WatchSheet
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.AutoReadClipboardHandler
@@ -814,6 +815,10 @@ fun ContentView(
                                         )
                                     }
                                 }
+
+                                TimedSheetType.WATCH_INSTALL -> WatchInstallSheet(
+                                    onDismiss = { appViewModel.dismissTimedSheet() },
+                                )
 
                                 TimedSheetType.HIGH_BALANCE -> {
                                     HighBalanceWarningSheet(

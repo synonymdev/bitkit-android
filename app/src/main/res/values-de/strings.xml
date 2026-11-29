@@ -750,6 +750,10 @@
     <string name="settings__watch__error_unverified">Die sichere Hardware dieser Uhr konnte nicht verifiziert werden, daher wurde dein Wallet nicht gesendet.</string>
     <string name="settings__watch__error_update">Aktualisiere Bitkit auf deinem Telefon und deiner Uhr.</string>
     <string name="settings__watch__full_wallet">Diese Uhr enthält dein vollständiges Wallet und kann daraus Zahlungen senden.</string>
+    <string name="settings__watch__install_button">Installieren</string>
+    <string name="settings__watch__install_on_watch">Auf der Uhr installieren</string>
+    <string name="settings__watch__install_text">Auf {name} ist Bitkit noch nicht installiert. Installiere es, um vom Handgelenk aus zu zahlen.</string>
+    <string name="settings__watch__install_title">Bitkit auf deiner Uhr</string>
     <string name="settings__watch__key_strongbox">Schlüssel der Uhr in StrongBox verifiziert.</string>
     <string name="settings__watch__key_tee">Schlüssel der Uhr in sicherer Hardware verifiziert.</string>
     <string name="settings__watch__key_unverified">Sichere Hardware der Uhr nicht verifiziert.</string>

@@ -751,6 +751,10 @@
     <string name="settings__watch__error_unverified">Nie udało się zweryfikować bezpiecznego sprzętu tego zegarka, więc Twój portfel nie został wysłany.</string>
     <string name="settings__watch__error_update">Zaktualizuj Bitkit na telefonie i zegarku.</string>
     <string name="settings__watch__full_wallet">Ten zegarek przechowuje Twój pełny portfel i może wydawać z niego środki.</string>
+    <string name="settings__watch__install_button">Zainstaluj</string>
+    <string name="settings__watch__install_on_watch">Zainstaluj na zegarku</string>
+    <string name="settings__watch__install_text">{name} nie ma jeszcze Bitkit. Zainstaluj go, aby płacić z nadgarstka.</string>
+    <string name="settings__watch__install_title">Bitkit na zegarku</string>
     <string name="settings__watch__key_strongbox">Klucze zegarka zweryfikowane w StrongBox.</string>
     <string name="settings__watch__key_tee">Klucze zegarka zweryfikowane w bezpiecznym sprzęcie.</string>
     <string name="settings__watch__key_unverified">Bezpieczny sprzęt zegarka niezweryfikowany.</string>

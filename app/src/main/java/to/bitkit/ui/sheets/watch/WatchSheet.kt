@@ -115,6 +115,7 @@ fun WatchSheet(
                 uiState = uiState,
                 quickPay = quickPay,
                 onPairClick = viewModel::onPairClick,
+                onInstallClick = viewModel::onInstallClick,
                 onPairClose = viewModel::onPairClose,
                 onPairConfirm = viewModel::onPairConfirm,
                 onUnpairClick = viewModel::onUnpairClick,
@@ -150,6 +151,7 @@ private fun Content(
     modifier: Modifier = Modifier,
     quickPay: WatchQuickPayUiState = WatchQuickPayUiState(),
     onPairClick: () -> Unit = {},
+    onInstallClick: () -> Unit = {},
     onPairClose: () -> Unit = {},
     onPairConfirm: () -> Unit = {},
     onUnpairClick: () -> Unit = {},
@@ -208,6 +210,7 @@ private fun Content(
                 isQuickPayEnabled = quickPay.isEnabled,
                 onQuickPayClick = onQuickPayClick,
                 onPairClick = onPairClick,
+                onInstallClick = onInstallClick,
             )
         }
         VerticalSpacer(16.dp)
@@ -239,6 +242,7 @@ private fun ColumnScope.Unpaired(
     isQuickPayEnabled: Boolean,
     onQuickPayClick: () -> Unit,
     onPairClick: () -> Unit,
+    onInstallClick: () -> Unit,
 ) {
     val connected = uiState.connected
     val text = when {
@@ -256,6 +260,16 @@ private fun ColumnScope.Unpaired(
     VerticalSpacer(16.dp)
     QuickPayRow(isEnabled = isQuickPayEnabled, onClick = onQuickPayClick)
     Illustration(R.drawable.phone)
+    if (connected != null && !connected.hasApp) {
+        PrimaryButton(
+            text = stringResource(R.string.settings__watch__install_on_watch),
+            onClick = onInstallClick,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("PairedWatchInstall")
+        )
+        return
+    }
     PrimaryButton(
         text = stringResource(R.string.settings__watch__pair_button),
         onClick = onPairClick,

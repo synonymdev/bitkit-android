@@ -750,6 +750,10 @@
     <string name="settings__watch__error_unverified">Le matériel sécurisé de cette montre n\'a pas pu être vérifié, votre portefeuille n\'a donc pas été envoyé.</string>
     <string name="settings__watch__error_update">Mettez à jour Bitkit sur votre téléphone et votre montre.</string>
     <string name="settings__watch__full_wallet">Cette montre contient votre portefeuille complet et peut dépenser vos fonds.</string>
+    <string name="settings__watch__install_button">Installer</string>
+    <string name="settings__watch__install_on_watch">Installer sur la montre</string>
+    <string name="settings__watch__install_text">Bitkit n\'est pas encore installé sur {name}. Installez-le pour payer depuis votre poignet.</string>
+    <string name="settings__watch__install_title">Bitkit sur votre montre</string>
     <string name="settings__watch__key_strongbox">Clés de la montre vérifiées dans StrongBox.</string>
     <string name="settings__watch__key_tee">Clés de la montre vérifiées dans le matériel sécurisé.</string>
     <string name="settings__watch__key_unverified">Matériel sécurisé de la montre non vérifié.</string>
