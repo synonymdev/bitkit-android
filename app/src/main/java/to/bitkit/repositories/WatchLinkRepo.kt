@@ -372,6 +372,11 @@ class WatchLinkRepo internal constructor(
     /** Notes that the watch [nodeId] was offered to pair, so [watchToOfferPairing] never offers it again. */
     suspend fun notePairPrompt(nodeId: String) = withContext(ioDispatcher) { store.notePairPrompt(nodeId) }
 
+    /** Forgets the watches offered to pair, so a wiped phone offers them again with its next wallet. */
+    suspend fun clearPairPrompts(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { store.clearPairPrompts() }
+    }
+
     /** The first connected watch that has no Bitkit, or null, also when the watches cannot be listed. */
     suspend fun watchWithoutApp(): LinkNode? = watches().getOrNull()?.firstOrNull { !it.hasApp }
 

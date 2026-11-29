@@ -1059,6 +1059,16 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a wiped phone offers the watches again`() = test {
+        setUp()
+        sut.notePairPrompt(network.watch.nodeId)
+
+        sut.clearPairPrompts().getOrThrow()
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
+    }
+
+    @Test
     fun `only the latest watches offered are remembered`() = test {
         setUp()
 
