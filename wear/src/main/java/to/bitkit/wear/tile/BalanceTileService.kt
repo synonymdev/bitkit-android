@@ -105,7 +105,8 @@ class BalanceTileService : TileService() {
         deviceConfiguration = device,
         allowDynamicTheme = false,
         defaultColorScheme = ColorScheme(
-            primary = Colors.Brand.toArgb().argb,
+            // The wallet's Receive in the spending purple, as the receive QR it opens; Restore stays Brand orange.
+            primary = (if (state is TileState.Wallet) Colors.Purple else Colors.Brand).toArgb().argb,
             onPrimary = Colors.Black.toArgb().argb,
             onSurface = Colors.White.toArgb().argb,
         ),
