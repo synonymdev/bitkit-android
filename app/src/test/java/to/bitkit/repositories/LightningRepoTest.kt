@@ -499,9 +499,11 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore.begin(attempt)
         }
         val result = sut.start()
+        testScheduler.runCurrent()
         assertIs<ProfileRemovalPending>(result.exceptionOrNull())
         verify(lightningService, never()).setup(any(), anyOrNull(), anyOrNull(), anyOrNull())
         verify(lightningService, never()).start(anyOrNull(), any())
+        verify(sparkRepo, never()).start(any())
         assertEquals(attempt, profileRemovalStore.pendingAttempt())
     }
 
