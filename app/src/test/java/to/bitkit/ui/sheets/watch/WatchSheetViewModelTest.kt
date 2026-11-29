@@ -3,6 +3,7 @@ package to.bitkit.ui.sheets.watch
 import android.content.Context
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -331,6 +332,20 @@ class WatchSheetViewModelTest : BaseUnitTest() {
         sut.onSheetOpen(pairNodeId = "node")
 
         verify(repo, times(1)).startPairing("node")
+        assertNull(sut.uiState.value.pairing)
+    }
+
+    @Test
+    fun `a sheet closed before the prompt's paired check ends starts no pairing`() = test {
+        val slowRecord = MutableSharedFlow<LinkRecord?>()
+        whenever(repo.record).thenReturn(slowRecord)
+        val sut = WatchSheetViewModel(context, repo)
+        sut.onSheetOpen(pairNodeId = "node")
+
+        sut.onSheetClose()
+        slowRecord.emit(null)
+
+        verify(repo, never()).startPairing(anyOrNull())
         assertNull(sut.uiState.value.pairing)
     }
 

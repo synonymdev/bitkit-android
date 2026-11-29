@@ -47,6 +47,7 @@ class WatchSheetViewModel @Inject constructor(
     val uiState: StateFlow<WatchSheetUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var pairRequestJob: Job? = null
     private var isTransferLeft = false
     private var takenPairNodeId: String? = null
 
@@ -77,7 +78,7 @@ class WatchSheetViewModel @Inject constructor(
      * paired watch. With [pairNodeId], as from the prompt to pair, it then starts a pairing with that watch as Pair
      * does, unless a transfer still shows or a watch is paired; the code on both screens and the check before a
      * wallet is sent stay as they are. Each prompt's request is taken once, so a sheet composed again, as after the
-     * activity was recreated, starts nothing.
+     * activity was recreated, starts nothing, and a sheet closed before the paired check ends starts nothing either.
      */
     fun onSheetOpen(pairNodeId: String? = null) {
         val isPairRequested = pairNodeId != null && pairNodeId != takenPairNodeId
@@ -94,7 +95,7 @@ class WatchSheetViewModel @Inject constructor(
         }
         lookForWatch()
         if (!isPairRequested || shown != null) return
-        viewModelScope.launch {
+        pairRequestJob = viewModelScope.launch {
             if (watchLinkRepo.record.first() == null) startPairing(pairNodeId)
         }
     }
@@ -166,6 +167,7 @@ class WatchSheetViewModel @Inject constructor(
      */
     fun onSheetClose() {
         refreshJob?.cancel()
+        pairRequestJob?.cancel()
         isTransferLeft = _uiState.value.pairing == WatchPairStep.Sending
         if (!isTransferLeft) watchLinkRepo.cancelPairing()
         _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null, isQuickPayShown = false) }
