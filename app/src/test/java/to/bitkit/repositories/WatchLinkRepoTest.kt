@@ -637,6 +637,22 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(shown.none { it is WatchPairingStatus.Failed })
     }
 
+    @Test
+    fun `a pairing queued while the cancelled one is still ending keeps the watch it was started for`() = test {
+        setUp()
+        val first = watchSession()
+        val firstWatch = async { runCatching { first.run() } }
+        sut.startPairing()
+        awaitCode()
+
+        sut.cancelPairing()
+        sut.startPairing("another-watch")
+        assertIs<LinkError.PeerAborted>(firstWatch.await().exceptionOrNull())
+        runCurrent()
+
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+    }
+
     // endregion
 
     @Test
