@@ -1263,6 +1263,10 @@
     <string name="wallet__send_invoice_expiration">Scadenza invoice</string>
     <string name="wallet__send_max_spending__description">L\'importo massimo spendibile e\' leggermente inferiore a causa di un saldo di riserva richiesto.</string>
     <string name="wallet__send_max_spending__title">Saldo di Riserva</string>
+    <string name="wallet__send_pay_on_watch">Paga sull\'orologio</string>
+    <string name="wallet__send_pay_on_watch_busy">L\'orologio è impegnato con un altro pagamento.</string>
+    <string name="wallet__send_pay_on_watch_sent">Inviato all\'orologio. Tieni premuto lì per pagare.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">L\'orologio non è raggiungibile.</string>
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
     <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>

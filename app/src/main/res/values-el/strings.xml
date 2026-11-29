@@ -1241,6 +1241,10 @@
     <string name="wallet__send_invoice_expiration">Λήξη τιμολογίου</string>
     <string name="wallet__send_max_spending__description">Το μέγιστο δαπανήσιμο ποσό είναι λίγο χαμηλότερο λόγω απαιτούμενου αποθεματικού υπολοίπου.</string>
     <string name="wallet__send_max_spending__title">Αποθεματικό υπόλοιπο</string>
+    <string name="wallet__send_pay_on_watch">Πληρωμή στο ρολόι</string>
+    <string name="wallet__send_pay_on_watch_busy">Το ρολόι σας είναι απασχολημένο με άλλη πληρωμή.</string>
+    <string name="wallet__send_pay_on_watch_sent">Στάλθηκε στο ρολόι σας. Πατήστε παρατεταμένα εκεί για πληρωμή.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Το ρολόι σας δεν είναι προσβάσιμο.</string>
     <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
     <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>

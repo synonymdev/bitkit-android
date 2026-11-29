@@ -1100,6 +1100,10 @@
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>
     <string name="wallet__send_bitcoin">Bitcoin senden</string>
+    <string name="wallet__send_pay_on_watch">Auf der Uhr zahlen</string>
+    <string name="wallet__send_pay_on_watch_busy">Deine Uhr ist mit einer anderen Zahlung beschäftigt.</string>
+    <string name="wallet__send_pay_on_watch_sent">An deine Uhr gesendet. Halte dort gedrückt, um zu zahlen.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Deine Uhr ist nicht erreichbar.</string>
     <string name="wallet__send_paykit_no_route__description">Dieser Kontakt hat derzeit keine Zahlungsmethode, die Bitkit nutzen kann.</string>
     <string name="wallet__send_paykit_no_route__title">Zahlung an diesen Kontakt nicht möglich</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>

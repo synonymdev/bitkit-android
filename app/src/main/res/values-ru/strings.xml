@@ -1280,6 +1280,10 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_pay_on_watch">Оплатить на часах</string>
+    <string name="wallet__send_pay_on_watch_busy">Часы заняты другим платежом.</string>
+    <string name="wallet__send_pay_on_watch_sent">Отправлено на часы. Удерживайте там для оплаты.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Часы недоступны.</string>
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
     <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
