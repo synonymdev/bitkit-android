@@ -17,10 +17,9 @@
     <action>Wait up to 10 s until `adb shell uiautomator dump` lists "WatchReceiveQr" (README, top)</action>
     <action>Read the invoice from the log as in README › Reading the receive invoice and note it as &lt;invoice&gt;</action>
     <action>Run `../bitkit-docker/spark pay &lt;invoice&gt; 50000` from this repo's parent checkout</action>
-    <action>Wait up to 20 s until "WatchReceivePaid" is listed</action>
-    <action>Verify at once that `adb shell uiautomator dump` lists "WatchConfetti" (README, top): the confetti falls for under 2 s</action>
+    <action>Run `adb shell 'for i in $(seq 30); do rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; d=$(cat /sdcard/x.xml 2&gt;/dev/null); case "$d" in *WatchReceivePaid*) break;; esac; done; echo "$d" | grep -oE "WatchReceivePaid|WatchConfetti" | sort -u'`, which waits up to about 30 s for the check and looks in that same dump for the confetti (README › The confetti), and verify it prints both "WatchConfetti" and "WatchReceivePaid"</action>
     <action>Verify "WatchReceivePaidAmount" reads "50 000"</action>
-    <action>Wait 3 s, then verify `adb shell uiautomator dump` no longer lists "WatchConfetti" and still lists "WatchReceivePaid"</action>
+    <action>Run `adb shell 'sleep 3; rm -f /sdcard/x.xml; uiautomator dump /sdcard/x.xml &gt;/dev/null 2&gt;&amp;1; grep -oE "WatchReceivePaid|WatchConfetti" /sdcard/x.xml | sort -u'` and verify it prints "WatchReceivePaid" and not "WatchConfetti": the confetti is gone</action>
     <action>Verify from a screenshot that the check is purple</action>
     <action>Verify the button below the check reads "New invoice" (tag "WatchReceiveNew")</action>
     <action>Tap the check (tag "WatchReceivePaid") and verify "WatchReceivePaid" is still listed 2 s later: the check is no button</action>
