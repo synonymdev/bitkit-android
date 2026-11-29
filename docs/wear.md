@@ -1285,9 +1285,12 @@ for delivery after a reconnect. Each device publishes its three when the pairing
 
 ### Payment handoff
 
-On the phone's send review, a Lightning invoice the wallet pays, while the paired watch is reachable, offers **Pay
-on Watch** (`SendPayOnWatch`), a small secondary button above the details. LNURL, a contact's payment request, a
-subscription and a hardware wallet's send do not. A tap hands the request to the watch, which reviews it and asks
+On the phone's send review, a BOLT11 invoice that carries its amount and that the wallet pays over Lightning, while
+the paired watch is reachable, offers **Pay on Watch** (`SendPayOnWatch`), a small secondary button above the
+details (`payOnWatchInput`, which reads the review's decoded invoice). An invoice without an amount does not: only
+the invoice is handed over, so the amount typed on the phone would be lost and the watch would ask for it again.
+Nor do LNURL, a contact's payment request or one that goes over a Spark leg or a swap, a subscription and a hardware
+wallet's send. A tap hands the request to the watch, which reviews it and asks
 for its hold to pay; the phone's swipe stays, and the phone shows one line (`SendPayOnWatchResult`): "Sent to your
 watch. Hold to pay there.", "Your watch is busy with another payment." or "Your watch is not reachable."
 

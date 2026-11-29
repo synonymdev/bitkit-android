@@ -549,7 +549,6 @@ private fun ContentRunning(
         val payOnWatchInput = uiState.payOnWatchInput().takeIf { !isPreparing }
         if (payOnWatchContent != null && payOnWatchInput != null) {
             Box(modifier = Modifier.align(Alignment.CenterHorizontally)) { payOnWatchContent(payOnWatchInput) }
-            VerticalSpacer(8.dp)
         }
 
         if ((!isLnurlPay || uiState.isPaymentRequest) && !isPreparing) {
@@ -1014,18 +1013,23 @@ private val SendUiState.paysLnurl: Boolean
         routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
 
 /**
- * The Lightning invoice the paired watch can be handed to pay, or null: a plain BOLT11 send from the wallet, not an
- * LNURL, a contact's payment request, a subscription or a hardware wallet's send.
+ * The BOLT11 invoice the paired watch can be handed to pay, or null: the invoice of a plain Lightning send from the
+ * wallet that carries its amount. Not an invoice without an amount, since only the invoice is handed over and the
+ * amount typed on the phone would be lost; nor an LNURL, a contact's payment request or one that goes over a Spark
+ * leg or a swap instead of the invoice, a subscription or a hardware wallet's send.
  */
-private fun SendUiState.payOnWatchInput(): String? = bolt11?.takeIf {
-    it.isNotBlank() &&
+internal fun SendUiState.payOnWatchInput(): String? = decodedInvoice?.takeIf {
+    it.bolt11.isNotBlank() &&
+        it.amountSatoshis > 0uL &&
         payMethod == SendMethod.LIGHTNING &&
         !paysLnurl &&
+        routedPaykitRoute?.serviceLeg == null &&
+        activePaykitSwapRoute == null &&
         !isPaymentRequest &&
         !isSubscriptionPayment &&
         !isInitialSubscriptionPayment &&
         hardwareWalletId == null
-}
+}?.bolt11
 
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }

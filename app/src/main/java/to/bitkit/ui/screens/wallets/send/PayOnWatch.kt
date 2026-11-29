@@ -83,6 +83,7 @@ private fun Content(
                 modifier = Modifier.testTag("SendPayOnWatchResult")
             )
         }
+        VerticalSpacer(8.dp)
     }
 }
 
