@@ -76,6 +76,9 @@ object LinkPaths {
     const val SETTINGS = "p2w/settings"
     const val STATUS = "w2p/status"
 
+    /** The name of the guard document of [kind] (see [LinkGuards]) that [writer] writes. */
+    fun guard(writer: LinkRole, kind: String): String = (if (writer == LinkRole.Phone) "p2w" else "w2p") + "/$kind"
+
     fun isPairing(path: String): Boolean = path.startsWith("$PAIR/")
 
     /** The path of the state document [name] of the pairing [pairingId]. */
