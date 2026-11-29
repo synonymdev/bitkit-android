@@ -1158,8 +1158,8 @@ Watch:
   (`WatchPairPhone`), the code (`WatchPairCode`) and one `EdgeButton` that says "Match" (`WatchPairConfirm`), then
   the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`). There is no cancel
   button: swiping the screen away cancels, at every step. The code and the button are hidden in ambient mode, and
-  the code from screenshots. The pairing is cancelled when the screen closes or the app leaves the screen. A Pair
-  screen opened while a cancelled pairing is still ending waits anew and never shows that one's code. The end of
+  the code from screenshots in release builds. The pairing is cancelled when the screen closes or the app leaves
+  the screen. A Pair screen opened while a cancelled pairing is still ending waits anew and never shows that one's code. The end of
   a failed pairing shows for 3 s; when the phone starts another pairing meanwhile, the screen stays and waits
   anew, so the phone's retry is answered. A request that comes while a pairing runs past the phone's hello never
   interrupts it; it is kept, and when that pairing fails or the phone aborts it the screen waits anew. It is
@@ -1338,9 +1338,9 @@ Pairing).
 - While the wallet is saved, the passphrase screen cannot be left by a swipe or the back button, so the wearer
   never lands on an earlier screen with a wallet stored behind it. Onboarding checks for a stored wallet each time
   it comes on screen and opens Home when there is one, as after a save that finished while the wearer was away.
-- The word and passphrase screens set `FLAG_SECURE` while shown, in debug builds too (the phone's
-  `BlockScreenshots` exempts debug builds). Screenshots and screen recordings of them come out black, so journeys
-  check these screens with `android layout` only.
+- The word and passphrase screens set `FLAG_SECURE` while shown, in release builds only, as the phone's
+  `BlockScreenshots` does. Screenshots and screen recordings of them come out black there; debug builds capture
+  them, so journeys can screenshot them, and never with a recovery phrase on screen.
 - The text fields ask the keyboard for plain text without suggestions, personalized learning or dictation. A keyboard
   may ignore these hints: the Wear OS keyboard on the API 37 emulator still shows its own dictionary strip and
   microphone key. A password input type would silence it, but Wear OS apps must not show password fields (lint

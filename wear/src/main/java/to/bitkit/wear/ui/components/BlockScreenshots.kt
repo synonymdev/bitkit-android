@@ -4,15 +4,17 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import to.bitkit.wear.env.Env
 import java.util.WeakHashMap
 
 /**
  * Blocks screenshots, screen recording and the recents preview while the calling screen is shown, as the phone's
- * `BlockScreenshots` does. Unlike the phone it also applies to debug builds, because these screens show the recovery
- * phrase as it is typed.
+ * `BlockScreenshots` does. Only applies in release builds, as on the phone, so debug builds can be captured for testing.
  */
 @Composable
 fun BlockScreenshots() {
+    if (Env.isDebug) return
+
     val activity = LocalActivity.current ?: return
     val window = activity.window ?: return
     DisposableEffect(window) {
