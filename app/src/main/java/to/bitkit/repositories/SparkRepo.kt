@@ -601,9 +601,9 @@ class SparkRepo @Inject constructor(
      * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A failure
      * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
      * it. An invoice this wallet already sends is not sent again: one in flight or
-     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. So does one a paired watch
-     * lists as an open send, until the watch drops it or Spark's list shows that attempt failed. After a restore, a
-     * still-valid invoice created before it that the Spark operators can't show unsent fails with
+     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. So does one a paired
+     * watch lists as an open send, until the watch drops it or Spark's list shows that attempt failed. After a
+     * restore, a still-valid invoice created before it that the Spark operators can't show unsent fails with
      * [SparkError.RestoredInvoiceUnverified], under the same rule as the node's send.
      */
     suspend fun payInvoice(

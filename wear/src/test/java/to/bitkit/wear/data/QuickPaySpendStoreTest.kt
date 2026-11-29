@@ -160,7 +160,10 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
     fun `the phone's spend of the counted day takes room from the cap, and the own count is published`() = test {
         val sut = open().first
         val days = mutableListOf<String>()
-        val phone: suspend (String) -> Long = { day -> days += day; 600 }
+        val phone: suspend (String) -> Long = { day ->
+            days += day
+            600
+        }
 
         assertNull(sut.reserve(TODAY, cents = 401, capCents = 1_000, peerCents = phone))
         assertNotNull(sut.reserve(TODAY, cents = 400, capCents = 1_000, peerCents = phone))
@@ -176,7 +179,10 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
         assertNotNull(sut.reserve(TOMORROW, cents = 100, capCents = 1_000))
         val days = mutableListOf<String>()
 
-        sut.reserve(TODAY, cents = 100, capCents = 1_000) { day -> days += day; 0 }
+        sut.reserve(TODAY, cents = 100, capCents = 1_000) { day ->
+            days += day
+            0
+        }
 
         assertEquals(listOf(TOMORROW), days)
         close()
