@@ -47,7 +47,8 @@ interface WatchGuardState {
 
 /**
  * The phone's note of its paired watch, this install's random id for pairings, the count of seed transfers that
- * were started and not finished, and what the watch last said for the shared guards ([WatchGuardState]). It belongs
+ * were started and not finished, what the watch last said for the shared guards ([WatchGuardState]) and the watches
+ * already offered to pair. It belongs
  * to the install and is in no backup: the link keys are in the Keystore and cannot be restored, so a restored phone
  * pairs again. Nothing here is secret.
  */
@@ -55,6 +56,11 @@ interface WatchGuardState {
 class WatchLinkStore internal constructor(
     private val store: DataStore<WatchLinkData>,
 ) : LinkRecordStore, WatchGuardState {
+    companion object {
+        /** How many watches offered to pair are remembered; the oldest is forgotten first. */
+        const val PAIR_PROMPTS_KEPT = 10
+    }
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(context.watchLinkDataStore)
 
@@ -110,6 +116,16 @@ class WatchLinkStore internal constructor(
         store.updateData { it.copy(watchInvoices = emptyMap(), watchQuickPay = null, watchSends = emptyList()) }
     }
 
+    /** The node ids of the watches the prompt to pair was shown for, oldest first. */
+    suspend fun pairPromptNodeIds(): List<String> = store.data.first().pairPromptNodeIds
+
+    /** Notes that the prompt to pair was shown for the watch [nodeId], so it is not shown for it again. */
+    suspend fun notePairPrompt(nodeId: String) {
+        store.updateData {
+            it.copy(pairPromptNodeIds = (it.pairPromptNodeIds - nodeId + nodeId).takeLast(PAIR_PROMPTS_KEPT))
+        }
+    }
+
     private suspend fun paired(): WatchLinkData? = store.data.first().takeIf { it.record != null }
 
     /** This install's id for pairings, made at first use. */
@@ -129,4 +145,5 @@ data class WatchLinkData(
     val watchInvoices: Map<String, Long> = emptyMap(),
     val watchQuickPay: QuickPayDoc? = null,
     val watchSends: List<OpenSend> = emptyList(),
+    val pairPromptNodeIds: List<String> = emptyList(),
 )

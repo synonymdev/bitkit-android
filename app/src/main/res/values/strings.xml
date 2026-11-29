@@ -1284,6 +1284,8 @@
     <string name="settings__watch__pair_confirm">Pair</string>
     <string name="settings__watch__pair_connecting">Open Bitkit on your watch.</string>
     <string name="settings__watch__pair_done">Your watch is paired.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit is on your watch. Pair it with this phone to use your wallet there and keep its settings in sync.</string>
+    <string name="settings__watch__pair_prompt_title">Pair Your Watch</string>
     <string name="settings__watch__pair_sending">Sending your wallet to the watch…</string>
     <string name="settings__watch__pair_sends_wallet">This watch has no wallet. Pairing sends it your recovery phrase, so it will hold your full wallet.</string>
     <string name="settings__watch__pair_title">Pair Watch</string>

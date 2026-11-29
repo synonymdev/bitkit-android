@@ -943,6 +943,8 @@
     <string name="settings__watch__pair_confirm">Associa</string>
     <string name="settings__watch__pair_connecting">Apri Bitkit sul tuo orologio.</string>
     <string name="settings__watch__pair_done">Il tuo orologio è associato.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit è sul tuo orologio. Associalo a questo telefono per usare lì il tuo wallet e mantenerne sincronizzate le impostazioni.</string>
+    <string name="settings__watch__pair_prompt_title">Associa il tuo orologio</string>
     <string name="settings__watch__pair_sending">Invio del tuo wallet all\'orologio…</string>
     <string name="settings__watch__pair_sends_wallet">Questo orologio non ha un wallet. L\'associazione gli invia la tua frase di ripristino, quindi conterrà il tuo wallet completo.</string>
     <string name="settings__watch__pair_title">Associa Orologio</string>

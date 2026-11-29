@@ -312,6 +312,7 @@ import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
 import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -384,6 +385,7 @@ class AppViewModel @Inject constructor(
     private val usdtPreferences: UsdtPreferencesRepo,
     private val highBalanceSheet: HighBalanceTimedSheet,
     private val moveToSparkSheet: MoveToSparkTimedSheet,
+    private val watchPairSheet: WatchPairTimedSheet,
     private val watchInstallSheet: WatchInstallTimedSheet,
     private val moveToSparkRepo: MoveToSparkRepo,
     private val closeChannelUseCase: CloseChannelUseCase,
@@ -737,6 +739,8 @@ class AppViewModel @Inject constructor(
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
         registerSheet(highBalanceSheet)
+        // Registered after High balance at the same priority, so the wallet's own warning comes first.
+        registerSheet(watchPairSheet)
         registerSheet(watchInstallSheet)
     }
     private var isCompletingMigration = false

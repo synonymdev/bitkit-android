@@ -72,9 +72,10 @@ class WatchSheetViewModel @Inject constructor(
     /**
      * The sheet came up: looks for a connected watch from scratch, and shows a pairing that is still sending the
      * wallet from before the sheet was closed, or how that one failed meanwhile. One that paired shows as the
-     * paired watch.
+     * paired watch. With [startsPairing], as from the prompt to pair, it then starts a pairing as Pair does, unless
+     * a transfer still shows; the code on both screens and the check before a wallet is sent stay as they are.
      */
-    fun onSheetOpen() {
+    fun onSheetOpen(startsPairing: Boolean = false) {
         // Only a transfer outlives the sheet; whatever else still shows there was cancelled and is ending.
         val shown = when (val status = watchLinkRepo.pairing.value) {
             is WatchPairingStatus.Running if status.state == PairingState.Transferring -> step(status)
@@ -86,6 +87,7 @@ class WatchSheetViewModel @Inject constructor(
             it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false, isQuickPayShown = false)
         }
         lookForWatch()
+        if (startsPairing && shown == null) onPairClick()
     }
 
     /** Looks for a connected watch again, as while the sheet waits for one, unless a look is still under way. */

@@ -315,6 +315,9 @@ class WatchLinkRepo internal constructor(
         } finally {
             progress.cancel()
         }
+        // A watch once paired is not offered to pair again, also after it was unpaired.
+        runSuspendCatching { store.notePairPrompt(node.id) }
+            .onFailure { Logger.warn("Failed to note the paired watch as offered", it, context = TAG) }
     }
 
     private fun showProgress(pairing: PhonePairing, state: PairingState) = synchronized(lock) {
@@ -343,6 +346,22 @@ class WatchLinkRepo internal constructor(
         val isChecked = isAuthenticated && isPinSet()
         synchronized(lock) { if (!isEnding) session?.confirm(code, isChecked) }
     }
+
+    /**
+     * The connected watch to offer to pair: one with Bitkit, reached directly, while no watch is paired or being
+     * removed, that was neither offered before ([notePairPrompt]) nor paired with this phone. Null otherwise, also
+     * when the watches cannot be listed.
+     */
+    suspend fun watchToOfferPairing(): LinkNode? = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (store.load() != null) return@runSuspendCatching null
+            val offered = store.pairPromptNodeIds()
+            transport.nodes().firstOrNull { it.hasApp && it.isNearby && it.id !in offered }
+        }.onFailure { Logger.warn("Failed to look for a watch to pair", it, context = TAG) }.getOrNull()
+    }
+
+    /** Notes that the watch [nodeId] was offered to pair, so [watchToOfferPairing] never offers it again. */
+    suspend fun notePairPrompt(nodeId: String) = withContext(ioDispatcher) { store.notePairPrompt(nodeId) }
 
     /** The first connected watch that has no Bitkit, or null, also when the watches cannot be listed. */
     suspend fun watchWithoutApp(): LinkNode? = watches().getOrNull()?.firstOrNull { !it.hasApp }

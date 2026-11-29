@@ -944,6 +944,8 @@
     <string name="settings__watch__pair_confirm">Vincular</string>
     <string name="settings__watch__pair_connecting">Abre Bitkit en tu reloj.</string>
     <string name="settings__watch__pair_done">Tu reloj está vinculado.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit está en tu reloj. Vincúlalo con este teléfono para usar tu cartera en él y mantener sus ajustes sincronizados.</string>
+    <string name="settings__watch__pair_prompt_title">Vincula tu reloj</string>
     <string name="settings__watch__pair_sending">Enviando tu cartera al reloj…</string>
     <string name="settings__watch__pair_sends_wallet">Este reloj no tiene cartera. Al vincularlo se le envía tu frase de recuperación, por lo que contendrá tu cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular reloj</string>

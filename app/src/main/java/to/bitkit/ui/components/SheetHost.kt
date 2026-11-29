@@ -100,8 +100,11 @@ sealed interface Sheet {
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
 
-    /** The Wear OS watch: pairing it, its state, unpairing and erasing it. */
-    data object Watch : Sheet
+    /**
+     * The Wear OS watch: pairing it, its state, unpairing and erasing it. With [startsPairing] the sheet opens on a
+     * pairing with the connected watch, as from the prompt to pair it.
+     */
+    data class Watch(val startsPairing: Boolean = false) : Sheet
     data class BTCPayConnection(
         val setup: SamRockSetupRequest,
         val isConnecting: Boolean = false,
@@ -128,6 +131,7 @@ enum class TimedSheetType(val priority: Int) {
     NFC(priority = 2),
     QUICK_PAY(priority = 2),
     HIGH_BALANCE(priority = 1),
+    WATCH_PAIR(priority = 1),
     WATCH_INSTALL(priority = 0),
 }
 

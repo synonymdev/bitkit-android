@@ -815,7 +815,12 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertNull(store.watchQuickPay())
         assertTrue(store.watchSends().isEmpty())
         assertFalse(store.hasWatchInvoice(HASH, nowSecs))
-        assertEquals(WatchLinkData(installId = linkData.data.first().installId), linkData.data.first())
+        // Only the install id and the note that the watch was paired, which keeps the pair prompt away, are left.
+        val expected = WatchLinkData(
+            installId = linkData.data.first().installId,
+            pairPromptNodeIds = listOf(network.watch.nodeId),
+        )
+        assertEquals(expected, linkData.data.first())
     }
 
     @Test
@@ -984,6 +989,65 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         network.isConnected = false
         assertNull(sut.watchWithoutApp())
         assertTrue(sut.installOnWatch("watch-node").isFailure)
+    }
+
+    // endregion
+
+    // region pair prompt
+
+    @Test
+    fun `a connected watch with bitkit nearby is offered to pair until it was offered once`() = test {
+        setUp()
+
+        val watch = assertNotNull(sut.watchToOfferPairing())
+        assertEquals(network.watch.nodeId, watch.id)
+
+        sut.notePairPrompt(watch.id)
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a watch without bitkit, one reached through the cloud, or none is not offered to pair`() = test {
+        setUp()
+
+        network.hasWatchApp = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.hasWatchApp = true
+        network.isWatchNearby = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.isConnected = false
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `no watch is offered to pair while one is paired, nor once it was unpaired`() = test {
+        setUp()
+        pair()
+
+        assertNull(sut.watchToOfferPairing())
+
+        sut.forget().getOrThrow()
+        runCurrent()
+        assertNull(store.load())
+        assertEquals(listOf(network.watch.nodeId), store.pairPromptNodeIds())
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `only the latest watches offered are remembered`() = test {
+        setUp()
+
+        repeat(WatchLinkStore.PAIR_PROMPTS_KEPT) { sut.notePairPrompt("other-$it") }
+        sut.notePairPrompt("other-0")
+        sut.notePairPrompt(network.watch.nodeId)
+
+        val kept = store.pairPromptNodeIds()
+        assertEquals(WatchLinkStore.PAIR_PROMPTS_KEPT, kept.size)
+        assertEquals(network.watch.nodeId, kept.last())
+        assertTrue("other-0" in kept)
+        assertFalse("other-1" in kept)
     }
 
     // endregion

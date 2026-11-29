@@ -784,6 +784,8 @@
     <string name="settings__watch__pair_confirm">Sparuj</string>
     <string name="settings__watch__pair_connecting">Otwórz Bitkit na zegarku.</string>
     <string name="settings__watch__pair_done">Twój zegarek jest sparowany.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit jest na Twoim zegarku. Sparuj go z tym telefonem, aby korzystać na nim z portfela i synchronizować jego ustawienia.</string>
+    <string name="settings__watch__pair_prompt_title">Sparuj zegarek</string>
     <string name="settings__watch__pair_sending">Wysyłam Twój portfel do zegarka…</string>
     <string name="settings__watch__pair_sends_wallet">Ten zegarek nie ma portfela. Parowanie wyśle do niego Twoją frazę odzyskiwania, więc będzie przechowywał Twój pełny portfel.</string>
     <string name="settings__watch__pair_title">Sparuj zegarek</string>

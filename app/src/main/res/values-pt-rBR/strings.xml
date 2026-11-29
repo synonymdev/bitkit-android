@@ -948,6 +948,8 @@
     <string name="settings__watch__pair_confirm">Parear</string>
     <string name="settings__watch__pair_connecting">Abra a Bitkit no seu relógio.</string>
     <string name="settings__watch__pair_done">Seu relógio está pareado.</string>
+    <string name="settings__watch__pair_prompt_text">O Bitkit está no seu relógio. Pareie-o com este celular para usar sua carteira nele e manter as configurações sincronizadas.</string>
+    <string name="settings__watch__pair_prompt_title">Pareie seu relógio</string>
     <string name="settings__watch__pair_sending">Enviando sua carteira para o relógio…</string>
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O pareamento envia sua frase de recuperação para ele, que passará a conter sua carteira completa.</string>
     <string name="settings__watch__pair_title">Parear Relógio</string>

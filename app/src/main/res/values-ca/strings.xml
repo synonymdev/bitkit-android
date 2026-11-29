@@ -941,6 +941,8 @@
     <string name="settings__watch__pair_confirm">Vincular</string>
     <string name="settings__watch__pair_connecting">Obre Bitkit al teu rellotge.</string>
     <string name="settings__watch__pair_done">El teu rellotge està vinculat.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit és al teu rellotge. Vincula\'l amb aquest telèfon per fer-hi servir la cartera i mantenir-ne la configuració sincronitzada.</string>
+    <string name="settings__watch__pair_prompt_title">Vincula el teu rellotge</string>
     <string name="settings__watch__pair_sending">S\'està enviant la teva cartera al rellotge…</string>
     <string name="settings__watch__pair_sends_wallet">Aquest rellotge no té cartera. En vincular-lo se li envia la teva frase de recuperació, de manera que contindrà la teva cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular rellotge</string>

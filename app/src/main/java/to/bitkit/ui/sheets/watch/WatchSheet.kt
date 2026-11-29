@@ -74,11 +74,13 @@ private val REFRESH_INTERVAL = 3.seconds
  * watch with Pair, or what is missing; then the pairing: one code on both screens, the app's PIN or biometric check
  * when confirming sends the watch this phone's wallet, the transfer, and its end; and for a paired watch its state
  * with Unpair and Erase. A phone without a PIN sends no wallet: that pairing ends on a line that says to set one.
- * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way.
+ * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way. With
+ * [startsPairing], as from the prompt to pair, the sheet opens on a pairing as if Pair were tapped.
  */
 @Composable
 fun WatchSheet(
     app: AppViewModel,
+    startsPairing: Boolean = false,
     viewModel: WatchSheetViewModel = hiltViewModel(),
     quickPayViewModel: WatchQuickPayViewModel = hiltViewModel(),
 ) {
@@ -88,7 +90,7 @@ fun WatchSheet(
     val authorization = quickPay.authorization
     val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
 
-    LaunchedEffect(viewModel) { viewModel.onSheetOpen() }
+    LaunchedEffect(viewModel) { viewModel.onSheetOpen(startsPairing) }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, isWaitingForWatch, lifecycleOwner) {
         if (!isWaitingForWatch) return@LaunchedEffect
