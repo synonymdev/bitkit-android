@@ -1477,7 +1477,7 @@ class LightningRepo @Inject constructor(
     private suspend fun connectMovedPeers() {
         val listed = runSuspendCatching { coreService.blocktank.info(refresh = true)?.nodes?.toPeerDetailsList() }
             .onFailure { Logger.warn("Failed to fetch Blocktank nodes", it, context = TAG) }
-            .getOrNull() ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
+            .getOrNull()?.ifEmpty { null } ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
         runSuspendCatching {
             lightningService.connectMovedPeers(listed)
             syncState()
