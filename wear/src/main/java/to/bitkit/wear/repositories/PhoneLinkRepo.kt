@@ -17,12 +17,10 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.data.OwnInvoiceStore
 import to.bitkit.wear.data.PhoneStateSink
 import to.bitkit.wear.data.PhoneStateSource
 import to.bitkit.wear.data.QuickPaySpendStore
-import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSendStore
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.env.Env
@@ -43,8 +41,6 @@ import to.bitkit.wearlink.LinkTransport
 import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingMode
 import to.bitkit.wearlink.PairingState
-import to.bitkit.wearlink.PayRequestDoc
-import to.bitkit.wearlink.PayResult
 import to.bitkit.wearlink.PeerInvoice
 import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.SeedPayload
@@ -70,10 +66,7 @@ import javax.inject.Singleton
  * the backup import's do, and so do its guard documents: its invoices, its QuickPay count and its open sends. The
  * watch publishes its own three to the phone when the pairing is made, whenever they change, and again once the
  * phone says it noted the pairing, each from its one publisher. The phone's erase command runs the wallet's own
- * wipe, noted on disk before the phone is told, so an erase the phone was told about is always finished. A payment
- * request the phone hands over, a BOLT11 invoice that carries its amount, is kept in [HandoffStore] for the link that
- * opens it on the review, or answered busy while a send is under way, and anything else is refused; one the app
- * drops later is answered then, busy for a send under way and refused where it cannot be shown.
+ * wipe, noted on disk before the phone is told, so an erase the phone was told about is always finished.
  */
 @Singleton
 class PhoneLinkRepo internal constructor(
@@ -92,8 +85,6 @@ class PhoneLinkRepo internal constructor(
     private val uncertainSendStore: UncertainSendStore,
     private val appId: String,
     private val nowMs: () -> Long,
-    private val handoffs: HandoffStore = HandoffStore(),
-    private val sendMonitor: SendMonitor = SendMonitor(),
 ) {
     companion object {
         private const val TAG = "PhoneLinkRepo"
@@ -115,8 +106,6 @@ class PhoneLinkRepo internal constructor(
         ownInvoiceStore: OwnInvoiceStore,
         spendStore: QuickPaySpendStore,
         uncertainSendStore: UncertainSendStore,
-        handoffs: HandoffStore,
-        sendMonitor: SendMonitor,
     ) : this(
         ioDispatcher = ioDispatcher,
         transport = transport,
@@ -133,8 +122,6 @@ class PhoneLinkRepo internal constructor(
         uncertainSendStore = uncertainSendStore,
         appId = context.packageName,
         nowMs = System::currentTimeMillis,
-        handoffs = handoffs,
-        sendMonitor = sendMonitor,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -189,18 +176,6 @@ class PhoneLinkRepo internal constructor(
             .getOrThrow()
 
         override fun onPhonePaired() = republish.update { it + 1 }
-
-        override suspend fun onPayRequest(request: PayRequestDoc): PayResult {
-            val result = when {
-                HandoffStore.lightningLink(request.input) == null -> PayResult.Refused
-                !seedStore.exists() -> PayResult.Refused
-                sendMonitor.isSending.value -> PayResult.Busy
-                !handoffs.put(request) -> PayResult.Refused
-                else -> PayResult.Received
-            }
-            Logger.info("Answered a payment request the phone handed over with '$result'", context = TAG)
-            return result
-        }
     }
 
     private val link = WatchLink(
@@ -240,7 +215,6 @@ class PhoneLinkRepo internal constructor(
             publishOnChange(spent) { link.publishQuickPay(it) }
         }
         scope.launch { publishOnChange(uncertainSendStore.open) { link.publishSends(it) } }
-        scope.launch { handoffs.dropped.collect { link.answerPay(it.id, it.result) } }
     }
 
     private suspend fun <T> publishOnChange(state: Flow<T>, publish: suspend (T) -> Unit) {

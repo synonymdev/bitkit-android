@@ -93,7 +93,6 @@ class MainActivity : ComponentActivity() {
                                 launchRequest = launchRequest,
                                 onLaunchRequestHandle = { launchRequest = null },
                                 isSendUnderWay = { launchGate.isSending },
-                                onLaunchRequestDrop = launchGate::onDrop,
                                 // A screen reader gets only the outcome while it covers the screen beneath, whose
                                 // actions it could otherwise still run unseen.
                                 modifier = if (isOutcomeShown) Modifier.clearAndSetSemantics {} else Modifier

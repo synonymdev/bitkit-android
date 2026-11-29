@@ -1227,11 +1227,6 @@
     <string name="wallet__send_invoice_expiration">انتهاء صلاحية الفاتورة</string>
     <string name="wallet__send_max_spending__description">الحد الأقصى القابل للإنفاق أقل قليلاً بسبب الرصيد الاحتياطي المطلوب.</string>
     <string name="wallet__send_max_spending__title">الرصيد الاحتياطي</string>
-    <string name="wallet__send_pay_on_watch">ادفع على الساعة</string>
-    <string name="wallet__send_pay_on_watch_busy">ساعتك مشغولة بدفعة أخرى.</string>
-    <string name="wallet__send_pay_on_watch_refused">تعذّر على ساعتك استلام هذه الدفعة.</string>
-    <string name="wallet__send_pay_on_watch_sent">أُرسل إلى ساعتك. اضغط مطولًا هناك للدفع.</string>
-    <string name="wallet__send_pay_on_watch_unreachable">تعذّر الوصول إلى ساعتك.</string>
     <string name="wallet__send_paykit_no_route__description">ليس لدى جهة الاتصال هذه أي طريقة دفع يمكن لـ Bitkit استخدامها الآن.</string>
     <string name="wallet__send_paykit_no_route__title">لا يمكن الدفع لجهة الاتصال هذه</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">لا يزال سحب سابق من رصيد الإنفاق قيد التسوية. حاول مرة أخرى بعد اكتماله.</string>

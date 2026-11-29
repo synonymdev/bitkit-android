@@ -142,7 +142,6 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
 | `send-phone-invoice-guard.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | no |
 | `quickpay-shared-daily-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 20 000 sats |
-| `pay-request-from-phone.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 5 000 sats |
 | `quickpay-watch-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 5 000 sats |
 
 The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
@@ -475,7 +474,7 @@ keep:
 - **The `pair-*.xml` journeys** use a wallet created in the phone's onboarding for the run, with no funds, and make
   no payment. Wipe both apps when the run is over ([Fresh app](#fresh-app)).
 - **The shared-guard and part 3 journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`,
-  `pay-request-from-phone.xml`, `quickpay-watch-limit.xml`) receive and pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
+  `quickpay-watch-limit.xml`) receive and pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
   [Local ./spark stack](#local-spark-stack), the phone as in the `spark-regtest` skill
   (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Never run them on hosted regtest or
   any other Spark network. Build both apps for the local stack before the first pairing journey of the chain, so
@@ -942,19 +941,7 @@ builds (`assembleDevRelease` of both apps with a local keystore).
     - 10c. With the watch out of range, make an invoice on the watch and open it on the phone: the phone pays it
       while the two are apart (known gap); back in range and after a few seconds, a second watch invoice is refused.
     - Not run yet.
-11. **Pay on Watch over the Data Layer.** Paired as in test 2, on the local `./spark` stack with throwaway funds
-    ([Two apps on one wallet](#two-apps-on-one-wallet)). Open an invoice on the phone and tap Pay on Watch on its
-    review.
-    - Expected: the watch app comes to the front by itself on the review with the hold, also with the app closed
-      and the screen off before; the phone reads "Sent to your watch. Hold to pay there." Note whether the remote
-      launch lights the screen and whether it needs the watch unlocked.
-    - 11a. With a payment sending on the watch: the phone reads "Your watch is busy with another payment.", and the
-      watch's send screen stays.
-    - 11b. With the watch out of Bluetooth range or switched off: Pay on Watch is not offered on a review opened
-      then; on one already open, a tap reads "Your watch is not reachable."
-    - 11c. With the watch connected only through the cloud (Wi-Fi, phone's Bluetooth off): note whether the
-      request and the remote launch arrive.
-    - Not run yet.
+11. Retired: Pay on Watch was removed from the phone.
 12. **Install prompt.** A phone with a wallet and a connected watch without Bitkit, whose listing has a watch build
     (internal testing at least; none exists until #2152 is resolved). Open the phone app on Home.
     - Expected: within a few seconds "Bitkit on Your Watch" (`WatchInstallSheet`); Install opens Bitkit's Play

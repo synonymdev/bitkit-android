@@ -1249,11 +1249,6 @@
     <string name="wallet__send_invoice_expiration">Factuutvervaldatum</string>
     <string name="wallet__send_max_spending__description">Het maximaal te besteden bedrag is iets lager vanwege een vereist reservesaldo.</string>
     <string name="wallet__send_max_spending__title">Reservesaldo</string>
-    <string name="wallet__send_pay_on_watch">Betalen op horloge</string>
-    <string name="wallet__send_pay_on_watch_busy">Je horloge is bezig met een andere betaling.</string>
-    <string name="wallet__send_pay_on_watch_refused">Je horloge kon deze betaling niet aannemen.</string>
-    <string name="wallet__send_pay_on_watch_sent">Naar je horloge gestuurd. Houd daar ingedrukt om te betalen.</string>
-    <string name="wallet__send_pay_on_watch_unreachable">Je horloge is niet bereikbaar.</string>
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>

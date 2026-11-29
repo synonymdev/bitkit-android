@@ -81,10 +81,6 @@ class LinkHarness(scope: CoroutineScope) {
     /** How often the phone heard, from a pairing's first status, that the watch noted it. */
     var watchPaired = 0
 
-    /** The payment requests the watch was handed, and what it answers to them. */
-    val payRequests = mutableListOf<PayRequestDoc>()
-    var payAnswer: (PayRequestDoc) -> PayResult = { PayResult.Received }
-
     /** What each side holds of the other's guard documents. */
     val phonePeer = RecordingPeer()
     val watchPeer = RecordingPeer()
@@ -134,11 +130,6 @@ class LinkHarness(scope: CoroutineScope) {
 
             override fun onPhonePaired() {
                 phonePaired++
-            }
-
-            override suspend fun onPayRequest(request: PayRequestDoc): PayResult {
-                payRequests += request
-                return payAnswer(request)
             }
         },
         info = { WatchInfo("1.0 (1)", isLockSet = true) },
