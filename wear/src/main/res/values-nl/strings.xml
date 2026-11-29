@@ -20,7 +20,9 @@
     <string name="nfc__open_settings">NFC-instellingen openen</string>
     <string name="nfc__service_description">Bitkit-betaalverzoek</string>
     <string name="onboarding__restore">Herstellen</string>
+    <string name="onboarding__start_on_phone">Start op telefoon</string>
     <string name="pair__confirm">Gelijk</string>
+    <string name="pair__connecting">Verbinden…</string>
     <string name="pair__done">Gekoppeld</string>
     <string name="pair__error_cancelled">Geannuleerd</string>
     <string name="pair__error_different_wallet">Andere wallet</string>
@@ -28,7 +30,6 @@
     <string name="pair__error_timeout">Time-out</string>
     <string name="pair__error_unverified">Niet geverifieerd</string>
     <string name="pair__error_update">Bitkit bijwerken</string>
-    <string name="pair__waiting">Start op telefoon</string>
     <string name="receive__error">Factuur niet gemaakt</string>
     <string name="receive__hidden">QR verborgen</string>
     <string name="receive__new">Nieuwe factuur</string>
