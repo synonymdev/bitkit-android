@@ -289,44 +289,42 @@ On-screen copy stays short: a title or one line of at most about six words per s
     and while the wallet is offline (`WalletStatus.Offline`), as when the network drops after that sync. With the
     wallet online and the payment handed to Spark the ring shows alone, also while a hold invoice settles. The
     screen stays on and the flow cannot be swiped away or left with Back while the send runs.
-  - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s; the check pops
-    in and the confetti falls (Celebration, below). A payment that
-    did not settle within 10 s, as on the phone, or one that was already under way, from the watch or the phone,
-    shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One
-    found already under way is watched for its outcome from then on (`SendOutcomeRepo.watch`), as nothing may have
-    noted it yet: the phone made it, or the process that sent it ended first. An
-    outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
-    arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
-    or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
-    ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
-    gone, the outcome is
-    left to the outcome overlay, as a later one is (see Pending payments). The result and failure line is one
-    element that is a polite live region, and the switch changes its text, so it is designed to be said by a screen
-    reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is
-    a manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
-    the one Spark paid. A request that was not sent because another send still holds the wallet shows "Wallet busy"
-    as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending", since that
-    call may still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button
-    (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable
-    invoice and an own invoice end there before any hold.
-- **Activity.** The Activity page lists the newest 20 payments from Spark's local list: the phone's activity icon
-  of a Lightning payment (`ActivityIcon`, copied from the phone's: the up or down arrow of its direction, an
-  hourglass for pending, a cross for failed, in the spending purple on its 16 % circle), the amount with its sign and when it was made (`WatchActivityItem-0` onwards), as the phone's
-  activity list writes it (`uiDateText` with `uiDateStyleFor`, copied to `ext/DateTime.kt`): the time alone for a
-  payment of today ("9:05 AM", or "09:05" in 24 hours, as the watch is set), the day and time earlier this year
-  ("March 3, 6:40 PM") and the year too before that.
-  An amount too long for one line, as with eight decimals on a small screen, takes a second line.
-  It is read when Spark connects and after every payment or sync, and the last list stays while Spark is
-  disconnected; the clock its times are written by is read again every minute, so a payment of today reads as a
-  day once midnight passed, and a list just read counts from its own time. A tap opens the detail: the amount, the
-  fee of a send, the day and time as the phone's detail writes them ("March 3, 6:40 PM", no year) and the status
-  (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`), and the payment's note in up to two lines
-  (`WatchActivityDetailMessage`) when it has one, as the phone's detail shows it: an LNURL comment of the payer, or
-  else the invoice's description, from Spark's payment details (`PaymentsRepo`, `Payment.message`); a blank one shows
-  nothing, and ambient mode hides it. Spark's list carries no payee. With no
-  payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A wallet that could not start before the
-  first list was read shows "Couldn't load wallet" and a retry that starts it again (`WatchActivityError`,
-  `WatchActivityRetry`). A detail whose payment the list does not
+  - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s; the check pops in
+    and the confetti falls (Receive › Celebration, above). A payment that did not settle within 10 s, as on the phone,
+    or one that was already under way, from the watch or the phone, shows a clock, "Pending" and the amount
+    (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One found already under way is watched for its
+    outcome from then on (`SendOutcomeRepo.watch`), as nothing may have noted it yet: the phone made it, or the process
+    that sent it ended first. An outcome Spark could not report shows "Check activity", never a failure; both stay for 5
+    s. An outcome that arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing
+    2 s later, or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched:
+    in ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
+    gone, the outcome is left to the outcome overlay, as a later one is (see Pending payments). The result and failure
+    line is one element that is a polite live region, and the switch changes its text, so it is designed to be said by a
+    screen reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it
+    is a manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
+    the one Spark paid. A request that was not sent because another send still holds the wallet shows "Wallet busy" as a
+    failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending", since that call may
+    still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button (`WatchSendError`,
+    `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable invoice and an own invoice
+    end there before any hold.
+- **Activity.** The Activity page lists the newest 20 payments from Spark's local list: the phone's activity icon of a
+  Lightning payment (`ActivityIcon`, copied from the phone's: the up or down arrow of its direction, an hourglass for
+  pending, a cross for failed, in the spending purple on its 16 % circle), the amount with its sign and when it was made
+  (`WatchActivityItem-0` onwards), as the phone's activity list writes it (`uiDateText` with `uiDateStyleFor`, copied to
+  `ext/DateTime.kt`): the time alone for a payment of today ("9:05 AM", or "09:05" in 24 hours, as the watch is set),
+  the day and time earlier this year ("March 3, 6:40 PM") and the year too before that. An amount too long for one line,
+  as with eight decimals on a small screen, takes a second line. It is read when Spark connects and after every payment
+  or sync, and the last list stays while Spark is disconnected; the clock its times are written by is read again every
+  minute, so a payment of today reads as a day once midnight passed, and a list just read counts from its own time. A
+  tap opens the detail: the amount, the fee of a send, the day and time as the phone's detail writes them ("March 3,
+  6:40 PM", no year) and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`), and the payment's note in
+  up to two lines (`WatchActivityDetailMessage`) when it has one, in a list that scrolls, also with the rotary input, so
+  the status stays reachable on the smallest round screen; the day and time also take up to two lines, ending in an
+  ellipsis. The note is as the phone's detail shows it: an LNURL comment of the payer, or else the invoice's
+  description, from Spark's payment details (`PaymentsRepo`, `Payment.message`); a blank one shows nothing, and ambient
+  mode hides it. Spark's list carries no payee. With no payments it shows a dimmed icon and "No activity"
+  (`WatchActivityEmpty`). A wallet that could not start before the first list was read shows "Couldn't load wallet" and
+  a retry that starts it again (`WatchActivityError`, `WatchActivityRetry`). A detail whose payment the list does not
   hold, while it loads or after newer payments pushed it out, shows the dimmed icon (`WatchActivityDetailMissing`).
   Ambient mode hides the amounts.
 - **Settings.** A short list of icon rows: About, Phone settings and Remove wallet. The watch has no settings of
@@ -345,16 +343,17 @@ On-screen copy stays short: a title or one line of at most about six words per s
   (`BezelLoading`) is a stroke-sized spot at the top of the ring, and the content beneath stays reachable by TalkBack
   and `android layout`. `BezelPadding` and `BezelStrokeWidth` hold the ring's padding and stroke for other edge
   rings, such as hold-to-pay.
-- **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter
-  Tight; the send and receive screens (the Receive page, the receive QR, the send flow and the outcome overlay) in
-  the phone's spending purple instead (`SpendingTheme`, `Colors.Purple`, the phone's `Colors.Purple`), on their
-  buttons, rings and success icons, to say that the watch only spends and receives from the spending balance; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
-  clear; no stacked button lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's
-  button, anywhere on the watch: a confirm action is a short text `EdgeButton` named by what it does ("Match",
-  "OK", "Remove", "Unpair", "New invoice"), and cancelling is the watch's swipe-to-dismiss.
-  The two questions asked in a dialog (Remove wallet, Unpair phone) are the platform's alert dialog with that one
-  button. Icon and text buttons morph their shape on press and the theme uses the expressive
-  (spring) motion scheme. Icons are vector drawables in `res/drawable`, with no icon library.
+- **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter Tight;
+  the send and receive screens (the Receive page, the receive QR, the send flow and the outcome overlay) in the
+  phone's spending purple instead (`SpendingTheme`, `Colors.Purple`, the phone's `Colors.Purple`), on their buttons,
+  rings and success icons, to say that the watch only spends and receives from the spending balance; content centered
+  inside the round screen and clear of the time; icons rather than labels where the icon is clear; no stacked button
+  lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's button, anywhere on the watch: a
+  confirm action is a short text `EdgeButton` named by what it does ("Match", "OK", "Remove", "Unpair", "New
+  invoice"), and cancelling is the watch's swipe-to-dismiss. The two questions asked in a dialog (Remove wallet,
+  Unpair phone) are the platform's alert dialog with that one button. Icon and text buttons morph their shape on press
+  and the theme uses the expressive (spring) motion scheme. Icons are vector drawables in `res/drawable`, with no icon
+  library.
 
 ## Payments
 
