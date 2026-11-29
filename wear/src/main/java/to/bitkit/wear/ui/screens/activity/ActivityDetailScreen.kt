@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
+import androidx.wear.compose.material3.lazy.transformedHeight
 import to.bitkit.wear.R
 import to.bitkit.wear.ext.UiDateStyle
 import to.bitkit.wear.ext.uiDateText
@@ -92,10 +93,15 @@ internal fun ActivityDetailContent(
     val time = remember(payment.timestampSecs, is24Hour) {
         uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, is24Hour)
     }
-    ListScreen(modifier = modifier) {
+    ListScreen(modifier = modifier) { spec ->
         if (!isAmbient) {
             item {
-                BoxWithConstraints(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxWidth()) {
+                BoxWithConstraints(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .transformedHeight(this, spec)
+                ) {
                     LargeAmountRow(
                         amount = bitcoinAmount(payment.amountSats.toLong(), unit),
                         maxWidth = maxWidth,
@@ -110,7 +116,9 @@ internal fun ActivityDetailContent(
                 val fee = bitcoinAmount(payment.feeSats.toLong(), unit)
                 Line(
                     text = stringResource(R.string.send__fee, "${fee.symbol} ${fee.text}"),
-                    modifier = Modifier.testTag("WatchActivityDetailFee")
+                    modifier = Modifier
+                        .transformedHeight(this, spec)
+                        .testTag("WatchActivityDetailFee")
                 )
             }
         }
@@ -119,18 +127,27 @@ internal fun ActivityDetailContent(
                 Line(
                     text = message,
                     color = Color.Unspecified,
-                    modifier = Modifier.testTag("WatchActivityDetailMessage")
+                    modifier = Modifier
+                        .transformedHeight(this, spec)
+                        .testTag("WatchActivityDetailMessage")
                 )
             }
         }
         item {
-            Line(text = time, modifier = Modifier.testTag("WatchActivityDetailTime"))
+            Line(
+                text = time,
+                modifier = Modifier
+                    .transformedHeight(this, spec)
+                    .testTag("WatchActivityDetailTime")
+            )
         }
         item {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .transformedHeight(this, spec)
             ) {
                 ActivityIcon(payment = payment, size = STATUS_ICON_SIZE)
                 Text(
