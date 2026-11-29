@@ -18,6 +18,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,9 +49,11 @@ import to.bitkit.wear.data.NfcState
 import to.bitkit.wear.ext.openNfcSettings
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.CenteredScreen
+import to.bitkit.wear.ui.components.Confetti
 import to.bitkit.wear.ui.components.NfcHint
 import to.bitkit.wear.ui.components.NfcHintState
 import to.bitkit.wear.ui.components.NfcTagEffect
+import to.bitkit.wear.ui.components.PopIn
 import to.bitkit.wear.ui.components.QrCode
 import to.bitkit.wear.ui.components.ScreenAwake
 import to.bitkit.wear.ui.components.SmallAmountRow
@@ -322,6 +325,8 @@ private fun Paid(
     val isDimmed = amount == null
     CenteredScreen(
         edgeButton = amount?.let { { NewInvoiceButton(onClick) } },
+        // The check pops in under the confetti on the frame its haptic plays; never on the always-on screen.
+        overlay = { if (!isDimmed) Confetti() },
         modifier = modifier
     ) {
         Column(
@@ -331,15 +336,24 @@ private fun Paid(
                 .semantics(mergeDescendants = true) {}
                 .testTag("WatchReceivePaid")
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = stringResource(R.string.receive__paid),
-                tint = if (isDimmed) Colors.White.copy(alpha = HIDDEN_ALPHA) else MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(MARK_SIZE)
-            )
+            if (isDimmed) {
+                PaidCheck(tint = Colors.White.copy(alpha = HIDDEN_ALPHA))
+            } else {
+                PopIn { PaidCheck(tint = MaterialTheme.colorScheme.primary) }
+            }
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
         }
     }
+}
+
+@Composable
+private fun PaidCheck(tint: Color) {
+    Icon(
+        painter = painterResource(R.drawable.ic_check),
+        contentDescription = stringResource(R.string.receive__paid),
+        tint = tint,
+        modifier = Modifier.size(MARK_SIZE)
+    )
 }
 
 @Composable

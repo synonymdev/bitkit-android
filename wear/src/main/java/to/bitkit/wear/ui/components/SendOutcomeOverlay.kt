@@ -3,12 +3,14 @@ package to.bitkit.wear.ui.components
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -54,7 +56,8 @@ fun SendOutcomeOverlay(
         haptic.performHapticFeedback(if (outcome.isSent) HapticFeedbackType.Confirm else HapticFeedbackType.Reject)
     }
     BackHandler {}
-    SpendingTheme { OutcomeContent(outcome = outcome, modifier = modifier) }
+    // Each outcome pops in, with its own confetti, also when it follows another.
+    key(outcome.id) { SpendingTheme { OutcomeContent(outcome = outcome, modifier = modifier) } }
 }
 
 @Composable
@@ -68,35 +71,48 @@ internal fun OutcomeContent(
         "${outcome.amount.symbol} ${outcome.amount.text}",
     )
     val tag = if (outcome.isSent) "WatchOutcomeSent" else "WatchOutcomeFailed"
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
-        modifier = modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .pointerInput(Unit) {
-                awaitPointerEventScope {
-                    while (true) awaitPointerEvent().changes.forEach { it.consume() }
+    Box(modifier = modifier.fillMaxSize()) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .pointerInput(Unit) {
+                    awaitPointerEventScope {
+                        while (true) awaitPointerEvent().changes.forEach { it.consume() }
+                    }
                 }
+                // One node with the status and the amount, which the icon alone would not say. It is a pane with that
+                // title, as a screen reader is told of a pane that appears and of its title changing, while a live
+                // region is announced only on a node that was already there. The tag sits here too, as the children's
+                // own semantics are dropped.
+                .clearAndSetSemantics {
+                    testTag = tag
+                    contentDescription = description
+                    paneTitle = description
+                }
+        ) {
+            if (outcome.isSent) {
+                // The check pops in under the confetti on the frame the confirm haptic plays.
+                PopIn { OutcomeIcon(outcome) }
+            } else {
+                OutcomeIcon(outcome)
             }
-            // One node with the status and the amount, which the icon alone would not say. It is a pane with that
-            // title, as a screen reader is told of a pane that appears and of its title changing, while a live
-            // region is announced only on a node that was already there. The tag sits here too, as the children's
-            // own semantics are dropped.
-            .clearAndSetSemantics {
-                testTag = tag
-                contentDescription = description
-                paneTitle = description
-            }
-    ) {
-        Icon(
-            painter = painterResource(if (outcome.isSent) R.drawable.ic_check else R.drawable.ic_close),
-            contentDescription = null,
-            tint = if (outcome.isSent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
-            modifier = Modifier.size(OUTCOME_ICON_SIZE)
-        )
-        SmallAmountRow(amount = outcome.amount, amountTag = "WatchOutcomeAmount")
+            SmallAmountRow(amount = outcome.amount, amountTag = "WatchOutcomeAmount")
+        }
+        if (outcome.isSent) Confetti()
     }
+}
+
+@Composable
+private fun OutcomeIcon(outcome: ShownOutcome) {
+    Icon(
+        painter = painterResource(if (outcome.isSent) R.drawable.ic_check else R.drawable.ic_close),
+        contentDescription = null,
+        tint = if (outcome.isSent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+        modifier = Modifier.size(OUTCOME_ICON_SIZE)
+    )
 }
 
 @WearPreviewDevices
