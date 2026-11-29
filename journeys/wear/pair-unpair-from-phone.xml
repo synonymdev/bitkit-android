@@ -13,6 +13,7 @@
     <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists one file</action>
     <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
     <action>Verify "PairedWatchUnpair" is listed and neither "PairedWatchErase" nor "PairedWatchClose" is</action>
+    <action>Verify from a screenshot that the sheet shows a large orange watch icon above Unpair, not a shield, with the secure hardware line "PairedWatchKeyLevel" still listed</action>
     <action>Tap Unpair (tag "PairedWatchUnpair")</action>
     <action>Tap Cancel in the dialog (tag "DialogCancel") and verify "PairedWatchName" is still listed and the watch still lists "WatchHomeBalance"</action>
     <action>Tap Unpair (tag "PairedWatchUnpair") again, verify the dialog says the watch will delete its wallet and that a watch that never reconnects keeps it, then tap Unpair in the dialog (tag "DialogConfirm")</action>

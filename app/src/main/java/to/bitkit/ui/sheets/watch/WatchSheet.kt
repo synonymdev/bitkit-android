@@ -268,7 +268,7 @@ private fun ColumnScope.Paired(
         )
         return
     }
-    Illustration(if (watch.keyLevel == null) R.drawable.shield else R.drawable.shield_check)
+    SheetIntroIcon(icon = R.drawable.ic_watch)
     SecondaryButton(
         text = stringResource(R.string.settings__watch__unpair),
         onClick = onUnpairClick,

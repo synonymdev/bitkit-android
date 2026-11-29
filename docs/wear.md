@@ -1335,8 +1335,9 @@ with the watch it offered, as if Pair Watch had been tapped:
   verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`) and one button, Unpair
   (`PairedWatchUnpair`), which unpairs the watch and erases its wallet, behind a dialog that says so
   (`DialogConfirm`, `DialogCancel`); or a pending removal (`PairedWatchRemovePending`, `PairedWatchStopWaiting`).
-  A watch whose secure hardware was not verified shows a plain shield instead of the checked one. A dialog stays
-  open while the watch's reports rewrite its record, and closes when that watch is gone.
+  It shows the watch icon, as the unpaired sheet does; the key's verdict line says whether the watch's secure
+  hardware was verified. A dialog stays open while the watch's reports rewrite its record, and closes when that
+  watch is gone.
 
 Closing the sheet cancels a pairing under way, at any step, except while the wallet is on its way to the watch:
 that transfer is left to finish, so the two devices agree on how it ended, and the sheet shows it again when
@@ -1344,9 +1345,10 @@ reopened: still sending, the line that says why it failed, or the paired watch.
 
 The phone's tags start with `PairedWatch` because the watch app's own start with `Watch`.
 
-Where the sheet, the Pair prompt and the install prompt would show the 3D phone illustration, they show the watch
-icon (`ic_watch`) instead, enlarged and centred in the illustration's place, in Brand orange, all three through
-`SheetIntroIcon`: no 3D watch illustration exists. The other steps keep their illustrations (shield, keyring, transfer, check, cross).
+Where the sheet, the Pair prompt and the install prompt would show the 3D phone illustration, and on the paired
+watch's sheet, they show the watch icon (`ic_watch`) instead, enlarged and centred in the illustration's place, in
+Brand orange, all through `SheetIntroIcon`: no 3D watch illustration exists. The other steps keep their
+illustrations (hourglass, keyring, transfer, check, cross).
 
 Watch:
 
