@@ -307,7 +307,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   disconnected; the clock its times are written by is read again every minute, so a payment of today reads as a
   day once midnight passed, and a list just read counts from its own time. A tap opens the detail: the amount, the
   fee of a send, the day and time as the phone's detail writes them ("March 3, 6:40 PM", no year) and the status
-  (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`); Spark's list carries no payee or description. With no
+  (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`), and the payment's note in up to two lines
+  (`WatchActivityDetailMessage`) when it has one, as the phone's detail shows it: an LNURL comment of the payer, or
+  else the invoice's description, from Spark's payment details (`PaymentsRepo`, `Payment.message`); a blank one shows
+  nothing, and ambient mode hides it. Spark's list carries no payee. With no
   payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A wallet that could not start before the
   first list was read shows "Couldn't load wallet" and a retry that starts it again (`WatchActivityError`,
   `WatchActivityRetry`). A detail whose payment the list does not

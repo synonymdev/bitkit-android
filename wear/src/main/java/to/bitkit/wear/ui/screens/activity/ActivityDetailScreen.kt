@@ -11,6 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.MaterialTheme
@@ -33,8 +34,12 @@ import to.bitkit.wear.ui.theme.Colors
 /** The size of the status icon beside the status word. */
 private val STATUS_ICON_SIZE = 24.dp
 
+/** The most lines a payment's note takes; a longer one ends in an ellipsis. */
+private const val MESSAGE_MAX_LINES = 2
+
 /**
- * One payment of the activity list: its amount, the fee of a send, when it was made and its status. It reads the
+ * One payment of the activity list: its amount, the fee of a send, its note when it has one, when it was made and
+ * its status. It reads the
  * payment from the list's [viewModel], which belongs to Home.
  */
 @Composable
@@ -91,6 +96,16 @@ private fun Content(
                 modifier = Modifier.testTag("WatchActivityDetailFee")
             )
         }
+        payment.message?.takeIf { !isAmbient }?.let {
+            Text(
+                text = it,
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center,
+                maxLines = MESSAGE_MAX_LINES,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.testTag("WatchActivityDetailMessage")
+            )
+        }
         // The phone's activity detail writes the day and the time, without the year.
         Line(
             text = uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, rememberIs24HourFormat()),
@@ -135,6 +150,6 @@ private fun Line(
 @Composable
 private fun Preview() {
     WearPreview {
-        Content(payment = PreviewPayment, unit = BitcoinDisplayUnit.MODERN, isAmbient = false)
+        Content(payment = PreviewPayment.copy(message = "Coffee"), unit = BitcoinDisplayUnit.MODERN, isAmbient = false)
     }
 }
