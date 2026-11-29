@@ -2,7 +2,7 @@
 
 Timed sheets are opportunistic prompts shown from the wallet surface when a feature-specific condition is met. They are separate from the full-screen settings intro routes, even when both presentations reuse the same visual content.
 
-The manager checks sheets two seconds after the home screen resumes and cancels a pending check when the home screen pauses. It shows at most one eligible sheet per check, using this priority order:
+The manager checks sheets two seconds after the home screen resumes and cancels a pending check when the home screen pauses. A Wear OS watch with Bitkit that connects while Home shows starts the same check (Watch Pair below). It shows at most one eligible sheet per check, using this priority order:
 
 1. App update
 2. USDT
@@ -81,9 +81,9 @@ The sheet can appear at most three times while the balance remains above the thr
 
 The Watch Pair sheet (`WatchPairSheet`, tag `PairedWatchPrompt`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, no watch is paired or being removed, and a Wear OS watch connected to the phone has Bitkit, is reached directly and was neither offered before nor paired with this phone (`WatchLinkRepo.watchToOfferPairing`).
 
-- `Pair` (`PairedWatchPromptPair`) opens the Watch sheet (`Sheet.Watch(startsPairing = true)`) on a pairing, as Pair Watch there does: the watch's Pair screen opens, both devices show the code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN.
+- `Pair` (`PairedWatchPromptPair`) opens the Watch sheet (`Sheet.Watch(pairNodeId)`) on a pairing with the watch the sheet offered, as Pair Watch there does: the watch's Pair screen opens, both devices show the code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN.
 - `Later` (`PairedWatchPromptLater`) dismisses the sheet.
-- Any dismissal, Pair included, notes the watch's node id in the phone's link store, so the sheet shows once per watch. A successful pairing notes the watch too, so unpairing it does not bring the sheet back. Another watch can still get its own sheet. The Watch sheet in Settings › General › Watch always offers Pair Watch.
+- `Later` or any other dismissal notes the watch's node id in the phone's link store, so the sheet shows once per watch. `Pair` does not: only a successful pairing notes the watch, so a pairing that fails (no PIN, a timeout, a cancel) lets the sheet return on the next app start, and unpairing a paired watch does not bring it back. Wiping the phone's wallet forgets the noted watches. Another watch can still get its own sheet. The Watch sheet in Settings › General › Watch always offers Pair Watch.
 
 See `docs/wear.md`, Pairing › Pair prompt.
 

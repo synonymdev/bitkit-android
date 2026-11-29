@@ -9,6 +9,7 @@
     the watch's serial.
   </description>
   <actions>
+    <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchPairError" reading "Set a PIN in Bitkit first, then pair your watch."</action>
     <action>Verify the phone never listed "PairedWatchCode"</action>

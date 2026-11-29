@@ -17,8 +17,8 @@
     <action>Tap "PairedWatchQuickPayToggle" and wait up to 5 s until the PIN pad is listed with its QuickPay text; a switch that turns on without it fails this step. Press Back</action>
     <action>Verify the PIN pad is gone and "PairedWatchQuickPayToggle" is still listed and reads off: Back closed the check alone, and nothing was saved</action>
     <action>Tap "PairedWatchQuickPayToggle", wait up to 5 s until the PIN pad is listed, enter 1111 and verify the PIN pad is gone and the switch reads on</action>
-    <action>Tap "PairedWatchQuickPayAmountStop-20", wait up to 5 s until the PIN pad is listed, enter 1111 and verify the text above "PairedWatchQuickPayAmount" reads "Payments up to $20"</action>
-    <action>Tap "PairedWatchQuickPayAmountStop-1" and verify, for 3 s, that no PIN pad is listed, and that the text reads "Payments up to $1": lowering never asks</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-20", wait up to 5 s until the PIN pad is listed, enter 1111 and verify a text starting with "Payments up to $20 on your watch" is listed</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-1" and verify, for 3 s, that no PIN pad is listed, and that a text starting with "Payments up to $1 on your watch" is listed: lowering never asks</action>
     <action>Tap "PairedWatchQuickPayToggle" and verify, for 3 s, that no PIN pad is listed, and that the switch reads off: turning it off never asks</action>
     <action>Press Back and verify the watch view shows in the same sheet: "PairedWatchQuickPay" and one of "PairedWatchStatus" or "PairedWatchName" are listed, and "PairedWatchQuickPayToggle" is not</action>
     <action>Tap "PairedWatchQuickPay", then the sheet's back arrow (tag "NavigationBack"), and verify the same: "PairedWatchQuickPay" is listed and "PairedWatchQuickPayToggle" is not</action>

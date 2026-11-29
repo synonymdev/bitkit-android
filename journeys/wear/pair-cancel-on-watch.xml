@@ -8,6 +8,7 @@
     wallet and is not paired, as for pair-same-wallet.xml. Watch: on the Balance page. Phone: on Home.
   </description>
   <actions>
+    <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
     <action>Wait up to 15 s until the watch lists "WatchPairCode": the phone opened the Pair screen</action>
     <action>Verify the watch lists the Match button (tag "WatchPairConfirm") and no "WatchPairCancel"</action>

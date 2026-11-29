@@ -8,6 +8,7 @@
     Home.
   </description>
   <actions>
+    <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
     <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
     <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen</action>
