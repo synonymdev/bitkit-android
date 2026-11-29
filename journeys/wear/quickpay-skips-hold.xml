@@ -1,7 +1,6 @@
 <journey name="wear quickpay skips hold">
   <description>
-    With QuickPay on in the phone's settings and QuickPay on Watch on there too, an invoice under the watch's QuickPay
-    amount is paid without the review
+    With QuickPay on in the phone's settings, an invoice under the phone's QuickPay amount is paid without the review
     and without the hold: the link goes straight to sending and the same "Sent" check, and the flow closes by itself.
     Emulator and physical watch.
 
@@ -9,9 +8,8 @@
     never the public test phrase alone, restored on the watch on the local ./spark stack (README › Local ./spark
     stack) and funded there with at least 2 000 sats before any phone setting changed (README › Private settings
     wallet, step 5). Then Phone settings on VSS, see README › Phone settings on VSS, with Default Unit Bitcoin,
-    Denomination Modern, Local Currency USD, QuickPay on at $1 and the daily limit at 5× on the phone, QuickPay on
-    Watch on at $1 and 5× (README › Phone settings on VSS, step 3: the watch's QuickPay is off until the phone turns
-    it on, docs/wear.md › QuickPay), and the phone app closed. Watch: the app open on the Balance page and the loading ring stopped. The amounts below are in sats
+    Denomination Modern, Local Currency USD, QuickPay on at $1 and the daily limit at 5× on the phone, and the phone
+    app closed. Watch: the app open on the Balance page and the loading ring stopped. The amounts below are in sats
     and the fiat value in dollars, which is what those units give. The watch reads the phone's settings from the
     hosted staging VSS whatever Spark network it is on. 200 sats are under $1 while a bitcoin costs less than
     $500 000.

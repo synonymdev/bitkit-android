@@ -142,7 +142,6 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
 | `send-phone-invoice-guard.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | no |
 | `quickpay-shared-daily-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 20 000 sats |
-| `quickpay-watch-limit.xml` | local only, phone and watch paired over the debug socket ([Two apps on one wallet](#two-apps-on-one-wallet)) | yes, 5 000 sats |
 
 The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
 build uses whatever its Spark network is: a watch on the local `./spark` stack reads the same backup as one on hosted
@@ -358,14 +357,6 @@ names this precondition:
    - QuickPay (`QuickpaySettings`, past `QuickpayIntro-button` the first time): the switch (`QuickpayToggle`), the
      amount (`QuickpayAmountSlider`, stops $1 to $50) and the daily limit (`QuickpayDailyLimitSlider`, 1× to 50×).
      Tap the slider track above a stop's label, as in `settings/quickpay-payment-pin.xml`.
-   - QuickPay on Watch: the watch's own QuickPay is off until the phone turns it on, and holds only while the
-     phone's QuickPay is on too (docs/wear.md › QuickPay). In Settings › General › Watch (`PairedWatchSettings`), tap
-     `PairedWatchQuickPay`, then the switch (`PairedWatchQuickPayToggle`), the amount and the daily limit by their
-     stops (`PairedWatchQuickPayAmountStop-<dollars>`, `PairedWatchQuickPayLimitStop-<multiplier>`). The row is
-     there with or without a paired watch, since the backup carries the values. Turning it on or raising a limit
-     asks for the phone's PIN only while payments need it (Settings › Security › Require PIN for payments,
-     `EnablePinForPayments`), as the phone's own QuickPay settings do. The QuickPay journeys set it to the phone's own values unless
-     they say otherwise.
 4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
    Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.
 5. Close the phone app (`adb shell am force-stop to.bitkit.dev` on the phone). The phone and the watch must never be
@@ -473,8 +464,8 @@ keep:
 
 - **The `pair-*.xml` journeys** use a wallet created in the phone's onboarding for the run, with no funds, and make
   no payment. Wipe both apps when the run is over ([Fresh app](#fresh-app)).
-- **The shared-guard and part 3 journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`,
-  `quickpay-watch-limit.xml`) receive and pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
+- **The two shared-guard journeys** (`send-phone-invoice-guard.xml`, `quickpay-shared-daily-limit.xml`) receive and
+  pay on both devices, so they run **only on the local `./spark` stack, with throwaway funds**: the watch as in
   [Local ./spark stack](#local-spark-stack), the phone as in the `spark-regtest` skill
   (`.claude/plugins/spark-regtest`), with the same `SPARK_LOCAL_CONFIG_B64`. Never run them on hosted regtest or
   any other Spark network. Build both apps for the local stack before the first pairing journey of the chain, so
@@ -951,9 +942,7 @@ builds (`assembleDevRelease` of both apps with a local keystore).
     - 12a. A watch with Bitkit, or no watch: no install sheet (a watch with Bitkit gets the pair prompt, test 14).
       A mainnet build: no sheet.
     - Not run yet.
-13. **Watch limits reach a watch that is away.** Paired, with the watch out of range, lower the watch's QuickPay
-    amount on the phone: "Settings not on watch yet"; back in range the watch holds a payment above the new amount
-    without either app being opened. Not run yet.
+13. Retired: the watch has no QuickPay limits of its own any more.
 14. **Pair prompt over the Data Layer.** A phone with a wallet and a PIN, no paired watch, and a connected watch with
     Bitkit, whose prompt was never shown (a phone app on a fresh install). Open the phone app on Home.
     - Expected: within a few seconds "Pair Your Watch" (`PairedWatchPrompt`); Pair opens the Watch sheet on the

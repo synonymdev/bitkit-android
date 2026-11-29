@@ -774,11 +774,6 @@
     <string name="settings__watch__pair_sends_wallet">Diese Uhr hat kein Wallet. Beim Koppeln wird deine Wiederherstellungsphrase an sie gesendet, sodass sie dein vollständiges Wallet enthält.</string>
     <string name="settings__watch__pair_title">Uhr koppeln</string>
     <string name="settings__watch__pair_waiting">Bestätige den Code auf deiner Uhr.</string>
-    <string name="settings__watch__quickpay">QuickPay auf der Uhr</string>
-    <string name="settings__watch__quickpay_daily_text">Deine Uhr zahlt so bis zu ${limit} pro Tag. Zusammen mit diesem Telefon bleibt sie im täglichen QuickPay-Limit dieses Telefons.</string>
-    <string name="settings__watch__quickpay_phone_off">QuickPay ist auf diesem Telefon aus, also auch auf deiner Uhr.</string>
-    <string name="settings__watch__quickpay_spent">Heute mit QuickPay auf deiner Uhr ausgegeben: ${spent}</string>
-    <string name="settings__watch__quickpay_text">Zahlungen bis ${amount} auf deiner Uhr kommen ohne Gedrückthalten aus. Deine Uhr hat keine PIN, halte den Betrag also niedrig.</string>
     <string name="settings__watch__ready">{name} ist bereit zum Koppeln.</string>
     <string name="settings__watch__settings_pending">Einstellungen noch nicht auf der Uhr.</string>
     <string name="settings__watch__settings_synced">Einstellungen der Uhr sind aktuell.</string>

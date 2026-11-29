@@ -136,9 +136,6 @@ class PhoneLinkRepo internal constructor(
                 isQuickPayEnabled = settings.isQuickPayEnabled,
                 quickPayAmount = settings.quickPayAmount,
                 quickPayDailyLimitMultiplier = settings.quickPayDailyLimitMultiplier,
-                isWatchQuickPayEnabled = settings.isWatchQuickPayEnabled,
-                watchQuickPayAmount = settings.watchQuickPayAmount,
-                watchQuickPayDailyLimitMultiplier = settings.watchQuickPayDailyLimitMultiplier,
             )
             sink.applySettings(parsed, PhoneStateSource.Push(settings.changedAtMs), nowMs())
             Logger.info("Applied the settings the phone pushed", context = TAG)

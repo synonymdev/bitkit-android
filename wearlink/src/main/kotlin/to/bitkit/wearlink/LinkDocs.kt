@@ -26,9 +26,7 @@ data class ControlDoc(val state: State) {
 
 /**
  * Phone to watch: the phone's settings the watch adopts, as the phone's settings backup names them, and when the
- * phone last changed them, by the phone's clock in epoch milliseconds. The three `watch…` values are the watch's own
- * QuickPay limits, set on the phone; a phone that predates them sends none, and their defaults leave QuickPay off on
- * the watch.
+ * phone last changed them, by the phone's clock in epoch milliseconds.
  */
 @Serializable
 data class SettingsDoc(
@@ -39,9 +37,6 @@ data class SettingsDoc(
     val quickPayAmount: Int = 0,
     val quickPayDailyLimitMultiplier: Int = 0,
     val changedAtMs: Long = 0,
-    val isWatchQuickPayEnabled: Boolean = false,
-    val watchQuickPayAmount: Int = 0,
-    val watchQuickPayDailyLimitMultiplier: Int = 0,
 )
 
 /** Watch to phone: what the watch has applied, and whether it still holds the pairing. */
