@@ -209,12 +209,20 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.sync()).thenReturn(Unit)
         val blocktank = mock<BlocktankService>()
         whenever(coreService.blocktank).thenReturn(blocktank)
-        whenever(blocktank.info(any())).thenAnswer { throw IOException("unreachable") }
+        val response = CompletableDeferred<Unit>()
+        whenever(blocktank.info(any())).doSuspendableAnswer {
+            response.await()
+            throw IOException("unreachable")
+        }
 
         val result = sut.start()
-        advanceUntilIdle()
 
         assertTrue(result.isSuccess)
+        verify(lightningService, never()).connectMovedPeers(any())
+
+        response.complete(Unit)
+        advanceUntilIdle()
+
         verify(lightningService).connectMovedPeers(emptyList())
     }
 
