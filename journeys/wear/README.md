@@ -437,6 +437,20 @@ Notes:
 - The phone needs a PIN to send its wallet to a watch (Settings › Security › PIN Code; the journeys use 1111, with
   biometrics off). Without one that pairing ends on "Set a PIN in Bitkit first, then pair your watch."
   (`pair-receive-wallet-no-pin.xml`). Pairing with a watch that already holds the wallet needs none.
+- **The phone starts every pairing.** The watch has no button that opens its Pair screen: neither onboarding nor
+  its Settings page offers one. On the socket the phone's Pair Watch (`PairedWatchPair`), or the Pair prompt's Pair
+  (`PairedWatchPromptPair`), sends the `bitkitwear://pair` link as one frame, and the watch's debug build starts its
+  activity with it, standing in for the remote launch. So a journey taps Pair on the phone and waits for
+  `WatchPairScreen` on the watch, which must have its app open (step 4) so its socket listens. The link opens the
+  Pair screen above Home or onboarding only, never during the restore.
+- **The Pair prompt.** A phone with a wallet and no paired watch shows "Pair Your Watch" (`PairedWatchPrompt`) on
+  Home about 2 s after the socket connects, once per watch: Pair or Later notes the watch, and a pairing notes it
+  too. The socket's watch has one node id, so on one phone install the prompt shows once. In a journey that does not
+  expect it, tap Later (`PairedWatchPromptLater`) and go on. To see it again (`pair-prompt.xml`,
+  `pair-prompt-later.xml`), with no watch paired, delete the phone's link store and restart the app:
+  `adb -s $PHONE shell run-as to.bitkit.dev rm -f files/datastore/watch_link.json`, then
+  `adb -s $PHONE shell am force-stop to.bitkit.dev`. Never delete it while paired: it holds the pairing's record.
+  [Fresh app](#fresh-app) on the phone deletes it too.
 - The watch's code screen has one button, Match (`WatchPairConfirm`). It has no cancel button: swipe the screen
   away (Watch gestures, swipe-to-dismiss).
 - An emulator's Keystore cannot be attested against Google's roots, so the phone's Watch sheet shows
@@ -857,7 +871,7 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
 These need capabilities the journey environment lacks: a watch paired with the phone over the Wear Data Layer,
 which needs the companion app and a Google account, and a watch with a hardware Keystore. Run them with a phone
 and a physical Wear OS watch that are paired in the system, both with builds of the same flavor signed with the
-same key. Tests 1 to 8 and 10 to 13 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
+same key. Tests 1 to 8 and 10 to 14 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
 builds (`assembleDevRelease` of both apps with a local keystore).
 
 1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
@@ -875,8 +889,8 @@ builds (`assembleDevRelease` of both apps with a local keystore).
      your full wallet" and its key's verdict.
    - 2a. Note the verdict (StrongBox, secure hardware or not verified) per watch model.
    - 2b. With the watch app closed before tapping Pair: it opens on the Pair screen.
-3. **Set a watch up from the phone.** Remove the wallet from the watch. Tap From phone on the watch, then Pair on
-   the phone. Set a PIN on the phone first.
+3. **Set a watch up from the phone.** Remove the wallet from the watch, which then shows onboarding with no button
+   to pair. Tap Pair on the phone. Set a PIN on the phone first.
    - Expected: the phone warns that pairing sends the recovery phrase; Pair asks for the PIN; the watch opens Home
      with the phone's balance after its first sync.
    - 3a. Release-signed builds on a watch with a locked bootloader: the same, and the phone's Watch screen shows
@@ -891,6 +905,8 @@ builds (`assembleDevRelease` of both apps with a local keystore).
    - 3e. Without a PIN on the phone: the phone says to set a PIN in Bitkit first, and nothing is sent.
    - 3f. Tap Pair on the phone and Cancel at once, three times in a row: the watch's Pair screen does not open by
      itself with a code nobody confirms, and a fourth try is not refused with "Too many attempts".
+   - 3g. With the watch app closed and the watch on onboarding before tapping Pair: the watch app opens on its Pair
+     screen above onboarding.
 4. **Different wallet.** Restore another wallet on the watch and pair: both say "different wallet".
 5. **Erase a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair and
    Erase Watch.
@@ -941,9 +957,19 @@ builds (`assembleDevRelease` of both apps with a local keystore).
       listing on the watch and the phone toasts "Continue on your watch." (with the watch out of reach it toasts
       that the watch is not reachable and the sheet stays); the sheet never shows again, also after Later. The Watch sheet then offers Install on
       Watch (`PairedWatchInstall`), which opens the same listing.
-    - 12a. A watch with Bitkit, or no watch: no sheet. A mainnet build: no sheet.
+    - 12a. A watch with Bitkit, or no watch: no install sheet (a watch with Bitkit gets the pair prompt, test 14).
+      A mainnet build: no sheet.
     - Not run yet.
 13. **Watch limits reach a watch that is away.** Paired, with the watch out of range, lower the watch's QuickPay
     amount on the phone: "Settings not on watch yet"; back in range the watch holds a payment above the new amount
     without either app being opened. Not run yet.
+14. **Pair prompt over the Data Layer.** A phone with a wallet and a PIN, no paired watch, and a connected watch with
+    Bitkit, whose prompt was never shown (a phone app on a fresh install). Open the phone app on Home.
+    - Expected: within a few seconds "Pair Your Watch" (`PairedWatchPrompt`); Pair opens the Watch sheet on the
+      pairing and the watch app comes to the front on its Pair screen by itself, also with the app closed; the codes
+      match, and a watch without a wallet is sent one only after Match, Pair and the PIN.
+    - 14a. Later, then restart the phone app: no prompt. Unpair a watch paired from the prompt, restart: no prompt.
+    - 14b. A watch without Bitkit, a watch reached only through the cloud, a paired watch, or a mainnet build: no
+      pair prompt.
+    - Not run yet.
 

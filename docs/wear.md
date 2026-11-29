@@ -907,8 +907,8 @@ the phone unpair the watch or erase its wallet. The watch still works without it
 
 Part 2 of the pairing work adds the shared guards: the self-send guard's invoice hashes, the QuickPay counts and
 the open sends travel both ways (Shared guards, below). Part 3 adds the watch's own QuickPay limits, set on the
-phone (Watch limits), a payment handed from the phone to the watch (Payment handoff) and the prompt to install the
-watch app (Install prompt).
+phone (Watch limits), a payment handed from the phone to the watch (Payment handoff), the prompt to install the
+watch app (Install prompt) and the prompt to pair a watch that has it (Pair prompt).
 
 - **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
   phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
@@ -960,8 +960,11 @@ watch app (Install prompt).
   capability array, so `res/raw/keep.xml` keeps it; without that rule the capability would vanish from release
   builds only. The phone's release build does not shrink resources.
 - **Opening the watch app.** The phone opens the watch's Pair screen with a `bitkitwear://pair` link through
-  `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. The wearer can also open
-  it from the watch's settings or onboarding. The link only shows a screen, so any app may send it.
+  `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. This is the only way to the
+  watch's Pair screen: the watch has no button that starts a pairing, the phone always starts it. The link opens the
+  screen above Home, or above onboarding for a watch without a wallet, which is how that watch receives one; anywhere
+  else, as during the restore or on Wallet removed, it is dropped. The link only shows a screen, so any app may send
+  it.
 - **Debug socket.** Two emulators cannot pair over the Data Layer without a Google account. A debug build
   therefore swaps the carrier for one TCP connection on the loopback interface when the file `wearlink-socket`
   exists in its files directory: the watch listens, the phone connects, and `adb forward` with `adb reverse`
@@ -1335,6 +1338,25 @@ or by any other dismissal, marks it seen (`watchInstallPromptSeen`). The Watch s
 watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
 watch build until #2152 is resolved.
 
+### Pair prompt
+
+A timed sheet (`docs/timed-sheets.md`), `WatchPairTimedSheet`, shown from Home when a connected watch has Bitkit and
+is reached directly, no watch is paired or being removed, and the phone has a wallet: "Pair Your Watch"
+(`PairedWatchPrompt`), Pair (`PairedWatchPromptPair`) and Later (`PairedWatchPromptLater`). Pair opens the Watch
+sheet on a pairing, as its own Pair Watch does: the phone opens the watch's Pair screen, both show the code, and a
+watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The ceremony. Nothing
+about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`, so not on mainnet.
+
+When it shows again:
+
+- **Once per watch.** Closing it, by Pair, Later or any other dismissal, notes that watch's node id in the phone's
+  link store (`WatchLinkStore`, in no backup); a watch noted there is never offered again. The last 10 watches are
+  remembered.
+- **Not after a pairing.** A watch paired with this phone, from the prompt or from Settings, is noted too, so
+  unpairing it does not bring the prompt back. Settings › General › Watch pairs it again.
+- **Another watch** connected later gets its own prompt, once there is no paired watch.
+- **Once per app start at most**, as every timed sheet: the queue drops a sheet once it was presented.
+
 ### Unpair, erase and wipe
 
 - **Unpair from the phone.** The phone publishes "revoked" and marks its record. The watch forgets the phone,
@@ -1363,7 +1385,8 @@ watch build until #2152 is resolved.
 Phone: Settings › General has one row, Watch (`PairedWatchSettings`), after Hardware Wallets, with the paired
 watch's name or "Not paired". It opens one bottom sheet (`WatchSheet`; its container's tag `PairedWatchSheet` has no
 text, so `android layout` does not list it), in the app's sheet host
-like Send and Receive, that holds the whole flow:
+like Send and Receive, that holds the whole flow. The Pair prompt's Pair opens the same sheet already on a pairing,
+as if Pair Watch had been tapped:
 
 - **Watch found.** One line about the connected watch (`PairedWatchStatus`): ready to pair, Bitkit missing on it,
   has Bitkit but is not reached directly ("Keep it nearby with Bluetooth on"), or none connected; and Pair Watch
@@ -1407,9 +1430,11 @@ Watch:
   anew, so the phone's retry is answered. A request that comes while a pairing runs past the phone's hello never
   interrupts it; it is kept, and when that pairing fails or the phone aborts it the screen waits anew. It is
   dropped when the wearer swipes the pairing away or it pairs.
-- **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
-- **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
-  (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
+- **Pair is opened by the phone only.** Neither onboarding nor Settings has a button that starts a pairing: the Pair
+  screen comes up when the phone's pair request arrives (The carrier, Opening the watch app), above onboarding or
+  Home.
+- **Settings** has a row only while paired: "Phone" with the phone's name (`WatchSettingsPaired`,
+  `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
   says "Unpair" (`WatchPhoneUnpairConfirm`); swiping the dialog away cancels. An unpair that fails shows one line
   under the row (`WatchPhoneUnpairFailed`) while the phone stays paired; the line goes when the pairing changes.
 
@@ -1457,6 +1482,12 @@ Watch:
   on Watch is off. No such build was released (the link is off on mainnet), so the two parts ship together and no
   compatibility code exists for it.
 - The install prompt opens a Play listing that has no watch build until #2152 is resolved.
+- The pair prompt's note of the watches it was shown for, and of those paired, stays when the phone's wallet is
+  wiped, so a new wallet on the phone is not offered to pair them again by the prompt; Settings › General › Watch
+  still pairs them.
+- A watch that never receives the phone's `bitkitwear://pair` link, as when Wear OS ignores the remote launch,
+  cannot be paired: it has no button of its own to open the Pair screen any more. The phone's pairing then ends
+  with a timeout, and Pair Watch tries again. Manual test 2b checks the remote launch on a closed app.
 
 ## Seed storage
 
@@ -1568,8 +1599,8 @@ still works if it ever happens.
 ## Restoring with a recovery phrase
 
 Onboarding's Restore leads to the length choice (12 or 24 words), then one screen per word, the checksum check, the
-optional passphrase and Home. Its other way in, From phone, receives the wallet from the paired phone instead (see
-Pairing).
+optional passphrase and Home. A watch on onboarding can also receive the wallet from the phone instead: the phone
+starts the pairing and opens the watch's Pair screen above onboarding (see Pairing).
 
 - The length is one control: tapping 12 or 24 starts typing.
 - Each word screen shows the progress, such as 3/12, and a text field. After two letters up to six wordlist words

@@ -12,7 +12,6 @@
     send the two taps in one command: `adb -s $PHONE shell "input tap &lt;cancel&gt; &amp;&amp; input tap &lt;pair&gt;"`.
   </description>
   <actions>
-    <action>On the watch, tap Pair phone (tag "WatchSettingsPair")</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), note the center of "PairedWatchPair", then tap it</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and the watch lists "WatchPairCode"</action>
     <action>On the phone, tap Cancel (tag "PairedWatchCodeCancel") and Pair Watch right after it, in one command as in the description</action>

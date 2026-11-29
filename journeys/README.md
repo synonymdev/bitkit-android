@@ -221,7 +221,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | — | `hardware-wallet/transfer-to-spending-over-max.xml` exists only on iOS |
 | `wear/*` | not ported — Android only for now; bitkit-ios has no watch app yet, and the watch journeys port with that follow-up |
 | `settings/watch-quickpay-pin.xml` | not ported — Android only for now; bitkit-ios has no watch app, so no QuickPay on Watch |
-| `settings/watch-no-watch-connected.xml` | not ported — Android only for now; bitkit-ios has no watch pairing. The phone's pairing tags are `PairedWatch…`, since the watch app's own start with `Watch…`; an iOS twin takes the same names. The send review's Pay on Watch (`SendPayOnWatch`, `SendPayOnWatchResult`) and the install prompt (`WatchInstallSheet`, `WatchInstallConfirm`, `WatchInstallLater`) are Android only for the same reason |
+| `settings/watch-no-watch-connected.xml` | not ported — Android only for now; bitkit-ios has no watch pairing. The phone's pairing tags are `PairedWatch…`, since the watch app's own start with `Watch…`; an iOS twin takes the same names. The send review's Pay on Watch (`SendPayOnWatch`, `SendPayOnWatchResult`) the install prompt (`WatchInstallSheet`, `WatchInstallConfirm`, `WatchInstallLater`) and the pair prompt (`PairedWatchPrompt`, `PairedWatchPromptPair`, `PairedWatchPromptLater`) are Android only for the same reason |
 
 ### Running one on iOS
 

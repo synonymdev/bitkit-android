@@ -9,8 +9,9 @@
   </description>
   <actions>
     <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
-    <action>Tap Pair phone (tag "WatchSettingsPair") and verify "WatchPairWaiting" is listed</action>
+    <action>Verify the watch lists "WatchSettingsAbout" and neither "WatchSettingsPaired" nor any row that starts a pairing ("WatchSettingsPair" is not listed)</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen above Home</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
     <action>Verify the watch lists "WatchPairCode" with the same six digits and "WatchPairPhone" with the phone's model name</action>
     <action>Verify the phone does not list "PairedWatchSendsWallet"</action>
