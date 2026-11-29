@@ -17,6 +17,9 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
 - **The receive QR.** `WatchReceiveQr` is an image with no text or action, so `android layout` leaves it out;
   `adb shell uiautomator dump` lists it. Check it there or from a screenshot. `WatchReceiveHidden`, the screen with the
   dimmed icon that replaces it in ambient mode and once it rests, has a content-desc and is listed.
+- **The confetti.** `WatchConfetti`, the canvas the confetti of a success falls on, has no text or action, so
+  `android layout` leaves it out; `adb shell uiautomator dump` lists it while it falls, for under 2 s, so dump at once.
+  A screenshot rarely catches the pieces in time: check the confetti with the dump and the colours from a screenshot.
 - **Suggestion chips.** A chip's tag (`RestoreSuggestion-0`, counted from 0) is on the button and its word is a
   text node at the same `center`. A chip below the screen edge is not listed until the screen scrolls.
 - **The keyboard.** The Wear OS keyboard is a full-screen window that `android layout` does not show. It lists the

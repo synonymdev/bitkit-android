@@ -2,7 +2,8 @@
   <description>
     The Activity page, after Receive, lists the newest payments with the phone's activity icon (a purple arrow on a
     purple circle), the amount and the time as the phone's activity writes it (the time alone today); a tap opens the
-    detail with the amount, the fee of a send, the payment's note when it has one, the day and time and the status.
+    detail with the amount, the fee of a send, the payment's note when it has one, the day and time and the status,
+    in a list that scrolls.
     Emulator and physical watch.
 
     Precondition: Restored wallet on the local ./spark stack after receive-paid.xml and send-deeplink-bolt11.xml, so
@@ -21,8 +22,11 @@
     <action>Verify "WatchActivityDetailAmount" reads "1 000"</action>
     <action>Verify "WatchActivityDetailStatus" reads "Completed"</action>
     <action>Verify "WatchActivityDetailTime" shows today's day and the time, such as "November 29, 3:04 PM"</action>
-    <action>Verify "WatchActivityDetailMessage" is listed only when the paid invoice carried a description, and then reads it</action>
+    <action>Verify "WatchActivityDetailMessage" reads "Coffee", the description of the invoice send-deeplink-bolt11.xml paid</action>
     <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>
     <action>Verify "WatchActivityItem-0" is listed again</action>
+    <action>Tap "WatchActivityItem-1"</action>
+    <action>Verify "WatchActivityDetailStatus" reads "Completed" and "WatchActivityDetailMessage" is not listed: the receive's invoice has no description</action>
+    <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>
   </actions>
 </journey>

@@ -1,7 +1,8 @@
 <journey name="wear send deeplink bolt11">
   <description>
     A `lightning:` link to a BOLT11 invoice opens the review with the amount; holding the pay button fills the ring
-    around the bezel and pays; the check shows "Sent" and the flow closes by itself after about 2 s. Emulator and
+    around the bezel and pays; the check shows "Sent" under purple confetti and the flow closes by itself after about
+    2 s. Emulator and
     physical watch.
 
     Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
@@ -9,7 +10,7 @@
     stopped. README › Holding to pay has the hold gesture.
   </description>
   <actions>
-    <action>Run `../bitkit-docker/spark invoice 1000` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>From the bitkit-docker checkout, with `ALICE` set as in README › Hold invoices, run `$ALICE bolt11-receive 1000sat -d Coffee | jq -r .invoice` and note the BOLT11 invoice it prints as &lt;invoice&gt;: its description, "Coffee", is the note activity-list.xml checks</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
     <action>Wait up to 10 s until "WatchSendHold" is listed</action>
     <action>Verify from a screenshot that the Hold to pay button is purple, not orange</action>
@@ -17,8 +18,9 @@
     <action>Verify "WatchSendAmountSymbol" reads "₿"</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
     <action>Wait up to 15 s until "WatchSendSent" is listed</action>
+    <action>Verify at once that `adb shell uiautomator dump` lists "WatchConfetti" (README, top): the confetti falls for under 2 s</action>
     <action>Verify "WatchSendResultAmount" reads "1 000"</action>
-    <action>Verify from a screenshot taken at once that the check is purple and purple confetti falls over the screen</action>
+    <action>Verify from a screenshot that the check is purple</action>
     <action>Wait 4 s</action>
     <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
     <action>Verify "WatchSendSent" is not listed</action>
