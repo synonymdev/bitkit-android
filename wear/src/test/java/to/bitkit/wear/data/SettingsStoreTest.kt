@@ -12,6 +12,7 @@ import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
+import to.bitkit.wear.models.USD
 import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeSeedKey
 import to.bitkit.wear.security.KeystoreSeedStore
@@ -147,6 +148,22 @@ class SettingsStoreTest : BaseUnitTest() {
         sut.applyPhoneSettings(PHONE_SETTINGS.copy(primaryDisplay = PrimaryDisplay.BITCOIN), syncedAtMs = 7_000L)
         sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 8_000L)
         assertEquals(PrimaryDisplay.FIAT, sut.data.first().primaryDisplay)
+        close()
+    }
+
+    @Test
+    fun `the currency is the phone's alone, kept by the wearer's unit swap and changed only by an import`() = test {
+        val sut = open()
+        assertEquals(USD, sut.data.first().selectedCurrency)
+        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+
+        sut.setPrimaryDisplay(PrimaryDisplay.BITCOIN)
+        sut.setPrimaryDisplay(PrimaryDisplay.FIAT)
+        assertEquals("EUR", sut.data.first().selectedCurrency)
+
+        val pushed = PHONE_SETTINGS.copy(selectedCurrency = "CHF")
+        sut.applyPushedSettings(pushed, syncedAtMs = 6_000L, changedAtMs = 6_000L)
+        assertEquals("CHF", sut.data.first().selectedCurrency)
         close()
     }
 
