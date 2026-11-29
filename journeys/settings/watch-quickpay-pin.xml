@@ -1,0 +1,29 @@
+<journey name="settings watch quickpay pin">
+  <description>
+    The watch's own QuickPay, set in the phone's Watch sheet (docs/wear.md › Pairing › Watch limits), follows the
+    PIN rule of the phone's own QuickPay settings (quickpay-payment-pin.xml): while payments need the PIN, turning it
+    on or raising a limit asks for the PIN before anything is saved, and turning it off or lowering a limit never
+    asks; while payments need no PIN, nothing asks. Back, and the sheet's back arrow, leave the QuickPay view for
+    the watch view and keep the sheet open; over an open PIN check, Back closes the check alone. One phone emulator;
+    the QuickPay on Watch row is there with or without a paired watch. Android only: bitkit-ios has no watch app yet.
+
+    Precondition: a dev build with a wallet, on Home, with PIN 1111 set and Require PIN for payments on (Settings ›
+    Security, tag "EnablePinForPayments"), no biometrics enrolled on the device, and QuickPay on Watch off at its
+    defaults, $5 and 5×. The PIN pad is drawn over the sheet and reads "Please enter your PIN code to confirm this
+    QuickPay change." Never enter a wrong PIN more than once.
+  </description>
+  <actions>
+    <action>Open Settings from the drawer (tag "HeaderMenu", then "DrawerSettings"), tap Watch (tag "PairedWatchSettings") on the General tab and then "PairedWatchQuickPay"; verify "PairedWatchQuickPayToggle" is listed and reads off</action>
+    <action>Tap "PairedWatchQuickPayToggle" and wait up to 5 s until the PIN pad is listed with its QuickPay text; a switch that turns on without it fails this step. Press Back</action>
+    <action>Verify the PIN pad is gone and "PairedWatchQuickPayToggle" is still listed and reads off: Back closed the check alone, and nothing was saved</action>
+    <action>Tap "PairedWatchQuickPayToggle", wait up to 5 s until the PIN pad is listed, enter 1111 and verify the PIN pad is gone and the switch reads on</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-20", wait up to 5 s until the PIN pad is listed, enter 1111 and verify the text above "PairedWatchQuickPayAmount" reads "Payments up to $20"</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-1" and verify, for 3 s, that no PIN pad is listed, and that the text reads "Payments up to $1": lowering never asks</action>
+    <action>Tap "PairedWatchQuickPayToggle" and verify, for 3 s, that no PIN pad is listed, and that the switch reads off: turning it off never asks</action>
+    <action>Press Back and verify the watch view shows in the same sheet: "PairedWatchQuickPay" and one of "PairedWatchStatus" or "PairedWatchName" are listed, and "PairedWatchQuickPayToggle" is not</action>
+    <action>Tap "PairedWatchQuickPay", then the sheet's back arrow (tag "NavigationBack"), and verify the same: "PairedWatchQuickPay" is listed and "PairedWatchQuickPayToggle" is not</action>
+    <action>Press Back and verify the sheet closes: "PairedWatchQuickPay" is not listed and "PairedWatchSettings" is</action>
+    <action>On the Security tab (tag "Tab-security") tap "EnablePinForPayments", enter 1111 and verify it reads off; back on the General tab (tag "Tab-general") tap "PairedWatchSettings" and "PairedWatchQuickPay"</action>
+    <action>Tap "PairedWatchQuickPayToggle" and verify, for 3 s, that no PIN pad is listed, and that the switch reads on: while payments need no PIN, the watch's QuickPay asks none, as the phone's own</action>
+  </actions>
+</journey>
