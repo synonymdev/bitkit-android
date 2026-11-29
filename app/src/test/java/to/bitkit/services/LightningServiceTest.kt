@@ -883,7 +883,7 @@ class LightningServiceTest : BaseUnitTest() {
         val event = Event.PaymentSuccessful(null, "hash", null, null)
         whenever(node.nextEventAsync()).thenReturn(event)
         whenever(node.nextEvent()).thenReturn(event)
-        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("refused"))
         var delivered = 0
 
         sut.startEventListener { delivered++ }
@@ -891,6 +891,23 @@ class LightningServiceTest : BaseUnitTest() {
 
         assertEquals(0, delivered)
         verify(node, times(1)).nextEventAsync()
+    }
+
+    @Test
+    fun `listener delivers an event that left the queue although marking it handled failed`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        sut.stop()
     }
 
     @Test

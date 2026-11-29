@@ -656,6 +656,8 @@ class LightningService internal constructor(
         val monitor = runtimeMonitor
 
         Logger.debug("Stopping node…", context = TAG)
+        // A node the app stops is not one that stopped itself.
+        isStartTried = false
         ServiceQueue.LDK.background(ldkQueue) {
             runSuspendCatching { node.stop() }
                 .onFailure {

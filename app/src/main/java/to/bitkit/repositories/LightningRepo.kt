@@ -305,10 +305,13 @@ class LightningRepo @Inject constructor(
      * @return true when the node had stopped and a new start was launched
      */
     private fun restartStoppedNode(): Boolean {
+        // Read before the checks, so a stop that lands after them wins over this start.
+        val stops = stopRequestCount.get()
+        // A pending background stop or a start in flight already takes care of the node.
+        if (pendingStopJob.get()?.isActive == true || pendingStartCount.value > 0) return false
         if (!_lightningState.value.nodeLifecycleState.isRunning() || !lightningService.hasStoppedNode) return false
 
         Logger.warn("LDK node stopped itself, restarting it", context = TAG)
-        val stops = stopRequestCount.get()
         scope.launch {
             whileStartPending {
                 startNode(
