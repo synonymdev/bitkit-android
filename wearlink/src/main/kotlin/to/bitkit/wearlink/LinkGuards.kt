@@ -20,13 +20,10 @@ object LinkGuards {
     /** The kinds of guard document each device writes once. */
     val KINDS = listOf(INVOICES, QUICKPAY, SENDS)
 
-    /** How long past its invoice's expiry a peer's open send still counts, in seconds, as each device keeps its own. */
-    const val EXPIRED_KEPT_SECS = 86_400L
-
     /**
-     * The furthest ahead of the reader's clock a peer's expiry is taken, in seconds: 7 days, well above the day a
-     * phone invoice and the hour a watch invoice live. A later one, as from a peer whose clock runs ahead, is cut to
-     * it when its document arrives, so nothing a peer says is kept for good.
+     * The furthest ahead of the reader's clock a peer's invoice expiry is taken, in seconds: 7 days, well above the
+     * day a phone invoice and the hour a watch invoice live. A later one, as from a peer whose clock runs ahead, is
+     * cut to it when its document arrives, so nothing a peer says is kept for good.
      */
     const val MAX_EXPIRY_AHEAD_SECS = 604_800L
 
@@ -42,6 +39,12 @@ object LinkGuards {
     /** Above any day's QuickPay spend, so adding a peer's count to a device's own can never overflow. */
     const val MAX_CENTS = 1_000_000_000_000_000L
 
+    /**
+     * The day of the count a device publishes before it has spent anything under QuickPay: no reader's day, so it
+     * counts for nothing and replaces whatever an earlier pairing's peer said.
+     */
+    const val NO_DAY = ""
+
     /** The cents the peer spent under QuickPay on [dayKey], the reader's own day, or 0 for any other day. */
     fun peerCents(peer: QuickPayDoc?, dayKey: String): Long =
         peer?.takeIf { it.dayKey == dayKey }?.spentCents?.coerceIn(0, MAX_CENTS) ?: 0
@@ -49,38 +52,50 @@ object LinkGuards {
     /**
      * The peer's open send of the invoice with [paymentHash] that still counts, or null. One counts until the peer
      * drops it, unless Spark's own list shows its attempt failed ([failedIds], the ids of failed payments, which are
-     * the keys they went out under), it [isStale], or its invoice expired more than [EXPIRED_KEPT_SECS] before
-     * [nowSecs].
+     * the keys they went out under) or it [isStale]. The start bounds every open send, so its invoice's expiry
+     * decides nothing here.
      */
     fun pendingSend(peer: List<OpenSend>, paymentHash: String, failedIds: Set<String>, nowSecs: Long): OpenSend? =
         peer.firstOrNull { send ->
             send.paymentHash.equals(paymentHash, ignoreCase = true) &&
                 send.key !in failedIds &&
-                !isStale(send, nowSecs) &&
-                send.expiresAtSecs?.let { it > nowSecs - EXPIRED_KEPT_SECS } != false
+                !isStale(send, nowSecs)
         }
 
     /** The peer's open transfers to the Spark wallet with the identity key [sparkPayee], in either case. */
     fun transfers(peer: List<OpenSend>, sparkPayee: String): List<OpenSend> =
         peer.filter { it.sparkPayee.equals(sparkPayee, ignoreCase = true) }
 
-    /** Whether [send] started [OPEN_SEND_HOLD_SECS] or longer before [nowSecs], so it holds only if Spark lists it. */
-    fun isStale(send: OpenSend, nowSecs: Long): Boolean = send.startedAtSecs <= nowSecs - OPEN_SEND_HOLD_SECS
+    /**
+     * Whether [send] holds only if Spark lists it: it started [OPEN_SEND_HOLD_SECS] or longer before [nowSecs], or
+     * after it. Starts are cut to the reader's clock on arrival, so a later one means that clock went back since,
+     * and the send then falls to the shared key, as an unreadable list does.
+     */
+    fun isStale(send: OpenSend, nowSecs: Long): Boolean =
+        send.startedAtSecs <= nowSecs - OPEN_SEND_HOLD_SECS || send.startedAtSecs > nowSecs
+
+    /**
+     * The peer's [arrived] sends as the reader stores them over the [stored] ones: a send whose key is already known
+     * keeps the earlier of its two starts, so a peer whose clock runs ahead, and whose every start is cut to the
+     * reader's now on arrival, does not renew its sends each time its document arrives again.
+     */
+    fun keptStarts(arrived: List<OpenSend>, stored: List<OpenSend>): List<OpenSend> {
+        val starts = stored.associate { it.key to it.startedAtSecs }
+        return arrived.map { send ->
+            starts[send.key]?.let { send.copy(startedAtSecs = minOf(it, send.startedAtSecs)) } ?: send
+        }
+    }
 
     /** [invoices] as the reader keeps them at [nowSecs]: no expiry further ahead than [MAX_EXPIRY_AHEAD_SECS]. */
     internal fun bounded(invoices: List<PeerInvoice>, nowSecs: Long): List<PeerInvoice> =
         invoices.map { it.copy(expiresAtSecs = it.expiresAtSecs.coerceAtMost(nowSecs + MAX_EXPIRY_AHEAD_SECS)) }
 
     /**
-     * [sends] as the reader keeps them at [nowSecs]: no expiry further ahead than [MAX_EXPIRY_AHEAD_SECS], and no
-     * start later than now, so a send of a peer whose clock runs ahead still goes stale.
+     * [sends] as the reader keeps them at [nowSecs]: no start later than now, so a send of a peer whose clock runs
+     * ahead still goes stale.
      */
-    internal fun boundedSends(sends: List<OpenSend>, nowSecs: Long): List<OpenSend> = sends.map { send ->
-        send.copy(
-            expiresAtSecs = send.expiresAtSecs?.coerceAtMost(nowSecs + MAX_EXPIRY_AHEAD_SECS),
-            startedAtSecs = send.startedAtSecs.coerceIn(0, nowSecs),
-        )
-    }
+    internal fun boundedSends(sends: List<OpenSend>, nowSecs: Long): List<OpenSend> =
+        sends.map { it.copy(startedAtSecs = it.startedAtSecs.coerceIn(0, nowSecs)) }
 }
 
 /** An unexpired invoice the writer created: its payment hash in lowercase hex and its expiry in epoch seconds. */
@@ -100,15 +115,12 @@ class InvoicesDoc(val invoices: List<PeerInvoice>) {
         /** The layout this build writes and reads. */
         const val FORMAT = 1
 
-        /** A payment hash's length. */
-        private const val HASH_BYTES = 32
-
         fun decode(body: ByteArray): InvoicesDoc {
             val reader = WireReader(body)
             if (reader.byte() != FORMAT) throw LinkError.Malformed()
             val count = reader.int()
             if (count !in 0..MAX_INVOICES) throw LinkError.Malformed()
-            return InvoicesDoc(List(count) { PeerInvoice(reader.fixed(HASH_BYTES).toHex(), reader.long()) })
+            return InvoicesDoc(List(count) { PeerInvoice(reader.fixed(LinkCrypto.HASH_BYTES).toHex(), reader.long()) })
         }
     }
 
@@ -124,10 +136,13 @@ class InvoicesDoc(val invoices: List<PeerInvoice>) {
     }
 
     private fun hashBytes(hex: String): ByteArray? =
-        runCatching { hex.lowercase().hexToBytes() }.getOrNull()?.takeIf { it.size == HASH_BYTES }
+        runCatching { hex.lowercase().hexToBytes() }.getOrNull()?.takeIf { it.size == LinkCrypto.HASH_BYTES }
 }
 
-/** What the writer spent under QuickPay on [dayKey], an ISO date by its own clock, in US cents. */
+/**
+ * What the writer spent under QuickPay on [dayKey], an ISO date by its own clock, in US cents. A writer that has
+ * spent nothing yet publishes [LinkGuards.NO_DAY].
+ */
 @Serializable
 data class QuickPayDoc(val dayKey: String, val spentCents: Long) {
     internal fun validated(): QuickPayDoc {
@@ -142,7 +157,12 @@ private const val MAX_DAY_KEY = 10
 /**
  * A send the writer handed to Spark, or is about to, whose outcome it has not learned. [key] is the idempotency key
  * it goes out under, which Spark keeps as the payment's id. An invoice's send has its [paymentHash] and
- * [expiresAtSecs]; a transfer to a Spark address has the [sparkPayee] identity key it pays, in hex.
+ * [expiresAtSecs]; a transfer to a Spark address has the [sparkPayee] identity key it pays, in hex. [startedAtSecs]
+ * alone bounds how long the reader holds back for it ([LinkGuards.isStale]); no reader uses [expiresAtSecs].
+ *
+ * A transfer's key is random per device, so unlike an invoice's it is not shared: before the phone publishes
+ * transfers, the watch has to reuse a stale phone transfer's listed key, or hold transfers without the time limit.
+ * The phone publishes none today.
  */
 @Serializable
 data class OpenSend(
@@ -174,8 +194,9 @@ data class SendsDoc(val sends: List<OpenSend>) {
 
 /**
  * What a device does with the peer's guard documents. Each replaces what the last one of its kind said, and arrives
- * with its expiries and start times bounded by this device's clock ([LinkGuards.MAX_EXPIRY_AHEAD_SECS]). The
- * implementations store them where the device's own guards read them, apart from the device's own state.
+ * with its invoice expiries and send starts bounded by this device's clock ([LinkGuards.MAX_EXPIRY_AHEAD_SECS]). The
+ * implementations store them where the device's own guards read them, apart from the device's own state, keep a
+ * known send's earlier start ([LinkGuards.keptStarts]), and read them only while a pairing exists.
  */
 interface PeerStateListener {
     /** The peer's unexpired invoices, which this device refuses to pay. */
@@ -186,8 +207,9 @@ interface PeerStateListener {
     suspend fun applySends(sends: List<OpenSend>)
 
     /**
-     * The pairing ended or a new one was made: the peer's count and open sends are dropped. A failure does not stop
-     * the pairing's end; what stays behind is replaced by the next pairing's documents.
+     * The pairing ended or a new one was made: the peer's invoices, count and open sends are dropped. A failure does
+     * not stop the pairing's end, so the implementation logs it before it rethrows; what stays behind is not read
+     * without a pairing, and the next pairing's documents replace it, a count included.
      */
     suspend fun clearPeerState()
 }

@@ -64,8 +64,12 @@ abstract class LinkEndpoint internal constructor(
     suspend fun publishInvoices(invoices: List<PeerInvoice>) =
         publishGuard(LinkGuards.INVOICES, InvoicesDoc(invoices).encode())
 
-    /** Publishes what this device spent under QuickPay on its own day. */
-    suspend fun publishQuickPay(quickPay: QuickPayDoc) = publishGuard(LinkGuards.QUICKPAY, encode(quickPay))
+    /**
+     * Publishes what this device spent under QuickPay on its own day, or with null, before it spent anything, a count
+     * of [LinkGuards.NO_DAY], which replaces whatever an earlier pairing's peer kept.
+     */
+    suspend fun publishQuickPay(quickPay: QuickPayDoc?) =
+        publishGuard(LinkGuards.QUICKPAY, encode(quickPay ?: QuickPayDoc(LinkGuards.NO_DAY, 0)))
 
     /**
      * Publishes this device's open sends, the newest [SendsDoc.MAX_SENDS]. Like the other guard documents, nothing
@@ -137,7 +141,10 @@ abstract class LinkEndpoint internal constructor(
     private fun channel(pairingId: String) = LinkChannel(role, pairingId, keys, RecordCounters(store, pairingId))
 
     private companion object {
+        /** How many handshake messages wait for a pairing session that is slow to collect them. */
         const val PAIRING_BUFFER = 32
+
+        /** Milliseconds in a second, for the epoch seconds the guard documents carry. */
         const val MILLIS_PER_SEC = 1_000L
     }
 }

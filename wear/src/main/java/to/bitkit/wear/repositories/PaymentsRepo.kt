@@ -325,9 +325,9 @@ class PaymentsRepo @Inject constructor(
      * [SendError.NotReady], [SendError.AmountRequired], [SendError.AmountOutOfRange], [SendError.Expired],
      * [SendError.OwnInvoice], [SendError.InsufficientBalance], [SendError.Invalid] when an LNURL service answers with
      * an invoice of another amount, [SendError.AlreadyPaid] and [SendError.InFlight] for an invoice that Spark's
-     * list, as it is on the watch, shows this wallet paid or is paying, and for a Spark address whose earlier
-     * transfer of unknown outcome Spark now lists, and [SendError.Failed] when Spark cannot price it. Nothing is paid
-     * here.
+     * list, as it is on the watch, shows this wallet paid or is paying, or that the paired phone lists as an open
+     * send, and for a Spark address whose earlier transfer of unknown outcome Spark now lists, and [SendError.Failed]
+     * when Spark cannot price it. Nothing is paid here.
      */
     suspend fun prepare(request: SendRequest, amountSats: ULong? = null): Result<PreparedSend> =
         withContext(ioDispatcher) {
@@ -459,13 +459,6 @@ class PaymentsRepo @Inject constructor(
             ?.let { throw SendError.InFlight(it.id, it.amount.toLong().toULong()) }
     }
 
-    /**
-     * Refuses the invoice with [paymentHash] as under way ([SendError.InFlight], shown as pending) while the paired
-     * phone lists an open send of it, until the phone drops it or Spark's [listed] payments show that attempt failed.
-     * A phone send started [LinkGuards.OPEN_SEND_HOLD_SECS] ago that Spark still does not list never reached it and
-     * no longer counts, nor does one a day past its invoice's expiry. A phone list that cannot be read refuses
-     * nothing: the two then still share the invoice's idempotency keys, which Spark pays once.
-     */
     private suspend fun ensureNotSentByPhone(listed: List<Payment>, paymentHash: String) {
         val failed = listed.filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
         val nowSecs = System.currentTimeMillis() / MILLIS_PER_SEC
@@ -515,6 +508,13 @@ class PaymentsRepo @Inject constructor(
      * address encodes, until its outcome is known, and a retry goes out under the same key. Every send is noted there
      * before it goes out, so a refusal that follows an attempt of unknown outcome, also one the app was closed
      * during, is never read as nothing sent.
+     *
+     * An invoice the paired phone lists as an open send is refused as [SendError.InFlight], shown as pending, until
+     * the phone drops it or Spark's list shows that attempt failed. A phone send started
+     * [LinkGuards.OPEN_SEND_HOLD_SECS] ago that Spark still does not list never reached it and no longer counts. A
+     * phone list that cannot be read refuses nothing: the two then still share the invoice's idempotency keys, which
+     * Spark pays once. When the phone then pays an invoice whose QuickPay send the watch still watches, both count the
+     * one payment against the shared daily limit until the day ends, which only refuses more.
      *
      * A send that [skipConfirmation] counted against the QuickPay limit is taken out of the count again when it
      * fails with a [SendError] other than [SendError.Unknown]. One that is pending or unknown stays counted, and

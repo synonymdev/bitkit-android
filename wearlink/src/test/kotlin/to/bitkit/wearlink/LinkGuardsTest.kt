@@ -157,32 +157,33 @@ class LinkGuardsTest {
     }
 
     @Test
-    fun `an expiry far ahead and a start in the future are cut to the reader's clock on arrival`() = runTest {
-        val harness = paired()
-        val nowSecs = harness.now / 1_000
-        val horizon = nowSecs + LinkGuards.MAX_EXPIRY_AHEAD_SECS
-        val send = OpenSend("key-0", HASH_A, expiresAtSecs = Long.MAX_VALUE, startedAtSecs = nowSecs + 9_000)
+    fun `an invoice expiry far ahead and a send start in the future are cut to the reader's clock on arrival`() =
+        runTest {
+            val harness = paired()
+            val nowSecs = harness.now / 1_000
+            val horizon = nowSecs + LinkGuards.MAX_EXPIRY_AHEAD_SECS
+            val send = OpenSend("key-0", HASH_A, expiresAtSecs = Long.MAX_VALUE, startedAtSecs = nowSecs + 9_000)
 
-        val watchInvoices = listOf(PeerInvoice(HASH_A, Long.MAX_VALUE), PeerInvoice(HASH_B, nowSecs + 60))
+            val watchInvoices = listOf(PeerInvoice(HASH_A, Long.MAX_VALUE), PeerInvoice(HASH_B, nowSecs + 60))
 
-        harness.watchLink.publishInvoices(watchInvoices)
-        harness.watchLink.publishSends(listOf(send, OpenSend("key-1", HASH_B, startedAtSecs = -5)))
-        harness.phoneLink.publishInvoices(listOf(PeerInvoice(HASH_A, horizon + 1)))
-        runCurrent()
+            harness.watchLink.publishInvoices(watchInvoices)
+            harness.watchLink.publishSends(listOf(send, OpenSend("key-1", HASH_B, startedAtSecs = -5)))
+            harness.phoneLink.publishInvoices(listOf(PeerInvoice(HASH_A, horizon + 1)))
+            runCurrent()
 
-        assertEquals(
-            listOf(PeerInvoice(HASH_A, horizon), PeerInvoice(HASH_B, nowSecs + 60)),
-            harness.phonePeer.invoices,
-        )
-        assertEquals(
-            listOf(
-                OpenSend("key-0", HASH_A, expiresAtSecs = horizon, startedAtSecs = nowSecs),
-                OpenSend("key-1", HASH_B, startedAtSecs = 0),
-            ),
-            harness.phonePeer.sends,
-        )
-        assertEquals(listOf(PeerInvoice(HASH_A, horizon)), harness.watchPeer.invoices)
-    }
+            assertEquals(
+                listOf(PeerInvoice(HASH_A, horizon), PeerInvoice(HASH_B, nowSecs + 60)),
+                harness.phonePeer.invoices,
+            )
+            assertEquals(
+                listOf(
+                    OpenSend("key-0", HASH_A, expiresAtSecs = Long.MAX_VALUE, startedAtSecs = nowSecs),
+                    OpenSend("key-1", HASH_B, startedAtSecs = 0),
+                ),
+                harness.phonePeer.sends,
+            )
+            assertEquals(listOf(PeerInvoice(HASH_A, horizon)), harness.watchPeer.invoices)
+        }
 
     @Test
     fun `nothing is published without a pairing`() = runTest {
@@ -195,8 +196,10 @@ class LinkGuardsTest {
     }
 
     @Test
-    fun `unpair clears the peer's count and sends on both sides`() = runTest {
+    fun `unpair clears the peer's invoices, count and sends on both sides`() = runTest {
         val harness = paired()
+        harness.watchLink.publishInvoices(listOf(PeerInvoice(HASH_A, harness.now / 1_000 + 60)))
+        harness.phoneLink.publishInvoices(listOf(PeerInvoice(HASH_B, harness.now / 1_000 + 60)))
         harness.watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 250))
         harness.phoneLink.publishQuickPay(QuickPayDoc("2026-11-28", 100))
         runCurrent()
@@ -204,6 +207,8 @@ class LinkGuardsTest {
         harness.watchLink.unpair()
         runCurrent()
 
+        assertNull(harness.phonePeer.invoices)
+        assertNull(harness.watchPeer.invoices)
         assertNull(harness.phonePeer.quickPay)
         assertNull(harness.watchPeer.quickPay)
         assertTrue(harness.phonePeer.clears >= 1)
@@ -257,6 +262,19 @@ class LinkGuardsTest {
 
         assertNull(harness.phonePeer.quickPay)
     }
+
+    @Test
+    fun `a device without a count publishes one of no day, which replaces a stale count and counts for nothing`() =
+        runTest {
+            val harness = paired()
+            harness.phonePeer.quickPay = QuickPayDoc("2026-11-28", 250)
+
+            harness.watchLink.publishQuickPay(null)
+            runCurrent()
+
+            assertEquals(QuickPayDoc(LinkGuards.NO_DAY, 0), harness.phonePeer.quickPay)
+            assertEquals(0, LinkGuards.peerCents(harness.phonePeer.quickPay, "2026-11-28"))
+        }
 
     @Test
     fun `a malformed count is refused`() = runTest {
@@ -378,21 +396,39 @@ class LinkGuardsTest {
     }
 
     @Test
-    fun `a peer's send without an expiry, or with one that cannot be added to, is pending while fresh`() {
+    fun `a fresh peer's send is pending whatever its invoice's expiry`() {
         val open = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = null, startedAtSecs = NOW)
-        val endless = open.copy(expiresAtSecs = Long.MAX_VALUE)
 
-        assertEquals(open, LinkGuards.pendingSend(listOf(open), HASH_A, emptySet(), NOW))
-        assertEquals(endless, LinkGuards.pendingSend(listOf(endless), HASH_A, emptySet(), NOW))
+        listOf(open, open.copy(expiresAtSecs = Long.MAX_VALUE), open.copy(expiresAtSecs = 0)).forEach { send ->
+            assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), NOW))
+        }
     }
 
     @Test
-    fun `a peer's send a day past its invoice's expiry is not pending`() {
-        val dayAgo = NOW - LinkGuards.EXPIRED_KEPT_SECS
-        val send = OpenSend("key-0", paymentHash = HASH_A, expiresAtSecs = dayAgo + 1, startedAtSecs = NOW)
+    fun `a peer's send that started after the reader's now, as when its clock went back, is stale`() {
+        val send = OpenSend("key-0", paymentHash = HASH_A, startedAtSecs = NOW)
 
-        assertEquals(send, LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), NOW))
-        assertNull(LinkGuards.pendingSend(listOf(send.copy(expiresAtSecs = dayAgo)), HASH_A, emptySet(), NOW))
+        assertFalse(LinkGuards.isStale(send, NOW))
+        assertTrue(LinkGuards.isStale(send, NOW - 1))
+        assertNull(LinkGuards.pendingSend(listOf(send), HASH_A, emptySet(), NOW - 86_400))
+    }
+
+    @Test
+    fun `a send the peer lists again keeps its earlier start, and a new one takes its own`() {
+        val stored = listOf(OpenSend("key-0", HASH_A, startedAtSecs = NOW), OpenSend("key-9", HASH_B))
+        val arrived = listOf(
+            OpenSend("key-0", HASH_A, startedAtSecs = NOW + 60),
+            OpenSend("key-1", HASH_B, startedAtSecs = NOW + 60),
+        )
+
+        assertEquals(
+            listOf(OpenSend("key-0", HASH_A, startedAtSecs = NOW), OpenSend("key-1", HASH_B, startedAtSecs = NOW + 60)),
+            LinkGuards.keptStarts(arrived, stored),
+        )
+        assertEquals(
+            listOf(OpenSend("key-0", HASH_A, startedAtSecs = NOW - 5)),
+            LinkGuards.keptStarts(listOf(OpenSend("key-0", HASH_A, startedAtSecs = NOW - 5)), stored),
+        )
     }
 
     @Test
