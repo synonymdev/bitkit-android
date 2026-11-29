@@ -19,7 +19,6 @@
     <string name="home__toggle_unit">Einheit wechseln</string>
     <string name="nfc__open_settings">NFC-Einstellungen öffnen</string>
     <string name="nfc__service_description">Bitkit-Zahlungsanforderung</string>
-    <string name="onboarding__from_phone">Vom Telefon</string>
     <string name="onboarding__restore">Wiederherstellen</string>
     <string name="pair__confirm">Stimmt</string>
     <string name="pair__done">Gekoppelt</string>
@@ -78,7 +77,6 @@
     <string name="send__sent">Gesendet</string>
     <string name="send__unknown">Aktivität prüfen</string>
     <string name="send__waiting">Warte auf Netzwerk</string>
-    <string name="settings__pair">Telefon koppeln</string>
     <string name="settings__phone">Telefon</string>
     <string name="settings__phone_settings">Telefon-Einstellungen</string>
     <string name="settings__phone_settings_failed">Import fehlgeschlagen</string>
