@@ -1,5 +1,7 @@
 package to.bitkit.utils.timedsheets.sheets
 
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Test
@@ -74,6 +76,13 @@ class WatchPairTimedSheetTest : BaseUnitTest() {
         sut.onDismissed()
 
         verify(watchLinkRepo, never()).notePairPrompt(any())
+    }
+
+    @Test
+    fun `follows the watches that connect, for the prompt to be checked again`() = test {
+        whenever(watchLinkRepo.watchChanges).thenReturn(flowOf(Unit))
+
+        assertEquals(listOf(Unit), sut.watchChanges().toList())
     }
 
     @Test
