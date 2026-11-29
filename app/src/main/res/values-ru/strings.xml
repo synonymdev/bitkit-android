@@ -943,10 +943,10 @@
     <string name="settings__watch__error_update">Обновите Bitkit на телефоне и на часах.</string>
     <string name="settings__watch__full_wallet">На этих часах хранится ваш кошелёк целиком, и с них можно тратить средства.</string>
     <string name="settings__watch__install_button">Установить</string>
-    <string name="settings__watch__install_on_watch">Установить на часы</string>
+    <string name="settings__watch__install_on_watch">Установить На Часы</string>
     <string name="settings__watch__install_opened">Продолжите на часах.</string>
     <string name="settings__watch__install_text">На {name} ещё нет Bitkit. Установите его, чтобы платить с запястья.</string>
-    <string name="settings__watch__install_title">Bitkit на ваших часах</string>
+    <string name="settings__watch__install_title">Bitkit На Ваших Часах</string>
     <string name="settings__watch__key_strongbox">Ключи часов проверены в StrongBox.</string>
     <string name="settings__watch__key_tee">Ключи часов проверены в защищённом модуле.</string>
     <string name="settings__watch__key_unverified">Защищённый модуль часов не проверен.</string>
@@ -964,7 +964,7 @@
     <string name="settings__watch__pair_sends_wallet">На этих часах нет кошелька. При сопряжении на них отправляется ваша фраза восстановления, поэтому на них будет храниться ваш кошелёк целиком.</string>
     <string name="settings__watch__pair_title">Сопряжение Часов</string>
     <string name="settings__watch__pair_waiting">Подтвердите код на часах.</string>
-    <string name="settings__watch__quickpay">QuickPay на часах</string>
+    <string name="settings__watch__quickpay">QuickPay На Часах</string>
     <string name="settings__watch__quickpay_daily_text">Так часы платят до ${limit} в день. Вместе с этим телефоном они остаются в пределах дневного лимита QuickPay этого телефона.</string>
     <string name="settings__watch__quickpay_phone_off">QuickPay выключен на этом телефоне, а значит, и на часах.</string>
     <string name="settings__watch__quickpay_spent">Потрачено сегодня через QuickPay на часах: ${spent}</string>
@@ -1285,7 +1285,7 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
-    <string name="wallet__send_pay_on_watch">Оплатить на часах</string>
+    <string name="wallet__send_pay_on_watch">Оплатить На Часах</string>
     <string name="wallet__send_pay_on_watch_busy">Часы заняты другим платежом.</string>
     <string name="wallet__send_pay_on_watch_refused">Часы не смогли принять этот платёж.</string>
     <string name="wallet__send_pay_on_watch_sent">Отправлено на часы. Удерживайте там для оплаты.</string>
