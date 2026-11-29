@@ -14,7 +14,7 @@
     Timing: a pairing lasts at most 90 s from the prompt's Pair tap; read each screen once and move on.
   </description>
   <actions>
-    <action>Verify the watch lists "WatchOnboardingRestore" and no "WatchOnboardingFromPhone"</action>
+    <action>Verify the watch lists "WatchOnboardingRestore", "WatchOnboardingStartOnPhone" reading "Start on phone", and no "WatchOnboardingFromPhone"</action>
     <action>Start the phone app and unlock it with the PIN: tap "N1" four times</action>
     <action>Wait up to 15 s on Home until the phone lists "PairedWatchPrompt" with "PairedWatchPromptPair" and "PairedWatchPromptLater"</action>
     <action>Tap Pair (tag "PairedWatchPromptPair")</action>

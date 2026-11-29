@@ -21,7 +21,7 @@
   <actions>
     <action>Run `adb -s $WATCH logcat -c`, then on the phone tap "PairedWatchSettings" and then "PairedWatchQuickPay"</action>
     <action>Tap "PairedWatchQuickPayToggle" and wait up to 5 s until the PIN pad is listed, reading "Please enter your PIN code to confirm this QuickPay change."; a switch that turns on without it fails this step. Enter 1111 and verify the PIN pad is gone and the switch reads on</action>
-    <action>Tap "PairedWatchQuickPayAmountStop-1" and verify, for 3 s, that no PIN pad is listed, and that the text above "PairedWatchQuickPayAmount" reads "Payments up to $1": lowering saves without the PIN</action>
+    <action>Tap "PairedWatchQuickPayAmountStop-1" and verify, for 3 s, that no PIN pad is listed, and that a text starting with "Payments up to $1 on your watch" is listed: lowering saves without the PIN</action>
     <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
     <action>Run `../bitkit-docker/spark invoice S` and then `adb -s $WATCH shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev` with it</action>
     <action>Wait up to 20 s until "WatchSendSent" is listed on the watch, touching nothing: under the watch's $1 it skipped the hold</action>
