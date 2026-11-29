@@ -142,7 +142,7 @@ private fun Content(
                         .testTag(if (pairedPhone == null) "WatchSettingsPair" else "WatchSettingsPaired")
                 )
             }
-            if (uiState.isUnpairFailed) {
+            if (uiState.isUnpairFailed && uiState.pairedPhone != null) {
                 item {
                     Text(
                         text = stringResource(R.string.settings__unpair_failed),

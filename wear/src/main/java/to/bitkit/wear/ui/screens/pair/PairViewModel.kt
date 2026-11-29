@@ -30,10 +30,12 @@ class PairViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PairUiState())
     val uiState: StateFlow<PairUiState> = _uiState.asStateFlow()
 
+    private var isRequestPending = false
+
     init {
         phoneLinkRepo.startPairing()
         viewModelScope.launch {
-            phoneLinkRepo.pairing.collect { status -> _uiState.update { it.copy(step = step(status)) } }
+            phoneLinkRepo.pairing.collect { status -> onStatus(status) }
         }
         viewModelScope.launch {
             foregroundMonitor.isForeground.collect { isForeground -> if (!isForeground) phoneLinkRepo.cancelPairing() }
@@ -42,11 +44,15 @@ class PairViewModel @Inject constructor(
 
     /**
      * The phone asked for this screen while it already showed: a pairing that failed starts waiting anew, so the
-     * phone's retry is answered, and one that runs goes on.
+     * phone's retry is answered. One that runs past its hello goes on, and the request is kept: when that pairing
+     * fails or the phone aborts it, as when the request overtook the abort of the pairing it replaces, the screen
+     * waits anew. A pairing the wearer dismissed, or one that paired, drops the request.
      */
     fun onPairRequest() {
         if (phoneLinkRepo.pairing.value is WatchPairingStatus.Paired) return
         phoneLinkRepo.startPairing()
+        val status = phoneLinkRepo.pairing.value
+        isRequestPending = status is WatchPairingStatus.Running && status.state != PairingState.Connecting
     }
 
     fun onConfirmClick() {
@@ -56,6 +62,19 @@ class PairViewModel @Inject constructor(
 
     override fun onCleared() {
         phoneLinkRepo.cancelPairing()
+    }
+
+    private fun onStatus(status: WatchPairingStatus) {
+        if (status !is WatchPairingStatus.Running) {
+            val isRestart = isRequestPending && status is WatchPairingStatus.Failed &&
+                failure(status.error) != PairFailure.Dismissed
+            isRequestPending = false
+            if (isRestart) {
+                phoneLinkRepo.startPairing()
+                return
+            }
+        }
+        _uiState.update { it.copy(step = step(status)) }
     }
 
     private fun step(status: WatchPairingStatus): PairStep = when (status) {
