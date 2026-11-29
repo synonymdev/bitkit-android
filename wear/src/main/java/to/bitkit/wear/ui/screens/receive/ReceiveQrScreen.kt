@@ -334,7 +334,7 @@ private fun Paid(
             Icon(
                 painter = painterResource(R.drawable.ic_check),
                 contentDescription = stringResource(R.string.receive__paid),
-                tint = if (isDimmed) Colors.White.copy(alpha = HIDDEN_ALPHA) else Colors.Brand,
+                tint = if (isDimmed) Colors.White.copy(alpha = HIDDEN_ALPHA) else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(MARK_SIZE)
             )
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
