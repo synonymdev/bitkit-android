@@ -1161,12 +1161,14 @@ Watch:
   the code from screenshots. The pairing is cancelled when the screen closes or the app leaves the screen. A Pair
   screen opened while a cancelled pairing is still ending waits anew and never shows that one's code. The end of
   a failed pairing shows for 3 s; when the phone starts another pairing meanwhile, the screen stays and waits
-  anew, so the phone's retry is answered.
+  anew, so the phone's retry is answered. A request that comes while a pairing runs past the phone's hello never
+  interrupts it; it is kept, and when that pairing fails or the phone aborts it the screen waits anew. It is
+  dropped when the wearer swipes the pairing away or it pairs.
 - **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
 - **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
   (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
   says "Unpair" (`WatchPhoneUnpairConfirm`); swiping the dialog away cancels. An unpair that fails shows one line
-  under the row (`WatchPhoneUnpairFailed`).
+  under the row (`WatchPhoneUnpairFailed`) while the phone stays paired; the line goes when the pairing changes.
 
 ### Checked where
 

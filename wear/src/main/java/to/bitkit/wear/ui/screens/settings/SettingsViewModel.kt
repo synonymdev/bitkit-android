@@ -35,7 +35,7 @@ class SettingsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             phoneLinkRepo.record.map { it?.peerName }.distinctUntilChanged().collect { name ->
-                _uiState.update { it.copy(pairedPhone = name, isUnpairDialogVisible = false) }
+                _uiState.update { it.copy(pairedPhone = name, isUnpairDialogVisible = false, isUnpairFailed = false) }
             }
         }
     }

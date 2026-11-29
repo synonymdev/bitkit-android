@@ -111,6 +111,55 @@ class PairViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the phone's request during the code waits anew once the phone aborts that pairing`() = test {
+        step(WatchPairingStatus.Running(PairingState.Code("048213", PairingMode.Proof, "Pixel 9", null)))
+
+        sut.onPairRequest()
+        step(WatchPairingStatus.Failed(LinkError.PeerAborted(AbortReason.Cancelled)))
+
+        verify(repo, times(3)).startPairing()
+        verify(repo, never()).cancelPairing()
+    }
+
+    @Test
+    fun `a kept request restarts only once`() = test {
+        step(WatchPairingStatus.Running(PairingState.Code("048213", PairingMode.Proof, "Pixel 9", null)))
+        sut.onPairRequest()
+        step(WatchPairingStatus.Failed(LinkError.PeerAborted(AbortReason.Cancelled)))
+
+        assertEquals(PairStep.Failed(PairFailure.TimedOut), step(WatchPairingStatus.Failed(LinkError.Timeout())))
+        verify(repo, times(3)).startPairing()
+    }
+
+    @Test
+    fun `a kept request is dropped when the wearer dismisses the pairing`() = test {
+        step(WatchPairingStatus.Running(PairingState.Transferring))
+        sut.onPairRequest()
+
+        assertEquals(PairStep.Failed(PairFailure.Dismissed), step(WatchPairingStatus.Failed(LinkError.Cancelled())))
+        verify(repo, times(2)).startPairing()
+    }
+
+    @Test
+    fun `a kept request is dropped once the watch paired`() = test {
+        step(WatchPairingStatus.Running(PairingState.Transferring))
+        sut.onPairRequest()
+        step(WatchPairingStatus.Paired(isWalletReceived = true))
+
+        step(WatchPairingStatus.Failed(LinkError.Timeout()))
+        verify(repo, times(2)).startPairing()
+    }
+
+    @Test
+    fun `a request while waiting for the hello is not kept`() = test {
+        step(WatchPairingStatus.Running(PairingState.Connecting))
+        sut.onPairRequest()
+
+        assertEquals(PairStep.Failed(PairFailure.TimedOut), step(WatchPairingStatus.Failed(LinkError.Timeout())))
+        verify(repo, times(2)).startPairing()
+    }
+
+    @Test
     fun `the pairing is cancelled when the app leaves the screen`() = test {
         foreground.isForeground.update { false }
 

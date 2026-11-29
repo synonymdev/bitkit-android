@@ -16,7 +16,8 @@
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), note the center of "PairedWatchPair", then tap it</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and the watch lists "WatchPairCode"</action>
     <action>On the phone, tap Cancel (tag "PairedWatchCodeCancel") and Pair Watch right after it, in one command as in the description</action>
-    <action>Verify the watch still lists "WatchPairScreen", and within 5 s no "WatchPairError"</action>
+    <action>Wait up to 5 s until the watch lists "WatchPairWaiting" or "WatchPairCode", and verify it still lists "WatchPairScreen" and no longer lists "WatchPairError"</action>
+    <action>About 4 s after the taps, verify the watch still lists "WatchPairScreen"</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
     <action>Verify the watch lists "WatchPairCode" with the same six digits</action>
     <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm"), then on the watch tap Match (tag "WatchPairConfirm")</action>

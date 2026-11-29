@@ -153,4 +153,17 @@ class SettingsViewModelTest : BaseUnitTest() {
         sut.onUnpairClick()
         assertFalse(sut.uiState.value.isUnpairFailed)
     }
+
+    @Test
+    fun `an unpair failure goes once the pairing ends some other way`() = test {
+        linkRecord.update { LinkRecord("0102030405060708", "aa", "node", "Pixel 9", pairedAtMs = 1) }
+        whenever { phoneLinkRepo.unpair() }.thenReturn(Result.failure(IllegalStateException("no store")))
+        sut.onUnpairConfirm()
+        assertTrue(sut.uiState.value.isUnpairFailed)
+
+        linkRecord.update { null }
+
+        assertNull(sut.uiState.value.pairedPhone)
+        assertFalse(sut.uiState.value.isUnpairFailed)
+    }
 }
