@@ -99,6 +99,7 @@ object SparkFixtures {
         amountSats: Long = 1_000,
         feeSats: Long = 3,
         timestamp: ULong = TIMESTAMP,
+        description: String? = null,
     ) = Payment(
         id = id,
         paymentType = type,
@@ -109,7 +110,7 @@ object SparkFixtures {
         method = PaymentMethod.LIGHTNING,
         details = paymentHash?.let {
             PaymentDetails.Lightning(
-                description = null,
+                description = description,
                 invoice = "lnbcrt1invoice",
                 destinationPubkey = PROVIDER_NODE,
                 htlcDetails = SparkHtlcDetails(it, null, TIMESTAMP + EXPIRY, SparkHtlcStatus.WAITING_FOR_PREIMAGE),

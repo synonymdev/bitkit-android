@@ -1763,6 +1763,21 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment's note is its invoice's description, and none when it is blank or missing`() = test {
+        whenever(sparkService.listPayments(20u)).thenReturn(
+            listOf(
+                payment("described", PaymentStatus.COMPLETED, description = " Coffee "),
+                payment("blank", PaymentStatus.COMPLETED, description = " "),
+                payment("plain", PaymentStatus.COMPLETED),
+            ),
+        )
+
+        val payments = sut.recentPayments().getOrThrow()
+
+        assertEquals(listOf("Coffee", null, null), payments.map { it.message })
+    }
+
+    @Test
     fun `recent payments fail while spark is not connected`() = test {
         whenever(sparkService.listPayments(anyOrNull())).doSuspendableAnswer { throw SparkError.NotConnected() }
 
