@@ -10,6 +10,9 @@ import com.google.android.gms.wearable.CapabilityClient
 import com.google.android.gms.wearable.PutDataRequest
 import com.google.android.gms.wearable.Wearable
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import to.bitkit.wearlink.LinkError
 import to.bitkit.wearlink.LinkNode
@@ -51,6 +54,12 @@ class WatchDataLayerTransport @Inject constructor(
         val withApp = capabilityClient.getCapability(WATCH_CAPABILITY, CapabilityClient.FILTER_REACHABLE).await()
             .nodes.map { it.id }.toSet()
         return nodeClient.connectedNodes.await().map { LinkNode(it.id, it.displayName, it.isNearby, it.id in withApp) }
+    }
+
+    override val nodeChanges: Flow<Unit> = callbackFlow {
+        val listener = CapabilityClient.OnCapabilityChangedListener { trySend(Unit) }
+        capabilityClient.addListener(listener, WATCH_CAPABILITY)
+        awaitClose { capabilityClient.removeListener(listener, WATCH_CAPABILITY) }
     }
 
     override suspend fun send(nodeId: String, path: String, payload: ByteArray) {
