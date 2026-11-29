@@ -1,5 +1,7 @@
 package to.bitkit.utils.timedsheets.sheets
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import to.bitkit.env.Env
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -42,6 +44,9 @@ class WatchPairTimedSheet @Inject constructor(
      * the pairing to note it, so the dismissal that follows does not.
      */
     fun takeOfferedNodeId(): String? = offeredNodeId.also { offeredNodeId = null }
+
+    /** Emits when a watch may have connected, for the prompt to be checked then and not only when Home shows. */
+    fun watchChanges(): Flow<Unit> = if (Env.isWatchLinkEnabled) watchLinkRepo.get().watchChanges else emptyFlow()
 
     override suspend fun onShown() {
         Logger.debug("Watch pair sheet shown", context = TAG)

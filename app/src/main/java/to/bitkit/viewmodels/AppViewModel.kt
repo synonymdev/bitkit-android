@@ -975,6 +975,10 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
+            watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
+        }
+        viewModelScope.launch {
             combine(
                 currentSheet,
                 isAuthenticated,

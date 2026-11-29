@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -267,6 +268,10 @@ class WatchLinkRepo internal constructor(
         scope.launch { publishOnChange({ it.quickPaySpend() }) { link.publishQuickPay(it) } }
         scope.launch { publishOnChange({ it.openSparkSends() }) { link.publishSends(it) } }
     }
+
+    /** Emits when a watch may have connected, left or got Bitkit; ends quietly without the wearable service. */
+    val watchChanges: Flow<Unit> = transport.nodeChanges
+        .catch { Logger.warn("Failed to follow the connected watches", it, context = TAG) }
 
     /** The watches connected to this phone, with whether each has Bitkit and is reached directly. */
     suspend fun watches(): Result<List<LinkNode>> = withContext(ioDispatcher) {
