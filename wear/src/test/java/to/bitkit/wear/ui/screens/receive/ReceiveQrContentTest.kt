@@ -1,10 +1,13 @@
 package to.bitkit.wear.ui.screens.receive
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
@@ -12,6 +15,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -26,6 +30,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
 import to.bitkit.wear.ui.components.NfcHintState
+import to.bitkit.wear.ui.components.RecordingHapticFeedback
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -45,7 +50,6 @@ class ReceiveQrContentTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    /** Tells Compose of the test's own changes of state, then lets a few frames run, as the clock is driven here. */
     private fun advanceFrames() {
         Snapshot.sendApplyNotifications()
         composeRule.mainClock.advanceTimeBy(FRAMES_MS)
@@ -151,6 +155,45 @@ class ReceiveQrContentTest {
         advanceFrames()
 
         composeRule.onNodeWithTag("WatchConfetti").assertExists()
+    }
+
+    @Test
+    fun `a paid invoice plays its haptic once, and not again when the screen is made again`() {
+        val haptic = RecordingHapticFeedback()
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent {
+            WearPreview {
+                CompositionLocalProvider(LocalHapticFeedback provides haptic) {
+                    ReceiveQrContent(uiState = paid, isAmbient = false, onRefreshClick = {})
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf(HapticFeedbackType.LongPress), haptic.played)
+
+        restoration.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(HapticFeedbackType.LongPress), haptic.played)
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `an invoice paid in ambient mode plays its haptic, and waking does not play it again`() {
+        val haptic = RecordingHapticFeedback()
+        var isAmbient by mutableStateOf(true)
+        composeRule.setContent {
+            WearPreview {
+                CompositionLocalProvider(LocalHapticFeedback provides haptic) {
+                    ReceiveQrContent(uiState = paid, isAmbient = isAmbient, onRefreshClick = {})
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        isAmbient = false
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(HapticFeedbackType.LongPress), haptic.played)
     }
 
     @Test

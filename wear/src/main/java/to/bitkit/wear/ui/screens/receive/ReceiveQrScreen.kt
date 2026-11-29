@@ -140,12 +140,7 @@ fun ReceiveQrScreen(
     viewModel: ReceiveViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val haptic = LocalHapticFeedback.current
     val isPaid = uiState.paidAmount != null
-    LaunchedEffect(isPaid) {
-        // A firm click, unlike the confirm pattern a send ends with, so the two never feel alike.
-        if (isPaid) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
     val isAmbient = isAmbient()
     var isResting by remember { mutableStateOf(false) }
     var touches by remember { mutableIntStateOf(0) }
@@ -217,11 +212,17 @@ internal fun ReceiveQrContent(
     val qrContent = uiState.qrContent
     val paidAmount = uiState.paidAmount
     // Kept here, above the paid check, so that the decision outlives ambient mode.
-    val isCelebrated = rememberCelebration(key = uiState.paidId, isAmbient = isAmbient)
+    val celebration = rememberCelebration(key = uiState.paidId, isAmbient = isAmbient)
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(uiState.paidId) {
+        // A firm click, unlike the confirm pattern a send ends with, so the two never feel alike. It plays in ambient
+        // mode too, and not again when the screen is made again.
+        if (celebration.isFirstShown) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
     when {
         paidAmount != null -> Paid(
             amount = paidAmount.takeUnless { isAmbient },
-            isCelebrated = isCelebrated,
+            isCelebrated = celebration.isCelebrated,
             onClick = onRefreshClick,
             modifier = modifier
         )
@@ -321,7 +322,6 @@ private fun QrIcon(modifier: Modifier = Modifier) {
     )
 }
 
-/** [isCelebrated] pops the check in under the confetti, on the frame its haptic plays; see [rememberCelebration]. */
 @Composable
 private fun Paid(
     amount: DisplayAmount?,

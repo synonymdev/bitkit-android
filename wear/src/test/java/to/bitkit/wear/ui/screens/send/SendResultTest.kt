@@ -1,16 +1,20 @@
 package to.bitkit.wear.ui.screens.send
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import org.junit.Rule
@@ -18,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.wear.ui.components.RecordingHapticFeedback
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -36,7 +41,6 @@ class SendResultTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
-    /** Tells Compose of the test's own changes of state, then lets a few frames run, as the clock is driven here. */
     private fun advanceFrames() {
         Snapshot.sendApplyNotifications()
         composeRule.mainClock.advanceTimeBy(FRAMES_MS)
@@ -127,6 +131,34 @@ class SendResultTest {
         isAmbient = false
         advanceFrames()
         composeRule.onNodeWithTag("WatchSendSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a sent result plays its haptic once, and not again when the screen is made again`() {
+        val haptic = RecordingHapticFeedback()
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent {
+            WearPreview {
+                CompositionLocalProvider(LocalHapticFeedback provides haptic) {
+                    Content(
+                        uiState = SendUiState(step = SendStep.Done(SendResult.Sent, AMOUNT)),
+                        isAmbient = false,
+                        onAmountChange = {},
+                        onAmountConfirm = {},
+                        onHoldComplete = {},
+                        onCloseClick = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf(HapticFeedbackType.Confirm), haptic.played)
+
+        restoration.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(HapticFeedbackType.Confirm), haptic.played)
         composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
     }
 
