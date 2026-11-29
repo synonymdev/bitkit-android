@@ -46,7 +46,7 @@ private fun Content(
         title = stringResource(R.string.settings__watch__install_title).withAccent(accentColor = Colors.Brand),
         description = AnnotatedString(stringResource(R.string.settings__watch__install_text).replace("{name}", name)),
         image = R.drawable.ic_watch,
-        imageTint = Colors.Brand,
+        isImageIcon = true,
         continueText = stringResource(R.string.settings__watch__install_button),
         onContinue = onInstall,
         cancelText = stringResource(R.string.common__later),
