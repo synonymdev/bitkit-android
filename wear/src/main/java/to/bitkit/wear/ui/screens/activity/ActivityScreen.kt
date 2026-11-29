@@ -1,14 +1,20 @@
 package to.bitkit.wear.ui.screens.activity
 
-import android.text.format.DateFormat
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -16,6 +22,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.FilledTonalButton
@@ -30,6 +37,7 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.wear.R
+import to.bitkit.wear.ext.is24HourTimeFormat
 import to.bitkit.wear.ext.uiDateStyleFor
 import to.bitkit.wear.ext.uiDateText
 import to.bitkit.wear.models.BITCOIN_SYMBOL
@@ -147,6 +155,10 @@ private fun List(
     modifier: Modifier = Modifier,
 ) {
     val is24Hour = rememberIs24HourFormat()
+    // A row's time depends on the day only, so each is written again when the day or the time format changes.
+    val today = remember(uiState.nowSecs) {
+        Instant.ofEpochSecond(uiState.nowSecs).atZone(ZoneId.systemDefault()).toLocalDate()
+    }
     Box(modifier = modifier.fillMaxSize()) {
         ListScreen { spec ->
             item {
@@ -159,15 +171,15 @@ private fun List(
             }
             uiState.payments.forEachIndexed { index, payment ->
                 item(key = payment.id) {
+                    val time = remember(payment.timestampSecs, today, is24Hour) {
+                        activityTimeText(payment.timestampSecs.toLong(), uiState.nowSecs, is24Hour)
+                    }
                     FilledTonalButton(
                         onClick = { onPaymentClick(payment.id) },
                         icon = { ActivityIcon(payment = payment) },
                         label = { Text(text = payment.amountText(uiState.unit), maxLines = 2) },
                         secondaryLabel = {
-                            Text(
-                                text = activityTimeText(payment.timestampSecs.toLong(), uiState.nowSecs, is24Hour),
-                                maxLines = 2,
-                            )
+                            Text(text = time, maxLines = 2)
                         },
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier
@@ -204,11 +216,31 @@ internal fun activityTimeText(
     return uiDateText(timestamp, uiDateStyleFor(timestamp, today, zone), is24Hour, locale, zone)
 }
 
-/** Whether the watch writes times in 24 hours, as the phone's activity reads its own setting. */
+/**
+ * Whether the watch writes times in 24 hours, as the phone's activity reads its own setting, and again whenever the
+ * time format or the clock changes. Copied from app/src/main/java/to/bitkit/ui/utils/DateText.kt; keep both in sync.
+ */
 @Composable
-internal fun rememberIs24HourFormat(): Boolean {
-    val context = LocalContext.current
-    return remember(context) { DateFormat.is24HourFormat(context) }
+internal fun rememberIs24HourFormat(context: Context = LocalContext.current): Boolean {
+    var is24Hour by remember(context) { mutableStateOf(context.is24HourTimeFormat) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) = run {
+                is24Hour = context.is24HourTimeFormat
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(Intent.ACTION_TIME_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    return is24Hour
 }
 
 @Composable

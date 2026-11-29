@@ -7,6 +7,7 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.nfc.NfcAdapter
 import android.provider.Settings
+import android.text.format.DateFormat
 import to.bitkit.wear.utils.Logger
 
 private const val TAG = "Context"
@@ -16,6 +17,10 @@ val Context.keyguardManager: KeyguardManager
 
 val Context.connectivityManager: ConnectivityManager
     get() = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+/** Whether the watch writes times in 24 hours. */
+val Context.is24HourTimeFormat: Boolean
+    get() = DateFormat.is24HourFormat(this)
 
 /** Whether the wearer turned animations off, so motion that only decorates should stay still. */
 val Context.areAnimationsDisabled: Boolean
