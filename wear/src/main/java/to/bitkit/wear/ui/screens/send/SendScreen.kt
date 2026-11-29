@@ -52,8 +52,10 @@ import to.bitkit.wear.R
 import to.bitkit.wear.models.formatToModernDisplay
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.CenteredScreen
+import to.bitkit.wear.ui.components.Confetti
 import to.bitkit.wear.ui.components.HoldToPayRing
 import to.bitkit.wear.ui.components.LargeAmountRow
+import to.bitkit.wear.ui.components.PopIn
 import to.bitkit.wear.ui.components.ScreenAwake
 import to.bitkit.wear.ui.components.SmallAmountRow
 import to.bitkit.wear.ui.components.WearPreview
@@ -435,11 +437,16 @@ private fun Ended(
         textStyle = if (result == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
         amount = (step as? SendStep.Done)?.amount.takeIf { isAmountShown && result != SendResult.Unknown },
         onCloseClick = onCloseClick.takeIf { result == null },
-        modifier = modifier
+        modifier = modifier,
+        // Sent pops its check in under the confetti, on the frame its haptic plays; never on the always-on screen.
+        isCelebrated = result == SendResult.Sent && isAmountShown,
     )
 }
 
-/** [icon] and the one line [text], with the [amount] of a result or, for a refusal, the action that closes it. */
+/**
+ * [icon] and the one line [text], with the [amount] of a result or, for a refusal, the action that closes it.
+ * [isCelebrated] pops the icon in and lets the confetti fall over the screen.
+ */
 @Composable
 private fun StatusScreen(
     @DrawableRes icon: Int,
@@ -450,8 +457,10 @@ private fun StatusScreen(
     amount: DisplayAmount?,
     onCloseClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    isCelebrated: Boolean = false,
 ) {
     CenteredScreen(
+        overlay = { if (isCelebrated) Confetti() },
         edgeButton = onCloseClick?.let { onClick ->
             {
                 EdgeButton(
@@ -465,7 +474,11 @@ private fun StatusScreen(
         },
         modifier = modifier
     ) {
-        StatusIcon(icon = icon, tint = tint)
+        if (isCelebrated) {
+            PopIn { StatusIcon(icon = icon, tint = tint) }
+        } else {
+            StatusIcon(icon = icon, tint = tint)
+        }
         Text(
             text = text,
             style = textStyle,

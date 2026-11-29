@@ -205,6 +205,14 @@ On-screen copy stays short: a title or one line of at most about six words per s
   amount and without the button, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
   journeys read it. While the QR shows, the watch also offers the invoice as an NFC tag, with the NFC hint below the
   QR (`WatchReceiveNfc`, or `WatchReceiveNfcOff` with NFC off): see NFC › Receive by tap.
+- **Celebration.** A success shows the way the phone's new-payment sheet does, with no new library: the check of
+  a sent result, of a paid receive and of a sent outcome pops in from small with a spring bounce (`PopIn`), and
+  `Confetti` falls over the screen once, a native Compose canvas copy of the phone's Lottie `confetti_purple`
+  (squares in the spending purple, swaying, turning and flipping as they fall), over 2 s, then draws nothing more.
+  Both start on the frame the screen plays its success haptic (the confirm haptic of a send, the firm click of a
+  receive), so the three come together. In ambient mode there is neither: the always-on screen stays still, and the
+  haptic plays alone. With animations turned off both end at once. `SendResultTest` checks that only a sent result
+  has the confetti and that it is gone within 2 s; how it looks on a device is not checked.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
   layout with the balance in the main slot and an edge button below. With a wallet it shows the balance in bitcoin,
   in the unit (Modern or Classic) imported from the phone, white, as on the Balance page, and a round Brand orange
@@ -270,7 +278,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     and while the wallet is offline (`WalletStatus.Offline`), as when the network drops after that sync. With the
     wallet online and the payment handed to Spark the ring shows alone, also while a hold invoice settles. The
     screen stays on and the flow cannot be swiped away or left with Back while the send runs.
-  - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s. A payment that
+  - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s; the check pops
+    in and the confetti falls (Celebration, below). A payment that
     did not settle within 10 s, as on the phone, or one that was already under way, from the watch or the phone,
     shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click; an
     outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that

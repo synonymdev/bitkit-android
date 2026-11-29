@@ -75,6 +75,28 @@ class SendResultTest {
     }
 
     @Test
+    fun `a sent result pops its check in under confetti that falls once and is gone within 2 s`() {
+        composeRule.mainClock.autoAdvance = false
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = false)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("WatchSendSent").assertIsDisplayed()
+        composeRule.onNodeWithTag("WatchConfetti").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(2_100)
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+        composeRule.onNodeWithTag("WatchSendSent").assertIsDisplayed()
+    }
+
+    @Test
+    fun `only a sent result has confetti`() {
+        setResult(SendStep.Done(SendResult.Pending, AMOUNT), isAmbient = false)
+
+        composeRule.onNodeWithTag("WatchSendPending").assertIsDisplayed()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
     fun `a pending result that turns sent or failed changes the one live line, which a screen reader is told of`() {
         val isLive = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         var step by mutableStateOf<SendStep>(SendStep.Done(SendResult.Pending, AMOUNT))
