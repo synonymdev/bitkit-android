@@ -35,6 +35,9 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
     var hasWatchApp = true
     var isWatchNearby = true
 
+    /** While true, storing a state document fails, as a Data Layer write that throws does. */
+    var isStateWriteFailing = false
+
     /** Sees every packet on its way and returns what is delivered instead, or null to drop it. */
     var intercept: (Sent) -> ByteArray? = { it.payload }
 
@@ -77,6 +80,7 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
         }
 
         override suspend fun putState(path: String, payload: ByteArray) {
+            if (isStateWriteFailing) throw LinkError.Unreachable()
             states[path] = payload
             if (isConnected) deliver(path, payload, isState = true)
         }
