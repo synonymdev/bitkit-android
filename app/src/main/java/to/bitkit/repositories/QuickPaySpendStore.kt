@@ -118,7 +118,7 @@ internal class QuickPaySpendStore(
     suspend fun applyReconcile(
         rows: List<QuickPayReconcileRow>?,
         liveSubmittingHashes: Set<String>,
-        refusedReservations: Set<QuickPayLedgerRecord>,
+        unsentReservations: Set<QuickPayLedgerRecord>,
         shouldReleaseFailed: (QuickPayLedgerRecord, QuickPayReconcileRow) -> Boolean,
     ) {
         if (rows == null) return
@@ -127,7 +127,7 @@ internal class QuickPaySpendStore(
             val remaining = mutableListOf<QuickPayLedgerRecord>()
             var spent = next.spentCents
             for (record in next.records) {
-                if (record.invoicePaymentHash in liveSubmittingHashes || record in refusedReservations) {
+                if (record.invoicePaymentHash in liveSubmittingHashes || record in unsentReservations) {
                     remaining.add(record)
                     continue
                 }

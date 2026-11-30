@@ -1716,8 +1716,9 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `spending balance update needed after reserve stops dispatch and releases`() = test {
+    fun `spending balance update after reserve stops dispatch even if refund fails`() = test {
         val (bolt11, hash) = testInvoice()
+        val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
         val preparing = CompletableDeferred<Unit>()
         val resume = CompletableDeferred<Unit>()
         val authorized = CompletableDeferred<Boolean>()
@@ -1730,12 +1731,11 @@ class QuickPayRepoTest : BaseUnitTest() {
             authorized.complete(ok)
             if (ok) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
         }
+        dataStore.refundFailuresRemaining = 3
         val session = QuickPaySession()
 
         sut.attach(session).test {
-            val payment = backgroundScope.launch {
-                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
-            }
+            val payment = backgroundScope.launch { sut.payNow(session, request) }
             preparing.await()
             assertEquals(250L, spentCents())
             whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
@@ -1743,10 +1743,27 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertFalse(authorized.await())
             assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
             payment.join()
+            expectNoEvents()
         }
 
-        assertEquals(0L, spentCents())
+        assertEquals(1, dataStore.refundFailuresRemaining)
+        assertEquals(250L, spentCents())
+        val reservation = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
+        assertEquals(hash, reservation.invoicePaymentHash)
+        assertNull(reservation.paymentId)
+        val rescan = QuickPaySession()
+        sut.attach(rescan).test {
+            sut.payNow(rescan, request)
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+            expectNoEvents()
+        }
+
+        assertEquals(0, dataStore.refundFailuresRemaining)
+        assertEquals(listOf(reservation), requireNotNull(cacheStore.data.first().quickPayLedger).records)
         assertFalse(sut.hasOpen(hash))
+        assertEquals(0L, spentCents())
+        assertTrue(requireNotNull(cacheStore.data.first().quickPayLedger).records.isEmpty())
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         verify(pendingPaymentRepo, never()).track(any())
     }
 
@@ -1782,7 +1799,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `spending balance update needed at submission falls back and releases`() = test {
+    fun `spending balance update at submission falls back even if refund fails`() = test {
         val (bolt11, hash) = testInvoice()
         whenever {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
@@ -1792,15 +1809,24 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertFalse(invocation.getArgument<() -> Boolean>(2)())
             Result.failure(AppError(ServiceError.PaymentStoppedAtSubmission()))
         }
+        dataStore.refundFailuresRemaining = 2
         val session = QuickPaySession()
 
         sut.attach(session).test {
             sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
             assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+            expectNoEvents()
         }
 
-        assertEquals(0L, spentCents())
+        assertEquals(0, dataStore.refundFailuresRemaining)
+        assertEquals(250L, spentCents())
+        val reservation = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
+        assertEquals(hash, reservation.invoicePaymentHash)
+        assertNull(reservation.paymentId)
         assertFalse(sut.hasOpen(hash))
+        assertEquals(0L, spentCents())
+        assertTrue(requireNotNull(cacheStore.data.first().quickPayLedger).records.isEmpty())
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         verify(pendingPaymentRepo, never()).track(any())
     }
 

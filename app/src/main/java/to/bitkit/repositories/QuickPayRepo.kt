@@ -81,7 +81,7 @@ class QuickPayRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
     private val opsByKey = mutableMapOf<String, InFlightOp>()
-    private val refusedReservations = mutableMapOf<String, RefusedReservation>()
+    private val unsentRefunds = mutableMapOf<String, UnsentRefund>()
     private val sessionFlows = ConcurrentHashMap<String, MutableSharedFlow<QuickPaySessionEvent>>()
     private val unackedFailures = ConcurrentHashMap<String, Throwable>()
     private val settingsCommands = Channel<SettingsCommand>(Channel.UNLIMITED)
@@ -148,7 +148,7 @@ class QuickPayRepo @Inject constructor(
             val decision = evaluateReserve(amountSats, settingsStore.data.first())
             val prepared = (decision as? ReserveDecision.Allowed)?.prepared ?: return@runSuspendCatching false
             val snapshot = mutex.withLock {
-                refusedReservations.keys.toList().forEach { retryRefusedRefundLocked(it) }
+                unsentRefunds.keys.toList().forEach { retryUnsentRefundLocked(it) }
                 spend.snapshot()
             }
             if (!snapshot.supported) return@runSuspendCatching false
@@ -300,9 +300,9 @@ class QuickPayRepo @Inject constructor(
 
     internal suspend fun hasOpen(paymentHash: String): Boolean = mutex.withLock {
         if (opsByKey[paymentHash] != null) return@withLock true
-        val refused = retryRefusedRefundLocked(paymentHash) ?: return@withLock spend.matching(paymentHash) != null
+        val refund = retryUnsentRefundLocked(paymentHash) ?: return@withLock spend.matching(paymentHash) != null
         val record = runSuspendCatching { spend.matching(paymentHash) }.getOrNull()
-        record != null && record != refused.reservation
+        record != null && record != refund.reservation
     }
 
     private fun invoiceHashOrEmit(session: QuickPaySession, invoice: ResolvedInvoice): String? {
@@ -364,14 +364,18 @@ class QuickPayRepo @Inject constructor(
             }
             return PreparePayResult.LIVE
         }
-        val refused = retryRefusedRefundLocked(invoiceHash)
-        val open = if (refused == null) {
+        val refund = retryUnsentRefundLocked(invoiceHash)
+        val open = if (refund == null) {
             spend.matching(invoiceHash) ?: return null
         } else {
             runSuspendCatching { spend.matching(invoiceHash) }.getOrNull()
-                ?.takeUnless { it == refused.reservation }
+                ?.takeUnless { it == refund.reservation }
                 ?: run {
-                    emitToSession(session.id, QuickPaySessionEvent.Error(refused.error, invoice.bolt11))
+                    val event = when (val outcome = refund.outcome) {
+                        is QuickPaySessionEvent.Error -> outcome.copy(paymentRequest = invoice.bolt11)
+                        else -> outcome
+                    }
+                    emitToSession(session.id, event)
                     return PreparePayResult.REJECTED
                 }
         }
@@ -483,14 +487,12 @@ class QuickPayRepo @Inject constructor(
 
     /** Releases a payment that was never submitted and sends its session to the swipe review. */
     private suspend fun fallBackBeforeDispatch(op: InFlightOp, isMarkedDispatched: Boolean = false) {
-        val invoiceHash = op.invoiceHash
         mutex.withLock {
-            if (isSupersededLocked(op)) return@withLock
-            val current = opsByKey[invoiceHash]
-            if (current == null || current.dispatched != isMarkedDispatched) return@withLock
-            spend.release(invoiceHash)
-            removeOpLocked(current)
-            emitToSession(current.sessionId, QuickPaySessionEvent.FallBackToConfirm)
+            if (opsByKey[op.invoiceHash] !== op || op.dispatched != isMarkedDispatched) return@withLock
+            val outcome = QuickPaySessionEvent.FallBackToConfirm
+            refundUnsentLocked(op, outcome)
+            removeOpLocked(op)
+            emitToSession(op.sessionId, outcome)
         }
     }
 
@@ -567,14 +569,11 @@ class QuickPayRepo @Inject constructor(
     }
 
     private suspend fun releaseIfNotDispatched(op: InFlightOp) {
-        val invoiceHash = op.invoiceHash
         mutex.withLock {
-            if (isSupersededLocked(op)) return@withLock
-            val current = opsByKey[invoiceHash]
-            if (current == null || current.dispatched) return@withLock
-            spend.release(invoiceHash)
-            removeOpLocked(current)
-            current.rejection?.let { reject(current.sessionId, current.displaySats, it) }
+            if (opsByKey[op.invoiceHash] !== op || op.dispatched) return@withLock
+            refundUnsentLocked(op, QuickPaySessionEvent.FallBackToConfirm)
+            removeOpLocked(op)
+            op.rejection?.let { reject(op.sessionId, op.displaySats, it) }
         }
     }
 
@@ -645,21 +644,25 @@ class QuickPayRepo @Inject constructor(
         } else {
             error
         }
-        if (!releaseRefusedReservationLocked(op.reservation, retryIoFailure = true)) {
-            refusedReservations[invoiceHash] = RefusedReservation(op.reservation, terminalError)
-        }
+        refundUnsentLocked(op, QuickPaySessionEvent.Error(terminalError, op.paymentRequest))
         emitErrorLocked(op, terminalError, op.paymentRequest)
         removeOpLocked(op)
     }
 
-    private suspend fun retryRefusedRefundLocked(invoiceHash: String): RefusedReservation? {
-        val refused = refusedReservations[invoiceHash] ?: return null
-        if (!releaseRefusedReservationLocked(refused.reservation)) return refused
-        refusedReservations.remove(invoiceHash)
+    private suspend fun refundUnsentLocked(op: InFlightOp, outcome: QuickPaySessionEvent) {
+        if (!releaseUnsentReservationLocked(op.reservation, retryIoFailure = true)) {
+            unsentRefunds[op.invoiceHash] = UnsentRefund(op.reservation, outcome)
+        }
+    }
+
+    private suspend fun retryUnsentRefundLocked(invoiceHash: String): UnsentRefund? {
+        val refund = unsentRefunds[invoiceHash] ?: return null
+        if (!releaseUnsentReservationLocked(refund.reservation)) return refund
+        unsentRefunds.remove(invoiceHash)
         return null
     }
 
-    private suspend fun releaseRefusedReservationLocked(
+    private suspend fun releaseUnsentReservationLocked(
         reservation: QuickPayLedgerRecord,
         retryIoFailure: Boolean = false,
     ): Boolean {
@@ -779,7 +782,7 @@ class QuickPayRepo @Inject constructor(
         val ledger = snapshot.ledger ?: return QuickPayCompletionOutcome.None
         val index = keys.firstNotNullOfOrNull { ledger.recordIndex(it) } ?: return QuickPayCompletionOutcome.None
         val record = ledger.records[index]
-        if (refusedReservations[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
+        if (unsentRefunds[record.invoicePaymentHash]?.reservation == record) return QuickPayCompletionOutcome.None
         val op = opsByKey[record.invoicePaymentHash] ?: record.paymentId?.let { opsByKey[it] }
         if (!success && isFailureContradictedByLdk(record, rows)) {
             return QuickPayCompletionOutcome.None
@@ -900,8 +903,8 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun reconcileLocked(rows: List<QuickPayReconcileRow>?) {
         val live = opsByKey.values.map { it.invoiceHash }.toSet()
-        val refused = refusedReservations.values.map { it.reservation }.toSet()
-        spend.applyReconcile(rows, live, refused) { record, match ->
+        val unsent = unsentRefunds.values.map { it.reservation }.toSet()
+        spend.applyReconcile(rows, live, unsent) { record, match ->
             isAttributedFailure(record, opsByKey[record.invoicePaymentHash], match.paymentId, match.invoicePaymentHash)
         }
     }
@@ -1047,7 +1050,7 @@ class QuickPayRepo @Inject constructor(
         val settled: CompletableDeferred<Unit> = CompletableDeferred(),
     )
 
-    private data class RefusedReservation(val reservation: QuickPayLedgerRecord, val error: Throwable)
+    private data class UnsentRefund(val reservation: QuickPayLedgerRecord, val outcome: QuickPaySessionEvent)
 
     private data class ResolvedInvoice(
         val bolt11: String,
