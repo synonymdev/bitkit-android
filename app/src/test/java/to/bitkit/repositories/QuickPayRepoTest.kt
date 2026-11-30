@@ -1716,6 +1716,41 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spending balance update needed after reserve stops dispatch and releases`() = test {
+        val (bolt11, hash) = testInvoice()
+        val preparing = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        val authorized = CompletableDeferred<Boolean>()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            preparing.complete(Unit)
+            resume.await()
+            val ok = invocation.getArgument<suspend () -> Boolean>(3)()
+            authorized.complete(ok)
+            if (ok) Result.success("pid") else Result.failure(PaymentAbortedBeforeSend())
+        }
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            val payment = backgroundScope.launch {
+                sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            }
+            preparing.await()
+            assertEquals(250L, spentCents())
+            whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
+            resume.complete(Unit)
+            assertFalse(authorized.await())
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+            payment.join()
+        }
+
+        assertEquals(0L, spentCents())
+        assertFalse(sut.hasOpen(hash))
+        verify(pendingPaymentRepo, never()).track(any())
+    }
+
+    @Test
     fun `authorization lapsing while the node send waits in its queue falls back to review`() = test {
         val (bolt11, _) = testInvoice()
         var isUnlocked = true
@@ -1744,6 +1779,29 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
         assertEquals(0L, spentCents())
         assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `spending balance update needed at submission falls back and releases`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            assertTrue(invocation.getArgument<suspend () -> Boolean>(3)())
+            whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
+            assertFalse(invocation.getArgument<() -> Boolean>(2)())
+            Result.failure(AppError(ServiceError.PaymentStoppedAtSubmission()))
+        }
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+        }
+
+        assertEquals(0L, spentCents())
+        assertFalse(sut.hasOpen(hash))
+        verify(pendingPaymentRepo, never()).track(any())
     }
 
     @Test

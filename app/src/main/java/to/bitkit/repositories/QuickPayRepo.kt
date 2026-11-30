@@ -461,7 +461,11 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun dispatchBolt11(invoice: ResolvedInvoice, op: InFlightOp, canDispatch: () -> Boolean) {
         var isAuthorizationLapsed = false
-        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canDispatch) {
+        lightningRepo.payInvoiceAuthorizedAtSubmission(
+            invoice.bolt11,
+            sats = null,
+            isAuthorizedAtSubmission = { canDispatch() && !moveToSparkRepo.needsUpdateToSend(op.displaySats) },
+        ) {
             isAuthorizationLapsed = !canDispatch()
             !isAuthorizationLapsed && tryMarkDispatched(op)
         }.fold(
@@ -513,6 +517,9 @@ class QuickPayRepo @Inject constructor(
         }
         val capCents = quickPayCapCents(current.quickPayAmount, current.quickPayDailyLimitMultiplier)
         if (spend.snapshot().spentCents > capCents) return QuickPayRejection.DAILY_CAP
+        if (moveToSparkRepo.needsUpdateToSend(op.displaySats)) {
+            return QuickPayRejection.SPENDING_BALANCE_UPDATE_REQUIRED
+        }
         return null
     }
 
