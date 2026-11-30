@@ -1197,7 +1197,15 @@
     <string name="wallet__send_paykit_no_route__description">Αυτή η επαφή δεν έχει τρόπο πληρωμής που μπορεί να χρησιμοποιήσει το Bitkit αυτή τη στιγμή.</string>
     <string name="wallet__send_paykit_no_route__title">Δεν είναι δυνατή η πληρωμή αυτής της επαφής</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Μια προηγούμενη ανάληψη από το υπόλοιπο δαπανών σου διακανονίζεται ακόμη. Δοκίμασε ξανά μόλις ολοκληρωθεί.</string>
+    <string name="wallet__send_pending__abandon">Ακύρωση πληρωμής που έληξε</string>
+    <string name="wallet__send_pending__abandon_checking">Γίνεται έλεγχος του δικτύου. Μπορεί να διαρκέσει έως 30 δευτερόλεπτα.</string>
+    <string name="wallet__send_pending__abandon_done">Η πληρωμή ακυρώθηκε. Τα νομίσματά της είναι ξανά στο πορτοφόλι σας.</string>
     <string name="wallet__send_pending__abandon_exit_note">Αυτή η αναγκαστική μεταφορά δεν χρειάζεται πλέον αυτή την πληρωμή. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματά της στο πορτοφόλι σας, ώστε να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
+    <string name="wallet__send_pending__abandon_note">Το αίτημα για αυτή την πληρωμή δεν είναι πλέον ενεργό. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα της πληρωμής στο πορτοφόλι σας, ώστε η αρχική πληρωμή να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
+    <string name="wallet__send_pending__abandon_pending">Η ακύρωση στάλθηκε, αλλά δεν έχει επιβεβαιωθεί ακόμα. Ανοίξτε ξανά αυτή την πληρωμή αργότερα για να ολοκληρώσετε την ακύρωση.</string>
+    <string name="wallet__send_pending__abandon_refused">Αυτή η πληρωμή μπορεί ακόμα να φτάσει στο δίκτυο, γι’ αυτό δεν μπορεί να ακυρωθεί.</string>
+    <string name="wallet__send_pending__abandon_release">Να επιστραφούν τα νομίσματα αυτής της πληρωμής στο πορτοφόλι σας; Χρέωση δικτύου: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Το Bitkit δεν μπόρεσε να συγχρονιστεί με το δίκτυο. Ελέγξτε τη σύνδεσή σας και προσπαθήστε ξανά.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Οι μεταφορές στο υπόλοιπο δαπανών δεν είναι πλέον διαθέσιμες. Το Bitkit ελέγχει πρώτα το δίκτυο και μετά επιστρέφει τα νομίσματα αυτής της μεταφοράς στο πορτοφόλι σας, ώστε η αρχική μεταφορά να μην επιβεβαιωθεί ποτέ. Αυτό έχει χρέωση δικτύου.</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>
     <string name="wallet__send_quickpay__title">Πληρωμή\n&lt;accent&gt;τιμολογίου...&lt;/accent&gt;</string>

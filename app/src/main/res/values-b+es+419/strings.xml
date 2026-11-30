@@ -1223,7 +1223,15 @@
     <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
     <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo para gastos aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
+    <string name="wallet__send_pending__abandon">Cancelar pago vencido</string>
+    <string name="wallet__send_pending__abandon_checking">Revisando la red. Esto puede tardar hasta 30 segundos.</string>
+    <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas volvieron a tu billetera.</string>
     <string name="wallet__send_pending__abandon_exit_note">Esta transferencia forzada ya no necesita este pago. Bitkit primero revisa la red y luego devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.</string>
+    <string name="wallet__send_pending__abandon_note">La solicitud de este pago ya no está activa. Bitkit primero revisa la red y luego devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.</string>
+    <string name="wallet__send_pending__abandon_pending">Se envió la cancelación, pero todavía no se confirmó. Vuelve a abrir este pago más tarde para completar la cancelación.</string>
+    <string name="wallet__send_pending__abandon_refused">Este pago todavía podría llegar a la red, por lo que no se puede cancelar.</string>
+    <string name="wallet__send_pending__abandon_release">¿Devolver las monedas de este pago a tu billetera? Comisión de red: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit no pudo sincronizarse con la red. Revisa tu conexión e inténtalo de nuevo.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero revisa la red y luego devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_pending__description">Este pago está tardando un poco más de lo esperado. Puede seguir utilizando Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Pago pendiente</string>

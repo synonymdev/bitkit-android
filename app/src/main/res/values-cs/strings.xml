@@ -1221,7 +1221,15 @@
     <string name="wallet__send_paykit_no_route__description">Tento kontakt nemá žádnou platební metodu, kterou by Bitkit mohl nyní použít.</string>
     <string name="wallet__send_paykit_no_route__title">Tomuto kontaktu nelze zaplatit</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Dřívější výběr z vašeho zůstatku pro výdaje se stále vypořádává. Zkuste to znovu, až se dokončí.</string>
+    <string name="wallet__send_pending__abandon">Zrušit platbu po vypršení platnosti</string>
+    <string name="wallet__send_pending__abandon_checking">Probíhá kontrola sítě. Může to trvat až 30 sekund.</string>
+    <string name="wallet__send_pending__abandon_done">Platba byla zrušena. Mince z této platby jsou zpět ve vaší peněžence.</string>
     <string name="wallet__send_pending__abandon_exit_note">Tento vynucený převod už tuto platbu nepotřebuje. Bitkit nejprve zkontroluje síť a pak vrátí její mince do vaší peněženky, aby se nikdy nepotvrdila. Stojí to síťový poplatek.</string>
+    <string name="wallet__send_pending__abandon_note">Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.</string>
+    <string name="wallet__send_pending__abandon_pending">Zrušení bylo odesláno, ale ještě nebylo potvrzeno. Otevřete tuto platbu později znovu a dokončete zrušení.</string>
+    <string name="wallet__send_pending__abandon_refused">Tato platba se ještě může dostat do sítě, proto ji nelze zrušit.</string>
+    <string name="wallet__send_pending__abandon_release">Vrátit mince z této platby do vaší peněženky? Síťový poplatek: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit se nepodařilo synchronizovat se sítí. Zkontrolujte připojení a zkuste to znovu.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Převody na útratový zůstatek už nejsou dostupné. Bitkit nejprve zkontroluje síť a pak vrátí mince tohoto převodu do vaší peněženky, aby se původní převod nikdy nepotvrdil. Stojí to síťový poplatek.</string>
     <string name="wallet__send_pending__description">Tato platba trvá o něco déle, než se očekávalo. Bitkit můžete používat i nadále.</string>
     <string name="wallet__send_pending__nav_title">Platba čeká na vyřízení</string>
