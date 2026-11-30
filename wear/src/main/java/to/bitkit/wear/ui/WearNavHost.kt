@@ -32,6 +32,7 @@ import to.bitkit.wear.ui.screens.restore.RestoreStartScreen
 import to.bitkit.wear.ui.screens.restore.RestoreViewModel
 import to.bitkit.wear.ui.screens.restore.RestoreWordScreen
 import to.bitkit.wear.ui.screens.send.SendScreen
+import to.bitkit.wear.ui.screens.send.TagRefusedScreen
 import to.bitkit.wear.ui.screens.settings.AboutScreen
 import to.bitkit.wear.ui.screens.unsupported.UnsupportedScreen
 import to.bitkit.wear.utils.Logger
@@ -42,16 +43,19 @@ fun WearNavHost(
     launchRequest: LaunchRequest?,
     onLaunchRequestHandle: () -> Unit,
     modifier: Modifier = Modifier,
+    isSendUnderWay: () -> Boolean = { false },
 ) {
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     val currentOnLaunchRequestHandle by rememberUpdatedState(onLaunchRequestHandle)
+    val currentIsSendUnderWay by rememberUpdatedState(isSendUnderWay)
     LaunchedEffect(launchRequest) {
         val request = launchRequest ?: return@LaunchedEffect
         currentOnLaunchRequestHandle()
         // A send under way keeps its screen: leaving it would hide the outcome of a payment that may have gone out.
-        if (isSending) {
+        // The process is asked too, as the screen's own state follows a send that just started by a frame.
+        if (isSending || currentIsSendUnderWay()) {
             Logger.info("Dropped launch request '${request::class.simpleName}' during a send", context = TAG)
             return@LaunchedEffect
         }
@@ -96,6 +100,9 @@ fun WearNavHost(
                 onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
                 onBusyChange = { isSending = it },
             )
+        }
+        composable(Routes.TAG_REFUSED) {
+            TagRefusedScreen(onClose = { navController.popBackStack(Routes.TAG_REFUSED, inclusive = true) })
         }
         composable(
             route = Routes.ACTIVITY_DETAIL,
@@ -174,7 +181,8 @@ private fun NavController.showRestoreWord(index: Int) {
 }
 
 /**
- * Opens what [request] asks for above Home: the send flow of a deeplink, or the tile's receive QR. Without a wallet,
+ * Opens what [request] asks for above Home: the send flow of a deeplink or a tapped tag, the tile's receive QR, or
+ * the refusal of a tag the watch does not take. Without a wallet,
  * or outside Home's back stack, such as during the restore, the request is dropped; the caller drops it while a send
  * is under way.
  */
@@ -188,6 +196,7 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
     when (request) {
         is LaunchRequest.Send -> navigateTo(Routes.send(request.input))
         LaunchRequest.Receive -> navigateTo(Routes.RECEIVE_QR)
+        LaunchRequest.TagRefused -> navigateTo(Routes.TAG_REFUSED)
     }
 }
 
