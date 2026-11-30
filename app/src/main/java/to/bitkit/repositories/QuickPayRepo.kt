@@ -66,6 +66,7 @@ class QuickPayRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val currencyRepo: CurrencyRepo,
     private val lightningRepo: LightningRepo,
+    private val moveToSparkRepo: MoveToSparkRepo,
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val invoiceParser: QuickPayInvoiceParser,
     private val paymentLookup: QuickPayPaymentLookup,
@@ -394,6 +395,10 @@ class QuickPayRepo @Inject constructor(
                 emitToSession(session.id, QuickPaySessionEvent.Error(QuickPayConversionError(), invoice.bolt11))
                 return PreparePayResult.REJECTED
             }
+        }
+        if (moveToSparkRepo.needsUpdateToSend(invoice.amountSats)) {
+            reject(session.id, invoice.amountSats, QuickPayRejection.SPENDING_BALANCE_UPDATE_REQUIRED)
+            return PreparePayResult.REJECTED
         }
         val keepHashes = opsByKey.values.map { it.invoiceHash }.toSet()
         val reservation = spend.reserve(invoiceHash, prepared.amountCents, prepared.capCents, keepHashes)
@@ -1063,6 +1068,7 @@ class QuickPayRepo @Inject constructor(
         DAILY_CAP,
         RESERVE_FAILED,
         SETTINGS_UNREADABLE,
+        SPENDING_BALANCE_UPDATE_REQUIRED,
     }
 
     private enum class PreparePayResult { LIVE, RECOVERED, FRESH, REJECTED }

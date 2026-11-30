@@ -119,6 +119,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     private val settingsStore: SettingsStore = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val lightningRepo: LightningRepo = mock()
+    private val moveToSparkRepo: MoveToSparkRepo = mock()
     private val pendingPaymentRepo: PendingPaymentRepo = mock()
     private val clock = MutableClock(Instant.parse("2026-08-15T12:00:00Z"))
     private val settingsData = MutableStateFlow(
@@ -1176,7 +1177,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `rescan of a pending hash replays pending to a new session`() = test {
+    fun `rescan of a pending hash replays pending even when spending balance needs updating`() = test {
         val (bolt11, hash) = testInvoice()
         stubPayInvoiceFailure(NodeException.DuplicatePayment("dup"))
         paymentRows = listOf(pendingRow(hash))
@@ -1187,6 +1188,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             sut.payNow(first, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
             assertIs<QuickPaySessionEvent.Pending>(awaitItem())
         }
+        whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
         sut.attach(second).test {
             sut.payNow(second, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
             assertIs<QuickPaySessionEvent.Pending>(awaitItem())
@@ -1308,9 +1310,10 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `recovered submitting hash emits pending and does not pay`() = test {
+    fun `recovered submitting hash emits pending even when spending balance needs updating`() = test {
         val (bolt11, hash) = testInvoice()
         assertNotNull(sut.reserveBound(hash, 500u).getOrThrow())
+        whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
         val reloaded = repo()
         val session = QuickPaySession()
 
@@ -1838,6 +1841,44 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `rescan falls back when spending balance needs updating after the active attempt refuses`() = test {
+        val (bolt11, hash) = testInvoice()
+        val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
+        val refusal = SparkError.SendRefused("Spark could not prepare the payment")
+        val preparing = CompletableDeferred<Unit>()
+        val finishPreparation = CompletableDeferred<Unit>()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer {
+            preparing.complete(Unit)
+            finishPreparation.await()
+            Result.failure(refusal)
+        }
+        val first = QuickPaySession()
+        val rescan = QuickPaySession()
+
+        sut.attach(first).test {
+            val payment = backgroundScope.launch { sut.payNow(first, request) }
+            preparing.await()
+            assertTrue(sut.hasOpen(hash))
+            whenever(moveToSparkRepo.needsUpdateToSend(500u)).thenReturn(true)
+            finishPreparation.complete(Unit)
+            assertSame(refusal, assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
+            payment.join()
+        }
+
+        sut.attach(rescan).test {
+            sut.payNow(rescan, request)
+            assertEquals(QuickPaySessionEvent.FallBackToConfirm, awaitItem())
+        }
+
+        assertFalse(sut.hasOpen(hash))
+        assertEquals(0L, spentCents())
+        assertTrue(requireNotNull(cacheStore.data.first().quickPayLedger).records.isEmpty())
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `rescan after storage recovers from a spark refusal pays the invoice`() = test {
         val (bolt11, hash) = testInvoice()
         val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
@@ -2121,6 +2162,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             settingsStore = settingsStore,
             currencyRepo = currencyRepo,
             lightningRepo = lightningRepo,
+            moveToSparkRepo = moveToSparkRepo,
             pendingPaymentRepo = pendingPaymentRepo,
             invoiceParser = QuickPayInvoiceParser { bolt11 ->
                 bolt11.takeIf { it == TEST_BOLT11 }?.let { TEST_HASH }
