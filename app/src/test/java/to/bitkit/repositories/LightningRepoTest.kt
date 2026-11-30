@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
@@ -199,6 +200,30 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
         )
+    }
+
+    @Test
+    fun `start succeeds and connects no moved peers on regtest when Blocktank is unreachable`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.sync()).thenReturn(Unit)
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        val response = CompletableDeferred<Unit>()
+        whenever(blocktank.info(any())).doSuspendableAnswer {
+            response.await()
+            throw IOException("unreachable")
+        }
+
+        val result = sut.start()
+
+        assertTrue(result.isSuccess)
+        verify(lightningService, never()).connectMovedPeers(any())
+
+        response.complete(Unit)
+        advanceUntilIdle()
+
+        verify(lightningService).connectMovedPeers(emptyList())
     }
 
     private suspend fun startNodeForTesting() {
