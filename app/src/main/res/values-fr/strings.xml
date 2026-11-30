@@ -1467,15 +1467,8 @@
     <string name="hardware__verify_address_error">Échec de la vérification de l\'adresse. Vérifiez l\'adresse sur votre appareil et réessayez.</string>
     <string name="hardware__wallet_mismatch">Cet appareil contient un autre portefeuille que celui que vous avez associé. Connectez le portefeuille associé ou ajoutez celui-ci comme nouveau portefeuille matériel.</string>
     <string name="lightning__channel_not_found">Canal introuvable</string>
-    <string name="lightning__savings_confirm__amount">Vers l\'épargne</string>
     <string name="lightning__savings_confirm__amount_too_low">Le montant est trop faible pour être transféré vers l\'épargne.</string>
-    <string name="lightning__savings_confirm__close_instead">Fermer plutôt le canal</string>
-    <string name="lightning__savings_confirm__network_fee">Frais de réseau</string>
-    <string name="lightning__savings_confirm__receive">Vous recevrez</string>
-    <string name="lightning__savings_confirm__service_fee">Frais de service</string>
     <string name="lightning__savings_confirm__spark_fee">Frais Spark</string>
-    <string name="lightning__savings_settling__text">Votre transfert a été initié et est &lt;accent&gt;en cours de règlement on-chain&lt;/accent&gt;. Votre solde d\'épargne se mettra à jour automatiquement une fois terminé.</string>
-    <string name="lightning__savings_settling__title">Transfert\n&lt;accent&gt;en cours&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Votre solde basé sur Spark n\'a pas pu être transféré vers l\'épargne et reste dans votre solde de dépenses.</string>
     <string name="lightning__savings_spark_failed_channels">Les fonds de votre canal passent à l\'épargne, mais votre solde Spark n\'a pas pu être déplacé et reste dans votre solde dépenses.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connexion&lt;/accent&gt;\nau réseau</string>

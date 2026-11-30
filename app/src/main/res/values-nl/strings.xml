@@ -1465,15 +1465,8 @@
     <string name="lightning__channel_not_found">Kanaal niet gevonden</string>
     <string name="lightning__connection_closed__description">Het geld op uw bestedingssaldo is overgemaakt naar uw spaargeld.</string>
     <string name="lightning__connection_closed__title">Verbinding Gesloten</string>
-    <string name="lightning__savings_confirm__amount">Naar spaargeld</string>
     <string name="lightning__savings_confirm__amount_too_low">Bedrag is te laag om naar spaargeld over te boeken.</string>
-    <string name="lightning__savings_confirm__close_instead">In plaats daarvan kanaal sluiten</string>
-    <string name="lightning__savings_confirm__network_fee">Netwerkvergoeding</string>
-    <string name="lightning__savings_confirm__receive">U ontvangt</string>
-    <string name="lightning__savings_confirm__service_fee">Servicevergoeding</string>
     <string name="lightning__savings_confirm__spark_fee">Spark-vergoeding</string>
-    <string name="lightning__savings_settling__text">Uw overboeking is gestart en wordt &lt;accent&gt;on-chain afgehandeld&lt;/accent&gt;. Uw spaargeld wordt automatisch bijgewerkt zodra deze is voltooid.</string>
-    <string name="lightning__savings_settling__title">Overboeking\n&lt;accent&gt;onderweg&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Je saldo via Spark kon niet naar spaargeld en blijft in je bestedingssaldo.</string>
     <string name="lightning__savings_spark_failed_channels">Je kanaalfondsen worden naar spaargeld overgeboekt, maar je Spark-saldo kon niet worden verplaatst en blijft in je bestedingssaldo.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Verbinden&lt;/accent&gt;\nmet netwerk</string>

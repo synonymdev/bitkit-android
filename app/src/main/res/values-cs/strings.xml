@@ -1472,15 +1472,8 @@
     <string name="hardware__verify_address_error">Ověření adresy se nezdařilo. Zkontrolujte adresu na zařízení a zkuste to znovu.</string>
     <string name="hardware__wallet_mismatch">Toto zařízení obsahuje jinou peněženku než tu, kterou jste spárovali. Připojte spárovanou peněženku, nebo tuto přidejte jako novou hardwarovou peněženku.</string>
     <string name="lightning__channel_not_found">Kanál nenalezen</string>
-    <string name="lightning__savings_confirm__amount">Do úspor</string>
     <string name="lightning__savings_confirm__amount_too_low">Částka je příliš nízká pro převod do úspor.</string>
-    <string name="lightning__savings_confirm__close_instead">Místo toho uzavřít kanál</string>
-    <string name="lightning__savings_confirm__network_fee">Síťový poplatek</string>
-    <string name="lightning__savings_confirm__receive">Obdržíte</string>
-    <string name="lightning__savings_confirm__service_fee">Poplatek za službu</string>
     <string name="lightning__savings_confirm__spark_fee">Poplatek Spark</string>
-    <string name="lightning__savings_settling__text">Váš převod byl zahájen a &lt;accent&gt;vypořádává se on-chain&lt;/accent&gt;. Zůstatek vašich úspor se po dokončení automaticky aktualizuje.</string>
-    <string name="lightning__savings_settling__title">Převod\n&lt;accent&gt;je na cestě&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Váš zůstatek ve Spark se nepodařilo přesunout do úspor a zůstává ve výdajovém zůstatku.</string>
     <string name="lightning__savings_spark_failed_channels">Prostředky z vašich kanálů se přesouvají do úspor, ale váš zůstatek ve Spark se nepodařilo přesunout a zůstává ve zůstatku pro výdaje.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Připojování&lt;/accent&gt;\nk síti</string>

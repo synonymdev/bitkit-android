@@ -258,7 +258,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | LanguageSettingsScreen.kt | Settings > General › Settings Language |
 | LogsScreen.kt | `n/a` |
 | SettingsScreen.kt | Settings Categories › Settings General |
-| SwapsScreen.kt | `n/a` |
 
 ## ui/settings/advanced
 

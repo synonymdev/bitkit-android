@@ -1465,15 +1465,8 @@
     <string name="hardware__wallet_mismatch">Este dispositivo contiene un monedero distinto del que vinculaste. Conecta el monedero vinculado o añade este como un nuevo monedero de hardware.</string>
     <string name="lightning__channel_not_found">Canal no encontrado</string>
     <string name="lightning__connection_closed__description">Los fondos de tu saldo de gasto se han transferido a tus ahorros.</string>
-    <string name="lightning__savings_confirm__amount">A ahorros</string>
     <string name="lightning__savings_confirm__amount_too_low">La cantidad es demasiado baja para transferirla a ahorros.</string>
-    <string name="lightning__savings_confirm__close_instead">Cerrar el canal en su lugar</string>
-    <string name="lightning__savings_confirm__network_fee">Comisión de red</string>
-    <string name="lightning__savings_confirm__receive">Recibirás</string>
-    <string name="lightning__savings_confirm__service_fee">Comisión de servicio</string>
     <string name="lightning__savings_confirm__spark_fee">Comisión de Spark</string>
-    <string name="lightning__savings_settling__text">Tu transferencia se ha iniciado y se está &lt;accent&gt;liquidando en cadena&lt;/accent&gt;. Tu saldo de ahorro se actualizará automáticamente cuando se complete.</string>
-    <string name="lightning__savings_settling__title">Transferencia\n&lt;accent&gt;en camino&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Tu saldo con tecnología de Spark no se ha podido pasar a ahorros y se queda en tu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed_channels">Los fondos de tu canal se están moviendo a ahorro, pero tu saldo de Spark no se pudo mover y permanece en tu saldo de gasto.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\na la red</string>

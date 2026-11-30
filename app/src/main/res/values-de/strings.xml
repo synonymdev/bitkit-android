@@ -1467,15 +1467,8 @@
     <string name="hardware__verify_address_error">Adressüberprüfung fehlgeschlagen. Überprüfe die Adresse auf deinem Gerät und versuche es erneut.</string>
     <string name="hardware__wallet_mismatch">Auf diesem Gerät befindet sich ein anderes Wallet als das gekoppelte. Verbinde das gekoppelte Wallet oder füge dieses als neues Hardware-Wallet hinzu.</string>
     <string name="lightning__channel_not_found">Kanal nicht gefunden</string>
-    <string name="lightning__savings_confirm__amount">Zum Sparkonto</string>
     <string name="lightning__savings_confirm__amount_too_low">Der Betrag ist zu niedrig für eine Übertragung auf das Sparkonto.</string>
-    <string name="lightning__savings_confirm__close_instead">Stattdessen Kanal schließen</string>
-    <string name="lightning__savings_confirm__network_fee">Netzwerkgebühr</string>
-    <string name="lightning__savings_confirm__receive">Du erhältst</string>
-    <string name="lightning__savings_confirm__service_fee">Servicegebühr</string>
     <string name="lightning__savings_confirm__spark_fee">Spark-Gebühr</string>
-    <string name="lightning__savings_settling__text">Deine Übertragung wurde gestartet und wird &lt;accent&gt;onchain abgewickelt&lt;/accent&gt;. Dein Sparguthaben wird automatisch aktualisiert, sobald sie abgeschlossen ist.</string>
-    <string name="lightning__savings_settling__title">Übertragung\n&lt;accent&gt;unterwegs&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Dein Spark-Guthaben konnte nicht auf dein Sparkonto verschoben werden und bleibt in deinem Ausgabenguthaben.</string>
     <string name="lightning__savings_spark_failed_channels">Deine Kanalgelder werden aufs Sparkonto verschoben, aber dein Spark-Guthaben konnte nicht verschoben werden und bleibt in deinem Ausgabenguthaben.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Verbinde&lt;/accent&gt;\nmit Netzwerk</string>

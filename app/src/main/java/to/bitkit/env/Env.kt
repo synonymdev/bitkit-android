@@ -87,13 +87,6 @@ internal object Env {
     val ldkLogLevel = LogLevel.TRACE
 
     /**
-     * Whether LN -> onchain swaps can reach a Boltz backend. Boltz only serves a public API on
-     * mainnet: its testnet deployment is deprecated and regtest resolves to a local backend that
-     * no build of ours can reach. Elsewhere the transfer to savings closes a channel instead.
-     */
-    val isSwapSupported get() = network == Network.BITCOIN
-
-    /**
      * Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
      * endpoints. Regtest debug builds with `PUBKY_SWAPS_ROUTES=true` only.
      */

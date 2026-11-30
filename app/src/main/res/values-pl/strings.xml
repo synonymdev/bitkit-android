@@ -1471,15 +1471,8 @@
     <string name="hardware__verify_address_error">Weryfikacja adresu nie powiodła się. Sprawdź adres na urządzeniu i spróbuj ponownie.</string>
     <string name="hardware__wallet_mismatch">To urządzenie zawiera inny portfel niż sparowany. Połącz sparowany portfel lub dodaj ten jako nowy portfel sprzętowy.</string>
     <string name="lightning__channel_not_found">Nie znaleziono kanału</string>
-    <string name="lightning__savings_confirm__amount">Na oszczędności</string>
     <string name="lightning__savings_confirm__amount_too_low">Kwota jest zbyt niska, aby przesłać ją na oszczędności.</string>
-    <string name="lightning__savings_confirm__close_instead">Zamiast tego zamknij kanał</string>
-    <string name="lightning__savings_confirm__network_fee">Opłata sieciowa</string>
-    <string name="lightning__savings_confirm__receive">Otrzymasz</string>
-    <string name="lightning__savings_confirm__service_fee">Opłata serwisowa</string>
     <string name="lightning__savings_confirm__spark_fee">Opłata Spark</string>
-    <string name="lightning__savings_settling__text">Twój transfer został zainicjowany i jest &lt;accent&gt;rozliczany on-chain&lt;/accent&gt;. Saldo oszczędności zaktualizuje się automatycznie po jego zakończeniu.</string>
-    <string name="lightning__savings_settling__title">Transfer\n&lt;accent&gt;w drodze&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Twoje saldo oparte na Spark nie mogło zostać przeniesione do oszczędności i pozostaje w saldzie wydatków.</string>
     <string name="lightning__savings_spark_failed_channels">Środki z Twoich kanałów są przenoszone do Oszczędności, ale Twojego salda Spark nie udało się przenieść i pozostaje ono w saldzie wydatków.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Łączenie&lt;/accent&gt;\nz siecią</string>

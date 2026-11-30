@@ -1473,15 +1473,8 @@
     <string name="hardware__verify_address_error">Falló la verificación de la dirección. Revise la dirección en su dispositivo y vuelva a intentarlo.</string>
     <string name="hardware__wallet_mismatch">Este dispositivo contiene una billetera distinta a la que vinculó. Conecte la billetera vinculada o añada esta como una nueva billetera de hardware.</string>
     <string name="lightning__channel_not_found">Canal no encontrado</string>
-    <string name="lightning__savings_confirm__amount">A ahorros</string>
     <string name="lightning__savings_confirm__amount_too_low">El monto es demasiado bajo para transferirlo a ahorros.</string>
-    <string name="lightning__savings_confirm__close_instead">Cerrar el canal en su lugar</string>
-    <string name="lightning__savings_confirm__network_fee">Comisión de red</string>
-    <string name="lightning__savings_confirm__receive">Recibirá</string>
-    <string name="lightning__savings_confirm__service_fee">Comisión de servicio</string>
     <string name="lightning__savings_confirm__spark_fee">Comisión de Spark</string>
-    <string name="lightning__savings_settling__text">Su transferencia se inició y se está &lt;accent&gt;liquidando onchain&lt;/accent&gt;. Su saldo de ahorros se actualizará automáticamente cuando termine.</string>
-    <string name="lightning__savings_settling__title">Transferencia\n&lt;accent&gt;en camino&lt;/accent&gt;</string>
     <string name="lightning__savings_spark_failed">Tu saldo con tecnología de Spark no pudo pasar a ahorros y se queda en tu saldo de gastos.</string>
     <string name="lightning__savings_spark_failed_channels">Los fondos de tus canales se están moviendo a ahorros, pero tu saldo de Spark no se pudo mover y permanece en tu saldo para gastos.</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Conectando&lt;/accent&gt;\na la red</string>
