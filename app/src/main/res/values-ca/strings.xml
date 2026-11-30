@@ -1224,7 +1224,15 @@
     <string name="wallet__send_paykit_no_route__description">Aquest contacte no té cap mètode de pagament que Bitkit pugui fer servir ara.</string>
     <string name="wallet__send_paykit_no_route__title">No es pot pagar aquest contacte</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Una retirada anterior del teu saldo de despesa encara s\'està liquidant. Torna-ho a provar quan es completi.</string>
+    <string name="wallet__send_pending__abandon">Cancel·la el pagament caducat</string>
+    <string name="wallet__send_pending__abandon_checking">S\'està comprovant la xarxa. Això pot trigar fins a 30 segons.</string>
+    <string name="wallet__send_pending__abandon_done">S\'ha cancel·lat el pagament. Les monedes han tornat a la teva cartera.</string>
     <string name="wallet__send_pending__abandon_exit_note">Aquesta transferència forçosa ja no necessita aquest pagament. Bitkit primer comprova la xarxa i després retorna les seves monedes a la teva cartera perquè no es pugui confirmar mai. Això té una comissió de xarxa.</string>
+    <string name="wallet__send_pending__abandon_note">La sol·licitud d\'aquest pagament ja no està activa. Bitkit primer comprova la xarxa i després retorna les monedes del pagament a la teva cartera perquè el pagament original no es pugui confirmar mai. Això té una comissió de xarxa.</string>
+    <string name="wallet__send_pending__abandon_pending">La cancel·lació s\'ha enviat, però encara no s\'ha confirmat. Torna a obrir aquest pagament més endavant per completar la cancel·lació.</string>
+    <string name="wallet__send_pending__abandon_refused">Aquest pagament encara podria arribar a la xarxa i, per tant, no es pot cancel·lar.</string>
+    <string name="wallet__send_pending__abandon_release">Vols retornar les monedes d\'aquest pagament a la teva cartera? Comissió de xarxa: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit no s\'ha pogut sincronitzar amb la xarxa. Comprova la connexió i torna-ho a provar.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Les transferències al saldo de despesa ja no estan disponibles. Bitkit primer comprova la xarxa i després retorna les monedes d\'aquesta transferència a la teva cartera perquè la transferència original no es pugui confirmar mai. Això té una comissió de xarxa.</string>
     <string name="wallet__send_pending__nav_title">Pagament pendent</string>
     <string name="wallet__send_quickpay__nav_title">QuickPay</string>

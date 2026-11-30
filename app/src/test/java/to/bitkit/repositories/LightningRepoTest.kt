@@ -40,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
@@ -167,6 +168,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
     private val lnurlService = mock<LnurlService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
+    private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val vssClients = VssClientCoordinator()
     private val electrumProbeService = mock<ElectrumProbeService>()
@@ -187,7 +189,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.start(anyOrNull(), any())).thenReturn(Unit)
         whenever { electrumProbeService.probe(any(), any()) }.thenReturn(Result.success(Unit))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
-        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.CONNECTED))
+        whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(true)
         sut = LightningRepo(
@@ -207,6 +209,30 @@ class LightningRepoTest : BaseUnitTest() {
             profileRemovalStore = profileRemovalStore,
             sparkRepo = sparkRepo,
         )
+    }
+
+    @Test
+    fun `start succeeds and connects no moved peers on regtest when Blocktank is unreachable`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.sync()).thenReturn(Unit)
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        val response = CompletableDeferred<Unit>()
+        whenever(blocktank.info(any())).doSuspendableAnswer {
+            response.await()
+            throw IOException("unreachable")
+        }
+
+        val result = sut.start()
+
+        assertTrue(result.isSuccess)
+        verify(lightningService, never()).connectMovedPeers(any())
+
+        response.complete(Unit)
+        advanceUntilIdle()
+
+        verify(lightningService).connectMovedPeers(emptyList())
     }
 
     private suspend fun startNodeForTesting() {
@@ -705,6 +731,132 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(event, update.event)
         assertNull(update.settledReceiveAddress)
         verify(cacheStore, never()).invalidateReceiveOnchainAddress(any())
+    }
+
+    @Test
+    fun `start drops a node that stopped itself`() = test {
+        startNodeForTesting()
+        stubStoppedNode()
+
+        sut.start(shouldRetry = false)
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `sync retry restarts a node that stopped itself`() = test {
+        startNodeForTesting()
+        stubStoppedNode()
+        var isSyncFailing = true
+        whenever(lightningService.sync()).doSuspendableAnswer { check(!isSyncFailing) { "node not running" } }
+
+        sut.sync()
+        isSyncFailing = false
+        testScheduler.advanceTimeBy(16.seconds)
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a returning network restarts a node that stopped itself`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        stubStoppedNode()
+
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService) { stop() }
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a second trigger does not restart a stopped node while a restart is in flight`() = test {
+        startNodeForTesting()
+        val startGate = CompletableDeferred<Unit>()
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { startGate.await() }
+        whenever(lightningService.hasStoppedNode).thenReturn(true)
+
+        repeat(2) {
+            isOnline.value = ConnectivityState.DISCONNECTED
+            testScheduler.runCurrent()
+            isOnline.value = ConnectivityState.CONNECTED
+            testScheduler.runCurrent()
+        }
+        startGate.complete(Unit)
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a pending background stop wins over restarting a stopped node`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        stubStoppedNode()
+
+        sut.stopDebounced()
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        sut.cancelPendingStop()
+    }
+
+    @Test
+    fun `restarting a stopped node retries while the store is busy`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        var hasNode = true
+        var hasStoppedNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) mock<Node>() else null }
+        whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }
+        whenever(lightningService.stop()).doSuspendableAnswer {
+            hasNode = false
+            hasStoppedNode = false
+        }
+        var setups = 0
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            if (setups++ == 0) throw AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
+            hasNode = true
+        }
+
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        assertEquals(2, setups)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a background stop ends the busy store retries of a stopped node restart`() = test {
+        startNodeForTesting()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) mock<Node>() else null }
+        whenever(lightningService.hasStoppedNode).thenAnswer { hasNode }
+        whenever(lightningService.stop()).doSuspendableAnswer { hasNode = false }
+        var setups = 0
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }.doSuspendableAnswer {
+            setups++
+            sut.stopDebounced()
+            throw AppError(LdkError(BuildException.KvStoreSetupFailed("in flight")))
+        }
+
+        isOnline.value = ConnectivityState.CONNECTED
+        testScheduler.runCurrent()
+
+        assertEquals(1, setups)
+        sut.cancelPendingStop()
+    }
+
+    private suspend fun stubStoppedNode() {
+        var hasStoppedNode = true
+        whenever(lightningService.hasStoppedNode).thenAnswer { hasStoppedNode }
+        whenever(lightningService.stop()).doSuspendableAnswer { hasStoppedNode = false }
     }
 
     @Test

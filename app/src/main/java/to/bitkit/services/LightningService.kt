@@ -157,6 +157,17 @@ internal fun idlePeerIds(
     return peers.filter { it.isPersisted && it.nodeId !in busyPeerIds }.map { it.nodeId }
 }
 
+/** Returns the [lspPeers] that are stored channel peers saved under another address. */
+internal fun movedPeers(
+    peers: List<PeerDetails>,
+    channels: List<ChannelDetails>,
+    lspPeers: List<PeerDetails>,
+): List<PeerDetails> {
+    val channelPeerIds = channels.map { it.counterpartyNodeId }.toSet()
+    val stored = peers.filter { it.isPersisted && it.nodeId in channelPeerIds }.associate { it.nodeId to it.address }
+    return lspPeers.filter { stored[it.nodeId] != null && stored[it.nodeId] != it.address }
+}
+
 internal fun enabledOnchainWalletAccountConfigs(
     records: List<WatchOnlyAccountRecord>,
     walletIndex: Int,
@@ -312,6 +323,10 @@ class LightningService internal constructor(
     @Volatile
     var node: Node? = null
 
+    /** Whether a start was tried on [node], which one that is only built has not had. */
+    @Volatile
+    private var isStartTried = false
+
     @Volatile
     var currentWalletIndex: Int = 0
         private set
@@ -360,6 +375,7 @@ class LightningService internal constructor(
         )
         currentWalletIndex = walletIndex
         runtimeMonitor = monitor
+        isStartTried = false
         node = builtNode
 
         Logger.info("LDK node setup", context = TAG)
@@ -528,6 +544,8 @@ class LightningService internal constructor(
                 Env.activeElectrumServerUrl.update { chainElectrumUrl }
             } catch (e: NodeException) {
                 throw LdkError(e)
+            } finally {
+                isStartTried = true
             }
         }
 
@@ -649,6 +667,8 @@ class LightningService internal constructor(
         val monitor = runtimeMonitor
 
         Logger.debug("Stopping node…", context = TAG)
+        // A node the app stops is not one that stopped itself.
+        isStartTried = false
         ServiceQueue.LDK.background(ldkQueue) {
             runSuspendCatching { node.stop() }
                 .onFailure {
@@ -942,6 +962,19 @@ class LightningService internal constructor(
                     .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
                     .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
             }
+        }
+    }
+
+    /** Connects channel peers that [lspPeers] lists at another address, which replaces the stored one. */
+    suspend fun connectMovedPeers(lspPeers: List<PeerDetails>) {
+        val moved = ServiceQueue.LDK.background(ldkQueue) {
+            // Read on the queue, as this runs detached and a stop may have released the node meanwhile
+            val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
+            movedPeers(node.listPeers(), node.listChannels(), lspPeers)
+        }
+        for (peer in moved) {
+            // The first try can join a dial of the old address already in flight, and fail with it.
+            if (connectPeer(peer).isFailure) connectPeer(peer)
         }
     }
 
@@ -1645,7 +1678,16 @@ class LightningService internal constructor(
             Logger.debug("LDK event fired: ${jsonLogOf(event)}", context = TAG)
             runCatching { node.eventHandled() }
                 .onSuccess { Logger.verbose("LDK eventHandled: '$event'", context = TAG) }
-                .onFailure { Logger.verbose("LDK eventHandled error: '$event'", it, context = TAG) }
+                .onFailure {
+                    Logger.verbose("LDK eventHandled error: '$event'", it, context = TAG)
+                    // A node that panicked refuses the event, which stays first in the queue and would come back at
+                    // once, so leave it for the next node. A running node whose write failed has removed it, and an
+                    // equal event may follow.
+                    if (node.nextEvent() == event && !node.status().isRunning) {
+                        Logger.warn("Event listener stopping: node refused a handled event", it, context = TAG)
+                        return@withContext
+                    }
+                }
             onEvent?.invoke(event)
         }
     }
@@ -1704,6 +1746,9 @@ class LightningService internal constructor(
     val nodeId: String? get() = node?.nodeId()
     val balances: BalanceDetails? get() = node?.listBalances()
     val status: NodeStatus? get() = node?.status()
+
+    /** A node a start was tried on that is not running: ldk-node stops one after a panic, and it cannot start again. */
+    val hasStoppedNode: Boolean get() = isStartTried && status?.isRunning == false
     val config: Config? get() = node?.config()
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()

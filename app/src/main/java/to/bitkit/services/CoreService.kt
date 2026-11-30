@@ -577,9 +577,12 @@ class ActivityService(
         getActivityByTxId(walletId = walletId, txId = txId)
     }
 
+    /** Received only: the channel's funding send carries the same channel ID and is no sign of a sweep. */
     suspend fun hasOnchainActivityForChannel(channelId: String): Boolean {
         val activities = get(filter = ActivityFilter.ONCHAIN, limit = 50u, sortDirection = SortDirection.DESC)
-        return activities.any { it is Activity.Onchain && it.v1.channelId == channelId }
+        return activities.any {
+            it is Activity.Onchain && it.v1.channelId == channelId && it.v1.txType == PaymentType.RECEIVED
+        }
     }
 
     suspend fun hasOnchainActivityForTxid(txid: String): Boolean =

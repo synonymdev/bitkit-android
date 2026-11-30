@@ -84,7 +84,9 @@ import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toPeerDetailsList
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
@@ -255,6 +257,8 @@ class LightningRepo @Inject constructor(
                         return@collect
                     }
 
+                    if (restartStoppedNode()) return@collect
+
                     if (_lightningState.value.nodeLifecycleState.isRunning()) {
                         scheduleOrdinaryFollowupRetry()
                     }
@@ -291,6 +295,7 @@ class LightningRepo @Inject constructor(
                 }
 
                 delay(SYNC_RETRY_DELAY_MS)
+                if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
                 sync().onSuccess {
                     Logger.info("Sync retry succeeded", context = TAG)
@@ -300,6 +305,42 @@ class LightningRepo @Inject constructor(
             }
         }
         syncRetryJob.set(job)
+    }
+
+    /**
+     * Replaces a node that stopped itself, which ldk-node does after a panic: the lifecycle still reads as running.
+     *
+     * @return true when the node had stopped and a new start was launched
+     */
+    private fun restartStoppedNode(): Boolean {
+        // Read before the checks, so a stop that lands after them wins over this start.
+        val stops = stopRequestCount.get()
+        // A pending background stop takes care of the node.
+        if (pendingStopJob.get()?.isActive == true) return false
+        if (!_lightningState.value.nodeLifecycleState.isRunning() || !lightningService.hasStoppedNode) return false
+        // Counted before launching, so neither a start in flight nor a second trigger gets another start.
+        if (!pendingStartCount.compareAndSet(expect = 0, update = 1)) return false
+
+        Logger.warn("LDK node stopped itself, restarting it", context = TAG)
+        scope.launch {
+            var attempt = 0
+            // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
+            do {
+                attempt++
+                if (attempt > 1) {
+                    if (pendingStopJob.get()?.isActive == true || stopRequestCount.get() != stops) break
+                    Logger.warn("Retrying stopped node restart '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
+                }
+                val result = startNode(
+                    walletIndex = lightningService.currentWalletIndex,
+                    // A retry would cancel a pending background stop.
+                    shouldRetry = false,
+                    shouldCancelPendingStop = false,
+                    stopRequestsSeen = stops,
+                )
+            } while (result.exceptionOrNull().isKvStoreSetupFailure() && attempt < BUSY_STORE_START_ATTEMPTS)
+        }.invokeOnCompletion { pendingStartCount.update { it - 1 } }
+        return true
     }
 
     /**
@@ -449,6 +490,7 @@ class LightningRepo @Inject constructor(
                 // Neither Spark nor the caller's handler joins a wallet that a pending reset keeps out.
                 scope.launch { sparkRepo.start(walletIndex) }
                 eventHandler?.let { _eventHandlers.add(it) }
+                dropStoppedNode()
                 initialLifecycleState = _lightningState.value.nodeLifecycleState
                 if (initialLifecycleState.isRunningOrStarting()) {
                     return@withLock skipStartForRunningNode(
@@ -533,6 +575,8 @@ class LightningRepo @Inject constructor(
                         Logger.error("Failed to disconnect idle peers", it, context = TAG)
                     }
                     logNodeSupportSummary("idle peers disconnected")
+                    // Detached, so an unreachable Blocktank never delays the start
+                    scope.launch { connectMovedPeers() }
 
                     sync().onFailure { e ->
                         Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
@@ -616,6 +660,11 @@ class LightningRepo @Inject constructor(
 
             result
         }
+    }
+
+    // A node that panicked stopped itself and refuses to start again, so drop it and build a new one.
+    private suspend fun dropStoppedNode() {
+        if (lightningService.hasStoppedNode) stopLocked()
     }
 
     private suspend fun adoptRunningNode(): Result<Unit> {
@@ -1492,6 +1541,17 @@ class LightningRepo @Inject constructor(
         runSuspendCatching { lightningService.disconnectIdlePeers() }.also {
             syncState()
         }
+    }
+
+    /** Follows Blocktank nodes that moved, as the node only dials the address it saved for them. */
+    private suspend fun connectMovedPeers() {
+        val listed = runSuspendCatching { coreService.blocktank.info(refresh = true)?.nodes?.toPeerDetailsList() }
+            .onFailure { Logger.warn("Failed to fetch Blocktank nodes", it, context = TAG) }
+            .getOrNull()?.ifEmpty { null } ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
+        runSuspendCatching {
+            lightningService.connectMovedPeers(listed)
+            syncState()
+        }.onFailure { Logger.warn("Failed to connect moved Blocktank peers", it, context = TAG) }
     }
 
     suspend fun connectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("connectPeer") {

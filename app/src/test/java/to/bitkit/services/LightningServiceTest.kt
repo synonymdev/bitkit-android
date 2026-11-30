@@ -57,6 +57,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
@@ -877,6 +878,86 @@ class LightningServiceTest : BaseUnitTest() {
         verify(newNode, never()).nextEventAsync()
     }
 
+    @Test
+    fun `listener stops without delivering an event the node refuses to mark handled`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        whenever(node.nextEventAsync()).thenReturn(event)
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("refused"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, delivered)
+        verify(node, times(1)).nextEventAsync()
+    }
+
+    @Test
+    fun `listener delivers an event that left the queue although marking it handled failed`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        sut.stop()
+    }
+
+    @Test
+    fun `listener keeps running when an equal event follows a failed write on a running node`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn true }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        assertEquals(2, polls)
+        sut.stop()
+    }
+
+    @Test
+    fun `a node counts as stopped only once a start was tried on it`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        val wasStoppedBeforeStart = sut.hasStoppedNode
+
+        sut.start()
+
+        assertEquals(false, wasStoppedBeforeStart)
+        assertEquals(true, sut.hasStoppedNode)
+    }
+
+    @Test
+    fun `a node the app is stopping does not count as stopped by itself`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        sut.start()
+        var wasStoppedDuringStop: Boolean? = null
+        whenever(node.stop()).thenAnswer { wasStoppedDuringStop = sut.hasStoppedNode }
+
+        sut.stop()
+
+        assertEquals(false, wasStoppedDuringStop)
+    }
+
     private class GateFixture(
         scope: CoroutineScope,
         val gated: LightningService,
@@ -1110,6 +1191,25 @@ class LightningServiceTest : BaseUnitTest() {
         val idle = idlePeerIds(listOf(peer("idle")), emptyList(), emptyList(), sweeps)
 
         assertTrue(idle.isEmpty())
+    }
+
+    @Test
+    fun `a channel peer listed at another address has moved`() {
+        val channel = createChannelDetails().copy(counterpartyNodeId = "moved")
+        val listed = peer("moved").copy(address = "10.0.0.2:9735")
+
+        val moved = movedPeers(listOf(peer("moved")), listOf(channel), listOf(listed))
+
+        assertEquals(listOf(listed), moved)
+    }
+
+    @Test
+    fun `peers without a channel, unlisted or at the listed address have not moved`() {
+        val channels = listOf("same", "unlisted").map { createChannelDetails().copy(counterpartyNodeId = it) }
+        val peers = listOf(peer("same"), peer("unlisted"), peer("noChannel"))
+        val lspPeers = listOf(peer("same"), peer("noChannel").copy(address = "10.0.0.2:9735"))
+
+        assertTrue(movedPeers(peers, channels, lspPeers).isEmpty())
     }
 
     private fun peer(nodeId: String, isPersisted: Boolean = true) =

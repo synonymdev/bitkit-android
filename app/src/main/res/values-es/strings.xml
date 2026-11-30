@@ -1061,7 +1061,15 @@
     <string name="wallet__send_paykit_no_route__description">Este contacto no tiene ningún método de pago que Bitkit pueda usar ahora.</string>
     <string name="wallet__send_paykit_no_route__title">No se puede pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retiro anterior de tu saldo de gasto aún se está liquidando. Inténtalo de nuevo cuando termine.</string>
+    <string name="wallet__send_pending__abandon">Cancelar pago caducado</string>
+    <string name="wallet__send_pending__abandon_checking">Comprobando la red. Esto puede tardar hasta 30 segundos.</string>
+    <string name="wallet__send_pending__abandon_done">Pago cancelado. Las monedas han vuelto a tu billetera.</string>
     <string name="wallet__send_pending__abandon_exit_note">Esta transferencia forzada ya no necesita este pago. Bitkit primero comprueba la red y después devuelve sus monedas a tu billetera para que nunca se confirme. Esto tiene una comisión de red.</string>
+    <string name="wallet__send_pending__abandon_note">La solicitud de este pago ya no está activa. Bitkit primero comprueba la red y después devuelve las monedas del pago a tu billetera para que el pago original nunca se confirme. Esto tiene una comisión de red.</string>
+    <string name="wallet__send_pending__abandon_pending">La cancelación se ha enviado, pero aún no se ha confirmado. Vuelve a abrir este pago más tarde para completar la cancelación.</string>
+    <string name="wallet__send_pending__abandon_refused">Este pago aún podría llegar a la red, por lo que no se puede cancelar.</string>
+    <string name="wallet__send_pending__abandon_release">¿Devolver las monedas de este pago a tu billetera? Comisión de red: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit no ha podido sincronizarse con la red. Comprueba tu conexión e inténtalo de nuevo.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Las transferencias al saldo de gasto ya no están disponibles. Bitkit primero comprueba la red y después devuelve las monedas de esta transferencia a tu billetera para que la transferencia original nunca se confirme. Esto tiene una comisión de red.</string>
     <string name="wallet__send_to">Para</string>
     <string name="wallet__recipient_contact">Contactar</string>
