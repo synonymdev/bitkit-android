@@ -57,6 +57,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doNothing
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
@@ -875,6 +876,86 @@ class LightningServiceTest : BaseUnitTest() {
 
         verify(node, times(1)).nextEventAsync()
         verify(newNode, never()).nextEventAsync()
+    }
+
+    @Test
+    fun `listener stops without delivering an event the node refuses to mark handled`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        whenever(node.nextEventAsync()).thenReturn(event)
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("refused"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(0, delivered)
+        verify(node, times(1)).nextEventAsync()
+    }
+
+    @Test
+    fun `listener delivers an event that left the queue although marking it handled failed`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        sut.stop()
+    }
+
+    @Test
+    fun `listener keeps running when an equal event follows a failed write on a running node`() = test {
+        val event = Event.PaymentSuccessful(null, "hash", null, null)
+        var polls = 0
+        whenever(node.nextEventAsync()).doSuspendableAnswer {
+            if (polls++ == 0) event else awaitCancellation()
+        }
+        whenever(node.nextEvent()).thenReturn(event)
+        whenever(node.eventHandled()).thenThrow(IllegalStateException("persistence failed"))
+        val status = mock<NodeStatus> { on { isRunning } doReturn true }
+        whenever(node.status()).thenReturn(status)
+        var delivered = 0
+
+        sut.startEventListener { delivered++ }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(1, delivered)
+        assertEquals(2, polls)
+        sut.stop()
+    }
+
+    @Test
+    fun `a node counts as stopped only once a start was tried on it`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        val wasStoppedBeforeStart = sut.hasStoppedNode
+
+        sut.start()
+
+        assertEquals(false, wasStoppedBeforeStart)
+        assertEquals(true, sut.hasStoppedNode)
+    }
+
+    @Test
+    fun `a node the app is stopping does not count as stopped by itself`() = test {
+        val status = mock<NodeStatus> { on { isRunning } doReturn false }
+        whenever(node.status()).thenReturn(status)
+        sut.start()
+        var wasStoppedDuringStop: Boolean? = null
+        whenever(node.stop()).thenAnswer { wasStoppedDuringStop = sut.hasStoppedNode }
+
+        sut.stop()
+
+        assertEquals(false, wasStoppedDuringStop)
     }
 
     private class GateFixture(
