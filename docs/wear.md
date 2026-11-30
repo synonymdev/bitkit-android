@@ -192,7 +192,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   the QR rests: it hides behind the dimmed QR icon (`WatchReceiveHidden`, "Show QR") and the screen may turn off
   again, so a forgotten QR does not hold the screen at full brightness; a tap anywhere on that screen, or waking the watch from
   ambient mode, shows it for another 2 min. The invoice is made once the
-  wallet is ready, under the loading ring; a failure shows one line and a retry (`WatchReceiveError`,
+  wallet is ready, under the loading ring with the purple Lightning logo the phone puts on its spending QR
+  (`WatchReceiveLoading`); a failure shows one line and a retry (`WatchReceiveError`,
   `WatchReceiveRetry`). An invoice is replaced by a new one a minute before it expires, and it stays on screen until
   the new one exists; a replacement that fails is tried again every 5 s meanwhile, and when none exists by then, the
   loading ring, or the error, takes its place as it expires. A replaced invoice is still watched until it expires, so

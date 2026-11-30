@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui.screens.receive
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -240,7 +241,13 @@ internal fun ReceiveQrContent(
             overlay = { BezelLoading() },
             modifier = modifier
         ) {
-            QrIcon(modifier = Modifier.testTag("WatchReceiveLoading"))
+            Image(
+                painter = painterResource(R.drawable.ic_ln_circle),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(MARK_SIZE)
+                    .testTag("WatchReceiveLoading")
+            )
         }
     }
 }
