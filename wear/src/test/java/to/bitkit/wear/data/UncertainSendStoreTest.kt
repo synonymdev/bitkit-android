@@ -1,13 +1,19 @@
 package to.bitkit.wear.data
 
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.OpenSend
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -18,14 +24,21 @@ class FakeUncertainSendStore : UncertainSendStore {
     val sends = mutableMapOf<String, UncertainSend>()
     var failure: Throwable? = null
 
+    override val open = MutableStateFlow<List<OpenSend>>(emptyList())
+
     override suspend fun begin(send: UncertainSend): Boolean {
         failure?.let { throw it }
-        return sends.put(send.key, send.copy(sparkPayee = send.sparkPayee?.lowercase())) != null
+        return (sends.put(send.key, send.copy(sparkPayee = send.sparkPayee?.lowercase())) != null).also { publish() }
     }
 
     override suspend fun settle(key: String) {
         failure?.let { throw it }
         sends.remove(key)
+        publish()
+    }
+
+    private fun publish() = open.update {
+        sends.values.map { OpenSend(it.key, it.paymentHash, it.sparkPayee, it.expiresAtSecs?.toLong()) }
     }
 
     override suspend fun transferKeys(sparkPayee: String): List<String> {
@@ -65,6 +78,7 @@ class FakeUncertainSendStore : UncertainSendStore {
 class UncertainSendStoreTest : BaseUnitTest() {
     private companion object {
         const val PAYEE = "03a1b2c3d4e5f60718293a4b5c6d7e8f9001122334455667788990aabbccddeeff"
+        val HASH = "ab".repeat(32)
     }
 
     @get:Rule
@@ -252,6 +266,33 @@ class UncertainSendStoreTest : BaseUnitTest() {
         settings.finishWipe()
 
         assertTrue(sut.watched().isEmpty())
+        close()
+    }
+
+    @Test
+    fun `an invoice's send is noted with its payment hash and listed for the phone, also after a restart`() = test {
+        open().first.begin(UncertainSend("key-0", expiresAtSecs = 5_000uL, paymentHash = HASH))
+        close()
+        val sut = open().first
+
+        assertEquals(
+            listOf(OpenSend("key-0", paymentHash = HASH, expiresAtSecs = 5_000, startedAtSecs = 1_000)),
+            sut.open.first(),
+        )
+        sut.settle("key-0")
+        assertTrue(sut.open.first().isEmpty())
+        close()
+    }
+
+    @Test
+    fun `a note written before payment hashes were kept is still read`() = test {
+        val opened = CoroutineScope(testDispatcher + Job()).also { scope = it }
+        val dataStore = settingsDataStore(opened) { settingsFile }
+        dataStore.edit { it[stringSetPreferencesKey("uncertain_sends")] = setOf("key-old||5000|900") }
+        val sut = SettingsUncertainSendStore(dataStore) { now }
+
+        assertEquals(listOf(OpenSend("key-old", expiresAtSecs = 5_000, startedAtSecs = 900)), sut.open.first())
+        assertTrue(sut.begin(UncertainSend("key-old")))
         close()
     }
 

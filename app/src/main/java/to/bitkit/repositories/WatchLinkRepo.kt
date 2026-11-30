@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkStore
@@ -50,11 +52,15 @@ import to.bitkit.wearlink.LinkNode
 import to.bitkit.wearlink.LinkPacket
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkTransport
+import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.PeerStateListener
 import to.bitkit.wearlink.PhoneLink
 import to.bitkit.wearlink.PhonePairing
 import to.bitkit.wearlink.PhonePairingEnv
+import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SettingsDoc
 import to.bitkit.wearlink.WalletLink
@@ -77,9 +83,18 @@ import kotlin.time.ExperimentalTime
  * from the keychain at that point and not before. A phone without a PIN still pairs with a watch that holds its
  * wallet and pushes it the settings: nothing secret is sent then.
  *
- * The phone's settings are published to the paired watch when the pairing is made and whenever one of them changes.
- * This is the one place that feeds the watch: a later source of the same state, such as a backup both devices can
- * read, would publish the same documents without the watch's readers changing.
+ * The phone's settings are published to the paired watch when the pairing is made and whenever one of them changes,
+ * and so are the shared guards' documents: the phone's own unexpired Spark invoices, its QuickPay count of its day,
+ * and its open Spark sends. Each document has one publisher, which also publishes it again once the watch's first
+ * status shows it noted the pairing, since the watch drops what arrives before that. What the watch publishes of its
+ * own lands here too: its invoices, its count and its open sends go to [WatchLinkStore] as
+ * [to.bitkit.data.WatchGuardState], which `QuickPayRepo` and `SparkRepo` read, and never into the phone's own state
+ * in [CacheStore]. This is the one place that feeds the watch and is fed by it: a later source of the same state,
+ * such as a backup both devices can read, would publish and store the same documents without the guards changing.
+ *
+ * The phone's open sends are the Spark sends it holds as of unknown outcome, noted before each goes out and kept
+ * until Spark settles it. A hold an older build left without its key goes out with an empty key, which no failed
+ * payment matches, so it holds the watch back only for [to.bitkit.wearlink.LinkGuards.OPEN_SEND_HOLD_SECS].
  */
 @OptIn(ExperimentalTime::class)
 @Singleton
@@ -90,6 +105,7 @@ class WatchLinkRepo internal constructor(
     private val store: WatchLinkStore,
     private val keychain: Keychain,
     private val settingsStore: SettingsStore,
+    private val cacheStore: CacheStore,
     private val clock: Clock,
     private val appId: String,
     private val signingDigests: () -> Set<String>,
@@ -152,6 +168,7 @@ class WatchLinkRepo internal constructor(
         store: WatchLinkStore,
         keychain: Keychain,
         settingsStore: SettingsStore,
+        cacheStore: CacheStore,
         clock: Clock,
         httpClient: HttpClient,
     ) : this(
@@ -161,6 +178,7 @@ class WatchLinkRepo internal constructor(
         store = store,
         keychain = keychain,
         settingsStore = settingsStore,
+        cacheStore = cacheStore,
         clock = clock,
         appId = context.packageName,
         signingDigests = { signingDigests(context) },
@@ -170,12 +188,33 @@ class WatchLinkRepo internal constructor(
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val republish = MutableStateFlow(0)
+
+    private val watchGuards = object : PeerStateListener {
+        override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
+            store.setWatchInvoices(invoices, clock.now().epochSeconds)
+            Logger.debug("Applied '${invoices.size}' invoices of the watch", context = TAG)
+        }
+
+        override suspend fun applyQuickPay(quickPay: QuickPayDoc) = store.setWatchQuickPay(quickPay)
+
+        override suspend fun applySends(sends: List<OpenSend>) {
+            store.setWatchSends(sends)
+            Logger.debug("Applied '${sends.size}' open sends of the watch", context = TAG)
+        }
+
+        override suspend fun clearPeerState() = runSuspendCatching { store.clearWatchGuards() }
+            .onFailure { Logger.warn("Failed to clear the watch's guard state", it, context = TAG) }
+            .getOrThrow()
+    }
 
     private val link = PhoneLink(
         transport = transport,
         keys = keys,
         store = store,
+        peer = watchGuards,
         onSettingsMissed = { scope.launch { publishSettings(settingsStore.data.first().toWatchSettings()) } },
+        onWatchPaired = { republish.update { it + 1 } },
         nowMs = { clock.nowMs() },
     )
 
@@ -194,6 +233,9 @@ class WatchLinkRepo internal constructor(
     init {
         transport.attach(::onPacket)
         scope.launch { publishSettingsOnChange() }
+        scope.launch { publishOnChange({ it.ownInvoices(clock.now().epochSeconds) }) { link.publishInvoices(it) } }
+        scope.launch { publishOnChange({ it.quickPaySpend() }) { link.publishQuickPay(it) } }
+        scope.launch { publishOnChange({ it.openSparkSends() }) { link.publishSends(it) } }
     }
 
     /** The watches connected to this phone, with whether each has Bitkit and is reached directly. */
@@ -328,6 +370,17 @@ class WatchLinkRepo internal constructor(
             .onFailure { Logger.warn("Failed to publish the settings to the watch", it, context = TAG) }
     }
 
+    private suspend fun <T> publishOnChange(read: (AppCacheData) -> T, publish: suspend (T) -> Unit) {
+        val pairing = store.record.map { record -> record?.pairingId?.takeIf { record.removal == null } }
+        val value = cacheStore.data.map(read).distinctUntilChanged()
+        combine(pairing.distinctUntilChanged(), value, republish) { pairingId, current, _ -> pairingId to current }
+            .collectLatest { (pairingId, current) ->
+                if (pairingId == null) return@collectLatest
+                runSuspendCatching { publish(current) }
+                    .onFailure { Logger.warn("Failed to publish a guard document to the watch", it, context = TAG) }
+            }
+    }
+
     private fun SettingsData.toWatchSettings() = SettingsDoc(
         primaryDisplay = primaryDisplay.name,
         displayUnit = displayUnit.name,
@@ -371,6 +424,21 @@ class WatchLinkRepo internal constructor(
 
         private fun passphrase(): String? = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
     }
+}
+
+private fun AppCacheData.ownInvoices(nowSecs: Long): List<PeerInvoice> =
+    sparkOwnInvoices.filterValues { it > nowSecs }.map { PeerInvoice(it.key, it.value) }
+
+private fun AppCacheData.quickPaySpend(): QuickPayDoc? =
+    quickPayLedger?.takeIf { it.dayKey.isNotEmpty() }?.let { QuickPayDoc(it.dayKey, it.spentCents) }
+
+private fun AppCacheData.openSparkSends(): List<OpenSend> = sparkUncertainSends.map { (hash, startedAt) ->
+    OpenSend(
+        key = sparkSendAttemptIds[hash].orEmpty(),
+        paymentHash = hash,
+        expiresAtSecs = sparkSendAttempts[hash]?.expiresAt ?: sparkSendExpiries[hash],
+        startedAtSecs = startedAt,
+    )
 }
 
 /** Where the phone's side of a pairing stands. */

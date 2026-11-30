@@ -180,7 +180,7 @@ class CacheStore internal constructor(
     /**
      * Remembers the Spark invoice with [paymentHash] as one this wallet created, until [expiresAt] in epoch seconds,
      * so the wallet refuses to pay it. Invoices expired at [now] are dropped, as nobody can pay them. A paired
-     * device's invoices are added the same way.
+     * watch's invoices are not kept here but in [WatchLinkStore], so they never push the phone's own out.
      */
     suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) {
         var dropped = 0

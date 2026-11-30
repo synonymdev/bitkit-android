@@ -21,10 +21,12 @@ import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.NetworkMonitor
 import to.bitkit.wear.data.NfcMonitor
 import to.bitkit.wear.data.OwnInvoiceStore
+import to.bitkit.wear.data.PeerGuardStore
 import to.bitkit.wear.data.PhoneStateSink
 import to.bitkit.wear.data.ProcessForegroundMonitor
 import to.bitkit.wear.data.QuickPaySpendStore
 import to.bitkit.wear.data.SettingsOwnInvoiceStore
+import to.bitkit.wear.data.SettingsPeerGuardStore
 import to.bitkit.wear.data.SettingsPhoneStateSink
 import to.bitkit.wear.data.SettingsQuickPaySpendStore
 import to.bitkit.wear.data.SettingsUncertainSendStore
@@ -107,6 +109,10 @@ abstract class SecurityModule {
     @Binds
     @Singleton
     abstract fun bindPhoneStateSink(sink: SettingsPhoneStateSink): PhoneStateSink
+
+    @Binds
+    @Singleton
+    abstract fun bindPeerGuardStore(store: SettingsPeerGuardStore): PeerGuardStore
 
     @Binds
     @Singleton

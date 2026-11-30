@@ -6,6 +6,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import to.bitkit.wear.data.PeerGuardStore
 import to.bitkit.wear.data.QuickPaySpendStore
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.di.IoDispatcher
@@ -17,6 +18,7 @@ import to.bitkit.wear.models.SATS_IN_BTC
 import to.bitkit.wear.models.USD
 import to.bitkit.wear.models.fiatValue
 import to.bitkit.wear.utils.Logger
+import to.bitkit.wearlink.LinkGuards
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.time.Instant
@@ -29,6 +31,9 @@ import kotlin.time.Duration.Companion.seconds
  * Decides whether a payment goes out under the phone's QuickPay settings, which the watch imports and never sets, by
  * the rules of the phone's own `QuickPayRepo`: the same amount, rate, rounding and daily count. It reads the settings
  * as last imported, however long ago. Everything that is missing or unreadable answers no.
+ *
+ * The daily limit is the wallet's: what a paired phone last said it spent under QuickPay on the watch's day counts
+ * too, so the two together stay within the phone's daily limit (`docs/wear.md`, Pairing › Shared guards).
  */
 @Singleton
 class QuickPayRepo internal constructor(
@@ -36,6 +41,7 @@ class QuickPayRepo internal constructor(
     private val settingsStore: SettingsStore,
     private val currencyRepo: CurrencyRepo,
     private val spendStore: QuickPaySpendStore,
+    private val peerGuardStore: PeerGuardStore,
     private val nowMs: () -> Long,
     private val zone: () -> ZoneId,
 ) {
@@ -53,11 +59,13 @@ class QuickPayRepo internal constructor(
         settingsStore: SettingsStore,
         currencyRepo: CurrencyRepo,
         spendStore: QuickPaySpendStore,
+        peerGuardStore: PeerGuardStore,
     ) : this(
         ioDispatcher,
         settingsStore,
         currencyRepo,
         spendStore,
+        peerGuardStore,
         System::currentTimeMillis,
         ZoneId::systemDefault,
     )
@@ -82,7 +90,8 @@ class QuickPayRepo internal constructor(
      * today's limit and returned as what [release] takes back. It may when QuickPay is on in the last import, the
      * amount is no more than the phone's QuickPay amount, in sats and in unrounded dollars at the dollar rate (the
      * phone checks the one when it offers QuickPay and the other when it pays), and today's QuickPay payments
-     * from this watch stay within the phone's daily limit with it. Any failure to read or count answers null.
+     * from this watch and the paired phone stay within the phone's daily limit with it. Any failure to read or count,
+     * also of the phone's count, answers null.
      */
     suspend fun reserve(amountSats: ULong): QuickPayReservation? = withContext(ioDispatcher) {
         runSuspendCatching { mutex.withLock { reserveLocked(amountSats) } }
@@ -110,7 +119,9 @@ class QuickPayRepo internal constructor(
         if (fiatCents > BigDecimal.valueOf(quickPay.thresholdCents)) return null
         val cents = fiatCents.setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(1L)
         val today = Instant.ofEpochMilli(nowMs()).atZone(zone()).toLocalDate().toString()
-        val dayKey = spendStore.reserve(today, cents, quickPay.dailyCapCents) ?: return null
+        val dayKey = spendStore.reserve(today, cents, quickPay.dailyCapCents) { day ->
+            LinkGuards.peerCents(peerGuardStore.quickPay(), day)
+        } ?: return null
         return QuickPayReservation(dayKey, cents)
     }
 
