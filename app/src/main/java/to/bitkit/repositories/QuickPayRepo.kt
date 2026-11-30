@@ -1053,7 +1053,10 @@ class QuickPayAuthorization(
     val useBiometrics: Boolean,
 )
 
-/** One QuickPay setting the user asked to change, with its new value. */
+/**
+ * One QuickPay setting the user asked to change, with its new value: the phone's own QuickPay or the watch's. Both
+ * follow one rule: a raise asks for the PIN or biometric check while payments need the PIN.
+ */
 sealed interface QuickPayChange {
     fun isRaise(settings: SettingsData): Boolean
     fun applyTo(settings: SettingsData): SettingsData
@@ -1071,6 +1074,21 @@ sealed interface QuickPayChange {
     data class DailyLimitMultiplier(val value: Int) : QuickPayChange {
         override fun isRaise(settings: SettingsData) = value > settings.quickPayDailyLimitMultiplier
         override fun applyTo(settings: SettingsData) = settings.copy(quickPayDailyLimitMultiplier = value)
+    }
+
+    data class WatchEnabled(val value: Boolean) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value && !settings.isWatchQuickPayEnabled
+        override fun applyTo(settings: SettingsData) = settings.copy(isWatchQuickPayEnabled = value)
+    }
+
+    data class WatchAmount(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayAmount
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayAmount = value)
+    }
+
+    data class WatchDailyLimitMultiplier(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayDailyLimitMultiplier
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayDailyLimitMultiplier = value)
     }
 }
 

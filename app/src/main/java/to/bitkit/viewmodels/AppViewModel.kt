@@ -311,6 +311,8 @@ import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -383,6 +385,8 @@ class AppViewModel @Inject constructor(
     private val usdtPreferences: UsdtPreferencesRepo,
     private val highBalanceSheet: HighBalanceTimedSheet,
     private val moveToSparkSheet: MoveToSparkTimedSheet,
+    private val watchPairSheet: WatchPairTimedSheet,
+    private val watchInstallSheet: WatchInstallTimedSheet,
     private val moveToSparkRepo: MoveToSparkRepo,
     private val closeChannelUseCase: CloseChannelUseCase,
     private val formatMoneyValue: FormatMoneyValue,
@@ -735,6 +739,9 @@ class AppViewModel @Inject constructor(
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
         registerSheet(highBalanceSheet)
+        // Registered after High balance at the same priority, so the wallet's own warning comes first.
+        registerSheet(watchPairSheet)
+        registerSheet(watchInstallSheet)
     }
     private var isCompletingMigration = false
     private var isCompletingRestoreHold = false
@@ -919,6 +926,10 @@ class AppViewModel @Inject constructor(
             isAuthenticated.collect { authenticated ->
                 if (authenticated) timedSheetManager.reevaluate()
             }
+        }
+        viewModelScope.launch {
+            // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
+            watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
         }
         viewModelScope.launch {
             combine(
@@ -11064,6 +11075,12 @@ class AppViewModel @Inject constructor(
     fun onLeftHome() = timedSheetManager.onHomeScreenExited()
 
     fun dismissTimedSheet() = timedSheetManager.dismissCurrentSheet()
+
+    /**
+     * Pair on the prompt to pair a watch: opens the Watch sheet on a pairing with the watch the prompt offered, which
+     * is noted as offered only once that pairing succeeded.
+     */
+    fun pairPromptedWatch() = showSheet(Sheet.Watch(pairNodeId = watchPairSheet.takeOfferedNodeId()))
 
     @VisibleForTesting
     internal suspend fun checkCriticalAppUpdate(isDebug: Boolean = Env.isDebug) = withContext(bgDispatcher) {

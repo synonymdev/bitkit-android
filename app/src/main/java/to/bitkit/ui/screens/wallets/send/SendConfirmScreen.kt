@@ -147,6 +147,7 @@ fun SendConfirmScreen(
     onLockChange: (Boolean) -> Unit = {},
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
+    payOnWatchContent: (@Composable (String) -> Unit)? = null,
 ) {
     val scope = rememberCoroutineScope()
     var isLoading by rememberSaveable { mutableStateOf(false) }
@@ -225,6 +226,7 @@ fun SendConfirmScreen(
         syncNodeVariant = syncNodeVariant,
         initialShowDetails = uiState.isInitialSubscriptionPayment && !uiState.shouldAutomaticallyPay,
         autoPayContent = autoPayContent,
+        payOnWatchContent = payOnWatchContent,
         onBack = onBack,
         onEvent = onEvent,
         onClickAddTag = onClickAddTag,
@@ -306,6 +308,7 @@ internal fun SendConfirmContent(
     initialShowDetails: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
+    payOnWatchContent: (@Composable (String) -> Unit)? = null,
     onBack: () -> Unit = {},
     onEvent: (SendEvent) -> Unit = {},
     onClickAddTag: () -> Unit = {},
@@ -363,6 +366,7 @@ internal fun SendConfirmContent(
                     preparingRequest = preparingRequest,
                     preparingContact = preparingContact,
                     initialShowDetails = initialShowDetails,
+                    payOnWatchContent = payOnWatchContent.takeIf { !isLocked && !isLoading },
                     // The payment's inputs stay as swiped while the swipe runs
                     onEvent = { if (!isLocked) onEvent(it) },
                     onClickAddTag = { if (!isLocked) onClickAddTag() },
@@ -421,6 +425,7 @@ private fun ContentRunning(
     preparingRequest: PaykitPaymentRequest? = null,
     preparingContact: PubkyProfile? = null,
     initialShowDetails: Boolean = false,
+    payOnWatchContent: (@Composable (String) -> Unit)? = null,
     onEvent: (SendEvent) -> Unit = {},
     onClickAddTag: () -> Unit = {},
     onClickTag: (String) -> Unit = {},
@@ -543,6 +548,11 @@ private fun ContentRunning(
                     )
                 }
             }
+        }
+
+        val payOnWatchInput = uiState.payOnWatchInput().takeIf { !isPreparing }
+        if (payOnWatchContent != null && payOnWatchInput != null) {
+            Box(modifier = Modifier.align(Alignment.CenterHorizontally)) { payOnWatchContent(payOnWatchInput) }
         }
 
         if ((!isLnurlPay || uiState.isPaymentRequest) && !isPreparing) {
@@ -1008,6 +1018,25 @@ private fun ContactRecipient(
 private val SendUiState.paysLnurl: Boolean
     get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING &&
         routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
+
+/**
+ * The BOLT11 invoice the paired watch can be handed to pay, or null: the invoice of a plain Lightning send from the
+ * wallet that carries its amount. Not an invoice without an amount, since only the invoice is handed over and the
+ * amount typed on the phone would be lost; nor an LNURL, a contact's payment request or one that goes over a Spark
+ * leg or a swap instead of the invoice, a subscription or a hardware wallet's send.
+ */
+internal fun SendUiState.payOnWatchInput(): String? = decodedInvoice?.takeIf {
+    it.bolt11.isNotBlank() &&
+        it.amountSatoshis > 0uL &&
+        payMethod == SendMethod.LIGHTNING &&
+        !paysLnurl &&
+        routedPaykitRoute?.serviceLeg == null &&
+        activePaykitSwapRoute == null &&
+        !isPaymentRequest &&
+        !isSubscriptionPayment &&
+        !isInitialSubscriptionPayment &&
+        hardwareWalletId == null
+}?.bolt11
 
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }

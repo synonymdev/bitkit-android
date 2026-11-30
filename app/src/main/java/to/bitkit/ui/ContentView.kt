@@ -250,6 +250,8 @@ import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.watch.WatchInstallSheet
+import to.bitkit.ui.sheets.watch.WatchPairSheet
 import to.bitkit.ui.sheets.watch.WatchSheet
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.AutoReadClipboardHandler
@@ -732,7 +734,7 @@ fun ContentView(
                             viewModel = hiltViewModel(),
                             onDismiss = { appViewModel.hideSheet() },
                         )
-                        Sheet.Watch -> WatchSheet(appViewModel)
+                        is Sheet.Watch -> WatchSheet(appViewModel, pairNodeId = sheet.pairNodeId)
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
@@ -831,6 +833,15 @@ fun ContentView(
                                 TimedSheetType.MOVE_TO_SPARK -> MoveToSparkSheet(
                                     viewModel = hiltViewModel(),
                                     onDismiss = { appViewModel.dismissTimedSheet() },
+                                )
+
+                                TimedSheetType.WATCH_INSTALL -> WatchInstallSheet(
+                                    onDismiss = { appViewModel.dismissTimedSheet() },
+                                )
+
+                                TimedSheetType.WATCH_PAIR -> WatchPairSheet(
+                                    onPair = appViewModel::pairPromptedWatch,
+                                    onLater = { appViewModel.dismissTimedSheet() },
                                 )
 
                                 TimedSheetType.HIGH_BALANCE -> {

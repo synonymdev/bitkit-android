@@ -242,6 +242,16 @@ data class SettingsData(
     val isQuickPayEnabled: Boolean = false,
     val quickPayAmount: Int = 5,
     val quickPayDailyLimitMultiplier: Int = 5,
+    /**
+     * The paired Wear OS watch's own QuickPay, set here and pushed to the watch, and carried by the settings backup
+     * to a watch that reads it. Off until the user turns it on; it holds on the watch only while [isQuickPayEnabled]
+     * is on too. Older builds and bitkit-ios ignore these keys, and a backup without them gives these defaults.
+     */
+    val isWatchQuickPayEnabled: Boolean = false,
+    val watchQuickPayAmount: Int = 5,
+    val watchQuickPayDailyLimitMultiplier: Int = 5,
+    /** Whether the prompt to install Bitkit on a connected watch was shown; it shows once. */
+    val watchInstallPromptSeen: Boolean = false,
     val isPinEnabled: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isPinForPaymentsEnabled: Boolean = false,
