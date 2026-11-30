@@ -21,13 +21,9 @@ object Routes {
     /** The full-screen QR of a receive invoice. */
     const val RECEIVE_QR = "receive/qr"
 
-    /**
-     * The send flow for the payment input in [SEND_INPUT], from a deeplink; [SEND_HANDOFF] when the paired phone
-     * handed the request over, which never goes out under QuickPay.
-     */
+    /** The send flow for the payment input in [SEND_INPUT], from a deeplink. */
     const val SEND_INPUT = "input"
-    const val SEND_HANDOFF = "handoff"
-    const val SEND = "send?$SEND_INPUT={$SEND_INPUT}&$SEND_HANDOFF={$SEND_HANDOFF}"
+    const val SEND = "send?$SEND_INPUT={$SEND_INPUT}"
 
     /** The one-line refusal of a tapped NFC tag without a payment request the watch takes. */
     const val TAG_REFUSED = "tag_refused"
@@ -42,8 +38,7 @@ object Routes {
 
     fun restoreWord(index: Int): String = "restore/word/$index"
 
-    fun send(input: String, isHandoff: Boolean = false): String =
-        "send?$SEND_INPUT=${Uri.encode(input)}&$SEND_HANDOFF=$isHandoff"
+    fun send(input: String): String = "send?$SEND_INPUT=${Uri.encode(input)}"
 
     fun activityDetail(paymentId: String): String = "activity/${Uri.encode(paymentId)}"
 }

@@ -46,7 +46,6 @@ fun WearNavHost(
     onLaunchRequestHandle: () -> Unit,
     modifier: Modifier = Modifier,
     isSendUnderWay: () -> Boolean = { false },
-    onLaunchRequestDrop: (request: LaunchRequest, isBusy: Boolean) -> Unit = { _, _ -> },
 ) {
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
@@ -54,7 +53,6 @@ fun WearNavHost(
     var pairRequests by remember { mutableIntStateOf(0) }
     val currentOnLaunchRequestHandle by rememberUpdatedState(onLaunchRequestHandle)
     val currentIsSendUnderWay by rememberUpdatedState(isSendUnderWay)
-    val currentOnLaunchRequestDrop by rememberUpdatedState(onLaunchRequestDrop)
     LaunchedEffect(launchRequest) {
         val request = launchRequest ?: return@LaunchedEffect
         currentOnLaunchRequestHandle()
@@ -62,7 +60,6 @@ fun WearNavHost(
         // The process is asked too, as the screen's own state follows a send that just started by a frame.
         if (isSending || currentIsSendUnderWay()) {
             Logger.info("Dropped launch request '${request::class.simpleName}' during a send", context = TAG)
-            currentOnLaunchRequestDrop(request, true)
             return@LaunchedEffect
         }
         // The Pair screen already shows, perhaps on the end of the last pairing: it takes the request itself.
@@ -70,7 +67,7 @@ fun WearNavHost(
             pairRequests++
             return@LaunchedEffect
         }
-        if (!navController.showLaunchRequest(request)) currentOnLaunchRequestDrop(request, false)
+        navController.showLaunchRequest(request)
     }
     SwipeDismissableNavHost(
         navController = navController,
@@ -105,13 +102,7 @@ fun WearNavHost(
         }
         composable(
             route = Routes.SEND,
-            arguments = listOf(
-                navArgument(Routes.SEND_INPUT) { type = NavType.StringType },
-                navArgument(Routes.SEND_HANDOFF) {
-                    type = NavType.BoolType
-                    defaultValue = false
-                },
-            ),
+            arguments = listOf(navArgument(Routes.SEND_INPUT) { type = NavType.StringType }),
         ) {
             SendScreen(
                 onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
@@ -207,28 +198,26 @@ private fun NavController.showRestoreWord(index: Int) {
 /**
  * Opens what [request] asks for above Home: the send flow of a deeplink or a tapped tag, the tile's receive QR, the
  * refusal of a tag the watch does not take, or the pairing with the phone. Without a wallet,
- * or outside Home's back stack, such as during the restore, the request is dropped and the answer is false; the
- * caller drops it while a send is under way.
+ * or outside Home's back stack, such as during the restore, the request is dropped; the caller drops it while a send
+ * is under way.
  */
-private fun NavController.showLaunchRequest(request: LaunchRequest): Boolean {
+private fun NavController.showLaunchRequest(request: LaunchRequest) {
     if (request is LaunchRequest.Pair) {
         showPair()
-        return true
+        return
     }
     val hasHome = runCatching { getBackStackEntry(Routes.HOME) }.isSuccess
     if (!hasHome) {
         Logger.info("Dropped launch request '${request::class.simpleName}' outside home", context = TAG)
-        return false
+        return
     }
     popBackStack(Routes.HOME, inclusive = false)
     when (request) {
-        is LaunchRequest.Send -> navigateTo(Routes.send(request.input, request.isHandoff))
+        is LaunchRequest.Send -> navigateTo(Routes.send(request.input))
         LaunchRequest.Receive -> navigateTo(Routes.RECEIVE_QR)
         LaunchRequest.TagRefused -> navigateTo(Routes.TAG_REFUSED)
-        // The launch gate turns a handoff into its send, or drops it.
-        LaunchRequest.Pair, is LaunchRequest.Handoff -> Unit
+        LaunchRequest.Pair -> Unit
     }
-    return true
 }
 
 /**

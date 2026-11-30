@@ -97,15 +97,6 @@ abstract class LinkEndpoint internal constructor(
     }
 
     /**
-     * Seals [body] as the one-shot message [name] and sends it once, never stored by the carrier. Fails with
-     * [LinkError.Unreachable] when the peer cannot be reached now.
-     */
-    protected suspend fun sendOnce(record: LinkRecord, name: String, body: ByteArray) {
-        val path = LinkPaths.state(record.pairingId, name)
-        transport.send(record.peerNodeId, path, channel(record.pairingId).seal(path, body).envelope)
-    }
-
-    /**
      * Replaces the record with the one of a pairing that just finished, dropping the keys of the one before and
      * whatever an earlier pairing's peer said for the guards.
      */
@@ -181,11 +172,6 @@ class PhoneLink(
     private val onWatchPaired: () -> Unit = {},
     nowMs: () -> Long,
 ) : LinkEndpoint(LinkRole.Phone, transport, keys, store, peer, nowMs) {
-    private companion object {
-        /** How many answers to handed-off requests wait for a collector that is slow to take them. */
-        const val PAY_RESULT_BUFFER = 16
-    }
-
     /** Notes the finished pairing with [link], replacing any earlier watch, and tells the watch it stands. */
     suspend fun onPaired(link: PairedLink): LinkRecord = locked {
         val record = replace(link, nowMs())
@@ -207,38 +193,20 @@ class PhoneLink(
         }
     }
 
-    private val _payResults = MutableSharedFlow<PayResultDoc>(extraBufferCapacity = PAY_RESULT_BUFFER)
-
-    /** What the watch answered to the payment requests handed to it, as they arrive. */
-    val payResults: Flow<PayResultDoc> = _payResults.asSharedFlow()
-
     /**
-     * Hands the payment request [input] to the paired watch as the one-shot message [LinkPaths.PAY_REQUEST], under
-     * [id]. Fails with [LinkError.NotPaired] without a pairing or while a removal waits, and with
-     * [LinkError.Unreachable] when the watch cannot be reached now; nothing is stored for later.
+     * Asks the watch to forget the phone and to delete its wallet: the phone's only removal that waits for the
+     * watch. The record stays, marked, until the watch acknowledges or [forget] drops it: an erase is best effort,
+     * since a watch that never reconnects never reads it. An erase that could not be stored for the watch is
+     * unmarked again and fails, so the phone never waits for a watch that was told nothing.
      */
-    suspend fun requestPay(id: String, input: String): Unit = locked {
-        val record = store.load()?.takeIf { it.removal == null } ?: throw LinkError.NotPaired()
-        sendOnce(record, LinkPaths.PAY_REQUEST, encode(PayRequestDoc(id, input)))
-    }
-
-    /** Opens [uri] on the paired watch, as the link to a handed-off request. */
-    suspend fun openOnWatch(uri: String) {
-        val record = store.load()?.takeIf { it.removal == null } ?: throw LinkError.NotPaired()
-        transport.open(record.peerNodeId, uri)
-    }
-
-    /**
-     * Asks the watch to forget the phone, and with [isErase] to delete its wallet too. The record stays, marked,
-     * until the watch acknowledges or [forget] drops it: an erase is best effort, since a watch that never
-     * reconnects never reads it.
-     */
-    suspend fun remove(isErase: Boolean): Unit = locked {
+    suspend fun remove(): Unit = locked {
         val record = store.load() ?: throw LinkError.NotPaired()
-        val state = if (isErase) ControlDoc.State.Erase else ControlDoc.State.Revoked
-        val removal = if (isErase) Removal.Erase else Removal.Unpair
-        store.update { if (it?.pairingId == record.pairingId) it.copy(removal = removal) else it }
-        publish(record, LinkPaths.CONTROL, encode(ControlDoc(state)))
+        store.update { if (it?.pairingId == record.pairingId) it.copy(removal = Removal.Erase) else it }
+        val erase = encode(ControlDoc(ControlDoc.State.Erase))
+        runSuspendCatching { publish(record, LinkPaths.CONTROL, erase) }.onFailure { error ->
+            store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
+            throw error
+        }
     }
 
     /**
@@ -255,10 +223,6 @@ class PhoneLink(
     }
 
     override suspend fun apply(record: LinkRecord, name: String, body: ByteArray, counter: Long) {
-        if (name == LinkPaths.PAY_RESULT) {
-            _payResults.tryEmit(decode<PayResultDoc>(body))
-            return
-        }
         if (name != LinkPaths.STATUS) throw LinkError.Rejected("unknown document")
         val status = decode<StatusDoc>(body)
         if (status.state != StatusDoc.State.Paired) {
@@ -301,13 +265,6 @@ interface WatchLinkListener : PeerStateListener {
      * app publishes from elsewhere, not from inside the call.
      */
     fun onPhonePaired()
-
-    /**
-     * The phone's user handed [request] to the watch, already authenticated as the paired phone's and new. The app
-     * keeps it for the link that brings it up on the review, or says why not; the answer goes back to the phone.
-     * Called while the link handles a packet, so it only decides and stores, and never waits on the screen.
-     */
-    suspend fun onPayRequest(request: PayRequestDoc): PayResult = PayResult.Refused
 }
 
 /** What the watch reports about itself in its status. */
@@ -329,16 +286,6 @@ class WatchLink(
         record
     }
 
-    /**
-     * Tells the phone what became of the handed-off request [id] after the watch first answered it, as when the
-     * watch's app dropped it: busy for a send under way, refused where it could not show it. Nothing is sent
-     * without a pairing, or when the phone is away.
-     */
-    suspend fun answerPay(id: String, result: PayResult): Unit = locked {
-        val record = store.load() ?: return@locked
-        runSuspendCatching { sendOnce(record, LinkPaths.PAY_RESULT, encode(PayResultDoc(id, result))) }
-    }
-
     /** The wearer's unpair, also before the wallet is removed from the watch: tells the phone, then forgets it. */
     suspend fun unpair(): Unit = locked {
         val record = store.load() ?: return@locked
@@ -355,11 +302,6 @@ class WatchLink(
                     it.copy(settingsApplied = counter, settingsChangedAtMs = settings.changedAtMs, lastSeenMs = nowMs())
                 }
                 if (updated != null) publishStatus(updated, StatusDoc.State.Paired)
-            }
-            LinkPaths.PAY_REQUEST -> {
-                val request = decode<PayRequestDoc>(body)
-                val result = if (request.isWellFormed()) listener.onPayRequest(request) else PayResult.Refused
-                runSuspendCatching { sendOnce(record, LinkPaths.PAY_RESULT, encode(PayResultDoc(request.id, result))) }
             }
             LinkPaths.CONTROL -> when (decode<ControlDoc>(body).state) {
                 ControlDoc.State.Paired -> {

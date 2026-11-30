@@ -8,10 +8,7 @@
       "selectedCurrency": "EUR",
       "isQuickPayEnabled": true,
       "quickPayAmount": 10,
-      "quickPayDailyLimitMultiplier": 3,
-      "isWatchQuickPayEnabled": true,
-      "watchQuickPayAmount": 1,
-      "watchQuickPayDailyLimitMultiplier": 5
+      "quickPayDailyLimitMultiplier": 3
     }
   },
   "networks": {

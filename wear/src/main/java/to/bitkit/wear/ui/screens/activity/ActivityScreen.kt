@@ -1,18 +1,27 @@
 package to.bitkit.wear.ui.screens.activity
 
-import android.text.format.DateUtils
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.FilledTonalButton
@@ -25,6 +34,9 @@ import androidx.wear.compose.material3.lazy.transformedHeight
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.wear.R
+import to.bitkit.wear.ext.is24HourTimeFormat
+import to.bitkit.wear.ext.uiDateStyleFor
+import to.bitkit.wear.ext.uiDateText
 import to.bitkit.wear.models.BITCOIN_SYMBOL
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PaymentState
@@ -38,6 +50,8 @@ import to.bitkit.wear.ui.components.WearPreviewDevices
 import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.theme.Colors
 import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
 import kotlin.time.Duration.Companion.minutes
 
 /** The size of the empty state's icon. */
@@ -46,12 +60,12 @@ private val EMPTY_ICON_SIZE = 40.dp
 /** The opacity of the icons that stand in for the list while it is empty, loading or hidden. */
 private const val DIM_ALPHA = 0.4f
 
-/** How often the relative times are counted again. */
-private val RELATIVE_TIME_TICK = 1.minutes
+/** How often the clock the times are written by is read again, so a payment of today reads as a day once it passed. */
+private val TIME_TICK = 1.minutes
 
 /**
- * The activity page of the home pager: the newest payments, each with its direction, amount and how long ago it
- * was. A tap opens its detail ([onPaymentClick]). Ambient mode hides the amounts.
+ * The activity page of the home pager: the newest payments, each with its direction, amount and when it was made,
+ * as the phone's activity list writes it. A tap opens its detail ([onPaymentClick]). Ambient mode hides the amounts.
  */
 @Composable
 fun ActivityScreen(
@@ -69,9 +83,9 @@ fun ActivityScreen(
 }
 
 /**
- * The time the relative times count from, in epoch seconds: when the list was read ([loadedSecs]), moved on by a
- * tick of [clock] every minute, so the times also move while the page stays open and Spark reports nothing new. A
- * list read after the last tick counts from its own time at once.
+ * The time the times are written by, in epoch seconds: when the list was read ([loadedSecs]), moved on by a tick of
+ * [clock] every minute, so the times also move on while the page stays open and Spark reports nothing new. A list
+ * read after the last tick counts from its own time at once.
  */
 @Composable
 internal fun rememberNowSecs(
@@ -80,7 +94,7 @@ internal fun rememberNowSecs(
 ): Long {
     val tickSecs by produceState(initialValue = clock()) {
         while (true) {
-            delay(RELATIVE_TIME_TICK)
+            delay(TIME_TICK)
             value = clock()
         }
     }
@@ -116,6 +130,11 @@ private fun List(
     onPaymentClick: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val is24Hour = rememberIs24HourFormat()
+    // A row's time depends on the day only, so each is written again when the day or the time format changes.
+    val today = remember(uiState.nowSecs) {
+        Instant.ofEpochSecond(uiState.nowSecs).atZone(ZoneId.systemDefault()).toLocalDate()
+    }
     Box(modifier = modifier.fillMaxSize()) {
         ListScreen { spec ->
             item {
@@ -128,12 +147,15 @@ private fun List(
             }
             uiState.payments.forEachIndexed { index, payment ->
                 item(key = payment.id) {
+                    val time = remember(payment.timestampSecs, today, is24Hour) {
+                        activityTimeText(payment.timestampSecs.toLong(), uiState.nowSecs, is24Hour)
+                    }
                     FilledTonalButton(
                         onClick = { onPaymentClick(payment.id) },
-                        icon = { DirectionIcon(payment = payment) },
+                        icon = { ActivityIcon(payment = payment) },
                         label = { Text(text = payment.amountText(uiState.unit), maxLines = 2) },
                         secondaryLabel = {
-                            Text(text = relativeTime(payment.timestampSecs.toLong(), uiState.nowSecs), maxLines = 1)
+                            Text(text = time, maxLines = 2)
                         },
                         transformation = SurfaceTransformation(spec),
                         modifier = Modifier
@@ -147,39 +169,55 @@ private fun List(
     }
 }
 
-/** The payment's direction, or its state when it is not completed. */
-@Composable
-internal fun DirectionIcon(
-    payment: WatchPayment,
-    modifier: Modifier = Modifier,
-) {
-    val (icon, description) = when {
-        payment.state == PaymentState.Pending -> R.drawable.ic_schedule to R.string.activity__status_pending
-        payment.state == PaymentState.Failed -> R.drawable.ic_close to R.string.activity__status_failed
-        payment.isSent -> R.drawable.ic_north_east to R.string.activity__sent
-        else -> R.drawable.ic_south_west to R.string.activity__received
-    }
-    Icon(
-        painter = painterResource(icon),
-        contentDescription = stringResource(description),
-        tint = if (payment.state == PaymentState.Failed) MaterialTheme.colorScheme.error else Colors.Brand,
-        modifier = modifier
-    )
-}
-
 /** The payment's amount in bitcoin, with the phone's sign for its direction. */
 internal fun WatchPayment.amountText(unit: BitcoinDisplayUnit = BitcoinDisplayUnit.MODERN): String {
     val sign = if (isSent) "-" else "+"
     return "$sign $BITCOIN_SYMBOL ${amountSats.toLong().formatMoney(unit)}"
 }
 
-/** How long ago [timestampSecs] was; a time ahead of the watch's clock, set by Spark's servers, counts as now. */
-private fun relativeTime(timestampSecs: Long, nowSecs: Long): String = DateUtils.getRelativeTimeSpanString(
-    timestampSecs.coerceAtMost(nowSecs) * DateUtils.SECOND_IN_MILLIS,
-    nowSecs * DateUtils.SECOND_IN_MILLIS,
-    DateUtils.MINUTE_IN_MILLIS,
-    DateUtils.FORMAT_ABBREV_RELATIVE,
-).toString()
+/**
+ * When the payment at [timestampSecs] was made, as the phone's activity list writes it (`uiDateText` with
+ * `uiDateStyleFor`): the time alone on the day of [nowSecs], with the day earlier that year, and with the year
+ * before it.
+ */
+internal fun activityTimeText(
+    timestampSecs: Long,
+    nowSecs: Long,
+    is24Hour: Boolean,
+    locale: Locale = Locale.getDefault(),
+    zone: ZoneId = ZoneId.systemDefault(),
+): String {
+    val timestamp = timestampSecs.toULong()
+    val today = Instant.ofEpochSecond(nowSecs).atZone(zone).toLocalDate()
+    return uiDateText(timestamp, uiDateStyleFor(timestamp, today, zone), is24Hour, locale, zone)
+}
+
+/**
+ * Whether the watch writes times in 24 hours, as the phone's activity reads its own setting, and again whenever the
+ * time format or the clock changes. Copied from app/src/main/java/to/bitkit/ui/utils/DateText.kt; keep both in sync.
+ */
+@Composable
+internal fun rememberIs24HourFormat(context: Context = LocalContext.current): Boolean {
+    var is24Hour by remember(context) { mutableStateOf(context.is24HourTimeFormat) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) = run {
+                is24Hour = context.is24HourTimeFormat
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(Intent.ACTION_TIME_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    return is24Hour
+}
 
 @Composable
 internal fun DimIcon(modifier: Modifier = Modifier) {
