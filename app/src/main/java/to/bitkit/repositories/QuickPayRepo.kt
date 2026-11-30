@@ -586,12 +586,16 @@ class QuickPayRepo @Inject constructor(
         when (val kind = classifyDispatchError(error)) {
             QuickPayDispatchClass.PRE_DISPATCH_REJECTION -> {
                 mutex.withLock {
-                    if (isSupersededLocked(op)) return@withLock
-                    signalCompletionLocked(
-                        paymentId = null,
-                        paymentHash = invoiceHash,
-                        success = false,
-                    )
+                    if (opsByKey[invoiceHash] !== op) return@withLock
+                    if (op.dispatched) {
+                        signalCompletionLocked(
+                            paymentId = null,
+                            paymentHash = invoiceHash,
+                            success = false,
+                        )
+                    } else {
+                        spend.release(invoiceHash)
+                    }
                     emitOutcomeLocked(invoiceHash, error, paymentRequest)
                 }
             }
