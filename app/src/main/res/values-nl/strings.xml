@@ -1218,7 +1218,7 @@
     <string name="wallet__send_pending__abandon_checking">Het netwerk wordt gecontroleerd. Dit kan tot 30 seconden duren.</string>
     <string name="wallet__send_pending__abandon_done">Betaling geannuleerd. De munten staan weer in je wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Deze geforceerde overboeking heeft deze betaling niet meer nodig. Bitkit controleert eerst het netwerk en stuurt de munten dan terug naar je wallet, zodat de betaling nooit bevestigd wordt. Dit kost netwerkkosten.</string>
-    <string name="wallet__send_pending__abandon_note">Het verzoek voor deze betaling is verlopen. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
+    <string name="wallet__send_pending__abandon_note">Het verzoek voor deze betaling is niet meer actief. Bitkit controleert eerst het netwerk en stuurt de munten van de betaling dan terug naar je wallet, zodat de oorspronkelijke betaling nooit bevestigd kan worden. Hiervoor betaal je netwerkkosten.</string>
     <string name="wallet__send_pending__abandon_pending">De annulering is verzonden, maar nog niet bevestigd. Open deze betaling later opnieuw om de annulering af te ronden.</string>
     <string name="wallet__send_pending__abandon_refused">Deze betaling kan het netwerk nog bereiken en kan daarom niet worden geannuleerd.</string>
     <string name="wallet__send_pending__abandon_release">De munten van deze betaling terugsturen naar je wallet? Netwerkkosten: {fee} sats.</string>

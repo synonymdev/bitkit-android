@@ -1063,7 +1063,7 @@
     <string name="wallet__send_pending__abandon_checking">Trwa sprawdzanie sieci. Może to potrwać do 30 sekund.</string>
     <string name="wallet__send_pending__abandon_done">Płatność została anulowana. Monety wróciły do Twojego portfela.</string>
     <string name="wallet__send_pending__abandon_exit_note">Ten wymuszony transfer nie potrzebuje już tej płatności. Bitkit najpierw sprawdza sieć, a potem odsyła jej monety do Twojego portfela, aby nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.</string>
-    <string name="wallet__send_pending__abandon_note">Żądanie płatności wygasło. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tej płatności do Twojego portfela, aby pierwotna płatność nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.</string>
+    <string name="wallet__send_pending__abandon_note">Żądanie płatności nie jest już aktywne. Bitkit najpierw sprawdza sieć, a potem odsyła monety z tej płatności do Twojego portfela, aby pierwotna płatność nigdy nie została potwierdzona. Wiąże się to z opłatą sieciową.</string>
     <string name="wallet__send_pending__abandon_pending">Anulowanie zostało wysłane, ale nie jest jeszcze potwierdzone. Otwórz tę płatność ponownie później, aby zakończyć anulowanie.</string>
     <string name="wallet__send_pending__abandon_refused">Ta płatność nadal może dotrzeć do sieci, więc nie można jej anulować.</string>
     <string name="wallet__send_pending__abandon_release">Czy odesłać monety z tej płatności do Twojego portfela? Opłata sieciowa: {fee} sats.</string>

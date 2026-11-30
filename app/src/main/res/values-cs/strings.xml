@@ -1225,7 +1225,7 @@
     <string name="wallet__send_pending__abandon_checking">Probíhá kontrola sítě. Může to trvat až 30 sekund.</string>
     <string name="wallet__send_pending__abandon_done">Platba byla zrušena. Mince z této platby jsou zpět ve vaší peněžence.</string>
     <string name="wallet__send_pending__abandon_exit_note">Tento vynucený převod už tuto platbu nepotřebuje. Bitkit nejprve zkontroluje síť a pak vrátí její mince do vaší peněženky, aby se nikdy nepotvrdila. Stojí to síťový poplatek.</string>
-    <string name="wallet__send_pending__abandon_note">Platnost žádosti o tuto platbu vypršela. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.</string>
+    <string name="wallet__send_pending__abandon_note">Žádost o tuto platbu už není aktivní. Bitkit nejprve zkontroluje síť a pak vrátí mince z této platby do vaší peněženky, aby se původní platba nikdy nepotvrdila. Stojí to síťový poplatek.</string>
     <string name="wallet__send_pending__abandon_pending">Zrušení bylo odesláno, ale ještě nebylo potvrzeno. Otevřete tuto platbu později znovu a dokončete zrušení.</string>
     <string name="wallet__send_pending__abandon_refused">Tato platba se ještě může dostat do sítě, proto ji nelze zrušit.</string>
     <string name="wallet__send_pending__abandon_release">Vrátit mince z této platby do vaší peněženky? Síťový poplatek: {fee} sats.</string>

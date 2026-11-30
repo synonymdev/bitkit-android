@@ -1223,7 +1223,7 @@
     <string name="wallet__send_pending__abandon_checking">Verifica della rete in corso. Può richiedere fino a 30 secondi.</string>
     <string name="wallet__send_pending__abandon_done">Pagamento annullato. Le monete sono di nuovo nel tuo wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Questo trasferimento forzato non ha più bisogno di questo pagamento. Bitkit controlla prima la rete, poi rimanda le sue monete al tuo wallet, così non potrà mai essere confermato. Questo costa una commissione di rete.</string>
-    <string name="wallet__send_pending__abandon_note">La richiesta di questo pagamento è scaduta. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L\'operazione comporta una commissione di rete.</string>
+    <string name="wallet__send_pending__abandon_note">La richiesta di questo pagamento non è più attiva. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L\'operazione comporta una commissione di rete.</string>
     <string name="wallet__send_pending__abandon_pending">L\'annullamento è stato inviato, ma non è ancora stato confermato. Riapri questo pagamento più tardi per completare l\'annullamento.</string>
     <string name="wallet__send_pending__abandon_refused">Questo pagamento potrebbe ancora raggiungere la rete, quindi non può essere annullato.</string>
     <string name="wallet__send_pending__abandon_release">Vuoi rimandare le monete di questo pagamento al tuo wallet? Commissione di rete: {fee} sats.</string>

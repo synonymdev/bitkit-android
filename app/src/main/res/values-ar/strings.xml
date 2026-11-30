@@ -1196,7 +1196,7 @@
     <string name="wallet__send_pending__abandon_checking">جارٍ التحقق من الشبكة. قد يستغرق ذلك ما يصل إلى 30 ثانية.</string>
     <string name="wallet__send_pending__abandon_done">أُلغيت الدفعة. عادت عملاتها إلى محفظتك.</string>
     <string name="wallet__send_pending__abandon_exit_note">لم يعد هذا التحويل القسري بحاجة إلى هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملاتها إلى محفظتك حتى لا تتأكد أبدًا. يكلّف ذلك رسوم شبكة.</string>
-    <string name="wallet__send_pending__abandon_note">انتهت صلاحية طلب هذه الدفعة. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.</string>
+    <string name="wallet__send_pending__abandon_note">لم يعد طلب هذه الدفعة نشطًا. يتحقق Bitkit أولًا من الشبكة، ثم يعيد عملات الدفعة إلى محفظتك حتى لا تتأكد الدفعة الأصلية أبدًا. يكلّف ذلك رسوم شبكة.</string>
     <string name="wallet__send_pending__abandon_pending">أُرسل الإلغاء لكنه لم يتأكد بعد. افتح هذه الدفعة مجددًا لاحقًا لإتمام الإلغاء.</string>
     <string name="wallet__send_pending__abandon_refused">قد تصل هذه الدفعة إلى الشبكة، لذا لا يمكن إلغاؤها.</string>
     <string name="wallet__send_pending__abandon_release">هل تريد إعادة عملات هذه الدفعة إلى محفظتك؟ رسوم الشبكة: {fee} sats.</string>

@@ -1061,7 +1061,7 @@
     <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à 30 secondes.</string>
     <string name="wallet__send_pending__abandon_done">Paiement annulé. Les pièces sont de retour dans votre portefeuille.</string>
     <string name="wallet__send_pending__abandon_exit_note">Ce transfert forcé n\'a plus besoin de ce paiement. Bitkit vérifie d\'abord le réseau, puis renvoie ses pièces vers votre portefeuille afin qu\'il ne soit jamais confirmé. Cela coûte des frais de réseau.</string>
-    <string name="wallet__send_pending__abandon_note">La demande de ce paiement a expiré. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce paiement vers votre portefeuille afin que le paiement d\'origine ne soit jamais confirmé. Cela entraîne des frais de réseau.</string>
+    <string name="wallet__send_pending__abandon_note">La demande pour ce paiement n\'est plus active. Bitkit vérifie d\'abord le réseau, puis renvoie les pièces de ce paiement vers votre portefeuille afin que le paiement d\'origine ne soit jamais confirmé. Cela entraîne des frais de réseau.</string>
     <string name="wallet__send_pending__abandon_pending">L\'annulation a été envoyée, mais elle n\'est pas encore confirmée. Ouvrez à nouveau ce paiement plus tard pour terminer l\'annulation.</string>
     <string name="wallet__send_pending__abandon_refused">Ce paiement pourrait encore parvenir au réseau et ne peut donc pas être annulé.</string>
     <string name="wallet__send_pending__abandon_release">Renvoyer les pièces de ce paiement vers votre portefeuille ? Frais de réseau : {fee} sats.</string>

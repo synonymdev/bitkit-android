@@ -927,7 +927,7 @@
     <string name="wallet__send_pending__abandon_checking">A verificar a rede. Isto pode demorar até 30 segundos.</string>
     <string name="wallet__send_pending__abandon_done">Pagamento cancelado. As moedas estão de volta à sua carteira.</string>
     <string name="wallet__send_pending__abandon_exit_note">Esta transferência forçada já não precisa deste pagamento. A Bitkit verifica primeiro a rede e depois devolve as suas moedas à sua carteira, para que nunca seja confirmado. Isto tem uma taxa de rede.</string>
-    <string name="wallet__send_pending__abandon_note">O pedido deste pagamento expirou. A Bitkit verifica primeiro a rede e depois devolve as moedas do pagamento à sua carteira, para que o pagamento original nunca seja confirmado. Isto tem uma taxa de rede.</string>
+    <string name="wallet__send_pending__abandon_note">O pedido deste pagamento já não está ativo. A Bitkit verifica primeiro a rede e depois devolve as moedas do pagamento à sua carteira, para que o pagamento original nunca seja confirmado. Isto tem uma taxa de rede.</string>
     <string name="wallet__send_pending__abandon_pending">O cancelamento foi enviado, mas ainda não foi confirmado. Volte a abrir este pagamento mais tarde para concluir o cancelamento.</string>
     <string name="wallet__send_pending__abandon_refused">Este pagamento ainda pode chegar à rede, pelo que não pode ser cancelado.</string>
     <string name="wallet__send_pending__abandon_release">Devolver as moedas deste pagamento à sua carteira? Taxa de rede: {fee} sats.</string>
