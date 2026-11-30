@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-11-27
+## [3.2.0] - 2026-11-30
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments, with an emergency exit that moves its balance on-chain without the Spark operators. #1697
@@ -30,6 +30,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving the spending balance to Spark now takes one swipe for the whole balance, splitting it into smaller payments when needed. #1984
 
 ### Fixed
+- The scanner no longer says it is reading NFC while the phone has NFC polling turned off, such as when NFC is switched off or on phones that pause NFC while the camera is open. #2000
+- Fixed QuickPay waiting about 10 seconds for the Lightning node when Bitkit is opened by a payment request and the Spark balance covers the amount. #2036
+- Paying from a contact's page now continues after a display or font size change instead of silently stopping. #2111
+- Fixed a savings payment to a finished force transfer being retried to its old address once a new force transfer started. #2157
+- Bitkit releases the amount held against your daily QuickPay limit when Spark declines a payment before sending it, so you can scan the same invoice and try again. #2161
+- Move to Spark now leaves room in its fee for a costlier route, shows that fee as a maximum, and says what the last attempt moved before asking again. #2164
+- A contact payment request refused just before sending is no longer left open if the app closes before the refusal is saved. #2176
+- Fixed the Lightning node staying offline after an internal error until the app was closed and reopened. #2197
+- Bitkit reconnects a Lightning connection whose Blocktank node moved to a new address. #2198
+- Bitkit shows funds from a force-closed connection as in transfer to savings while they wait to be claimed. #2199
+- Fixed untranslated messages when cancelling an expired payment. #2210
 - Fixed max on-chain sends so the amount always matches the fee speed and recipient it is sent at. #1144
 - Fixed incorrect confirmation estimates for transactions boosted using Replace-by-Fee. #1429
 - Fixed Bitcoin payment URI validation and prevented automatic clipboard inspection from contacting payment endpoints before confirmation. #1454

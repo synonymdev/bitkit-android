@@ -179,8 +179,10 @@
     <string name="lightning__move_to_spark__in_flight_text">Il pagamento è in corso e comparirà su Spark una volta completato. Se fallisce, l\'importo resta nella tua connessione.</string>
     <string name="lightning__move_to_spark__in_flight_title">Spostamento su\n&lt;accent&gt;Spark&lt;/accent&gt;</string>
     <string name="lightning__move_to_spark__nav_title">Sposta Su Spark</string>
+    <string name="lightning__move_to_spark__retry_moved">%1$s spostati su Spark. %2$s è ancora nella tua connessione.</string>
+    <string name="lightning__move_to_spark__retry_none">Nessun fondo è stato spostato. %1$s è ancora nella tua connessione.</string>
     <string name="lightning__move_to_spark__update">Aggiorna</string>
-    <string name="lightning__move_to_spark__update_fee">Commissione di aggiornamento: %1$s</string>
+    <string name="lightning__move_to_spark__update_fee">Commissione di aggiornamento: fino a %1$s</string>
     <string name="lightning__move_to_spark__update_nav_title">Aggiorna saldo di spesa</string>
     <string name="lightning__move_to_spark__update_text">Bitkit sta cambiando fornitore Lightning. Aggiorna il tuo saldo di spesa per continuare a fare pagamenti istantanei ed economici.</string>
     <string name="lightning__move_to_spark__update_title">Aggiorna\n&lt;accent&gt;saldo di spesa&lt;/accent&gt;</string>
@@ -1217,7 +1219,15 @@
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
     <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>
+    <string name="wallet__send_pending__abandon">Annulla il pagamento scaduto</string>
+    <string name="wallet__send_pending__abandon_checking">Verifica della rete in corso. Può richiedere fino a 30 secondi.</string>
+    <string name="wallet__send_pending__abandon_done">Pagamento annullato. Le monete sono di nuovo nel tuo wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Questo trasferimento forzato non ha più bisogno di questo pagamento. Bitkit controlla prima la rete, poi rimanda le sue monete al tuo wallet, così non potrà mai essere confermato. Questo costa una commissione di rete.</string>
+    <string name="wallet__send_pending__abandon_note">La richiesta di questo pagamento non è più attiva. Bitkit controlla prima la rete, poi rimanda le monete del pagamento al tuo wallet, così il pagamento originale non potrà mai essere confermato. L\'operazione comporta una commissione di rete.</string>
+    <string name="wallet__send_pending__abandon_pending">L\'annullamento è stato inviato, ma non è ancora stato confermato. Riapri questo pagamento più tardi per completare l\'annullamento.</string>
+    <string name="wallet__send_pending__abandon_refused">Questo pagamento potrebbe ancora raggiungere la rete, quindi non può essere annullato.</string>
+    <string name="wallet__send_pending__abandon_release">Vuoi rimandare le monete di questo pagamento al tuo wallet? Commissione di rete: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit non è riuscito a sincronizzarsi con la rete. Controlla la connessione e riprova.</string>
     <string name="wallet__send_pending__abandon_transfer_note">I trasferimenti al saldo di spesa non sono più disponibili. Bitkit controlla prima la rete, poi rimanda le monete di questo trasferimento al tuo wallet, così il trasferimento originale non potrà mai essere confermato. Questo costa una commissione di rete.</string>
     <string name="wallet__send_pending__description">Questo pagamento sta richiedendo un po\' più tempo del previsto. Puoi continuare a utilizzare Bitkit.</string>
     <string name="wallet__send_pending__nav_title">Pagamento in sospeso</string>
