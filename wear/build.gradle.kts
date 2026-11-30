@@ -249,6 +249,12 @@ dependencies {
     implementation(libs.wear.compose.material3)
     implementation(libs.wear.compose.navigation)
     implementation(libs.wear.tooling.preview)
+    // Phone link: the shared protocol (which brings BouncyCastle for HKDF) and the Wear Data Layer that carries it.
+    implementation(project(":wearlink"))
+    implementation(libs.play.services.wearable)
+    // The debug socket carrier and the in-process fakes; no release variant depends on them.
+    debugImplementation(testFixtures(project(":wearlink")))
+    testImplementation(testFixtures(project(":wearlink")))
     // Tile
     implementation(libs.wear.tiles)
     implementation(libs.wear.protolayout)

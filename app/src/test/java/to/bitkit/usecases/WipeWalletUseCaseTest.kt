@@ -36,6 +36,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -76,6 +77,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val paykitSdkService = PaykitSdkService(mock(), keychain, mock(), settingsStore = mock()) { mock() }
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
     private val moveToSparkManager = mock<MoveToSparkManager>()
+    private val watchLinkRepo = mock<WatchLinkRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -125,6 +127,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             connectionRecovery = connectionRecoveryFixture(settingsStore),
             wakeRepo = wakeRepo,
             moveToSparkManager = Provider { moveToSparkManager },
+            watchLinkRepo = Provider { watchLinkRepo },
         )
     }
 
@@ -158,6 +161,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             migrationService,
             wakeRepo,
             moveToSparkManager,
+            watchLinkRepo,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -167,6 +171,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(privatePaykitRepo).closeAndClear()
         inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)

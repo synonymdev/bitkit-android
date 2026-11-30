@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Resources that only the system reads by name, so the release build's resource shrinking must not drop them:
+     the Wear Data Layer capability the phone app finds the watch app by (values/wear.xml). -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@array/android_wear_capabilities" />

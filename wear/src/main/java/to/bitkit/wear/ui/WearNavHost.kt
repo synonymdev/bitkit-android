@@ -3,6 +3,7 @@ package to.bitkit.wear.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -23,6 +24,7 @@ import to.bitkit.wear.ui.screens.activity.ActivityDetailScreen
 import to.bitkit.wear.ui.screens.activity.ActivityViewModel
 import to.bitkit.wear.ui.screens.home.HomeScreen
 import to.bitkit.wear.ui.screens.onboarding.OnboardingScreen
+import to.bitkit.wear.ui.screens.pair.PairScreen
 import to.bitkit.wear.ui.screens.receive.ReceiveQrScreen
 import to.bitkit.wear.ui.screens.removed.WalletRemovedScreen
 import to.bitkit.wear.ui.screens.restore.RestoreChecksumScreen
@@ -48,6 +50,7 @@ fun WearNavHost(
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
+    var pairRequests by remember { mutableIntStateOf(0) }
     val currentOnLaunchRequestHandle by rememberUpdatedState(onLaunchRequestHandle)
     val currentIsSendUnderWay by rememberUpdatedState(isSendUnderWay)
     LaunchedEffect(launchRequest) {
@@ -57,6 +60,11 @@ fun WearNavHost(
         // The process is asked too, as the screen's own state follows a send that just started by a frame.
         if (isSending || currentIsSendUnderWay()) {
             Logger.info("Dropped launch request '${request::class.simpleName}' during a send", context = TAG)
+            return@LaunchedEffect
+        }
+        // The Pair screen already shows, perhaps on the end of the last pairing: it takes the request itself.
+        if (request is LaunchRequest.Pair && navController.currentBackStackEntry?.destination?.route == Routes.PAIR) {
+            pairRequests++
             return@LaunchedEffect
         }
         navController.showLaunchRequest(request)
@@ -70,6 +78,7 @@ fun WearNavHost(
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
                 onRestoreClick = { navController.navigateTo(Routes.RESTORE) },
+                onPairClick = { navController.navigateTo(Routes.PAIR) },
                 onWalletFind = { navController.navigateClearingBackStack(Routes.HOME) },
             )
         }
@@ -82,6 +91,7 @@ fun WearNavHost(
                 onReceiveClick = { navController.navigateTo(Routes.RECEIVE_QR) },
                 onPaymentClick = { navController.navigateTo(Routes.activityDetail(it)) },
                 onAboutClick = { navController.navigateTo(Routes.ABOUT) },
+                onPairClick = { navController.navigateTo(Routes.PAIR) },
                 onWalletRemove = { navController.navigateClearingBackStack(Routes.ONBOARDING) },
                 onSeedKeyLoss = { navController.navigateClearingBackStack(Routes.WALLET_REMOVED) },
             )
@@ -116,6 +126,13 @@ fun WearNavHost(
         }
         composable(Routes.UNSUPPORTED) {
             UnsupportedScreen()
+        }
+        composable(Routes.PAIR) {
+            PairScreen(
+                pairRequests = pairRequests,
+                onClose = { navController.popBackStack(Routes.PAIR, inclusive = true) },
+                onWalletReceive = { navController.navigateClearingBackStack(Routes.HOME) },
+            )
         }
     }
 }
@@ -181,12 +198,16 @@ private fun NavController.showRestoreWord(index: Int) {
 }
 
 /**
- * Opens what [request] asks for above Home: the send flow of a deeplink or a tapped tag, the tile's receive QR, or
- * the refusal of a tag the watch does not take. Without a wallet,
+ * Opens what [request] asks for above Home: the send flow of a deeplink or a tapped tag, the tile's receive QR, the
+ * refusal of a tag the watch does not take, or the pairing with the phone. Without a wallet,
  * or outside Home's back stack, such as during the restore, the request is dropped; the caller drops it while a send
  * is under way.
  */
 private fun NavController.showLaunchRequest(request: LaunchRequest) {
+    if (request is LaunchRequest.Pair) {
+        showPair()
+        return
+    }
     val hasHome = runCatching { getBackStackEntry(Routes.HOME) }.isSuccess
     if (!hasHome) {
         Logger.info("Dropped launch request '${request::class.simpleName}' outside home", context = TAG)
@@ -197,7 +218,23 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
         is LaunchRequest.Send -> navigateTo(Routes.send(request.input))
         LaunchRequest.Receive -> navigateTo(Routes.RECEIVE_QR)
         LaunchRequest.TagRefused -> navigateTo(Routes.TAG_REFUSED)
+        LaunchRequest.Pair -> Unit
     }
+}
+
+/**
+ * Opens the Pair screen above Home, or above onboarding for a watch without a wallet, which is how it receives one.
+ * Anywhere else, such as during the restore, the request is dropped.
+ */
+private fun NavController.showPair() {
+    val route = currentBackStackEntry?.destination?.route
+    val hasHome = runCatching { getBackStackEntry(Routes.HOME) }.isSuccess
+    if (!hasHome && route != Routes.ONBOARDING) {
+        Logger.info("Dropped the pair request outside home and onboarding", context = TAG)
+        return
+    }
+    if (hasHome) popBackStack(Routes.HOME, inclusive = false)
+    navigateTo(Routes.PAIR)
 }
 
 private const val TAG = "WearNavHost"
