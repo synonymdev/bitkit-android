@@ -64,6 +64,7 @@
     <string name="send__error_unsupported">Nieobsługiwane</string>
     <string name="send__fee">Opłata %1$s</string>
     <string name="send__hold">Przytrzymaj, aby zapłacić</string>
+    <string name="send__outcome_description">%1$s, %2$s</string>
     <string name="send__pay">Zapłać</string>
     <string name="send__pending">Oczekuje</string>
     <string name="send__sent">Wysłano</string>

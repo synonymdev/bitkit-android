@@ -123,6 +123,13 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `send-insufficient.xml` | local | yes, less than 10 000 000 sats |
 | `send-own-invoice-guard.xml` | local | yes, any balance above 0 |
 | `send-offline-error.xml` | local | yes, any balance above 0 |
+| `send-hold-invoice-pending.xml` | local | yes, 2 000 sats |
+| `send-hold-invoice-settle.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-hold-invoice-cancel.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-pending-reopen.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-paid-reopen.xml` | local, right after `send-hold-invoice-pending.xml` or `send-pending-reopen.xml` | yes, with that journey's pending payment |
+| `send-outcome-after-restart.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-outcome-before-next-send.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment and 2 000 sats |
 | `activity-list.xml` | local | yes, after `receive-paid.xml` and `send-deeplink-bolt11.xml` |
 | `receive-paid-ambient.xml` | local | no, it funds the wallet with 1 000 sats |
 | `tile-balance.xml` | hosted or local | no |
@@ -472,6 +479,46 @@ watch's invoices are amountless). Hand an invoice to the watch as a link, never 
 adb shell am start -a android.intent.action.VIEW -d "lightning:<invoice>" to.bitkit.dev
 ```
 
+### Hold invoices
+
+A hold invoice stays unpaid until its receiver claims or cancels it, which is how a journey makes a payment stay
+pending for as long as it needs. Alice's node makes one for a payment hash whose preimage you keep. From the
+bitkit-docker checkout that runs the local stack, the one with the `spark` script and `spark-regtest/compose.yml`
+(the same directory `./spark up` ran in, so `docker compose` finds the project):
+
+```bash
+ALICE="docker compose --profile spark exec -T spark-ldk-alice ldk-server-cli --config /local/ldk-alice.toml --base-url localhost:3536"
+PREIMAGE="$(openssl rand -hex 32)"
+HASH="$(printf %s "$PREIMAGE" | xxd -r -p | sha256sum | cut -d ' ' -f 1)"
+$ALICE bolt11-receive-for-hash "$HASH" 1000sat | jq -r .invoice     # the hold invoice of 1 000 sats
+$ALICE bolt11-claim-for-hash "$PREIMAGE" -p "$HASH"                 # claim: the payment settles
+$ALICE bolt11-fail-for-hash "$HASH"                                 # cancel: the payment fails
+```
+
+The three subcommands and their arguments are those of the `ldk-server-cli` in the stack's Alice container
+(image `bitkit-spark-ldk-server:7b61242`), checked against its help: `bolt11-receive-for-hash <PAYMENT_HASH>
+[AMOUNT]`, `bolt11-claim-for-hash <PREIMAGE> [-p <PAYMENT_HASH>]` and `bolt11-fail-for-hash <PAYMENT_HASH>`. A
+stack on another image may differ; `$ALICE --help` lists what it has.
+
+Claim or cancel only after the watch paid: before that there is nothing to claim. Each invoice takes one of the
+two, once. Keep the three values until the journey is over: a payment that is neither claimed nor cancelled stays
+pending on the watch, with its amount out of the balance, until the invoice's hold runs out.
+
+`send-hold-invoice-pending.xml` makes the pending payment, and each of the other hold invoice journeys starts from
+the payment it leaves, so run it again before each of them and hand its values on. The one chain is
+`send-pending-reopen.xml`, which leaves the payment pending: `send-paid-reopen.xml` can follow it directly.
+
+The watch reports such a payment as "Pending" (`WatchSendPending`) about 10 s after the hold to pay and shows it
+for 5 s. How it ended shows for 2 s as one element, `WatchOutcomeSent` or `WatchOutcomeFailed`, whose content-desc
+is the status and the amount, such as "Sent, ₿ 1 000"; the screen beneath is not listed meanwhile. It shows over
+whatever screen is up, except a send flow past its loading ring and the receive QR, which it waits for the wearer
+to leave. A pending result that is still on screen takes the outcome itself (`WatchSendSent`, or
+`WatchSendError`). Both are short, so read the layout at least once a second while waiting for them; the log line
+`Resolved watched payment '<id>' as 'COMPLETED'` (or `'FAILED'`) under the `BitkitWear` tag stays as evidence.
+The watch stays connected for a pending payment for up to 3 minutes after the send, also off screen; an outcome
+that arrives after the app paused shows when the app is next opened and synced, and one that was found off screen
+shows at the next open also when Android stopped the app's process in between.
+
 ## Tiles
 
 The system draws a tile, so `android layout` does not list what it shows; check it from a screenshot. Add, show and
@@ -705,3 +752,11 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
    blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
    - Expected: "Can't pay own invoice" with OK, and no hold to pay.
+7. **TalkBack says how a pending payment ended.** Its setup is not this section's: it needs the local `./spark`
+   stack, for Alice's hold invoice ([Hold invoices](#hold-invoices)), with the watch's wallet funded on it, and no
+   phone and no NFC, so the emulator works too. It is a manual test only because the journey environment cannot
+   hear TalkBack: turn TalkBack on and run `send-hold-invoice-pending.xml` by hand twice. The first time claim the
+   payment while "Pending" still shows, the second time after it closed, from the Balance page.
+   - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
+     once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
+     claiming gives "Payment failed" and "Payment failed, ₿ 1 000". Not run yet.

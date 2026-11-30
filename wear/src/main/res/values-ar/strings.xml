@@ -66,6 +66,7 @@
     <string name="send__error_unsupported">غير مدعوم</string>
     <string name="send__fee">الرسوم %1$s</string>
     <string name="send__hold">اضغط مطولًا للدفع</string>
+    <string name="send__outcome_description">%1$s، %2$s</string>
     <string name="send__pay">ادفع</string>
     <string name="send__pending">معلق</string>
     <string name="send__sent">تم الإرسال</string>
