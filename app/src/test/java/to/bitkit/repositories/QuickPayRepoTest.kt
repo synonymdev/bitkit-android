@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import android.app.Application
+import androidx.datastore.core.DataStore
 import app.cash.turbine.test
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.CompletableDeferred
@@ -50,6 +51,7 @@ import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
+import java.io.IOException
 import java.math.BigDecimal
 import java.util.Locale
 import kotlin.test.assertEquals
@@ -111,7 +113,8 @@ class QuickPayRepoTest : BaseUnitTest() {
             }
         """.trimIndent()
     }
-    private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))
+    private val dataStore = RefundFailingDataStore(InMemoryDataStore(AppCacheData()))
+    private val cacheStore = CacheStore(dataStore)
     private val settingsStore: SettingsStore = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val lightningRepo: LightningRepo = mock()
@@ -1769,13 +1772,14 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `spark refusal before dispatch restores daily spend capacity`() = test {
+    fun `spark refusal restores daily spend capacity after a transient refund write failure`() = test {
         settingsData.value = settingsData.value.copy(quickPayDailyLimitMultiplier = 2)
         val existing = assertNotNull(sut.reserveBound("other", 1000u).getOrThrow())
         val (bolt11, hash) = testInvoice()
         val refusal = SparkError.SendRefused("Spark could not prepare the payment")
         whenever(lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any()))
             .thenReturn(Result.failure(refusal))
+        dataStore.refundFailuresRemaining = 1
         val session = QuickPaySession()
 
         sut.attach(session).test {
@@ -1785,10 +1789,39 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertEquals(bolt11, error.paymentRequest)
         }
 
+        assertEquals(0, dataStore.refundFailuresRemaining)
         assertEquals(500L, spentCents())
         assertEquals(listOf(existing), requireNotNull(cacheStore.data.first().quickPayLedger).records)
         assertTrue(sut.canApply(1000u).getOrThrow())
         assertFalse(sut.hasOpen(hash))
+        verify(pendingPaymentRepo, never()).track(any())
+    }
+
+    @Test
+    fun `spark refusal still emits an error and keeps spend reserved when the refund cannot be written`() = test {
+        settingsData.value = settingsData.value.copy(quickPayDailyLimitMultiplier = 1)
+        val (bolt11, hash) = testInvoice()
+        val refusal = SparkError.SendRefused("Spark could not prepare the payment")
+        whenever(lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(refusal))
+        dataStore.refundFailuresRemaining = 2
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 1000u))
+            val error = assertIs<QuickPaySessionEvent.Error>(awaitItem())
+            assertSame(refusal, error.error)
+            assertEquals(bolt11, error.paymentRequest)
+            expectNoEvents()
+        }
+
+        assertEquals(0, dataStore.refundFailuresRemaining)
+        assertEquals(500L, spentCents())
+        val record = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
+        assertEquals(hash, record.invoicePaymentHash)
+        assertEquals(QuickPayRecordPhase.SUBMITTING, record.phase)
+        assertNull(record.paymentId)
+        assertNull(sut.reserveBound("other", 1000u).getOrThrow())
         verify(pendingPaymentRepo, never()).track(any())
     }
 
@@ -2028,6 +2061,25 @@ class QuickPayRepoTest : BaseUnitTest() {
                 locale = Locale.US,
             )
         }
+    }
+
+    private class RefundFailingDataStore(
+        private val delegate: DataStore<AppCacheData>,
+    ) : DataStore<AppCacheData> by delegate {
+        var refundFailuresRemaining = 0
+
+        override suspend fun updateData(transform: suspend (t: AppCacheData) -> AppCacheData): AppCacheData =
+            delegate.updateData { current ->
+                val next = transform(current)
+                if (refundFailuresRemaining > 0 &&
+                    current.quickPayLedger?.records?.any { it.invoicePaymentHash == TEST_HASH } == true &&
+                    next.quickPayLedger?.records?.none { it.invoicePaymentHash == TEST_HASH } == true
+                ) {
+                    refundFailuresRemaining--
+                    throw IOException("QuickPay refund write failed")
+                }
+                next
+            }
     }
 }
 

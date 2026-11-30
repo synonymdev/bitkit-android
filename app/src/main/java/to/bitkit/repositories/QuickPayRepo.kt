@@ -52,6 +52,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.asNodeException
 import to.bitkit.utils.isStoppedAtSubmission
+import java.io.IOException
 import java.math.BigDecimal
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -594,7 +595,7 @@ class QuickPayRepo @Inject constructor(
                             success = false,
                         )
                     } else {
-                        spend.release(invoiceHash)
+                        releaseRefusedReservationLocked(invoiceHash)
                     }
                     emitOutcomeLocked(invoiceHash, error, paymentRequest)
                 }
@@ -616,6 +617,16 @@ class QuickPayRepo @Inject constructor(
                 if (isEarlierSendTracked) resolveSettledEarlierSend(invoiceHash)
             }
         }
+    }
+
+    private suspend fun releaseRefusedReservationLocked(invoiceHash: String) {
+        val first = runSuspendCatching { spend.release(invoiceHash) }
+        val release = if (first.exceptionOrNull() is IOException) {
+            runSuspendCatching { spend.release(invoiceHash) }
+        } else {
+            first
+        }
+        release.onFailure { Logger.warn("Failed to release QuickPay reservation for '$invoiceHash'", it, context = TAG) }
     }
 
     /** Settles a dispatch error, true when it tracked an earlier send of the invoice that QuickPay didn't make. */
