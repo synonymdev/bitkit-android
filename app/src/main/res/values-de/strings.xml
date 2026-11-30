@@ -1056,7 +1056,15 @@
     <string name="wallet__send_paykit_no_route__description">Dieser Kontakt hat derzeit keine Zahlungsmethode, die Bitkit nutzen kann.</string>
     <string name="wallet__send_paykit_no_route__title">Zahlung an diesen Kontakt nicht möglich</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>
+    <string name="wallet__send_pending__abandon">Abgelaufene Zahlung stornieren</string>
+    <string name="wallet__send_pending__abandon_checking">Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.</string>
+    <string name="wallet__send_pending__abandon_done">Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.</string>
     <string name="wallet__send_pending__abandon_exit_note">Diese forcierte Übertragung braucht diese Zahlung nicht mehr. Bitkit prüft zuerst das Netzwerk und schickt ihre Coins dann zurück in deine Wallet, damit sie nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
+    <string name="wallet__send_pending__abandon_note">Die Zahlungsanforderung ist abgelaufen. Bitkit prüft zuerst das Netzwerk und schickt die Coins der Zahlung dann zurück in deine Wallet, damit die ursprüngliche Zahlung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
+    <string name="wallet__send_pending__abandon_pending">Die Stornierung wurde gesendet, aber noch nicht bestätigt. Öffne diese Zahlung später erneut, um die Stornierung abzuschließen.</string>
+    <string name="wallet__send_pending__abandon_refused">Diese Zahlung könnte das Netzwerk noch erreichen und kann deshalb nicht storniert werden.</string>
+    <string name="wallet__send_pending__abandon_release">Die Coins dieser Zahlung zurück in deine Wallet senden? Netzwerkgebühr: {fee} sats.</string>
+    <string name="wallet__send_pending__abandon_sync">Bitkit konnte sich nicht mit dem Netzwerk synchronisieren. Überprüfe deine Verbindung und versuche es erneut.</string>
     <string name="wallet__send_pending__abandon_transfer_note">Überweisungen auf dein Ausgabenguthaben sind nicht mehr verfügbar. Bitkit prüft zuerst das Netzwerk und schickt die Coins dieser Überweisung dann zurück in deine Wallet, damit die ursprüngliche Überweisung nie bestätigt wird. Dafür fällt eine Netzwerkgebühr an.</string>
     <string name="wallet__send_to">An</string>
     <string name="wallet__recipient_contact">Kontakt</string>
