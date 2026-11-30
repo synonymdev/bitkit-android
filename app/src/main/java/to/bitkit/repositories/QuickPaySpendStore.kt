@@ -67,7 +67,15 @@ internal class QuickPaySpendStore(
     }
 
     suspend fun release(paymentHash: String) {
-        writeLedger { ledger, _ -> ledger.releaseRecord(paymentHash) }
+        writeLedger { ledger, _ ->
+            val index = ledger.recordIndex(paymentHash) ?: return@writeLedger ledger
+            ledger.releaseRecordAt(index)
+        }
+    }
+
+    suspend fun releaseReservation(reservation: QuickPayLedgerRecord): Boolean = writeLedger { ledger, _ ->
+        val index = ledger.records.indexOf(reservation)
+        if (index < 0) ledger else ledger.releaseRecordAt(index)
     }
 
     suspend fun drop(paymentHash: String) {
@@ -110,6 +118,7 @@ internal class QuickPaySpendStore(
     suspend fun applyReconcile(
         rows: List<QuickPayReconcileRow>?,
         liveSubmittingHashes: Set<String>,
+        refusedReservations: Set<QuickPayLedgerRecord>,
         shouldReleaseFailed: (QuickPayLedgerRecord, QuickPayReconcileRow) -> Boolean,
     ) {
         if (rows == null) return
@@ -118,7 +127,7 @@ internal class QuickPaySpendStore(
             val remaining = mutableListOf<QuickPayLedgerRecord>()
             var spent = next.spentCents
             for (record in next.records) {
-                if (liveSubmittingHashes.contains(record.invoicePaymentHash)) {
+                if (record.invoicePaymentHash in liveSubmittingHashes || record in refusedReservations) {
                     remaining.add(record)
                     continue
                 }
@@ -199,8 +208,7 @@ private fun AppCacheData.resolvedLedger(): Pair<QuickPayLedger, Boolean> {
     ) to true
 }
 
-private fun QuickPayLedger.releaseRecord(paymentHash: String): QuickPayLedger {
-    val index = recordIndex(paymentHash) ?: return this
+private fun QuickPayLedger.releaseRecordAt(index: Int): QuickPayLedger {
     val record = records[index]
     val remaining = records.toMutableList().also { it.removeAt(index) }
     val spent = if (record.dayKey == dayKey) {

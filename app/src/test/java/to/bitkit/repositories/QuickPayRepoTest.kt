@@ -57,6 +57,7 @@ import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -1804,14 +1805,24 @@ class QuickPayRepoTest : BaseUnitTest() {
         val refusal = SparkError.SendRefused("Spark could not prepare the payment")
         whenever(lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any()))
             .thenReturn(Result.failure(refusal))
-        dataStore.refundFailuresRemaining = 2
+        dataStore.refundFailuresRemaining = 4
         val session = QuickPaySession()
+        val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 1000u)
 
         sut.attach(session).test {
-            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 1000u))
+            sut.payNow(session, request)
             val error = assertIs<QuickPaySessionEvent.Error>(awaitItem())
             assertSame(refusal, error.error)
             assertEquals(bolt11, error.paymentRequest)
+            expectNoEvents()
+        }
+
+        assertEquals(2, dataStore.refundFailuresRemaining)
+        assertFalse(sut.hasOpen(hash))
+        val rescan = QuickPaySession()
+        sut.attach(rescan).test {
+            sut.payNow(rescan, request)
+            assertSame(refusal, assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
             expectNoEvents()
         }
 
@@ -1822,22 +1833,31 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(QuickPayRecordPhase.SUBMITTING, record.phase)
         assertNull(record.paymentId)
         assertNull(sut.reserveBound("other", 1000u).getOrThrow())
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
         verify(pendingPaymentRepo, never()).track(any())
     }
 
     @Test
-    fun `rescan after a spark refusal before dispatch pays the invoice`() = test {
+    fun `rescan after storage recovers from a spark refusal pays the invoice`() = test {
         val (bolt11, hash) = testInvoice()
         val request = QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u)
         val refusal = AppError(SparkError.SendRefused("Spark could not prepare the payment"))
         whenever(lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any()))
             .thenReturn(Result.failure(refusal))
+        dataStore.refundFailuresRemaining = 2
         val first = QuickPaySession()
 
         sut.attach(first).test {
             sut.payNow(first, request)
             assertSame(refusal, assertIs<QuickPaySessionEvent.Error>(awaitItem()).error)
         }
+        assertEquals(0, dataStore.refundFailuresRemaining)
+        val refused = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
+        paymentRows = listOf(succeededRow(hash))
+        sut.reconcileAgainstLdk()
+        assertFalse(sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true).wasQuickPay)
+        assertEquals(listOf(refused), requireNotNull(cacheStore.data.first().quickPayLedger).records)
+        paymentRows = null
 
         whenever {
             lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
@@ -1850,6 +1870,9 @@ class QuickPayRepoTest : BaseUnitTest() {
         sut.attach(retry).test {
             backgroundScope.launch { sut.payNow(retry, request) }
             runCurrent()
+            val reserved = requireNotNull(cacheStore.data.first().quickPayLedger).records.single()
+            assertNotEquals(refused.id, reserved.id)
+            assertEquals("pid", reserved.paymentId)
             val outcome = sut.signalCompletion(paymentId = "pid", paymentHash = hash, success = true)
             assertTrue(outcome.wasQuickPay)
             assertEquals(hash, assertIs<QuickPaySessionEvent.Success>(awaitItem()).paymentHash)
@@ -1871,6 +1894,67 @@ class QuickPayRepoTest : BaseUnitTest() {
         }
         assertEquals(0L, spentCents())
         assertTrue(cacheStore.data.first().quickPayLedger!!.records.isEmpty())
+    }
+
+    @Test
+    fun `marked spark refusal reports failure even when its refund write fails`() = test {
+        settingsData.value = settingsData.value.copy(quickPayDailyLimitMultiplier = 1)
+        val (bolt11, hash) = testInvoice()
+        whenever {
+            lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
+        }.doSuspendableAnswer { invocation ->
+            assertTrue(invocation.getArgument<suspend () -> Boolean>(3)())
+            Result.failure(SparkError.SendRefused("Spark is not connected"))
+        }
+        dataStore.refundFailuresRemaining = 2
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 1000u))
+            val error = assertIs<QuickPaySessionEvent.Error>(awaitItem())
+            assertEquals(hash, assertIs<QuickPayPaymentFailedError>(error.error).paymentHash)
+            assertEquals(bolt11, error.paymentRequest)
+            expectNoEvents()
+        }
+
+        assertEquals(0, dataStore.refundFailuresRemaining)
+        assertEquals(500L, spentCents())
+        assertTrue(sut.canApply(1000u).getOrThrow())
+        assertEquals(0L, spentCents())
+        assertTrue(requireNotNull(cacheStore.data.first().quickPayLedger).records.isEmpty())
+        verify(pendingPaymentRepo, never()).track(any())
+    }
+
+    @Test
+    fun `a refused refund cannot release a replacement reservation for the same invoice`() = test {
+        val (bolt11, hash) = testInvoice()
+        whenever(lightningRepo.payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(SparkError.SendRefused("Spark could not prepare the payment")))
+        dataStore.refundFailuresRemaining = 2
+        val session = QuickPaySession()
+
+        sut.attach(session).test {
+            sut.payNow(session, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertIs<QuickPaySessionEvent.Error>(awaitItem())
+        }
+
+        val ledger = requireNotNull(cacheStore.data.first().quickPayLedger)
+        val replacement = ledger.records.single().copy(
+            id = "replacement",
+            paymentId = "replacement-pid",
+            phase = QuickPayRecordPhase.SUBMITTED,
+        )
+        cacheStore.update { it.copy(quickPayLedger = ledger.copy(records = listOf(replacement))) }
+
+        assertTrue(sut.hasOpen(hash))
+        val rescan = QuickPaySession()
+        sut.attach(rescan).test {
+            sut.payNow(rescan, QuickPayPayRequest.Bolt11(bolt11 = bolt11, amountSats = 500u))
+            assertEquals(hash, assertIs<QuickPaySessionEvent.Pending>(awaitItem()).paymentHash)
+        }
+        assertEquals(250L, spentCents())
+        assertEquals(listOf(replacement), requireNotNull(cacheStore.data.first().quickPayLedger).records)
+        verify(lightningRepo, times(1)).payInvoiceAuthorizedAtSubmission(any(), anyOrNull(), any(), any())
     }
 
     @Test
