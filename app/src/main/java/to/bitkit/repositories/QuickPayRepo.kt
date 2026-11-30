@@ -626,7 +626,9 @@ class QuickPayRepo @Inject constructor(
         } else {
             first
         }
-        release.onFailure { Logger.warn("Failed to release QuickPay reservation for '$invoiceHash'", it, context = TAG) }
+        release.onFailure {
+            Logger.warn("Failed to release QuickPay reservation for '$invoiceHash'", it, context = TAG)
+        }
     }
 
     /** Settles a dispatch error, true when it tracked an earlier send of the invoice that QuickPay didn't make. */
