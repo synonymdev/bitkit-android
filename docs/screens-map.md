@@ -372,6 +372,10 @@ Amount entry stays in dollars with a BTC equivalent; QR and shared payment amoun
 
 `MoveToSparkSheet.kt` implements [Modal Update Spending Balance](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=52052-404808) and [Spending Balance Updated](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=52052-409823) in Wallet Lightning - Transfer to Spending Balance. Its in-flight and failed states have no frame and keep their earlier copy in the same sheet. Covered by `journeys/transfer/move-to-spark.xml`; the update before a payment is covered by `journeys/send/update-spending-balance-payment.xml`.
 
+### Watch pairing
+
+`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch and shows the paired one; see `docs/wear.md`, Pairing. No design exists yet. Covered by `journeys/settings/watch-no-watch-connected.xml` and `journeys/wear/pair-*.xml`.
+
 ## Wear OS
 
 The watch app's screens, under `wear/src/main/java/to/bitkit/wear`. None has a design yet. `HomeScreen.kt`, `SettingsScreen.kt`, `ActivityDetailScreen.kt` and `ReceiveQrScreen.kt` share their file names with phone screens and have their own rows here.
@@ -404,6 +408,12 @@ Layout scaffolds that other screens build on, not screens of their own.
 | Android | Figma |
 | - | - |
 | OnboardingScreen.kt | `todo` |
+
+### ui/screens/pair
+
+| Android | Figma |
+| - | - |
+| PairScreen.kt | `todo` |
 
 ### ui/screens/receive
 

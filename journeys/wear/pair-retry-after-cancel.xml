@@ -1,0 +1,27 @@
+<journey name="wear pair retry after cancel">
+  <description>
+    The phone's user cancels at the code and taps Pair Watch again at once, while the watch still shows
+    "Cancelled" for its 3 s: the watch's Pair screen stays and waits anew instead of dropping the phone's request,
+    and the new pairing goes through. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket. The watch holds the phone's
+    wallet and is not paired, as for pair-same-wallet.xml. Watch: on the Settings page. Phone: on Home.
+
+    Timing: the second Pair Watch tap must land within 3 s of the Cancel tap. Pair Watch comes back where it was,
+    so note the `center` of "PairedWatchPair" before the first tap and of "PairedWatchCodeCancel" at the code, and
+    send the two taps in one command: `adb -s $PHONE shell "input tap &lt;cancel&gt; &amp;&amp; input tap &lt;pair&gt;"`.
+  </description>
+  <actions>
+    <action>On the watch, tap Pair phone (tag "WatchSettingsPair")</action>
+    <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), note the center of "PairedWatchPair", then tap it</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchCode" and the watch lists "WatchPairCode"</action>
+    <action>On the phone, tap Cancel (tag "PairedWatchCodeCancel") and Pair Watch right after it, in one command as in the description</action>
+    <action>Wait up to 5 s until the watch lists "WatchPairWaiting" or "WatchPairCode", and verify it still lists "WatchPairScreen" and no longer lists "WatchPairError"</action>
+    <action>About 4 s after the taps, verify the watch still lists "WatchPairScreen"</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
+    <action>Verify the watch lists "WatchPairCode" with the same six digits</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm"), then on the watch tap Match (tag "WatchPairConfirm")</action>
+    <action>Wait up to 10 s until the phone lists "PairedWatchPairDone"</action>
+    <action>Wait up to 5 s until the watch lists "WatchSettingsPaired"</action>
+  </actions>
+</journey>

@@ -61,6 +61,7 @@ import to.bitkit.ui.screens.wallets.HwWalletViewModel
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
 import to.bitkit.ui.screens.wallets.activity.components.TabItem
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.sheets.watch.WatchSheetViewModel
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
 import to.bitkit.viewmodels.LanguageViewModel
@@ -80,6 +81,7 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
+    watchViewModel: WatchSheetViewModel? = if (Env.isWatchLinkEnabled) hiltViewModel() else null,
 ) {
     val app = appViewModel ?: return
     val settings = settingsViewModel ?: return
@@ -100,6 +102,7 @@ fun SettingsScreen(
     val isUsdtEnabled by settings.isUsdtEnabled.collectAsStateWithLifecycle()
     val isUpdatingUsdt by settings.isUpdatingUsdt.collectAsStateWithLifecycle()
     val hardwareWallets by hwWalletViewModel.wallets.collectAsStateWithLifecycle()
+    val watchState = watchViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val languageUiState by languageViewModel.uiState.collectAsStateWithLifecycle()
 
     // Security tab state
@@ -137,6 +140,7 @@ fun SettingsScreen(
             notificationsGranted = notificationsGranted,
             isNearbyPaymentsEnabled = isNearbyPaymentsEnabled,
             hardwareWalletCount = hardwareWallets.size,
+            pairedWatchName = watchState?.paired?.name,
             isUsdtEnabled = isUsdtEnabled,
             canDisableUsdt = canDisableUsdt,
             isUpdatingUsdt = isUpdatingUsdt,
@@ -180,6 +184,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsEvent.HardwareWalletsClick -> navController.navigateTo(Routes.HardwareWalletsSettings)
+                SettingsEvent.WatchClick -> app.showSheet(Sheet.Watch)
                 SettingsEvent.BackupWalletClick -> app.showSheet(Sheet.Backup())
                 SettingsEvent.DataBackupsClick -> navController.navigateTo(Routes.BackupSettings)
                 SettingsEvent.ResetWalletClick ->
@@ -382,6 +387,17 @@ private fun GeneralTabContent(
             onClick = { onEvent(SettingsEvent.HardwareWalletsClick) },
             modifier = Modifier.testTag("HardwareWalletsSettings")
         )
+        if (Env.isWatchLinkEnabled) {
+            SettingsButtonRow(
+                title = stringResource(R.string.settings__watch__nav_title),
+                icon = { SettingsIcon(R.drawable.ic_watch) },
+                value = SettingsButtonValue.StringValue(
+                    state.pairedWatchName ?: stringResource(R.string.settings__watch__not_paired),
+                ),
+                onClick = { onEvent(SettingsEvent.WatchClick) },
+                modifier = Modifier.testTag("PairedWatchSettings")
+            )
+        }
         SettingsSwitchRow(
             title = stringResource(R.string.settings__nearby__title),
             subtitle = stringResource(R.string.settings__nearby__subtitle),
@@ -695,6 +711,7 @@ sealed interface SettingsEvent {
     data object QuickPayClick : SettingsEvent
     data object BgPaymentsClick : SettingsEvent
     data object HardwareWalletsClick : SettingsEvent
+    data object WatchClick : SettingsEvent
 
     // Security
     data object BackupWalletClick : SettingsEvent
@@ -738,6 +755,7 @@ data class GeneralTabState(
     val notificationsGranted: Boolean = false,
     val isNearbyPaymentsEnabled: Boolean = true,
     val hardwareWalletCount: Int = 0,
+    val pairedWatchName: String? = null,
     val isUsdtEnabled: Boolean = false,
     val canDisableUsdt: Boolean = false,
     val isUpdatingUsdt: Boolean = false,

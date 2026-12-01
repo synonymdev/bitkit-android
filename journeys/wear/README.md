@@ -21,8 +21,9 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
   text node at the same `center`. A chip below the screen edge is not listed until the screen scrolls.
 - **The keyboard.** The Wear OS keyboard is a full-screen window that `android layout` does not show. It lists the
   app's screen underneath, so a tap you aim at a tag lands on a key instead. See [Typing](#typing).
-- **Screens with `FLAG_SECURE`.** The word and passphrase screens come out black in a screenshot and a screen
-  recording. `android layout` still lists their tags, so check them there.
+- **Screens with `FLAG_SECURE`.** The word, passphrase and Pair screens block screenshots and screen recordings in
+  release builds only, as on the phone; debug builds capture them. Never capture the word or passphrase screens with
+  a recovery phrase on them.
 
 ## Emulators
 
@@ -113,7 +114,6 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `background-disconnects-spark.xml` | hosted | yes |
 | `nfc-hint-states.xml` | hosted, physical watch only | yes |
 | `nfc-pay-background.xml` | local | yes, 2 000 sats |
-| `screenshot-blocked.xml` | none | no |
 | `receive-qr.xml` | local | no |
 | `receive-qr-rests.xml` | local | no |
 | `receive-paid.xml` | local | no, it funds the wallet with 50 000 sats |
@@ -384,6 +384,54 @@ day.
 **Never install the phone app on the watch or the watch app on the phone:** they share one application id.
 `just install` and `just wear-install` each pick a device by `ANDROID_SERIAL`; set it before every install.
 
+### Phone and watch over the debug socket
+
+The `pair-*.xml` journeys run the phone app and the watch app against each other. Two emulators cannot pair over
+the Wear Data Layer without a Google account, so debug builds can carry the same protocol over one TCP connection
+instead (Pairing › The carrier in [docs/wear.md](../../docs/wear.md)). The watch listens on port 47115 and the
+phone connects to it through the host.
+
+1. Build both apps first, one Gradle build at a time and with no emulator running if memory is short:
+   `./gradlew :app:assembleDevDebug`, then `./gradlew :wear:assembleDevDebug`.
+2. Start the phone emulator (`Bitkit_Phone_API36`) and the watch emulator (`Wear_Large_Round_API37`), and note
+   their serials as `PHONE` and `WATCH`. Never install one app on the other device: the two share an application
+   id, so `adb install` would replace the app that is there.
+3. Install each app on its own device, open each once so its files directory exists, then turn the socket on and
+   bridge the port:
+
+```bash
+adb -s $PHONE install -r app/build/outputs/bitkit/devDebug/<the universal phone apk>
+adb -s $WATCH install -r wear/build/outputs/apk/dev/debug/wear-dev-x86_64-debug.apk
+adb -s $PHONE shell run-as to.bitkit.dev touch files/wearlink-socket
+adb -s $WATCH shell run-as to.bitkit.dev touch files/wearlink-socket
+adb -s $WATCH forward tcp:47115 tcp:47115     # host port -> the watch's listener
+adb -s $PHONE reverse tcp:47115 tcp:47115     # the phone's loopback -> host port
+adb -s $PHONE shell am force-stop to.bitkit.dev
+adb -s $WATCH shell am force-stop to.bitkit.dev
+```
+
+4. Start the watch app, then the phone app. Both log `Using the debug socket link transport` (the watch under
+   `BitkitWear`, the phone in its app log). The sheet behind the phone's Settings › General › Watch then names the watch
+   "Debug socket" as ready to pair.
+
+Notes:
+
+- `adb forward` and `adb reverse` are lost when an emulator restarts; run those two lines again. `pm clear` deletes
+  the `wearlink-socket` file with the rest of the app's data, so [Fresh app](#fresh-app) needs the `touch` again
+  after the app was opened once.
+- The phone needs a wallet: create one in the app's onboarding. It needs no funds for the pairing journeys.
+- The phone needs a PIN to send its wallet to a watch (Settings › Security › PIN Code; the journeys use 1111, with
+  biometrics off). Without one that pairing ends on "Set a PIN in Bitkit first, then pair your watch."
+  (`pair-receive-wallet-no-pin.xml`). Pairing with a watch that already holds the wallet needs none.
+- The watch's code screen has one button, Match (`WatchPairConfirm`). It has no cancel button: swipe the screen
+  away (Watch gestures, swipe-to-dismiss).
+- An emulator's Keystore cannot be attested against Google's roots, so the phone's Watch sheet shows
+  `PairedWatchUnverified` when it is about to send the wallet. A release build refuses there. Google's list of
+  revoked attestation certificates is only read for a watch whose attestation was verified, so never here.
+- The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
+  keys of each emulator.
+- To go back to the Data Layer, delete the file on both devices and restart both apps.
+
 ### Restart
 
 The journeys restart the app with:
@@ -588,8 +636,8 @@ adb shell rm /sdcard/<name>.mp4
 grep -q moov <name>.mp4 || echo "<name>.mp4 has no moov atom: record it again"
 ```
 
-The word and passphrase screens record as black frames (`FLAG_SECURE`), which is what `screenshot-blocked.xml`
-checks.
+Debug builds record every screen. Release builds record the word, passphrase and Pair screens as black frames
+(`FLAG_SECURE`); manual test 8 under [Manual tests on a physical watch](#manual-tests-on-a-physical-watch) checks it.
 
 ## On a physical watch
 
@@ -625,8 +673,8 @@ Every journey here runs on a real watch; none needs an emulator-only command.
   screen lock.
 - **Network.** An LTE watch reaches hosted regtest without Wi-Fi or the phone; one without LTE goes through Wi-Fi or
   the phone's Bluetooth proxy, which makes the first sync slower.
-- **Screenshots and screen recordings** work over adb as on the emulator, and the secure screens come out black the
-  same way.
+- **Screenshots and screen recordings** work over adb as on the emulator. In a release build the secure screens
+  come out black.
 
 ## Offline
 
@@ -760,3 +808,69 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
      once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
      claiming gives "Payment failed" and "Payment failed, ₿ 1 000". Not run yet.
+8. **Release builds block screenshots.** It needs a release build, which is built for ARM only, so a physical watch:
+   install a release-signed build, tap Restore, then 12, and take a screenshot of the word entry screen. Swipe back
+   and take another.
+   - Expected: the first is entirely black, and `android layout` still lists `RestoreWordInput`; the second shows
+     "How many words?". The Pair screen's code is black the same way. A debug build captures all three.
+
+## Manual tests for pairing
+
+These need capabilities the journey environment lacks: a watch paired with the phone over the Wear Data Layer,
+which needs the companion app and a Google account, and a watch with a hardware Keystore. Run them with a phone
+and a physical Wear OS watch that are paired in the system, both with builds of the same flavor signed with the
+same key. Tests 1 to 8 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
+builds (`assembleDevRelease` of both apps with a local keystore).
+
+1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
+   - Expected: the line names the watch as ready to pair and Pair is enabled.
+   - 1a. With Bitkit not installed on the watch: the line asks to install Bitkit on it and Pair is disabled.
+   - 1b. With the watch out of Bluetooth range but online over Wi-Fi: the line says the watch is not reachable and
+     to keep it nearby with Bluetooth on, never to install Bitkit, and Pair is disabled. Note whether the Data
+     Layer reports the node at all.
+   - 1c. Open the sheet with the watch disconnected, then connect it: within a few seconds the line names it as
+     ready, without reopening the sheet.
+2. **Pair two holders of one wallet.** Restore the phone's wallet on the watch by typing the phrase. Tap Pair on
+   the phone.
+   - Expected: the watch app comes to the front on its Pair screen by itself; both screens show the same six
+     digits; after Match on the watch and Pair on the phone both say paired; the phone shows the watch's name, "holds
+     your full wallet" and its key's verdict.
+   - 2a. Note the verdict (StrongBox, secure hardware or not verified) per watch model.
+   - 2b. With the watch app closed before tapping Pair: it opens on the Pair screen.
+3. **Set a watch up from the phone.** Remove the wallet from the watch. Tap From phone on the watch, then Pair on
+   the phone. Set a PIN on the phone first.
+   - Expected: the phone warns that pairing sends the recovery phrase; Pair asks for the PIN; the watch opens Home
+     with the phone's balance after its first sync.
+   - 3a. Release-signed builds on a watch with a locked bootloader: the same, and the phone's Watch screen shows
+     the key verified in StrongBox or secure hardware. This is the only check of the attestation on real hardware.
+   - 3b. Dev builds on a watch emulator connected to a physical phone, or any watch with an unlocked bootloader,
+     with a release-signed phone build: the phone says the watch's secure hardware could not be verified and that
+     the wallet was not sent, and the watch stays without a wallet.
+   - 3c. Cancel the PIN: nothing is sent and the watch keeps waiting.
+   - 3d. Release-signed builds, the phone in airplane mode with Bluetooth back on: the phone says it could not
+     check the watch's secure hardware and to connect to the internet, and the watch stays without a wallet.
+     Online again, the same pairing sends the wallet.
+   - 3e. Without a PIN on the phone: the phone says to set a PIN in Bitkit first, and nothing is sent.
+   - 3f. Tap Pair on the phone and Cancel at once, three times in a row: the watch's Pair screen does not open by
+     itself with a code nobody confirms, and a fourth try is not refused with "Too many attempts".
+4. **Different wallet.** Restore another wallet on the watch and pair: both say "different wallet".
+5. **Erase a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair and
+   Erase Watch.
+   - Expected: within seconds the watch's wallet is gone; opening the app shows Wallet removed; the phone's row
+     reads Not paired.
+   - 5a. With the watch switched off: the phone shows the pending removal; switch the watch on and it erases
+     itself once it reconnects, without the app being opened.
+   - 5b. Tap Stop Waiting before switching the watch on: the phone forgets the watch, and the watch still erases
+     itself when it reconnects.
+   - 5c. Force-stop the watch app the moment the phone's erase is confirmed (`adb shell am force-stop`): at its
+     next launch the watch shows Wallet removed. The phone never reads "Not paired" while the watch still holds
+     its wallet; it may keep showing the erase as waiting, which Stop Waiting ends.
+6. **Settings push.** Paired, turn QuickPay off on the phone with the watch connected.
+   - Expected: a small invoice on the watch asks for the hold within seconds; the phone shows the watch's settings
+     as up to date.
+   - 6a. With the watch out of range: the phone shows "Settings not on watch yet"; back in range the watch follows
+     without either app being opened.
+7. **Unpair from each side**, and removing the wallet on the watch: the other side shows not paired each time.
+8. **Wipe the phone's wallet** (Settings › Reset): the watch shows not paired and keeps its wallet.
+9. **Release build has no socket.** With the `wearlink-socket` file created by hand in a release-signed build's
+   data (rooted device or emulator): the app still uses the Data Layer, and nothing listens on port 47115.

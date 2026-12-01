@@ -1,0 +1,19 @@
+<journey name="settings watch no watch connected">
+  <description>
+    A phone with no watch connected offers nothing to pair: Settings › General has the Watch row reading "Not
+    paired", and the sheet it opens says no watch is connected, with Pair Watch disabled. One phone emulator, with no Wear OS
+    watch connected to it and without the debug socket file (journeys/wear/README.md › Phone and watch over the
+    debug socket). Android only: bitkit-ios has no watch app yet. A mainnet build hides the row (unit of
+    `Env.isWatchLinkEnabled`), which no dev build can show.
+
+    Precondition: a dev build with a wallet, on Home.
+  </description>
+  <actions>
+    <action>Open Settings from the drawer (tag "HeaderMenu", then "DrawerSettings")</action>
+    <action>On the General tab, scroll to Watch (tag "PairedWatchSettings") and verify its value reads "Not paired"</action>
+    <action>Tap "PairedWatchSettings" and verify the Watch sheet opens: "PairedWatchStatus" is listed</action>
+    <action>Wait up to 10 s until "PairedWatchStatus" reads "No watch connected. Connect a Wear OS watch to this phone first."</action>
+    <action>Tap Pair Watch (tag "PairedWatchPair") and verify nothing starts: "PairedWatchPairConnecting" is not listed</action>
+    <action>Press Back and verify the sheet closes: "PairedWatchStatus" is not listed and "PairedWatchSettings" is</action>
+  </actions>
+</journey>

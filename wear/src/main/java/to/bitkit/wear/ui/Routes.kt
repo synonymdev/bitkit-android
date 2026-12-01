@@ -33,6 +33,9 @@ object Routes {
     const val ACTIVITY_DETAIL = "activity/{$ACTIVITY_PAYMENT_ID}"
     const val UNSUPPORTED = "unsupported"
 
+    /** The pairing with the phone: the confirmation code, and for a watch without a wallet the wallet's arrival. */
+    const val PAIR = "pair"
+
     fun restoreWord(index: Int): String = "restore/word/$index"
 
     fun send(input: String): String = "send?$SEND_INPUT=${Uri.encode(input)}"
