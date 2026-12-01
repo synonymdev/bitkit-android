@@ -9,8 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.2.0] - 2026-11-30
 
-If RC2 ships as Bitkit 3.2.0, `v3.2.0-rc2` will be its final Git tag.
-
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments, with an emergency exit that moves its balance on-chain without the Spark operators. #1697
 - Paykit contacts and payment requests can be paid from Spark, including contacts and requests that only accept on-chain bitcoin. #1754
