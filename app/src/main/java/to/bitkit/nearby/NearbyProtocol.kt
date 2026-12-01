@@ -19,7 +19,7 @@ object NearbyProtocol {
     const val CHUNK_SIZE = 512
     const val CHUNK_COUNT = 8
     const val MAX_REQUEST_BYTES = CHUNK_SIZE * CHUNK_COUNT
-    const val MIN_RSSI = -60
+    const val MIN_RSSI = -75
 
     /** The request as served, or null when it is empty or too large to serve. */
     fun encodeRequest(request: String): ByteArray? {

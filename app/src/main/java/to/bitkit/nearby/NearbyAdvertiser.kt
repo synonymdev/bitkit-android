@@ -145,7 +145,7 @@ class NearbyAdvertiser(
         val advertiser = bluetoothManager.adapter?.bluetoothLeAdvertiser ?: return onFailed()
         val settings = AdvertiseSettings.Builder()
             .setAdvertiseMode(AdvertiseSettings.ADVERTISE_MODE_LOW_LATENCY)
-            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_LOW)
+            .setTxPowerLevel(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH)
             .setConnectable(true)
             .build()
         val data = AdvertiseData.Builder()
