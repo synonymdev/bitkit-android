@@ -5,12 +5,14 @@
 
     Precondition: onboarded dev build wallet on Android 12 or later, Bluetooth on, Nearby payments on, and
     Nearby devices not allowed (`adb shell pm revoke to.bitkit.dev android.permission.BLUETOOTH_SCAN`, and the
-    same for BLUETOOTH_CONNECT and BLUETOOTH_ADVERTISE). Start on the wallet home screen.
+    same for BLUETOOTH_CONNECT and BLUETOOTH_ADVERTISE). NFC off (`adb shell svc nfc disable`; emulators have none),
+    since NFC alone also shows "Scan or tap to pay". Start on the wallet home screen.
   </description>
   <actions>
     <action>Tap Receive and wait for the QR code</action>
     <action>Verify a Nearby devices permission dialog appears and choose "Allow"</action>
     <action>Verify the label under the Receive buttons (testTag "ReceiveTapToPay") reads "Scan or tap to pay"</action>
+    <action>Run `adb shell dumpsys bluetooth_manager | grep "ongoing advertising"` and verify it reports 1 or more</action>
     <action>Close Receive and open it again; verify no permission dialog appears and "Scan or tap to pay" is shown</action>
   </actions>
 </journey>
