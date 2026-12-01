@@ -4,9 +4,9 @@
     "Scan or tap to pay" once it is allowed.
 
     Precondition: onboarded dev build wallet on Android 12 or later, Bluetooth on, Nearby payments on, and
-    Nearby devices not allowed and not blocked by earlier denials: for each of BLUETOOTH_SCAN, BLUETOOTH_CONNECT
-    and BLUETOOTH_ADVERTISE run `adb shell pm revoke to.bitkit.dev android.permission.<NAME>` and
-    `adb shell pm clear-permission-flags to.bitkit.dev android.permission.<NAME> user-set user-fixed`. NFC off (`adb shell svc nfc disable`; emulators have none),
+    Nearby devices not allowed and not blocked by earlier denials: for each PERMISSION in BLUETOOTH_SCAN, BLUETOOTH_CONNECT
+    and BLUETOOTH_ADVERTISE run `adb shell pm revoke to.bitkit.dev android.permission.PERMISSION` and
+    `adb shell pm clear-permission-flags to.bitkit.dev android.permission.PERMISSION user-set user-fixed`. NFC off (`adb shell svc nfc disable`; emulators have none),
     since NFC alone also shows "Scan or tap to pay". Start on the wallet home screen.
   </description>
   <actions>
