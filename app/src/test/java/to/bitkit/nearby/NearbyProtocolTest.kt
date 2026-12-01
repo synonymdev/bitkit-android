@@ -89,4 +89,10 @@ class NearbyProtocolTest {
         assertEquals("near", NearbyProtocol.closest(readings))
         assertNull(NearbyProtocol.closest(readings - "near" - "peak"))
     }
+
+    @Test
+    fun `keeps collecting while a phone has too few readings`() {
+        assertTrue(NearbyProtocol.needsMoreReadings(mapOf("slow" to listOf(-40, -41), "far" to listOf(-90, -91, -92))))
+        assertFalse(NearbyProtocol.needsMoreReadings(mapOf("far" to listOf(-90, -91, -92))))
+    }
 }

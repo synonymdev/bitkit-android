@@ -30,7 +30,8 @@ import kotlin.time.Duration.Companion.seconds
  *
  * While started it scans for the nearby service. From the first advertiser seen it collects
  * readings for [CANDIDATE_WINDOW], connects to the one with the strongest median signal at or above
- * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request.
+ * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request. While a phone has too few
+ * readings to judge, the window goes on, up to [MAX_CANDIDATE_WINDOW].
  * Only payment requests ([nearbyPaymentRequest]) reach [onRequest], on the main thread. A device is then
  * skipped for [RETRY_AFTER], so the scanner keeps listening for others, and reads the device again if the
  * screen stayed open after rejecting its request.
@@ -43,6 +44,7 @@ class NearbyScanner(
     private val devices = mutableMapOf<String, BluetoothDevice>()
     private val readings = mutableMapOf<String, MutableList<Int>>()
     private var isScanning = false
+    private var windowStartedAt = 0L
     private var isStarted = false
     private var session: ReadSession? = null
 
@@ -104,12 +106,20 @@ class NearbyScanner(
         val isFirst = readings.isEmpty()
         devices[device.address] = device
         readings.getOrPut(device.address) { mutableListOf() } += rssi
-        if (isFirst) handler.postDelayed(::connectToClosest, CANDIDATE_WINDOW.inWholeMilliseconds)
+        if (isFirst) {
+            windowStartedAt = nowMillis()
+            handler.postDelayed(::connectToClosest, CANDIDATE_WINDOW.inWholeMilliseconds)
+        }
     }
 
     @SuppressLint("MissingPermission") // Scheduled only by a started scanner.
     private fun connectToClosest() {
         val closest = NearbyProtocol.closest(readings)?.let(devices::get)
+        val isWindowOpen = nowMillis() - windowStartedAt < MAX_CANDIDATE_WINDOW.inWholeMilliseconds
+        if (closest == null && isStarted && isWindowOpen && NearbyProtocol.needsMoreReadings(readings)) {
+            handler.postDelayed(::connectToClosest, CANDIDATE_WINDOW.inWholeMilliseconds)
+            return
+        }
         devices.clear()
         readings.clear()
         if (closest == null || !isStarted) return
@@ -231,6 +241,7 @@ class NearbyScanner(
         const val TAG = "NearbyScanner"
         const val MTU = 517
         val CANDIDATE_WINDOW: Duration = 500.milliseconds
+        val MAX_CANDIDATE_WINDOW: Duration = 2.seconds
         val READ_TIMEOUT: Duration = 8.seconds
         val RETRY_AFTER: Duration = 10.seconds
         val SCAN_RETRY_DELAY: Duration = 5.seconds
