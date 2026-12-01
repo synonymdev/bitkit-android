@@ -30,8 +30,9 @@ import kotlin.time.Duration.Companion.seconds
  *
  * While started it scans for the nearby service. From the first advertiser seen it collects
  * readings for [CANDIDATE_WINDOW], connects to the one with the strongest median signal at or above
- * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request. While a phone has too few
- * readings to judge, the window goes on, up to [MAX_CANDIDATE_WINDOW].
+ * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request. While no phone qualifies yet
+ * and some phone has fewer than [NearbyProtocol.MIN_READINGS], the window goes on in [CANDIDATE_WINDOW]
+ * steps, up to [MAX_CANDIDATE_WINDOW].
  * Only payment requests ([nearbyPaymentRequest]) reach [onRequest], on the main thread. A device is then
  * skipped for [RETRY_AFTER], so the scanner keeps listening for others, and reads the device again if the
  * screen stayed open after rejecting its request.

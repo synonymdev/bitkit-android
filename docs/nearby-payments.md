@@ -44,9 +44,9 @@ advertiser and reads the request.
 - The request is the same URI as the NFC tag.
 - Advertising runs only while the Receive screen is in the foreground and the nearby setting is on.
 - Central: scans for the service UUID while a payment scanner is open, collects each advertiser's
-  RSSI for 500 ms (up to 2 s while one has fewer than 3 readings), connects to the one with the
-  strongest median (at least 3 readings) at or above -75 dBm, reads meta and the needed chunks,
-  then disconnects.
+  RSSI for 500 ms, connects to the one with the strongest median (at least 3 readings) at or above
+  -75 dBm, reads meta and the needed chunks, then disconnects. While none qualifies yet and some
+  advertiser has fewer than 3 readings, it keeps collecting in 500 ms steps, up to 2 s.
 - A request received over Bluetooth always opens the normal send review; QuickPay does not apply,
   because Bluetooth range lets a device that is not the merchant's answer.
 - Only `bitcoin:`, `lightning:` BOLT11 and USDT `ethereum:` requests are taken over Bluetooth. LNURL and

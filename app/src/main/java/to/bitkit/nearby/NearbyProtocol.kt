@@ -39,7 +39,7 @@ object NearbyProtocol {
         .maxByOrNull { it.second }
         ?.first
 
-    /** Whether a phone in [readings] still has fewer than [MIN_READINGS] values, so the window should go on. */
+    /** Whether a phone in [readings] has fewer than [MIN_READINGS] values; the window goes on while none qualifies. */
     fun <K> needsMoreReadings(readings: Map<K, List<Int>>): Boolean = readings.values.any { it.size < MIN_READINGS }
 
     /** The request as served, or null when it is empty or too large to serve. */
