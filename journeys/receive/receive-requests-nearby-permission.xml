@@ -1,0 +1,20 @@
+<journey name="receive requests nearby permission">
+  <description>
+    Receive asks for the Bluetooth advertise permission it needs instead of relying on the scanner. A wallet
+    can hold the scan and connect permissions without the advertise one, for example after a hardware wallet
+    screen asked for Bluetooth; the scanner then never prompts and Receive used to skip Bluetooth without a sign.
+    Android grants the missing permission without a dialog when the "Nearby devices" group is already allowed.
+
+    Precondition: onboarded dev build wallet on an emulator or device running Android 12 or later, Bluetooth
+    on, Nearby payments on, with `adb shell pm grant to.bitkit.dev android.permission.BLUETOOTH_SCAN`,
+    `adb shell pm grant to.bitkit.dev android.permission.BLUETOOTH_CONNECT` and
+    `adb shell pm revoke to.bitkit.dev android.permission.BLUETOOTH_ADVERTISE`. Start on the wallet home screen.
+  </description>
+  <actions>
+    <action>Run `adb shell dumpsys package to.bitkit.dev | grep BLUETOOTH_ADVERTISE` and verify it reads granted=false</action>
+    <action>Tap Receive and wait for the QR code; if a Nearby devices permission dialog appears, choose "Allow"</action>
+    <action>Run `adb shell dumpsys package to.bitkit.dev | grep BLUETOOTH_ADVERTISE` and verify it reads granted=true</action>
+    <action>Verify the label under the Receive buttons (testTag "ReceiveTapToPay") is shown</action>
+    <action>Run `adb shell dumpsys bluetooth_manager | grep -i -A3 "GATT Advertiser Map"` and verify it lists an advertiser while Receive stays open</action>
+  </actions>
+</journey>
