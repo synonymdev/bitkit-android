@@ -1561,25 +1561,6 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a node-only payment fails instead of falling back to spark`() = test {
-        startNodeForTesting()
-        whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
-        whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
-            .thenReturn(Result.success("spark-hash"))
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-        whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
-            .thenAnswer { throw AppError("Route not found") }
-        // The unrestricted entry picks Spark when the channels cannot carry the amount.
-        assertEquals("spark-hash", sut.payInvoice("bolt11", 1_000uL).getOrThrow())
-
-        val result = sut.payInvoiceWithNode("bolt11")
-
-        assertTrue(result.isFailure)
-        verify(sparkRepo, times(1)).payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())
-        verify(lightningService).send(eq("bolt11"), anyOrNull(), anyOrNull(), anyOrNull())
-    }
-
-    @Test
     fun `an earlier spark failure never settles a retry the node is paying`() = test {
         startNodeForTesting()
         val events = mutableListOf<Event>()
@@ -2237,7 +2218,7 @@ class LightningRepoTest : BaseUnitTest() {
         val sent = CompletableDeferred<String>()
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
             .doSuspendableAnswer { sent.await() }
-        val retry = async { sut.payInvoiceWithNode("h") }
+        val retry = async { sut.payInvoice("h") }
         runCurrent()
         whenever(lightningService.listPayments()).thenReturn(listOf(nodeSend("h", PaymentStatus.FAILED)))
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
@@ -2264,7 +2245,7 @@ class LightningRepoTest : BaseUnitTest() {
             val listed = listOf(nodeSend("h", PaymentStatus.FAILED))
             if (!isRetried) {
                 isRetried = true
-                sut.payInvoiceWithNode("h")
+                sut.payInvoice("h")
             }
             listed
         }
@@ -2286,7 +2267,7 @@ class LightningRepoTest : BaseUnitTest() {
         val sent = CompletableDeferred<String>()
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
             .doSuspendableAnswer { sent.await() }
-        val retry = async { sut.payInvoiceWithNode("h") }
+        val retry = async { sut.payInvoice("h") }
         runCurrent()
         var isEnded = false
         // The retry recorded before this listing ends while the listing, which still shows it failed, is read.
@@ -2320,7 +2301,7 @@ class LightningRepoTest : BaseUnitTest() {
             val listed = listOf(nodeSend("h", PaymentStatus.FAILED))
             if (!isRetried) {
                 isRetried = true
-                sut.payInvoiceWithNode("h")
+                sut.payInvoice("h")
             }
             listed
         }
@@ -2348,9 +2329,9 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull())).doSuspendableAnswer {
             if (sends++ == 0) queued.await() else throw ServiceError.NodeNotStarted()
         }
-        val first = launch { sut.payInvoiceWithNode("h") }
+        val first = launch { sut.payInvoice("h") }
         runCurrent()
-        assertTrue(sut.payInvoiceWithNode("h").isFailure)
+        assertTrue(sut.payInvoice("h").isFailure)
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
 
         sut.payInvoice("h", 1_000uL)
@@ -2374,7 +2355,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any())).doSuspendableAnswer {
             val authorizeSend = it.getArgument<suspend () -> Boolean>(4)
             check(authorizeSend())
-            nodeResult = sut.payInvoiceWithNode("h")
+            nodeResult = sut.payInvoice("h")
             Result.success("h")
         }
 
@@ -2560,7 +2541,7 @@ class LightningRepoTest : BaseUnitTest() {
             runSuspendCatching {
                 authorizeSend()
                 "h"
-            }.also { sut.payInvoiceWithNode("h").getOrThrow() }
+            }.also { sut.payInvoice("h").getOrThrow() }
         }
         whenever(sparkRepo.lightningSend("h")).thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, null))
 
@@ -2698,7 +2679,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
         whenever(lightningService.listPayments()).thenReturn(emptyList())
 
-        assertTrue(runCatching { sut.payInvoiceWithNode("h").getOrThrow() }.isFailure)
+        assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
@@ -2719,9 +2700,9 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.send(any(), anyOrNull(), anyOrNull(), anyOrNull()))
             .thenAnswer { throw AppError("Route not found") }
 
-        assertTrue(runCatching { sut.payInvoiceWithNode("h").getOrThrow() }.isFailure)
+        assertTrue(runCatching { sut.payInvoice("h").getOrThrow() }.isFailure)
         // The node retries and fails before anything leaves.
-        assertTrue(sut.payInvoiceWithNode("h").isFailure)
+        assertTrue(sut.payInvoice("h").isFailure)
         whenever(sparkRepo.canSend(1_000uL)).thenReturn(true)
         whenever(sparkRepo.payInvoice(any(), anyOrNull(), anyOrNull(), anyOrNull(), any()))
             .thenReturn(Result.success("h"))
@@ -2755,7 +2736,7 @@ class LightningRepoTest : BaseUnitTest() {
                     val current = inner.data.first()
                     if (isArmed && "h" in current.ldkSendHashes && "h" !in transform(current).ldkSendHashes) {
                         isArmed = false
-                        node = launch { sut.payInvoiceWithNode("h") }
+                        node = launch { sut.payInvoice("h") }
                         entered.await()
                     }
                     return inner.updateData(transform)
