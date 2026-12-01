@@ -6606,17 +6606,25 @@ class AppViewModel @Inject constructor(
                 it.payment(MethodId.Bolt11, Clock.System.now()).amount.atomic
             }.getOrNull()
         } ?: invoice.amountSatoshis
-        val quickPayHandled = handleQuickPayIfApplicable(
-            amountSats = amount,
-            invoice = invoice,
-            fromMainScanner = fromMainScanner,
-            suppressQuickPay = suppressQuickPay,
-            walletGeneration = walletGeneration,
-        )
-        if (quickPayHandled) return
 
+        // Checked before QuickPay, which pays without review. An open QuickPay payment of this invoice already holds
+        // its share of the balance, so it may reopen without it.
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
-        if (!lightningRepo.canSend(amount)) {
+        val canSend = lightningRepo.canSend(amount)
+        val canReopenQuickPay = !canSend &&
+            invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (canSend || canReopenQuickPay) {
+            val quickPayHandled = handleQuickPayIfApplicable(
+                amountSats = amount,
+                invoice = invoice,
+                fromMainScanner = fromMainScanner,
+                suppressQuickPay = suppressQuickPay,
+                walletGeneration = walletGeneration,
+            )
+            if (quickPayHandled) return
+        }
+        if (!canSend) {
             val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats
             val shortfall = amount.safe() - maxSendLightning.safe()
             toast(
