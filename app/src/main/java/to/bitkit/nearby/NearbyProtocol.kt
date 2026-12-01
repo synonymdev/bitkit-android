@@ -21,8 +21,23 @@ object NearbyProtocol {
     const val MAX_REQUEST_BYTES = CHUNK_SIZE * CHUNK_COUNT
     const val MIN_RSSI = -75
 
+    const val MIN_READINGS = 3
+
     /** Whether a phone seen at [rssi] dBm is close enough to read. */
     fun isInRange(rssi: Int): Boolean = rssi >= MIN_RSSI
+
+    /**
+     * The phone to read among [readings] (each phone's RSSI values over the selection window): the one with the
+     * strongest median, if that median is in range. A phone needs [MIN_READINGS] values, so one spike never wins.
+     */
+    fun <K> closest(readings: Map<K, List<Int>>): K? = readings
+        .mapNotNull { (key, values) ->
+            if (values.size < MIN_READINGS) return@mapNotNull null
+            val median = values.sorted()[(values.size - 1) / 2]
+            if (isInRange(median)) key to median else null
+        }
+        .maxByOrNull { it.second }
+        ?.first
 
     /** The request as served, or null when it is empty or too large to serve. */
     fun encodeRequest(request: String): ByteArray? {

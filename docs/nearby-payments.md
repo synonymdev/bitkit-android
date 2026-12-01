@@ -43,8 +43,9 @@ advertiser and reads the request.
 - Maximum request size: 4096 bytes.
 - The request is the same URI as the NFC tag.
 - Advertising runs only while the Receive screen is in the foreground and the nearby setting is on.
-- Central: scans for the service UUID while a payment scanner is open, connects to the strongest
-  advertiser at or above -75 dBm, reads meta and the needed chunks, then disconnects.
+- Central: scans for the service UUID while a payment scanner is open, collects each advertiser's
+  RSSI for 500 ms, connects to the one with the strongest median (at least 3 readings) at or above
+  -75 dBm, reads meta and the needed chunks, then disconnects.
 - A request received over Bluetooth always opens the normal send review; QuickPay does not apply,
   because Bluetooth range lets a device that is not the merchant's answer.
 - Only `bitcoin:`, `lightning:` BOLT11 and USDT `ethereum:` requests are taken over Bluetooth. LNURL and

@@ -28,19 +28,20 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Finds the closest nearby Bitkit wallet that serves a payment request and reads that request.
  *
- * While started it scans for the nearby service. Once an advertiser at or above
- * [NearbyProtocol.MIN_RSSI] is seen, it waits [CANDIDATE_WINDOW] for others, connects to the
- * strongest one and reads the request. Only payment requests ([nearbyPaymentRequest]) reach
- * [onRequest], on the main thread. A device is then skipped for [RETRY_AFTER], so the scanner keeps listening for
- * others, and reads the device again if the screen stayed open after rejecting its request.
+ * While started it scans for the nearby service. From the first advertiser seen it collects
+ * readings for [CANDIDATE_WINDOW], connects to the one with the strongest median signal at or above
+ * [NearbyProtocol.MIN_RSSI] ([NearbyProtocol.closest]) and reads the request.
+ * Only payment requests ([nearbyPaymentRequest]) reach [onRequest], on the main thread. A device is then
+ * skipped for [RETRY_AFTER], so the scanner keeps listening for others, and reads the device again if the
+ * screen stayed open after rejecting its request.
  */
 class NearbyScanner(
     private val context: Context,
     private val onRequest: (String) -> Unit,
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val candidates = mutableMapOf<String, Pair<BluetoothDevice, Int>>()
-    private val skippedUntil = mutableMapOf<String, Long>()
+    private val devices = mutableMapOf<String, BluetoothDevice>()
+    private val readings = mutableMapOf<String, MutableList<Int>>()
     private var isScanning = false
     private var isStarted = false
     private var session: ReadSession? = null
@@ -72,8 +73,8 @@ class NearbyScanner(
         handler.removeCallbacksAndMessages(null)
         session?.close()
         session = null
-        candidates.clear()
-        skippedUntil.clear()
+        devices.clear()
+        readings.clear()
     }
 
     @SuppressLint("MissingPermission") // Scheduled only by a started scanner.
@@ -98,20 +99,20 @@ class NearbyScanner(
     }
 
     private fun onCandidate(device: BluetoothDevice, rssi: Int) {
-        if (!isStarted || session != null || !NearbyProtocol.isInRange(rssi)) return
-        val until = skippedUntil[device.address]
-        if (until != null && nowMillis() < until) return
-        val isFirst = candidates.isEmpty()
-        val previous = candidates[device.address]?.second
-        if (previous == null || rssi > previous) candidates[device.address] = device to rssi
+        if (!isStarted || session != null) return
+        if (NearbySkips.isSkipped(device.address, nowMillis())) return
+        val isFirst = readings.isEmpty()
+        devices[device.address] = device
+        readings.getOrPut(device.address) { mutableListOf() } += rssi
         if (isFirst) handler.postDelayed(::connectToClosest, CANDIDATE_WINDOW.inWholeMilliseconds)
     }
 
     @SuppressLint("MissingPermission") // Scheduled only by a started scanner.
     private fun connectToClosest() {
-        val closest = candidates.values.maxByOrNull { it.second }?.first ?: return
-        candidates.clear()
-        if (!isStarted) return
+        val closest = NearbyProtocol.closest(readings)?.let(devices::get)
+        devices.clear()
+        readings.clear()
+        if (closest == null || !isStarted) return
         stopScan()
         session = ReadSession(closest).also { it.open() }
     }
@@ -125,7 +126,7 @@ class NearbyScanner(
         if (request != null && payment == null) {
             Logger.warn("Ignored nearby request that is not a payment", context = TAG)
         }
-        skippedUntil[device.address] = nowMillis() + RETRY_AFTER.inWholeMilliseconds
+        NearbySkips.skip(device.address, nowMillis() + RETRY_AFTER.inWholeMilliseconds)
         if (!isStarted) return
         if (payment != null) onRequest(payment)
         startScan()
@@ -229,9 +230,23 @@ class NearbyScanner(
     private companion object {
         const val TAG = "NearbyScanner"
         const val MTU = 517
-        val CANDIDATE_WINDOW: Duration = 400.milliseconds
+        val CANDIDATE_WINDOW: Duration = 500.milliseconds
         val READ_TIMEOUT: Duration = 8.seconds
         val RETRY_AFTER: Duration = 10.seconds
         val SCAN_RETRY_DELAY: Duration = 5.seconds
     }
+}
+
+/**
+ * When each device may be read again. It outlives a [NearbyScanner], since screens stop and recreate theirs when
+ * they come back (Back from the send review), and would otherwise read the same phone again at once.
+ */
+internal object NearbySkips {
+    private val skippedUntil = mutableMapOf<String, Long>()
+
+    fun skip(address: String, untilMillis: Long) {
+        skippedUntil[address] = untilMillis
+    }
+
+    fun isSkipped(address: String, nowMillis: Long): Boolean = (skippedUntil[address] ?: 0) > nowMillis
 }
