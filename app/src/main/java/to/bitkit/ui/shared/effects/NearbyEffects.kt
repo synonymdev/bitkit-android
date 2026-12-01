@@ -40,9 +40,9 @@ import to.bitkit.ui.settingsViewModel
 import to.bitkit.utils.Logger
 
 /**
- * The Android 12+ "Nearby devices" group, or location before Android 12, which scanning needs. Every Bluetooth
- * prompt asks for the whole set: a partial grant lets the scanner and hardware wallets work while Receive cannot
- * advertise, and nothing would ask again. Receive still requests what it lacks for wallets granted in part earlier.
+ * Permissions requested from the scanner's Bluetooth button: the Android 12+ "Nearby devices" group, or location
+ * before Android 12, which scanning needs. A wallet can still hold scan and connect without advertise (hardware
+ * wallets ask for those two only), so Receive and the scanner request the advertise permissions it lacks.
  */
 val nearbyPermissions: Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
     arrayOf(

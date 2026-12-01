@@ -1,5 +1,7 @@
 package to.bitkit.ui.screens.trezor
 
+import android.Manifest
+import android.os.Build
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -64,15 +66,23 @@ import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
-import to.bitkit.ui.shared.effects.nearbyPermissions
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.copyToClipboard
 import com.synonym.bitkitcore.Network as BitkitCoreNetwork
 
-/** The whole "Nearby devices" group, as everywhere, so pairing never leaves Receive unable to advertise. */
-private val bluetoothPermissions: List<String> = nearbyPermissions.toList()
+private val bluetoothPermissions: List<String>
+    get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        listOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        )
+    } else {
+        listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+    }
 
 @Composable
 fun TrezorScreen(navController: NavController) {

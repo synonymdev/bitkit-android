@@ -1,7 +1,9 @@
 package to.bitkit.ui.sheets.hardware
 
+import android.Manifest
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -37,7 +39,6 @@ import to.bitkit.ui.components.SheetSize
 import to.bitkit.ui.components.modelNameRes
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.scaffold.AppAlertDialog
-import to.bitkit.ui.shared.effects.nearbyPermissions
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.composableWithDefaultTransitions
@@ -46,8 +47,18 @@ import to.bitkit.viewmodels.AppViewModel
 
 private const val TAG = "HardwareSheet"
 
-/** The whole "Nearby devices" group, as everywhere, so pairing never leaves Receive unable to advertise. */
-private val bluetoothPermissions: List<String> = nearbyPermissions.toList()
+/** Runtime nearby-devices permissions needed to BLE-scan: SCAN + CONNECT on Android 12+, else fine location. */
+private val bluetoothPermissions: List<String>
+    get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        listOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+        )
+    } else {
+        listOf(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+        )
+    }
 
 /**
  * Entry point for the hardware-wallet connect flow opened from the home suggestion card and the
