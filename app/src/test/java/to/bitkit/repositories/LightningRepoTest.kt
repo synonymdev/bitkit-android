@@ -1032,6 +1032,36 @@ class LightningRepoTest : BaseUnitTest() {
         verify(lightningService, times(1)).stop()
     }
 
+    @Test
+    fun `stopDebounced waits for a node hold and stops once it is released`() = test {
+        startNodeForTesting()
+        sut.holdNode()
+
+        sut.stopDebounced()
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS)
+        testScheduler.advanceUntilIdle()
+        verify(lightningService, never()).stop()
+
+        sut.releaseNode()
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS)
+        testScheduler.advanceUntilIdle()
+        verify(lightningService).stop()
+    }
+
+    @Test
+    fun `a stop deferred by a node hold is dropped when the app returns`() = test {
+        startNodeForTesting()
+        sut.holdNode()
+        sut.stopDebounced()
+        testScheduler.advanceUntilIdle()
+
+        sut.cancelPendingStop()
+        sut.releaseNode()
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService, never()).stop()
+    }
+
     // Regression: a brief background and foreground cycle must not tear the node down and rebuild it
     @Test
     fun `a background and foreground cycle within the debounce window never stops the node`() = test {

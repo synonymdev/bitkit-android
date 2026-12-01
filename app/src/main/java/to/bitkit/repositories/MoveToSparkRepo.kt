@@ -511,6 +511,8 @@ class MoveToSparkRepo internal constructor(
                     it.settles(paymentHash, paymentId.get())
                 }
             }
+            // A part failed by the node stopping, as a background stop does, is no route failure to halve for.
+            val stopsAtSend = lightningRepo.stopRequests
             val sentId = lightningRepo.payInvoiceOverLdk(
                 bolt11 = quote.invoice,
                 paymentHash = paymentHash,
@@ -527,7 +529,7 @@ class MoveToSparkRepo internal constructor(
             if (event != null) reportedPaymentHashes += paymentHash
             when (event) {
                 is Event.PaymentSuccessful -> event.moved(quote.amountSats)
-                is Event.PaymentFailed if event.reason in NO_ROUTE_REASONS ->
+                is Event.PaymentFailed if event.reason in NO_ROUTE_REASONS && lightningRepo.stopRequests == stopsAtSend ->
                     throw MoveToSparkError.TooLarge(quote.amountSats, reason = event.reason)
                 is Event.PaymentFailed -> throw MoveToSparkError.PaymentFailed(event.reason)
                 else -> {

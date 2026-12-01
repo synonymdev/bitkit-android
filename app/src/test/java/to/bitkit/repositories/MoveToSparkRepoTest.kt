@@ -432,6 +432,18 @@ class MoveToSparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a part failed by the node stopping fails the move without halving the next part`() = test {
+        channelsRouting(50_000uL, maxPaySats = 30_000uL)
+        whenever(lightningRepo.stopRequests).thenReturn(0L, 1L)
+        val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)
+
+        val result = sut.moveAll(plan)
+
+        assertIs<MoveToSparkError.PaymentFailed>(result.exceptionOrNull())
+        verify(lightningRepo, times(1)).payInvoiceOverLdk(any(), any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
     fun `a split move drops the failed parts it moved in smaller parts from Activity`() = test {
         channelsRouting(50_000uL, maxPaySats = 30_000uL, distinctParts = true)
         val plan = MoveToSparkPlan(sut.quoteAll().getOrThrow().firstPart, feeSats = 100uL)

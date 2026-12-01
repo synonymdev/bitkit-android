@@ -213,7 +213,18 @@ class LightningRepo @Inject constructor(
 
     /** Counts [stop] calls, so a start can tell a stop ran since its caller checked. */
     private val stopRequestCount = AtomicLong(0)
+
+    /** Counts the node stops requested so far, so work can tell the node stopped under it. */
+    val stopRequests: Long get() = stopRequestCount.get()
+
     private val pendingStopLock = Any()
+
+    /** Critical work running on the node, such as a move to Spark; a background stop waits until the last one ends. */
+    private var nodeHolds = 0
+
+    /** A background stop came due while [nodeHolds] kept the node, so the last release stops it. */
+    private var isStopDeferred = false
+
     private val lifecycleMutex = Mutex()
 
     /** Starts called and not returned yet, also while one waits for a stop to finish or between its retries. */
@@ -872,12 +883,35 @@ class LightningRepo @Inject constructor(
     fun stopDebounced() = synchronized(pendingStopLock) {
         val job = scope.launch {
             delay(BACKGROUND_STOP_DELAY)
+            val isHeld = synchronized(pendingStopLock) { (nodeHolds > 0).also { isStopDeferred = it } }
+            if (isHeld) {
+                Logger.info("Deferred background stop while critical work holds the node", context = TAG)
+                return@launch
+            }
             stop()
         }
         pendingStopJob.getAndSet(job)?.cancel()
     }
 
-    fun cancelPendingStop() = synchronized(pendingStopLock) { pendingStopJob.getAndSet(null)?.cancel() }
+    fun cancelPendingStop() = synchronized(pendingStopLock) {
+        isStopDeferred = false
+        pendingStopJob.getAndSet(null)?.cancel()
+    }
+
+    /**
+     * Keeps the node running for critical work, such as a move to Spark run by its worker: a background stop that comes
+     * due meanwhile waits for [releaseNode].
+     */
+    fun holdNode() = synchronized(pendingStopLock) { nodeHolds += 1 }
+
+    /** Ends a [holdNode]; the last one schedules the background stop it deferred. */
+    fun releaseNode() {
+        val stopsNow = synchronized(pendingStopLock) {
+            nodeHolds = (nodeHolds - 1).coerceAtLeast(0)
+            (nodeHolds == 0 && isStopDeferred).also { if (it) isStopDeferred = false }
+        }
+        if (stopsNow) stopDebounced()
+    }
 
     suspend fun stop(): Result<Unit> = withContext(bgDispatcher) {
         stopRequestCount.incrementAndGet()

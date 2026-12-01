@@ -2,7 +2,9 @@ package to.bitkit.ui.settings.lightning
 
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -37,6 +39,7 @@ class MoveToSparkViewModelTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val walletRepo = mock<WalletRepo>()
     private val closeChannelUseCase = mock<CloseChannelUseCase>()
+    private val moveToSparkWork = mock<MoveToSparkWork>()
 
     private val plan = MoveToSparkPlan(MoveToSparkQuote("lnbcrt1spark", amountSats = 50_000uL, feeSats = 10uL), 10uL)
     private val firstMove = MoveToSparkOutcome.InFlight(50_000uL, paymentHash = "hash_1", paymentId = "id_1")
@@ -52,12 +55,16 @@ class MoveToSparkViewModelTest : BaseUnitTest() {
             moveToSparkRepo,
             lightningRepo,
             walletRepo,
-            closeChannelUseCase
+            closeChannelUseCase,
+            moveToSparkWork,
         )
     }
 
     @Before
     fun setUp() {
+        // The worker runs the move it is handed at once, as WorkManager does with an expedited request.
+        doAnswer { CoroutineScope(testDispatcher).launch { manager.runPendingMove() } }
+            .whenever(moveToSparkWork).enqueue()
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
         whenever(moveToSparkRepo.movableSats()).thenReturn(0uL)
         whenever { moveToSparkRepo.movableSatsSettled() }.doSuspendableAnswer { moveToSparkRepo.movableSats() }

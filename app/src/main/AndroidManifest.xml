@@ -82,6 +82,12 @@
             android:enabled="true"
             android:exported="false" />
 
+        <!-- Workers that run critical work in the foreground, such as a move to Spark -->
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
+
         <service
             android:name=".androidServices.NdefTagService"
             android:exported="true"

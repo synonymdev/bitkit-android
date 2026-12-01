@@ -604,3 +604,4 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
+- ALWAYS offload critical work that must finish (payments, fund moves, channel closes and the like) to a WorkManager worker, expedited and promoted to the foreground when it can outlast the expedited time limit, and hold the node with `LightningRepo.holdNode()`/`releaseNode()` while it runs; NEVER run it in a scope tied to the app's or a screen's lifecycle (`viewModelScope`, a composable's scope, or app-scope work the background node stop cuts off). `MoveToSparkWorker` is the reference

@@ -18,17 +18,20 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.MoveToSparkError
 import to.bitkit.repositories.MoveToSparkMath
 import to.bitkit.repositories.MoveToSparkOutcome
+import to.bitkit.repositories.MoveToSparkPlan
 import to.bitkit.repositories.MoveToSparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.usecases.CloseChannelUseCase
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * Holds the Update Spending Balance modal's state for the app's lifetime, so a move and its outcome outlive the modal:
- * leaving while the payment is under way no longer stops the wait, and opening the modal again shows that move. Once a
- * move settles, it closes the channels the move emptied.
+ * leaving while the payment is under way no longer stops the wait, and opening the modal again shows that move. The
+ * move itself runs in [MoveToSparkWorker], so the app going to the background does not stop it. Once a move settles,
+ * it closes the channels the move emptied.
  */
 @Singleton
 class MoveToSparkManager @Inject constructor(
@@ -37,6 +40,7 @@ class MoveToSparkManager @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val walletRepo: WalletRepo,
     private val closeChannelUseCase: CloseChannelUseCase,
+    private val moveToSparkWork: MoveToSparkWork,
 ) {
     companion object {
         private const val TAG = "MoveToSparkManager"
@@ -51,7 +55,12 @@ class MoveToSparkManager @Inject constructor(
     private val generation = AtomicInteger(0)
     private val latestScreen = AtomicInteger(0)
     private var quoteJob: Job? = null
-    private var moveJob: Job? = null
+
+    /** The move [move] hands to [MoveToSparkWorker], taken by its [runPendingMove]. */
+    private val pendingMove = AtomicReference<PendingMove?>(null)
+
+    /** The wait for a part the worker left in flight. */
+    private var lateWaitJob: Job? = null
 
     private val _hasRetainedMove = MutableStateFlow(false)
 
@@ -112,7 +121,9 @@ class MoveToSparkManager @Inject constructor(
     fun resetForWipe() {
         generation.incrementAndGet()
         quoteJob?.cancel()
-        moveJob?.cancel()
+        pendingMove.set(null)
+        moveToSparkWork.cancel()
+        lateWaitJob?.cancel()
         keepsOutcome = false
         isMoveInFlight = false
         movedBeforeRest = null
@@ -160,45 +171,68 @@ class MoveToSparkManager @Inject constructor(
         isMoveInFlight = true
         lastMovedSats = null
         _uiState.update { confirm.copy(isMoving = true) }
-        moveJob = scope.launch {
-            val paymentsBefore = lightningRepo.listPaymentsOrNull()
-            try {
-                moveToSparkRepo.moveAll(plan).fold(
-                    onSuccess = { outcome ->
-                        val inFlight = outcome as? MoveToSparkOutcome.InFlight
-                        val settled = inFlight?.let {
-                            async(start = CoroutineStart.UNDISPATCHED) { moveToSparkRepo.awaitSettled(it) }
+        pendingMove.set(PendingMove(plan, channelsBefore, moveGeneration))
+        moveToSparkWork.enqueue()
+    }
+
+    /**
+     * Runs the move [move] handed over, until its parts settle, fail or time out; a part still in flight is waited for
+     * afterwards, outside the worker. Returns false when no move waits, as after the process restarted.
+     */
+    suspend fun runPendingMove(): Boolean {
+        val pending = pendingMove.getAndSet(null) ?: return false
+        val (plan, channelsBefore, moveGeneration) = pending
+        var waitsLate = false
+        val paymentsBefore = lightningRepo.listPaymentsOrNull()
+        try {
+            moveToSparkRepo.moveAll(plan).fold(
+                onSuccess = { outcome ->
+                    val inFlight = outcome as? MoveToSparkOutcome.InFlight
+                    val settled = inFlight?.let {
+                        scope.async(start = CoroutineStart.UNDISPATCHED) { moveToSparkRepo.awaitSettled(it) }
+                    }
+                    val done = done(outcome)
+                    if (done == null) {
+                        requote(moveGeneration, outcome as? MoveToSparkOutcome.Moved)
+                    } else if (generation.get() == moveGeneration) {
+                        _uiState.update { done }
+                    }
+                    if (outcome is MoveToSparkOutcome.Moved) closeEmptied(channelsBefore, paymentsBefore)
+                    if (inFlight != null && settled != null) {
+                        waitsLate = true
+                        lateWaitJob = scope.launch {
+                            try {
+                                settled.await().let {
+                                    showLateOutcome(it, inFlight.earlierSats, moveGeneration)
+                                    if (it.isSuccess || inFlight.earlierSats > 0uL) {
+                                        closeEmptied(channelsBefore, paymentsBefore)
+                                    }
+                                }
+                            } finally {
+                                settled.cancel()
+                                if (generation.get() == moveGeneration) isMoveInFlight = false
+                            }
                         }
-                        val done = done(outcome)
-                        if (done == null) {
-                            requote(moveGeneration, outcome as? MoveToSparkOutcome.Moved)
-                        } else if (generation.get() == moveGeneration) {
-                            _uiState.update { done }
-                        }
-                        if (outcome is MoveToSparkOutcome.Moved) closeEmptied(channelsBefore, paymentsBefore)
-                        settled?.await()?.let {
-                            showLateOutcome(it, inFlight.earlierSats, moveGeneration)
-                            if (it.isSuccess || inFlight.earlierSats > 0uL) closeEmptied(channelsBefore, paymentsBefore)
-                        }
-                    },
-                    onFailure = { error ->
-                        if (error is MoveToSparkError.FeeRose) {
-                            // As elsewhere when a fee rises, the modal shows the new fee for what is left.
-                            val moved = error.movedSats.takeIf { it > 0uL }
-                                ?.let { MoveToSparkOutcome.Moved(it, error.feeSats) }
-                            if (moved != null) closeEmptied(channelsBefore, paymentsBefore)
-                            requote(moveGeneration, moved)
-                        } else if (generation.get() == moveGeneration) {
-                            // Try Again quotes from the channels, which may still hold the failed part.
-                            refreshChannels()
-                            _uiState.update { error.toUiState() }
-                        }
-                    },
-                )
-            } finally {
-                if (generation.get() == moveGeneration) isMoveInFlight = false
-            }
+                    }
+                },
+                onFailure = { error ->
+                    if (error is MoveToSparkError.FeeRose) {
+                        // As elsewhere when a fee rises, the modal shows the new fee for what is left.
+                        val moved = error.movedSats.takeIf { it > 0uL }
+                            ?.let { MoveToSparkOutcome.Moved(it, error.feeSats) }
+                        requote(moveGeneration, moved)
+                        if (moved != null) closeEmptied(channelsBefore, paymentsBefore)
+                    } else if (generation.get() == moveGeneration) {
+                        // Try Again quotes from the channels, which may still hold the failed part.
+                        refreshChannels()
+                        _uiState.update { error.toUiState() }
+                    }
+                },
+            )
+        } finally {
+            if (!waitsLate && generation.get() == moveGeneration) isMoveInFlight = false
         }
+        return true
     }
 
     private suspend fun done(outcome: MoveToSparkOutcome, waitsForHtlcs: Boolean = false): MoveToSparkUiState.Done? {
@@ -228,8 +262,8 @@ class MoveToSparkManager @Inject constructor(
         MoveToSparkLastAttempt(movedSats, leftSats = heldMsat / 1000uL)
     }
 
-    private fun closeEmptied(channelsBefore: List<ChannelDetails>, paymentsBefore: List<PaymentDetails>?) {
-        scope.launch { closeChannelUseCase.closeEmptiedByMove(channelsBefore, paymentsBefore) }
+    private suspend fun closeEmptied(channelsBefore: List<ChannelDetails>, paymentsBefore: List<PaymentDetails>?) {
+        closeChannelUseCase.closeEmptiedByMove(channelsBefore, paymentsBefore)
     }
 
     private suspend fun showLateOutcome(
@@ -263,3 +297,9 @@ class MoveToSparkManager @Inject constructor(
         else -> MoveToSparkUiState.Failed(MoveToSparkFailure.UNKNOWN)
     }
 }
+
+private data class PendingMove(
+    val plan: MoveToSparkPlan,
+    val channelsBefore: List<ChannelDetails>,
+    val generation: Int,
+)
