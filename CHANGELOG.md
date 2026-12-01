@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [3.2.0] - 2026-11-30
 
+If RC2 ships as Bitkit 3.2.0, `v3.2.0-rc2` will be its final Git tag.
+
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments, with an emergency exit that moves its balance on-chain without the Spark operators. #1697
 - Paykit contacts and payment requests can be paid from Spark, including contacts and requests that only accept on-chain bitcoin. #1754
@@ -562,8 +564,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - About screen (content merged into Support) #857
 - Standalone General, Security, and Advanced settings screens (merged into tabs) #857
 
-[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0...HEAD
-[3.2.0]: https://github.com/synonymdev/bitkit-android/compare/v3.1.1...v3.2.0
+[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0-rc2...HEAD
+[3.2.0]: https://github.com/synonymdev/bitkit-android/compare/v3.1.1...v3.2.0-rc2
 [3.1.1]: https://github.com/synonymdev/bitkit-android/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-android/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/synonymdev/bitkit-android/compare/v3.0.0..v3.0.1
