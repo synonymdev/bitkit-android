@@ -34,6 +34,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.OwnInvoiceStore
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.data.UncertainSendStore
 import to.bitkit.wear.di.IoDispatcher
@@ -71,6 +72,7 @@ class PaymentsRepo @Inject constructor(
     private val ownInvoiceStore: OwnInvoiceStore,
     private val uncertainSendStore: UncertainSendStore,
     private val quickPayRepo: QuickPayRepo,
+    private val sendMonitor: SendMonitor,
 ) {
     companion object {
         private const val TAG = "PaymentsRepo"
@@ -227,6 +229,16 @@ class PaymentsRepo @Inject constructor(
             }
             findReceipt(invoice)?.let { send(it) }
         }.first().toWatchPayment()
+    }
+
+    /**
+     * The payment of [invoice] as Spark lists it now, or null when it lists none. Fails when the list cannot be
+     * read, so a caller never takes an unread list for an unpaid invoice.
+     */
+    suspend fun findPaid(invoice: ReceiveInvoice): Result<WatchPayment?> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            sparkService.listPayments().firstOrNull { it.isReceiptOf(invoice) }?.toWatchPayment()
+        }
     }
 
     private suspend fun findReceipt(invoice: ReceiveInvoice): Payment? =
@@ -451,8 +463,18 @@ class PaymentsRepo @Inject constructor(
      *
      * A send that [skipConfirmation] counted against the QuickPay limit is taken out of the count again when it
      * fails with a [SendError] other than [SendError.Unknown].
+     *
+     * While it runs, [SendMonitor.isSending] says so to the whole process.
      */
-    suspend fun send(prepared: PreparedSend): Result<WatchPayment> = sendScope.async {
+    suspend fun send(prepared: PreparedSend): Result<WatchPayment> {
+        // Counted before the send leaves the caller, and until it ends, also when the caller went away meanwhile.
+        sendMonitor.begin()
+        val send = sendScope.async { sendCounted(prepared) }
+        send.invokeOnCompletion { sendMonitor.end() }
+        return send.await()
+    }
+
+    private suspend fun sendCounted(prepared: PreparedSend): Result<WatchPayment> =
         runSuspendCatching {
             // Another send holds the wallet: nothing of this request is sent, so it is not reported as under way.
             if (!sendMutex.tryLock()) throw SendError.Busy()
@@ -485,7 +507,6 @@ class PaymentsRepo @Inject constructor(
                 quickPayRepo.release(reservation)
             }
         }
-    }.await()
 
     /**
      * Syncs with Spark, so its list shows what the phone sent from the same wallet as far as Spark's operators tell.

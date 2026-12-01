@@ -38,8 +38,9 @@ class FakeNetworkMonitor(isOnline: Boolean = true) : NetworkMonitor {
     override val isOnline = MutableStateFlow(isOnline)
 }
 
-class FakeNfcMonitor(state: NfcState = NfcState.On) : NfcMonitor {
+class FakeNfcMonitor(state: NfcState = NfcState.On, hasCardEmulation: Boolean = true) : NfcMonitor {
     override val state = MutableStateFlow(state)
+    override val hasCardEmulation = MutableStateFlow(hasCardEmulation)
 }
 
 class FakeDeviceLock(

@@ -1,5 +1,6 @@
 package to.bitkit.wear.repositories
 
+import android.nfc.NfcAdapter
 import breez_sdk_spark.FeePolicy
 import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentStatus
@@ -35,6 +36,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
 import to.bitkit.wear.data.FakeUncertainSendStore
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.models.PaymentState
 import to.bitkit.wear.models.PreparedSend
@@ -42,6 +44,8 @@ import to.bitkit.wear.models.ReceiveError
 import to.bitkit.wear.models.ReceiveInvoice
 import to.bitkit.wear.models.SendError
 import to.bitkit.wear.models.SendRequest
+import to.bitkit.wear.nfc.NdefCodec
+import to.bitkit.wear.nfc.nfcPaymentUri
 import to.bitkit.wear.services.InputDecoder
 import to.bitkit.wear.services.SparkError
 import to.bitkit.wear.services.SparkFixtures
@@ -58,6 +62,7 @@ import to.bitkit.wear.services.SparkSync
 import to.bitkit.wear.services.WalletSelfSendGuard
 import to.bitkit.wear.services.WatchSparkService
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wear.ui.LaunchRequest
 import java.math.BigInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -83,6 +88,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     private val uncertainSends = FakeUncertainSendStore()
     private val decoder = FakeInputDecoder()
     private val quickPayRepo = mock<QuickPayRepo>()
+    private val sendMonitor = SendMonitor()
 
     private lateinit var sut: PaymentsRepo
 
@@ -106,6 +112,7 @@ class PaymentsRepoTest : BaseUnitTest() {
             ownInvoices,
             uncertainSends,
             quickPayRepo,
+            sendMonitor,
         )
     }
 
@@ -120,6 +127,7 @@ class PaymentsRepoTest : BaseUnitTest() {
             ownInvoices,
             uncertainSends,
             quickPayRepo,
+            sendMonitor,
         )
     }
 
@@ -189,6 +197,24 @@ class PaymentsRepoTest : BaseUnitTest() {
         whenever(sparkService.listPayments(anyOrNull())).thenReturn(listOf(receipt("paid")))
 
         assertEquals("paid", sut.awaitPaid(invoice()).id)
+    }
+
+    @Test
+    fun `an invoice's payment is found in spark's list, and none when it lists none`() = test {
+        assertNull(sut.findPaid(invoice()).getOrThrow())
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(receipt("other", paymentHash = "ff".repeat(32)), receipt("paid")))
+
+        assertEquals("paid", sut.findPaid(invoice()).getOrThrow()?.id)
+    }
+
+    @Test
+    fun `a list that cannot be read is no answer about an invoice's payment`() = test {
+        whenever(sparkService.listPayments(anyOrNull()))
+            .doSuspendableAnswer { throw SdkException.NetworkException("reset") }
+
+        assertTrue(sut.findPaid(invoice()).isFailure)
     }
 
     @Test
@@ -349,6 +375,25 @@ class PaymentsRepoTest : BaseUnitTest() {
 
         assertIs<SendError.OwnInvoice>(sut.parse(BOLT11).exceptionOrNull())
         assertIs<SendError.OwnInvoice>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+        verify(sparkService, never()).prepareSend(any(), anyOrNull())
+    }
+
+    @Test
+    fun `the watch's own receive invoice, read back from its nfc tag, is refused and never priced`() = test {
+        whenever(sparkService.receiveBolt11(null, "", PaymentsRepo.INVOICE_EXPIRY_SECS)).thenReturn(BOLT11)
+        decoder.inputs[BOLT11] = lightning(BOLT11, amountSats = 500uL)
+        val invoice = sut.createInvoice().getOrThrow()
+        // The tag as the receive QR offers it, and as a tap on it reaches the send flow.
+        val uri = nfcPaymentUri(invoice.bolt11)!!
+        val tapped = LaunchRequest.from(
+            NfcAdapter.ACTION_NDEF_DISCOVERED,
+            data = uri,
+            open = null,
+            tagTexts = NdefCodec.decodeTexts(NdefCodec.encodeUriMessage(uri)),
+        )
+        val input = assertIs<LaunchRequest.Send>(tapped).input
+
+        assertIs<SendError.OwnInvoice>(sut.parse(input).exceptionOrNull())
         verify(sparkService, never()).prepareSend(any(), anyOrNull())
     }
 
@@ -1110,6 +1155,31 @@ class PaymentsRepoTest : BaseUnitTest() {
 
         verify(sparkService).send(any(), any())
         assertEquals(noted, uncertainSends.sends.keys)
+    }
+
+    @Test
+    fun `a send is under way for the whole process until it ends, also after its caller is cancelled`() = test {
+        val release = CompletableDeferred<Payment>()
+        whenever(sparkService.send(any(), any())).doSuspendableAnswer { release.await() }
+        assertFalse(sendMonitor.isSending.value)
+        val caller = launch { sut.send(preparedSend()) }
+        assertTrue(sendMonitor.isSending.value)
+
+        caller.cancel()
+        assertTrue(sendMonitor.isSending.value)
+
+        release.complete(payment("key-0", PaymentStatus.COMPLETED))
+        assertFalse(sendMonitor.isSending.value)
+    }
+
+    @Test
+    fun `a send that is refused is no longer under way`() = test {
+        val prepared = preparedSend()
+        walletState.update { it.copy(status = WalletStatus.Offline) }
+
+        assertIs<SendError.NotReady>(sut.send(prepared).exceptionOrNull())
+
+        assertFalse(sendMonitor.isSending.value)
     }
 
     @Test
