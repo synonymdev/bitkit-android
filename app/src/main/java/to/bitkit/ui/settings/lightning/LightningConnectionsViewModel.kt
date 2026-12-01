@@ -42,7 +42,6 @@ import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.LogsRepo
-import to.bitkit.repositories.MoveToSparkMath
 import to.bitkit.repositories.SparkDeposit
 import to.bitkit.repositories.SparkExitEarlierAddress
 import to.bitkit.repositories.SparkExitRepo
@@ -65,7 +64,6 @@ class LightningConnectionsViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val sparkRepo: SparkRepo,
     private val sparkExitRepo: SparkExitRepo,
-    private val moveToSparkManager: MoveToSparkManager,
     private val healthRepo: HealthRepo,
 ) : ViewModel() {
 
@@ -114,13 +112,9 @@ class LightningConnectionsViewModel @Inject constructor(
                 lightningRepo.lastKnownChannels,
                 sparkRepo.state,
                 sparkExitRepo.state,
-                combine(
-                    moveToSparkManager.hasRetainedMove,
-                    healthRepo.healthState.map { it.internet == HealthState.READY }.distinctUntilChanged(),
-                    ::Pair,
-                ),
-            ) { lightningState, channels, sparkState, exitState, (hasRetainedMove, isOnline) ->
-                ConnectionsSnapshot(lightningState, channels, sparkState, exitState, hasRetainedMove, isOnline)
+                healthRepo.healthState.map { it.internet == HealthState.READY }.distinctUntilChanged(),
+            ) { lightningState, channels, sparkState, exitState, isOnline ->
+                ConnectionsSnapshot(lightningState, channels, sparkState, exitState, isOnline)
             }.collect { snapshot ->
                 val (lightningState, channels, sparkState) = snapshot
                 val isNodeRunning = lightningState.nodeLifecycleState.isRunning()
@@ -137,10 +131,6 @@ class LightningConnectionsViewModel @Inject constructor(
                             .reversed().toImmutableList(),
                         localBalance = calculateLocalBalance(channels).safe() + sparkState.shownSpendingSats.safe(),
                         remoteBalance = channels.calculateRemoteBalance(),
-                        // The cached channels outlive a stopped node; the move reads the live ones.
-                        // A move left while it ran keeps its way back to its result, also once nothing is left to move.
-                        canMoveToSpark = snapshot.hasRetainedMove ||
-                            MoveToSparkMath.canMove(lightningState.channels, sparkState),
                         spark = sparkState.toUi(
                             lightningRepo,
                             snapshot.exitState.showsResult,
@@ -260,8 +250,6 @@ data class LightningConnectionsUiState(
     val remoteBalance: ULong = 0u,
     val spark: SparkUi? = null,
     val isSparkReceiving: Boolean = false,
-    /** The channels hold a balance that can move to Spark, which Blocktank's channel closes make the cheaper path. */
-    val canMoveToSpark: Boolean = false,
 )
 
 /** The Spark wallet shown as a connection, present once it holds a balance or a deposit. */
@@ -337,7 +325,6 @@ private data class ConnectionsSnapshot(
     val channels: List<ChannelDetails>,
     val sparkState: SparkState,
     val exitState: SparkExitState,
-    val hasRetainedMove: Boolean,
     val isOnline: Boolean,
 )
 
