@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving funds to Spark now shows as a Move to Spark entry in Activity and keeps going after you leave its screen. #1819
 - App Status shows Spark's connection, and Lightning Connection no longer reports an error while Spark carries Lightning payments. #1831
 - App Status shows an emergency exit while it runs. #1832
+- Bitkit can wake in the background for contact payment requests when Background Payments is on. #1847
 - Pay by holding your phone near a payment terminal or another phone over NFC, and send or receive with nearby Bitkit wallets over Bluetooth. #1883
 
 ### Changed
@@ -62,13 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed force transfer progress offering no way to pay the emergency fees from savings after their fee rose before the payment went out. #1856
 - App Status no longer shows Lightning Connection as using Spark while an emergency exit runs. #1880
 - Fixed profile links that pubky.app would refuse blocking the profile save: the link sheet now shows what to fix before saving, and Edit Profile points to an existing link that needs fixing. #1882
-- Restoring a Pubky profile preserves its saved tags when the profile initially loads without them. #1884
 - Funds in transfer to spending through Spark follows the new design, and the Home transfer and Savings banners open the transfer or emergency exit in progress. #1901
 - QuickPay now asks for confirmation instead of paying automatically when an invoice is opened again after QuickPay was turned off. #1902
 - A fast transfer to spending keeps its speed, its changed-fee prompt and its early claim after the app is reopened, and the transfer banner opens it at once. #1905
 - Fixed contact payment requests with a Lightning invoice from a public node failing to open when the invoice carried no route hints. #1911
-- Profile edits save sooner while Bitkit updates contact payment details in the background. #1945
-- Profile edits save faster when payment details sync in the background. #1951
+- Profile edits save sooner while Bitkit updates contact payment details in the background. #1951
 - Payments now stop if QuickPay's wallet lock lapses, or a payment request's contact is blocked, while the send is being prepared, on Lightning and on-chain. #1962
 - An edited Receive amount and note now stay on the request when Bitkit returns from the background. #1971
 - Fixed the transfer to savings staying in progress forever after a force close that left only dust, and showing the channel size instead of your balance. #1973
