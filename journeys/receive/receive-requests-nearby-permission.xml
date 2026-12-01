@@ -4,15 +4,16 @@
     "Scan or tap to pay" once it is allowed.
 
     Precondition: onboarded dev build wallet on Android 12 or later, Bluetooth on, Nearby payments on, and
-    Nearby devices not allowed (`adb shell pm revoke to.bitkit.dev android.permission.BLUETOOTH_SCAN`, and the
-    same for BLUETOOTH_CONNECT and BLUETOOTH_ADVERTISE). NFC off (`adb shell svc nfc disable`; emulators have none),
+    Nearby devices not allowed and not blocked by earlier denials: for each of BLUETOOTH_SCAN, BLUETOOTH_CONNECT
+    and BLUETOOTH_ADVERTISE run `adb shell pm revoke to.bitkit.dev android.permission.<NAME>` and
+    `adb shell pm clear-permission-flags to.bitkit.dev android.permission.<NAME> user-set user-fixed`. NFC off (`adb shell svc nfc disable`; emulators have none),
     since NFC alone also shows "Scan or tap to pay". Start on the wallet home screen.
   </description>
   <actions>
     <action>Tap Receive and wait for the QR code</action>
     <action>Verify a Nearby devices permission dialog appears and choose "Allow"</action>
     <action>Verify the label under the Receive buttons (testTag "ReceiveTapToPay") reads "Scan or tap to pay"</action>
-    <action>Run `adb shell dumpsys bluetooth_manager | grep -A30 "Ongoing advertising:" | grep -i "cb0e128"` and verify it prints Bitkit's nearby service UUID, so the advertisement is Bitkit's and not another app's</action>
+    <action>Run `adb shell dumpsys bluetooth_manager | sed -n '/Ongoing advertising:/,/GATT Client Map/p' | grep -i "cb0e128"` and verify it prints Bitkit's nearby service UUID, so the advertisement is Bitkit's and not another app's</action>
     <action>Close Receive and open it again; verify no permission dialog appears and "Scan or tap to pay" is shown</action>
   </actions>
 </journey>
