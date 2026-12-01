@@ -1931,12 +1931,6 @@ class LightningRepo @Inject constructor(
         return !isWiped()
     }
 
-    /** Pays [bolt11] from the node's channels only, for a send quoted on them that must never fall back to Spark. */
-    suspend fun payInvoiceWithNode(bolt11: String): Result<PaymentId> {
-        val paymentHash = runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
-        return payInvoiceWithLdk(bolt11, null, paymentHash, null, null) { true }
-    }
-
     /**
      * The node's pending or paid send of [bolt11]. While the node can't list its payments (stopped or not started yet),
      * a send it started for the invoice may be live or paid, and its event may never come, so the node not started yet
