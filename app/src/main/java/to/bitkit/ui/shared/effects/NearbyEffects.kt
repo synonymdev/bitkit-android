@@ -42,7 +42,7 @@ import to.bitkit.utils.Logger
 /**
  * Permissions requested from the scanner's Bluetooth button: the Android 12+ "Nearby devices" group, or location
  * before Android 12, which scanning needs. A wallet can still hold scan and connect without advertise (hardware
- * wallets ask for those two only), so Receive and the scanner request the advertise permissions it lacks.
+ * wallets ask for those two only), so Receive and the scanner request the whole group when advertise is missing.
  */
 val nearbyPermissions: Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
     arrayOf(
@@ -262,20 +262,32 @@ internal fun shouldScannerRequestAdvertisePermission(
 ): Boolean = isNearbyEnabled && scanState == BluetoothState.ON && advertiseState == BluetoothState.NEEDS_PERMISSION
 
 /**
- * Asks once per screen for the advertise permissions. Android grants them without a dialog when the
- * "Nearby devices" group is already allowed, and stops showing the dialog after it was denied twice.
+ * Asks once per screen for the whole "Nearby devices" group, so allowing it from Receive also lets the scanner
+ * scan. Android grants it without a dialog when part of the group is already allowed, and stops showing the
+ * dialog after it was denied twice. A request Android drops because another permission dialog is open, such as
+ * the scanner's camera request, returns no results; it is asked again once the screen resumes.
  */
 @Composable
 internal fun RequestAdvertisePermissionEffect(shouldRequest: Boolean, onResult: () -> Unit) {
     val currentOnResult by rememberUpdatedState(onResult)
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+    var hasRequested by rememberSaveable { mutableStateOf(false) }
+    var resumes by remember { mutableIntStateOf(0) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        if (results.isEmpty()) hasRequested = false
         currentOnResult()
     }
-    var hasRequested by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(shouldRequest) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumes++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(shouldRequest, resumes) {
         if (!shouldRequest || hasRequested) return@LaunchedEffect
         hasRequested = true
-        Logger.info("Requesting nearby advertise permissions", context = "NearbyEffects")
-        launcher.launch(advertisePermissions)
+        Logger.info("Requesting nearby permissions", context = "NearbyEffects")
+        launcher.launch(nearbyPermissions)
     }
 }

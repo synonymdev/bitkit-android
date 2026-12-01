@@ -60,9 +60,10 @@ class NearbyAdvertisePermissionTest {
     }
 
     @Test
-    fun `receive advertises once the advertise permission is granted`() {
+    fun `allowing the nearby devices group lets receive advertise and the scanner scan`() {
         shadowOf(app).grantPermissions(*nearbyPermissions)
 
         assertEquals(BluetoothState.ON, app.bluetoothState(NearbyRole.ADVERTISE))
+        assertEquals(BluetoothState.ON, app.bluetoothState(NearbyRole.SCAN))
     }
 }
