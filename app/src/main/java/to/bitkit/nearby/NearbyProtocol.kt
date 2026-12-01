@@ -21,6 +21,9 @@ object NearbyProtocol {
     const val MAX_REQUEST_BYTES = CHUNK_SIZE * CHUNK_COUNT
     const val MIN_RSSI = -75
 
+    /** Whether a phone seen at [rssi] dBm is close enough to read. */
+    fun isInRange(rssi: Int): Boolean = rssi >= MIN_RSSI
+
     /** The request as served, or null when it is empty or too large to serve. */
     fun encodeRequest(request: String): ByteArray? {
         val bytes = request.toByteArray(Charsets.UTF_8)

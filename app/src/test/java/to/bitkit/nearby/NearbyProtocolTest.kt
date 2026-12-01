@@ -2,6 +2,7 @@ package to.bitkit.nearby
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,5 +68,12 @@ class NearbyProtocolTest {
     @Test
     fun `decode fails when chunks do not match the length`() {
         assertNull(NearbyProtocol.decode(listOf("abc".toByteArray()), 4))
+    }
+
+    @Test
+    fun `reads phones down to -75 dBm`() {
+        assertTrue(NearbyProtocol.isInRange(-74))
+        assertTrue(NearbyProtocol.isInRange(-75))
+        assertFalse(NearbyProtocol.isInRange(-76))
     }
 }

@@ -98,7 +98,7 @@ class NearbyScanner(
     }
 
     private fun onCandidate(device: BluetoothDevice, rssi: Int) {
-        if (!isStarted || session != null || rssi < NearbyProtocol.MIN_RSSI) return
+        if (!isStarted || session != null || !NearbyProtocol.isInRange(rssi)) return
         val until = skippedUntil[device.address]
         if (until != null && nowMillis() < until) return
         val isFirst = candidates.isEmpty()
