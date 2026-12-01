@@ -12,7 +12,7 @@
     <action>Tap Receive and wait for the QR code</action>
     <action>Verify a Nearby devices permission dialog appears and choose "Allow"</action>
     <action>Verify the label under the Receive buttons (testTag "ReceiveTapToPay") reads "Scan or tap to pay"</action>
-    <action>Run `adb shell dumpsys bluetooth_manager | grep "ongoing advertising"` and verify it reports 1 or more</action>
+    <action>Run `adb shell dumpsys bluetooth_manager | grep -A30 "Ongoing advertising:" | grep -i "cb0e128"` and verify it prints Bitkit's nearby service UUID, so the advertisement is Bitkit's and not another app's</action>
     <action>Close Receive and open it again; verify no permission dialog appears and "Scan or tap to pay" is shown</action>
   </actions>
 </journey>

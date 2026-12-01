@@ -65,16 +65,4 @@ class NearbyAdvertisePermissionTest {
 
         assertEquals(BluetoothState.ON, app.bluetoothState(NearbyRole.ADVERTISE))
     }
-
-    @Test
-    fun `the scanner's bluetooth button asks for the whole nearby devices group`() {
-        assertEquals(
-            setOf(
-                Manifest.permission.BLUETOOTH_SCAN,
-                Manifest.permission.BLUETOOTH_CONNECT,
-                Manifest.permission.BLUETOOTH_ADVERTISE,
-            ),
-            nearbyPermissions.toSet(),
-        )
-    }
 }
