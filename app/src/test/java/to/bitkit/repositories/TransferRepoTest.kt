@@ -91,7 +91,6 @@ class TransferRepoTest : BaseUnitTest() {
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever(lightningRepo.nodeEvents).thenReturn(nodeEvents)
         whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(emptyList()))
-        whenever { activityService.isChannelCloseEvicted(any()) }.thenReturn(false)
 
         sut = TransferRepo(
             bgDispatcher = testDispatcher,
@@ -1335,7 +1334,6 @@ class TransferRepoTest : BaseUnitTest() {
         whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
-        whenever(activityService.isChannelCloseEvicted(ID_CHANNEL)).thenReturn(true)
         whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
 
         val result = sut.syncTransferStates()

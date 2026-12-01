@@ -314,8 +314,9 @@ class TransferRepo @Inject constructor(
             }
 
             if (!hasBalance) {
+                // A coop close's output needs no sweep, so a pending one means a force close replaced it.
                 val isForceClose = transfer.type == TransferType.FORCE_CLOSE ||
-                    (transfer.type == TransferType.COOP_CLOSE && channelId != null && isCloseReplaced(channelId))
+                    balanceDetails.pendingBalancesFromChannelClosures.any { it.channelId() == channelId }
                 if (isForceClose) {
                     settleForceClose(transfer, channelId, balanceDetails.pendingBalancesFromChannelClosures)
                 } else {
