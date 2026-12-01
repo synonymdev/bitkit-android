@@ -33,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
 import to.bitkit.ext.findActivity
 import to.bitkit.ext.startActivityAppSettings
@@ -41,17 +42,20 @@ import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Text13Up
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.effects.BluetoothState
 import to.bitkit.ui.shared.effects.NearbyRole
 import to.bitkit.ui.shared.effects.NearbyScanEffect
 import to.bitkit.ui.shared.effects.NfcReaderEffect
 import to.bitkit.ui.shared.effects.NfcState
+import to.bitkit.ui.shared.effects.RequestAdvertisePermissionEffect
 import to.bitkit.ui.shared.effects.isNearbyPaused
 import to.bitkit.ui.shared.effects.nearbyPermissions
 import to.bitkit.ui.shared.effects.openNfcSettings
 import to.bitkit.ui.shared.effects.rememberBluetoothState
 import to.bitkit.ui.shared.effects.rememberNfcState
 import to.bitkit.ui.shared.effects.rememberNfcStoppedByCamera
+import to.bitkit.ui.shared.effects.shouldScannerRequestAdvertisePermission
 import to.bitkit.ui.theme.Colors
 
 /**
@@ -100,6 +104,13 @@ fun rememberNearbyScanSources(
     val nfcState = rememberNfcState()
     val isNfcStoppedByCamera = rememberNfcStoppedByCamera(nfcState)
     val bluetoothState = rememberBluetoothState(NearbyRole.SCAN, refreshKey)
+    val advertiseState = rememberBluetoothState(NearbyRole.ADVERTISE, refreshKey)
+    val isNearbyEnabled by settingsViewModel?.isNearbyPaymentsEnabled?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) }
+    RequestAdvertisePermissionEffect(
+        shouldRequest = shouldScannerRequestAdvertisePermission(isNearbyEnabled, bluetoothState, advertiseState),
+        onResult = { refreshKey++ },
+    )
 
     var permissionRequested by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(

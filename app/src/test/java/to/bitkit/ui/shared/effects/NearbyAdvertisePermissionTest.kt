@@ -12,6 +12,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @Config(sdk = [34])
@@ -36,6 +37,26 @@ class NearbyAdvertisePermissionTest {
         assertEquals(BluetoothState.NEEDS_PERMISSION, app.bluetoothState(NearbyRole.ADVERTISE))
         val state = app.bluetoothState(NearbyRole.ADVERTISE)
         assertTrue(shouldRequestAdvertisePermission(isNearbyEnabled = true, uri = "lightning:lnbcrt1p", state))
+    }
+
+    @Test
+    fun `scanner asks for the advertise permission when scanning is allowed but advertising is not`() {
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_ADVERTISE)
+        val scan = app.bluetoothState(NearbyRole.SCAN)
+        val advertise = app.bluetoothState(NearbyRole.ADVERTISE)
+
+        assertTrue(shouldScannerRequestAdvertisePermission(isNearbyEnabled = true, scan, advertise))
+        assertFalse(shouldScannerRequestAdvertisePermission(isNearbyEnabled = false, scan, advertise))
+    }
+
+    @Test
+    fun `scanner does not ask while scanning itself still needs permission`() {
+        shadowOf(app).denyPermissions(*nearbyPermissions)
+        val scan = app.bluetoothState(NearbyRole.SCAN)
+        val advertise = app.bluetoothState(NearbyRole.ADVERTISE)
+
+        assertFalse(shouldScannerRequestAdvertisePermission(isNearbyEnabled = true, scan, advertise))
     }
 
     @Test

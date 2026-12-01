@@ -252,11 +252,21 @@ internal fun shouldRequestAdvertisePermission(
 ): Boolean = isNearbyEnabled && uri != null && bluetoothState == BluetoothState.NEEDS_PERMISSION
 
 /**
- * Asks once per Receive screen for the advertise permissions. Android grants them without a dialog when the
+ * Whether the scanner asks for the advertise permissions Receive needs: when scanning is already allowed, so its
+ * Bluetooth button never shows, but advertising is not. Android grants them without a dialog in that case.
+ */
+internal fun shouldScannerRequestAdvertisePermission(
+    isNearbyEnabled: Boolean,
+    scanState: BluetoothState,
+    advertiseState: BluetoothState,
+): Boolean = isNearbyEnabled && scanState == BluetoothState.ON && advertiseState == BluetoothState.NEEDS_PERMISSION
+
+/**
+ * Asks once per screen for the advertise permissions. Android grants them without a dialog when the
  * "Nearby devices" group is already allowed, and stops showing the dialog after it was denied twice.
  */
 @Composable
-private fun RequestAdvertisePermissionEffect(shouldRequest: Boolean, onResult: () -> Unit) {
+internal fun RequestAdvertisePermissionEffect(shouldRequest: Boolean, onResult: () -> Unit) {
     val currentOnResult by rememberUpdatedState(onResult)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         currentOnResult()
@@ -265,7 +275,7 @@ private fun RequestAdvertisePermissionEffect(shouldRequest: Boolean, onResult: (
     LaunchedEffect(shouldRequest) {
         if (!shouldRequest || hasRequested) return@LaunchedEffect
         hasRequested = true
-        Logger.info("Requesting nearby advertise permissions for Receive", context = "NearbyEffects")
+        Logger.info("Requesting nearby advertise permissions", context = "NearbyEffects")
         launcher.launch(advertisePermissions)
     }
 }
