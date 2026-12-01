@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothGatt
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothManager
+import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
 import android.os.Looper
@@ -58,7 +59,9 @@ class NearbyAdvertiserTest {
 
         reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
 
-        verify(advertiser).startAdvertising(any(), any(), any())
+        val settings = argumentCaptor<AdvertiseSettings>()
+        verify(advertiser).startAdvertising(settings.capture(), any(), any())
+        assertEquals(AdvertiseSettings.ADVERTISE_TX_POWER_HIGH, settings.lastValue.txPowerLevel)
         assertEquals(0, failures)
     }
 
