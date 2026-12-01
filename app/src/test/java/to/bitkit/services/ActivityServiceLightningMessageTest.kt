@@ -139,6 +139,16 @@ class ActivityServiceLightningMessageTest : BaseUnitTest() {
         assertEquals(PaymentState.FAILED, (row as Activity.Lightning).v1.status)
     }
 
+    @Test
+    fun `payment sync keeps a succeeded row over an older pending snapshot`() = coreTest {
+        row = Activity.Lightning(sent(status = PaymentState.SUCCEEDED, message = "", fee = 1uL, preimage = "pre"))
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+
+        sut().syncLdkNodePaymentsToActivities(listOf(payment().copy(status = PaymentStatus.PENDING)))
+
+        assertEquals(PaymentState.SUCCEEDED, (row as Activity.Lightning).v1.status)
+    }
+
     private fun coreTest(block: suspend () -> Unit) = test {
         ServiceQueue.CORE.background {
             mockStatic(Class.forName(BITKIT_CORE_FFI_CLASS)).use { native ->

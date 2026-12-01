@@ -66,7 +66,6 @@ class QuickPayRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val currencyRepo: CurrencyRepo,
     private val lightningRepo: LightningRepo,
-    private val moveToSparkRepo: MoveToSparkRepo,
     private val pendingPaymentRepo: PendingPaymentRepo,
     private val invoiceParser: QuickPayInvoiceParser,
     private val paymentLookup: QuickPayPaymentLookup,
@@ -400,10 +399,6 @@ class QuickPayRepo @Inject constructor(
                 return PreparePayResult.REJECTED
             }
         }
-        if (moveToSparkRepo.needsUpdateToSend(invoice.amountSats)) {
-            reject(session.id, invoice.amountSats, QuickPayRejection.SPENDING_BALANCE_UPDATE_REQUIRED)
-            return PreparePayResult.REJECTED
-        }
         val keepHashes = opsByKey.values.map { it.invoiceHash }.toSet()
         val reservation = spend.reserve(invoiceHash, prepared.amountCents, prepared.capCents, keepHashes)
         if (reservation == null) {
@@ -465,11 +460,7 @@ class QuickPayRepo @Inject constructor(
 
     private suspend fun dispatchBolt11(invoice: ResolvedInvoice, op: InFlightOp, canDispatch: () -> Boolean) {
         var isAuthorizationLapsed = false
-        lightningRepo.payInvoiceAuthorizedAtSubmission(
-            invoice.bolt11,
-            sats = null,
-            isAuthorizedAtSubmission = { canDispatch() && !moveToSparkRepo.needsUpdateToSend(op.displaySats) },
-        ) {
+        lightningRepo.payInvoiceAuthorizedAtSubmission(invoice.bolt11, sats = null, canDispatch) {
             isAuthorizationLapsed = !canDispatch()
             !isAuthorizationLapsed && tryMarkDispatched(op)
         }.fold(
@@ -519,9 +510,6 @@ class QuickPayRepo @Inject constructor(
         }
         val capCents = quickPayCapCents(current.quickPayAmount, current.quickPayDailyLimitMultiplier)
         if (spend.snapshot().spentCents > capCents) return QuickPayRejection.DAILY_CAP
-        if (moveToSparkRepo.needsUpdateToSend(op.displaySats)) {
-            return QuickPayRejection.SPENDING_BALANCE_UPDATE_REQUIRED
-        }
         return null
     }
 
@@ -1078,7 +1066,6 @@ class QuickPayRepo @Inject constructor(
         DAILY_CAP,
         RESERVE_FAILED,
         SETTINGS_UNREADABLE,
-        SPENDING_BALANCE_UPDATE_REQUIRED,
     }
 
     private enum class PreparePayResult { LIVE, RECOVERED, FRESH, REJECTED }

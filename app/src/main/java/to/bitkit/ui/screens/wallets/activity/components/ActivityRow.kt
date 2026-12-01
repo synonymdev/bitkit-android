@@ -31,7 +31,6 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import to.bitkit.R
-import to.bitkit.ext.isMoveToSpark
 import to.bitkit.ext.isSent
 import to.bitkit.ext.isTransfer
 import to.bitkit.ext.timestamp
@@ -87,9 +86,6 @@ fun ActivityRow(
         is Activity.Onchain -> item.v1.txId
     }.lowercase()
     val receiptStatus = receiptStatuses[paymentId].takeIf { item.txType() == PaymentType.RECEIVED }
-    val moveHashes by appViewModel?.moveToSparkHashes?.collectAsStateWithLifecycle(initialValue = emptySet())
-        ?: remember { mutableStateOf(emptySet()) }
-    val isMoveToSpark = item.isMoveToSpark(moveHashes)
 
     val status: PaymentState? = when (item) {
         is Activity.Lightning -> item.v1.status
@@ -107,13 +103,11 @@ fun ActivityRow(
     val isTransfer = item.isTransfer()
     val activityListViewModel = activityListViewModel
     var isCpfpChild by remember { mutableStateOf(false) }
-    val resolvedTitle = if (isMoveToSpark) {
-        stringResource(R.string.wallet__activity_move_to_spark)
-    } else {
-        title.takeIf { shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild) }
+    val resolvedTitle = title.takeIf {
+        shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
     }
     val resolvedContact = contact.takeIf {
-        !isMoveToSpark && shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
+        shouldUseContactActivityTitle(item, status, isTransfer, isCpfpChild)
     }
 
     LaunchedEffect(item) {
@@ -130,7 +124,6 @@ fun ActivityRow(
             size = 40.dp,
             isCpfpChild = isCpfpChild,
             isHardware = isHardware,
-            isMoveToSpark = isMoveToSpark,
             contact = resolvedContact,
         )
         HorizontalSpacer(16.dp)
@@ -148,11 +141,6 @@ fun ActivityRow(
             )
             val context = LocalContext.current
             val subtitleText = when (item) {
-                is Activity.Lightning if isMoveToSpark -> when (item.v1.status) {
-                    PaymentState.FAILED -> stringResource(R.string.wallet__activity_failed)
-                    PaymentState.PENDING -> stringResource(R.string.wallet__activity_pending)
-                    PaymentState.SUCCEEDED -> activityTimeText(timestamp)
-                }
                 is Activity.Lightning -> item.v1.message.ifEmpty { activityTimeText(timestamp) }
                 is Activity.Onchain -> {
                     when {

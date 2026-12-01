@@ -897,51 +897,6 @@ class ActivityService(
         }
     }
 
-    private suspend fun dropRetriedBefore(paymentId: String) {
-        val retried = cacheStore.data.first().moveToSparkRetriedBefore[paymentId.lowercase()] ?: return
-        retried.forEach { cacheStore.addActivityToDeletedList(it) }
-        cacheStore.takeMoveRetriedBefore(paymentId)
-        retried.forEach { hash ->
-            runSuspendCatching {
-                if (getActivityById(walletId = defaultWalletId, activityId = hash) != null) {
-                    deleteActivityById(walletId = defaultWalletId, activityId = hash)
-                }
-            }.onFailure { Logger.warn("Failed to drop the retried move part '$hash' from Activity", it, context = TAG) }
-        }
-    }
-
-    private suspend fun writeLightning(payment: PaymentDetails, ln: LightningActivity) {
-        if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
-            updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))
-        } else {
-            upsertActivity(Activity.Lightning(ln))
-        }
-        // A retried move part dropped while this sync wrote it leaves again.
-        if (ln.status != PaymentState.SUCCEEDED) dropsRetriedMovePart(payment)
-    }
-
-    private suspend fun dropsRetriedMovePart(payment: PaymentDetails): Boolean {
-        val paymentId = payment.id
-        // A smaller move part that settled after a restart still drops the failures of the larger parts it replaced;
-        // one that failed keeps them.
-        if (payment.direction == PaymentDirection.OUTBOUND) {
-            when (payment.status) {
-                PaymentStatus.SUCCEEDED -> dropRetriedBefore(paymentId)
-                PaymentStatus.FAILED -> cacheStore.takeMoveRetriedBefore(paymentId)
-                PaymentStatus.PENDING -> Unit
-            }
-        }
-        // A move's part that did not route, whose amount smaller parts then moved, is no failed payment to show.
-        val cache = cacheStore.data.first()
-        if (!cache.isActivityDeleted(paymentId, defaultWalletId) || paymentId.lowercase() !in cache.moveToSparkHashes) {
-            return false
-        }
-        if (getActivityById(walletId = defaultWalletId, activityId = paymentId) != null) {
-            deleteActivityById(walletId = defaultWalletId, activityId = paymentId)
-        }
-        return true
-    }
-
     private suspend fun processBolt11(
         kind: PaymentKind.Bolt11,
         payment: PaymentDetails,
@@ -955,19 +910,12 @@ class ActivityService(
             return
         }
 
-        if (dropsRetriedMovePart(payment)) return
-
         val pendingMessage = payment.id.takeIf { payment.direction == PaymentDirection.OUTBOUND }
             ?.let { cacheStore.data.first().pendingLightningMessages[it] }
 
-        // A send whose hash we received in Spark paid our own invoice, a move to Spark; once it succeeds it replaces
-        // that receive.
-        val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)?.takeUnless {
-            it is Activity.Lightning && it.v1.txType == PaymentType.RECEIVED &&
-                payment.direction == PaymentDirection.OUTBOUND && state == PaymentState.SUCCEEDED
-        }
-        // Another attempt of the same invoice, or the Spark receive of a move, already settled it; a pending or failed
-        // update never undoes that success.
+        val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)
+        // Another attempt of the same invoice, or an older snapshot read before the success was saved, never undoes
+        // that success.
         if (existingActivity is Activity.Lightning && existingActivity.v1.status == PaymentState.SUCCEEDED &&
             state != PaymentState.SUCCEEDED
         ) {
@@ -982,13 +930,10 @@ class ActivityService(
         }
         if (existingActivity is Activity.Lightning) {
             val statusChanging = existingActivity.v1.status != state
-            // The Spark receive of a move can settle the send before the node's routing fee is recorded.
-            val feeChanging = payment.feePaidMsat?.let { msatFloorOf(it) != existingActivity.v1.fee } == true
             val needsPrivateContactAttribution = existingActivity.v1.contact == null &&
                 payment.direction == PaymentDirection.INBOUND
             if ((existingActivity.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
                 !statusChanging &&
-                !feeChanging &&
                 !needsPrivateContactAttribution
             ) {
                 return
@@ -1028,7 +973,11 @@ class ActivityService(
         }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
 
         if (existingActivity != Activity.Lightning(ln)) invalidatePaykitContactBackfill()
-        writeLightning(payment, ln)
+        if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
+            updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))
+        } else {
+            upsertActivity(Activity.Lightning(ln))
+        }
 
         if (pendingMessage != null) cacheStore.removePendingLightningMessage(payment.id)
     }

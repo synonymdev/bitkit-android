@@ -86,7 +86,6 @@ object LightningConnectionsTestTags {
 fun LightningConnectionsScreen(
     navController: NavController,
     viewModel: LightningConnectionsViewModel,
-    onClickMoveToSpark: () -> Unit,
 ) {
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -106,7 +105,6 @@ fun LightningConnectionsScreen(
             navController.navigateTo(Routes.ChannelDetail(channelUi.details.channelId))
         },
         onClickSpark = { navController.navigateTo(Routes.SparkDetail) },
-        onClickMoveToSpark = onClickMoveToSpark,
         onRefresh = {
             viewModel.onPullToRefresh()
         },
@@ -122,7 +120,6 @@ private fun Content(
     onClickExportLogs: () -> Unit = {},
     onClickChannel: (ChannelUi) -> Unit = {},
     onClickSpark: () -> Unit = {},
-    onClickMoveToSpark: () -> Unit = {},
     onRefresh: () -> Unit = {},
 ) {
     var showClosed by remember { mutableStateOf(false) }
@@ -228,15 +225,6 @@ private fun Content(
                             onClickChannel = onClickChannel,
                         )
                         uiState.spark?.let { SparkItem(spark = it, onClick = onClickSpark) }
-                    }
-
-                    if (uiState.canMoveToSpark) {
-                        VerticalSpacer(16.dp)
-                        PrimaryButton(
-                            text = stringResource(R.string.lightning__move_to_spark__nav_title),
-                            onClick = onClickMoveToSpark,
-                            modifier = Modifier.testTag("MoveToSpark")
-                        )
                     }
 
                     // Closed Channels Section

@@ -73,7 +73,6 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
-import to.bitkit.repositories.MoveToSparkMath
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.Routes.ExternalConnection
@@ -237,7 +236,6 @@ import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.ForceTransferSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
-import to.bitkit.ui.sheets.MoveToSparkSheet
 import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
@@ -725,10 +723,6 @@ fun ContentView(
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
                         Sheet.ForceTransfer -> ForceTransferSheet(appViewModel, transferViewModel)
-                        Sheet.MoveToSpark -> MoveToSparkSheet(
-                            viewModel = hiltViewModel(),
-                            onDismiss = { appViewModel.hideSheet() },
-                        )
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
@@ -823,11 +817,6 @@ fun ContentView(
                                         )
                                     }
                                 }
-
-                                TimedSheetType.MOVE_TO_SPARK -> MoveToSparkSheet(
-                                    viewModel = hiltViewModel(),
-                                    onDismiss = { appViewModel.dismissTimedSheet() },
-                                )
 
                                 TimedSheetType.HIGH_BALANCE -> {
                                     HighBalanceWarningSheet(
@@ -1087,7 +1076,6 @@ private fun RootNavHost(
             navController,
             walletViewModel,
             transferViewModel,
-            onMoveToSpark = { appViewModel.showSheet(Sheet.MoveToSpark) },
         )
         activityItem(activityListViewModel, navController, settingsViewModel)
         authCheck(navController)
@@ -1451,14 +1439,10 @@ private fun NavGraphBuilder.home(
         val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
         val lightningActivities by activityListViewModel.lightningActivities.collectAsStateWithLifecycle()
-        val hasRetainedMove by walletViewModel.hasRetainedMove.collectAsStateWithLifecycle()
 
         SpendingWalletScreen(
             channels = lightningState.channels,
             hasSparkBalance = sparkState.shownSpendingSats > 0uL,
-            // A move left while it ran keeps its way back to its result, also once nothing is left to move.
-            canMoveToSpark = hasRetainedMove || MoveToSparkMath.canMove(lightningState.channels, sparkState),
-            onMoveToSparkClick = { appViewModel.showSheet(Sheet.MoveToSpark) },
             lightningActivities = lightningActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
             onActivityItemClick = {
@@ -2071,7 +2055,6 @@ private fun NavGraphBuilder.lightningConnections(
     navController: NavHostController,
     walletViewModel: WalletViewModel,
     transferViewModel: TransferViewModel,
-    onMoveToSpark: () -> Unit,
 ) {
     navigationWithDefaultTransitions<Routes.ConnectionsNav>(
         startDestination = Routes.LightningConnections,
@@ -2079,7 +2062,7 @@ private fun NavGraphBuilder.lightningConnections(
         deepLinkableComposable<Routes.LightningConnections> {
             val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ConnectionsNav) }
             val viewModel = hiltViewModel<LightningConnectionsViewModel>(parentEntry)
-            LightningConnectionsScreen(navController, viewModel, onMoveToSpark)
+            LightningConnectionsScreen(navController, viewModel)
         }
         deepLinkableComposable<Routes.ChannelDetail> {
             val route = it.toRoute<Routes.ChannelDetail>()
