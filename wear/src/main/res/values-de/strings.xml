@@ -62,6 +62,7 @@
     <string name="send__error_unsupported">Nicht unterstützt</string>
     <string name="send__fee">Gebühr %1$s</string>
     <string name="send__hold">Halten zum Bezahlen</string>
+    <string name="send__outcome_description">%1$s, %2$s</string>
     <string name="send__pay">Bezahlen</string>
     <string name="send__pending">Ausstehend</string>
     <string name="send__sent">Gesendet</string>

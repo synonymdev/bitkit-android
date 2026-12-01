@@ -18,6 +18,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.data.WatchSettings
 import to.bitkit.wear.models.PaymentState
@@ -56,9 +57,10 @@ class ReceiveViewModelTest : BaseUnitTest() {
     private val created = mutableListOf<ReceiveViewModel>()
 
     private val nfcMonitor = FakeNfcMonitor()
+    private val sendMonitor = SendMonitor()
 
     private fun createSut() =
-        ReceiveViewModel(paymentsRepo, walletRepo, settingsStore, nfcMonitor, { now }, { revocations++ })
+        ReceiveViewModel(paymentsRepo, walletRepo, settingsStore, nfcMonitor, sendMonitor, { now }, { revocations++ })
             .also { created += it }
 
     /** An unpaid invoice is replaced forever, so the view models stop before the test drains its scheduler. */
@@ -604,6 +606,21 @@ class ReceiveViewModelTest : BaseUnitTest() {
         walletState.update { it.copy(status = WalletStatus.Connecting) }
         walletState.update { it.copy(status = WalletStatus.Ready) }
         assertEquals("lightning:$BOLT11", sut.uiState.value.nfcUri)
+    }
+
+    @Test
+    fun `an earlier payment's outcome waits while the receive screen shows`() = test {
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        val sut = createSut()
+        assertFalse(sendMonitor.isOutcomeHeld.value)
+
+        sut.onShownChange(true)
+        sut.onShownChange(true)
+        assertTrue(sendMonitor.isOutcomeHeld.value)
+
+        sut.onShownChange(false)
+
+        assertFalse(sendMonitor.isOutcomeHeld.value)
     }
 
     // endregion

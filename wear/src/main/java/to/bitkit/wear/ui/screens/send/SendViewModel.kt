@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -18,10 +19,12 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.R
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.data.ElapsedClock
 import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BitcoinDisplayUnit
@@ -31,8 +34,10 @@ import to.bitkit.wear.models.SendError
 import to.bitkit.wear.models.SendRequest
 import to.bitkit.wear.repositories.CurrencyRepo
 import to.bitkit.wear.repositories.PaymentsRepo
+import to.bitkit.wear.repositories.SendOutcomeRepo
 import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WalletStatus
+import to.bitkit.wear.security.DeviceLock
 import to.bitkit.wear.ui.Routes
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.screens.home.bitcoinAmount
@@ -45,9 +50,16 @@ import kotlin.time.Duration.Companion.seconds
  * The send flow for one payment input from a deeplink: it waits for the wallet, reads the input, asks for an amount
  * only when the input names none, prices the send and shows it for review. The send goes out only after the hold to
  * pay completes, unless [PaymentsRepo.skipConfirmation] lets it out under QuickPay, straight from pricing to sending,
- * and the result closes the flow by itself.
+ * and the result closes the flow by itself. A payment that Spark took and that has not settled shows as pending for
+ * [PENDING_CLOSE_DELAY]; an outcome that arrives meanwhile replaces it at once, and a later one is told by the app's
+ * outcome overlay ([SendOutcomeRepo]). The flow itself starts only once the wearer was shown how every earlier
+ * payment ended ([SendOutcomeRepo.awaitTold]), under its loading ring, so the end of an old payment never follows
+ * the result of a new one; from then on, while its screen shows, no outcome covers it
+ * ([SendMonitor.isOutcomeHeld]).
  * The app pays only online: a wallet that is offline before the send starts ends the flow on [SendStep.Offline],
- * and the request is dropped, not kept for when the network returns.
+ * and the request is dropped, not kept for when the network returns. A send that finds the wallet not ready after
+ * all, as one that raced a disconnect, sent nothing: the flow returns to the review, with the hold off until the
+ * wallet is ready again.
  *
  * QuickPay is asked only for a send the wearer is there for: one priced within [QUICKPAY_WINDOW] of its link, with
  * the app on screen, out of ambient mode and the watch unlocked all the while. A link that waited longer for the
@@ -67,19 +79,22 @@ class SendViewModel @Inject constructor(
     private val settingsStore: SettingsStore,
     private val foregroundMonitor: ForegroundMonitor,
     private val ambientMonitor: AmbientMonitor,
+    private val sendMonitor: SendMonitor,
+    private val sendOutcomeRepo: SendOutcomeRepo,
+    private val deviceLock: DeviceLock,
     private val clock: ElapsedClock,
 ) : ViewModel() {
     companion object {
         private const val TAG = "SendViewModel"
 
-        /** How long a send runs before the screen says it is waiting for the network. */
+        /** How long a send waits on the network before the screen says it is waiting for it. */
         val WAITING_HINT_DELAY = 3.seconds
 
         /** How long the sent check shows before the flow closes. */
         val SENT_CLOSE_DELAY = 2.seconds
 
-        /** How long a pending or unknown outcome shows before the flow closes. */
-        val PENDING_CLOSE_DELAY = 3.seconds
+        /** How long a pending or unknown outcome shows, and waits for the outcome, before the flow closes. */
+        val PENDING_CLOSE_DELAY = 5.seconds
 
         /** The fee shows on review only from this share of the amount, in percent; a smaller fee needs no line. */
         const val FEE_SHOWN_PERCENT = 1uL
@@ -129,6 +144,12 @@ class SendViewModel @Inject constructor(
     @Volatile
     private var isShown = true
 
+    /** Whether the flow is past its start, where the outcomes of earlier payments are told: see [awaitOutcomesTold]. */
+    private var isPastStart = false
+
+    /** Whether this flow keeps outcomes from showing right now: see [updateOutcomeHold]. */
+    private var holdsOutcomes = false
+
     /** Whether the wallet was seen out of [WalletStatus.Paused], which it may be in only while the app returns. */
     private var hasLeftPause = false
 
@@ -157,10 +178,40 @@ class SendViewModel @Inject constructor(
 
     /**
      * The screen's back stack entry started or stopped. A stopped one asks no QuickPay, so a flow that another
-     * request replaced cannot pay in the moment before its view model is cleared.
+     * request replaced cannot pay in the moment before its view model is cleared. Nor does it keep an outcome from
+     * showing over the screen that took its place.
      */
     fun onShownChange(isShown: Boolean) {
         this.isShown = isShown
+        updateOutcomeHold()
+    }
+
+    override fun onCleared() {
+        isShown = false
+        updateOutcomeHold()
+    }
+
+    /** Keeps outcomes from showing while this flow's screen shows and is past its start, and no longer. */
+    private fun updateOutcomeHold() {
+        val isWanted = isShown && isPastStart
+        if (isWanted == holdsOutcomes) return
+        holdsOutcomes = isWanted
+        if (isWanted) sendMonitor.holdOutcomes() else sendMonitor.releaseOutcomes()
+    }
+
+    /**
+     * Waits, under the loading ring, until the wearer was shown how every earlier payment ended, and from then on
+     * keeps outcomes from showing over this flow. An outcome that arrived between the two is waited for as well.
+     */
+    private suspend fun awaitOutcomesTold() {
+        while (true) {
+            sendOutcomeRepo.awaitTold()
+            isPastStart = true
+            updateOutcomeHold()
+            if (sendOutcomeRepo.outcomes.value.isEmpty()) return
+            isPastStart = false
+            updateOutcomeHold()
+        }
     }
 
     fun onAmountChange(text: String) {
@@ -206,6 +257,9 @@ class SendViewModel @Inject constructor(
         flow?.cancel()
         request = null
         prepared = null
+        // The refusal is this flow's own end, also for a flow that still waited at its start.
+        isPastStart = true
+        updateOutcomeHold()
         _uiState.update { it.copy(step = SendStep.Offline) }
     }
 
@@ -215,7 +269,15 @@ class SendViewModel @Inject constructor(
     }
 
     private suspend fun start() {
-        walletRepo.walletState.first { it.status == WalletStatus.Ready }
+        // The wait for the outcomes can outlast the wallet, as when the watch is turned away meanwhile: nothing is
+        // read or priced until both hold at once.
+        while (true) {
+            walletRepo.walletState.first { it.status == WalletStatus.Ready }
+            awaitOutcomesTold()
+            if (walletRepo.walletState.value.status == WalletStatus.Ready) break
+            isPastStart = false
+            updateOutcomeHold()
+        }
         val parsed = paymentsRepo.parse(input).getOrElse {
             fail(it)
             return
@@ -230,6 +292,7 @@ class SendViewModel @Inject constructor(
 
     private suspend fun prepare(request: SendRequest, amountSats: ULong?) {
         show(SendStep.Loading)
+        unit = runSuspendCatching { settingsStore.data.first().displayUnit }.getOrDefault(BitcoinDisplayUnit.MODERN)
         val result = paymentsRepo.prepare(request, amountSats).getOrElse {
             if (it is SendError.AmountOutOfRange && request.fixedAmountSats == null) {
                 show(amountStep(request).copy(isOutOfRange = true))
@@ -240,7 +303,6 @@ class SendViewModel @Inject constructor(
         }
         if (_uiState.value.step is SendStep.Offline) return
         prepared = result
-        unit = runSuspendCatching { settingsStore.data.first().displayUnit }.getOrDefault(BitcoinDisplayUnit.MODERN)
         // Asked last and only when it can apply, since a yes is counted against the day's limit. The wearer may
         // have looked away while it was answered, hence the second look, which the repo takes before it says yes.
         if (isQuickPayOpen() && paymentsRepo.skipConfirmation(result, ::canQuickPay)) {
@@ -291,11 +353,17 @@ class SendViewModel @Inject constructor(
     private fun send(prepared: PreparedSend) {
         _uiState.update { it.copy(step = SendStep.Sending()) }
         viewModelScope.launch {
+            // The sync before the send waits on the network, and so does a send whose wallet went offline. With
+            // the wallet online and the payment handed to Spark, the ring says the rest.
             val hint = launch {
                 delay(WAITING_HINT_DELAY)
-                _uiState.update { state ->
-                    val step = state.step as? SendStep.Sending ?: return@update state
-                    state.copy(step = step.copy(isWaiting = true))
+                combine(sendMonitor.isSyncing, walletRepo.walletState) { isSyncing, wallet ->
+                    isSyncing || wallet.status == WalletStatus.Offline
+                }.collect { isWaiting ->
+                    _uiState.update { state ->
+                        val step = state.step as? SendStep.Sending ?: return@update state
+                        state.copy(step = step.copy(isWaiting = isWaiting))
+                    }
                 }
             }
             val result = paymentsRepo.send(prepared)
@@ -311,29 +379,86 @@ class SendViewModel @Inject constructor(
                 onFailure = { if (it is SendError.Unknown) SendResult.Unknown else null },
             )
             if (outcome == null) {
-                fail(result.exceptionOrNull())
+                val error = result.exceptionOrNull()
+                if (error is SendError.NotReady) reconnect(prepared) else fail(error)
                 return@launch
             }
             Logger.info("Finished send with outcome '$outcome'", context = TAG)
             // The amount Spark paid, which is an earlier send's when the request was already sent at another amount.
-            finish(outcome, result.getOrNull()?.amountSats ?: prepared.amountSats)
+            val paymentId = result.getOrNull()?.id ?: (result.exceptionOrNull() as? SendError.Unknown)?.paymentId
+            finish(outcome, result.getOrNull()?.amountSats ?: prepared.amountSats, paymentId)
         }
     }
 
-    /** Shows [result] with [amountSats] and then closes the flow. */
-    private suspend fun finish(result: SendResult, amountSats: ULong) {
-        _uiState.update { it.copy(step = SendStep.Done(result, bitcoinAmount(amountSats.toLong(), unit))) }
-        delay(if (result == SendResult.Sent) SENT_CLOSE_DELAY else PENDING_CLOSE_DELAY)
+    /**
+     * Back to the review of [prepared] after a send that found the wallet not ready: nothing was sent, and the
+     * wearer is not left on an error for a wallet that is only connecting again. The hold stays off, under the
+     * loading ring, while the wallet starts again; a wallet that turns out to be offline ends the flow as always.
+     */
+    private suspend fun reconnect(prepared: PreparedSend) {
+        val request = request
+        if (request == null) {
+            fail(SendError.NotReady())
+            return
+        }
+        Logger.info("Returned to the review to wait for the wallet", context = TAG)
+        val review = review(prepared, request)
+        _uiState.update { if (it.step is SendStep.Offline) it else it.copy(step = review, isWalletReady = false) }
+        walletRepo.start()
+        _uiState.update { it.copy(isWalletReady = walletRepo.walletState.value.status == WalletStatus.Ready) }
+    }
+
+    /**
+     * Shows [result] with [amountSats] and then closes the flow. A result other than sent waits, while it shows,
+     * for the outcome of the payment [paymentId]: sent replaces it, with the amount Spark paid, and so does failed,
+     * which stays until the wearer closes it. An outcome nobody would read here, in ambient mode, with the app off
+     * screen, with the watch locked or with this flow's screen no longer shown, is left to the app's overlay, which
+     * shows it once the wearer is back.
+     */
+    private suspend fun finish(result: SendResult, amountSats: ULong?, paymentId: String? = null) {
+        showDone(result, amountSats)
+        if (result == SendResult.Sent) {
+            delay(SENT_CLOSE_DELAY)
+            _effects.send(SendEffect.Close)
+            return
+        }
+        val outcome = withTimeoutOrNull(PENDING_CLOSE_DELAY) {
+            if (paymentId == null) awaitCancellation() else sendOutcomeRepo.awaitLive(paymentId)
+        }
+        val isRead = isShown && foregroundMonitor.isForeground.value && !ambientMonitor.isAmbient.value &&
+            !deviceLock.isLocked.value
+        when {
+            outcome == null -> Unit
+            !isRead -> sendOutcomeRepo.enqueue(outcome)
+            outcome.isSent -> {
+                Logger.info("Switched a pending send to sent", context = TAG)
+                showDone(SendResult.Sent, outcome.amountSats)
+                sendOutcomeRepo.consume(outcome.id)
+                delay(SENT_CLOSE_DELAY)
+            }
+            else -> {
+                Logger.info("Switched a pending send to failed", context = TAG)
+                show(SendStep.Failed(SendFailure.Failed))
+                sendOutcomeRepo.consume(outcome.id)
+                return
+            }
+        }
         _effects.send(SendEffect.Close)
+    }
+
+    private fun showDone(result: SendResult, amountSats: ULong?) {
+        val amount = amountSats?.let { bitcoinAmount(it.toLong(), unit) }
+        _uiState.update { it.copy(step = SendStep.Done(result, amount)) }
     }
 
     /**
      * Shows why nothing was sent. A payment of this request that Spark lists as under way is no failure: it shows as
-     * pending. A wallet busy with another send is a failure, as nothing of this request went out.
+     * pending, with the amount of that payment when Spark lists it, also when it was found before the review. A
+     * wallet busy with another send is a failure, as nothing of this request went out.
      */
     private suspend fun fail(error: Throwable?) {
         if (error is SendError.InFlight) {
-            finish(SendResult.Pending, amountSats = prepared?.amountSats ?: 0uL)
+            finish(SendResult.Pending, error.amountSats ?: prepared?.amountSats, error.paymentId)
             return
         }
         show(SendStep.Failed(SendFailure.of(error)))
@@ -368,14 +493,18 @@ sealed interface SendStep {
         val payee: String?,
     ) : SendStep
 
-    /** The send is under way; [isWaiting] once it took longer than a moment. */
+    /**
+     * The send is under way; [isWaiting] while it waits on the network for longer than a moment: for its sync with
+     * Spark, or with the wallet offline.
+     */
     data class Sending(val isWaiting: Boolean = false) : SendStep
 
     /**
      * The send went out: sent, pending, or with an outcome not known yet. Pending is also a payment of the request
-     * that was already under way. Only a sent payment shows its [amount].
+     * that was already under way. A sent and a pending payment show their [amount], which is null when it is not
+     * known.
      */
-    data class Done(val result: SendResult, val amount: DisplayAmount) : SendStep
+    data class Done(val result: SendResult, val amount: DisplayAmount?) : SendStep
 
     /** Nothing was sent, for [failure]. */
     data class Failed(val failure: SendFailure) : SendStep

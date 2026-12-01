@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -22,6 +23,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.NetworkMonitor
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
@@ -49,6 +51,7 @@ class WalletRepo @Inject constructor(
     private val deviceLock: DeviceLock,
     private val networkMonitor: NetworkMonitor,
     private val foregroundMonitor: ForegroundMonitor,
+    private val sendMonitor: SendMonitor,
 ) {
     companion object {
         private const val TAG = "WalletRepo"
@@ -59,7 +62,10 @@ class WalletRepo @Inject constructor(
         /** How long the wallet sync may take before the start counts as failed; a first sync took about 3.5 minutes. */
         val SYNC_TIMEOUT = 5.minutes
 
-        /** How long the app may be off screen before Spark is disconnected, so a glance away keeps it connected. */
+        /**
+         * How long the app may be off screen before Spark is disconnected, so a glance away keeps it connected. It
+         * counts from the end of [SendMonitor.isSettling] when a payment sent from this watch is still settling.
+         */
         val BACKGROUND_GRACE = 10.seconds
 
         /** How long an offline wallet waits before each try to sync again; the last wait repeats. */
@@ -155,7 +161,9 @@ class WalletRepo @Inject constructor(
      * watch with a screen lock ever is. A wipe that did not complete is finished first, and nothing connects while
      * one runs. When the seed key is certainly lost, the wallet is wiped and [WalletStatus.Removed] reported. A sync
      * that does not reach Spark fails the start: [WalletStatus.Offline] once this session has synced,
-     * [WalletStatus.Error] before. A start that a wipe, a lock or the background overtook connects nothing and leaves
+     * [WalletStatus.Error] before. A sync that reaches Spark while the watch has no network ends in
+     * [WalletStatus.Offline] too, never ready.
+     * A start that a wipe, a lock or the background overtook connects nothing and leaves
      * the state to them. When a wipe ran or began before the start's second token check, the start puts back the
      * status it found; a wipe that begins later reports its own status when it ends. When the network, an
      * unlock or the app came back while a start that then failed was running, the start runs once more. Its caller
@@ -235,10 +243,16 @@ class WalletRepo @Inject constructor(
     private fun markReady(wipeToken: Int) {
         if (!sparkService.isCurrent(wipeToken)) throw SparkError.WipeInProgress()
         checkStillStarting()
+        // A sync can reach Spark without a network, as over a local stack or a link the system does not count: the
+        // watch pays only online, so such a wallet is offline with its balance confirmed, never ready.
+        val status = if (networkMonitor.isOnline.value) WalletStatus.Ready else WalletStatus.Offline
         val previous = _walletState.getAndUpdate {
-            if (it.status == WalletStatus.Connecting) it.copy(status = WalletStatus.Ready, hasSynced = true) else it
+            if (it.status == WalletStatus.Connecting) it.copy(status = status, hasSynced = true) else it
         }
         if (previous.status != WalletStatus.Connecting) throw WalletError.Overtaken()
+        if (status == WalletStatus.Offline) Logger.info("Kept synced wallet offline without a network", context = TAG)
+        // The network can go between the read above and the status: its loss found nothing ready to mark.
+        if (!networkMonitor.isOnline.value) onNetworkLoss()
     }
 
     private suspend fun onStartFailure(error: Throwable) {
@@ -297,11 +311,19 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun lock() {
+        // Locked from before the disconnect on, which can take seconds, as a pause is not ready from before its
+        // own: nothing is priced or sent on a wallet that is going away.
+        val previous = _walletState.getAndUpdate {
+            if (it.status in disconnectedStatuses) it else it.copy(status = WalletStatus.Locked)
+        }
         // A disconnect that failed earlier left Spark connected under a disconnected status.
         val isDisconnected = disconnectQuietly()
-        if (_walletState.value.status in disconnectedStatuses) return
-        markLocked()
-        if (isDisconnected) Logger.info("Disconnected wallet because the watch locked", context = TAG)
+        // Locked again: a start that an unlock began while the disconnect waited, as for a send to end, found Spark
+        // still connected and may have reached ready. The unlock, handled after this, then starts the wallet fresh.
+        _walletState.update { if (it.status in disconnectedStatuses) it else it.copy(status = WalletStatus.Locked) }
+        if (isDisconnected && previous.status !in disconnectedStatuses) {
+            Logger.info("Disconnected wallet because the watch locked", context = TAG)
+        }
     }
 
     private fun markLocked() = _walletState.update {
@@ -316,7 +338,12 @@ class WalletRepo @Inject constructor(
             return
         }
         graceJob = scope.launch {
-            delay(BACKGROUND_GRACE)
+            // A payment sent from this watch that is still settling keeps Spark connected, for as long as its hold
+            // lasts, so its outcome is learned. A lock does not wait for it.
+            do {
+                sendMonitor.isSettling.first { !it }
+                delay(BACKGROUND_GRACE)
+            } while (sendMonitor.isSettling.value)
             // Returning to the app cancels only the wait above, never a pause that began.
             withContext(NonCancellable) { pause() }
         }
@@ -324,6 +351,10 @@ class WalletRepo @Inject constructor(
 
     private suspend fun pause() {
         if (isForeground) return
+        // Not ready from before the disconnect on, which can take seconds: an app that returns meanwhile must not
+        // price or send on a wallet that is going away. It reads as connecting, which starts nothing by itself,
+        // until the disconnect is over and the wallet is paused.
+        _walletState.update { if (it.status == WalletStatus.Ready) it.copy(status = WalletStatus.Connecting) else it }
         val isDisconnected = disconnectQuietly()
         _walletState.update { if (it.status in pausableStatuses) it.copy(status = WalletStatus.Paused) else it }
         if (isDisconnected) Logger.info("Disconnected wallet because the app left the screen", context = TAG)
@@ -369,6 +400,19 @@ class WalletRepo @Inject constructor(
         runSuspendCatching { sparkService.disconnect() }
             .onFailure { Logger.warn("Failed to disconnect wallet", it, context = TAG) }
             .isSuccess
+
+    /**
+     * Syncs with Spark and loads the balance it then has, as after a payment ended whose amount Spark gives back:
+     * Spark's stored balance only follows with its next sync. A wallet that is not ready is left alone, as its
+     * next start syncs.
+     */
+    suspend fun syncBalance(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (_walletState.value.status != WalletStatus.Ready) return@runSuspendCatching
+            withTimeoutOrNull(SYNC_TIMEOUT) { sparkService.syncWallet() }
+            refreshBalance().getOrThrow()
+        }
+    }
 
     /** Loads the balance from Spark. A balance read while the wallet is wiped is dropped. */
     suspend fun refreshBalance(): Result<Unit> = withContext(ioDispatcher) {
@@ -455,7 +499,10 @@ enum class WalletStatus {
     Connecting,
     Ready,
 
-    /** This session synced, but the last sync did not reach Spark, so the balance shown is the last one known. */
+    /**
+     * This session synced, but the last sync did not reach Spark, so the balance shown is the last one known, or the
+     * watch has no network.
+     */
     Offline,
 
     /** The wallet could not be loaded, and no sync reached Spark this session. */
