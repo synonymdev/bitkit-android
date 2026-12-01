@@ -900,9 +900,10 @@ class ActivityService(
             ?.let { cacheStore.data.first().pendingLightningMessages[it] }
 
         val existingActivity = getActivityById(walletId = defaultWalletId, activityId = payment.id)
-        // A Spark retry of an invoice the node failed shares its hash; the earlier failure never undoes its success.
+        // Another attempt of the same invoice, or an older snapshot read before the success was saved, never undoes
+        // that success.
         if (existingActivity is Activity.Lightning && existingActivity.v1.status == PaymentState.SUCCEEDED &&
-            state == PaymentState.FAILED
+            state != PaymentState.SUCCEEDED
         ) {
             return
         }
