@@ -529,7 +529,8 @@ class MoveToSparkRepo internal constructor(
             if (event != null) reportedPaymentHashes += paymentHash
             when (event) {
                 is Event.PaymentSuccessful -> event.moved(quote.amountSats)
-                is Event.PaymentFailed if event.reason in NO_ROUTE_REASONS && lightningRepo.stopRequests == stopsAtSend ->
+                is Event.PaymentFailed if event.reason in NO_ROUTE_REASONS &&
+                    lightningRepo.stopRequests == stopsAtSend ->
                     throw MoveToSparkError.TooLarge(quote.amountSats, reason = event.reason)
                 is Event.PaymentFailed -> throw MoveToSparkError.PaymentFailed(event.reason)
                 else -> {

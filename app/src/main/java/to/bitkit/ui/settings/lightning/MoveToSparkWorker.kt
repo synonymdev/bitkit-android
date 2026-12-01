@@ -24,7 +24,7 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Dispatches a move to Spark to [MoveToSparkWorker], so the app going to the background or closing does not stop it. */
+/** Dispatches a move to Spark to [MoveToSparkWorker], so the app going to the background does not stop it. */
 @Singleton
 class MoveToSparkWork @Inject constructor(
     @ApplicationContext private val context: Context,
