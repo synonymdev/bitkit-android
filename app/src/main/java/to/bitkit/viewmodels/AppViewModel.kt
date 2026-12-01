@@ -3133,6 +3133,8 @@ class AppViewModel @Inject constructor(
 
     private suspend fun handleOnchainTransactionEvicted(event: Event.OnchainTransactionEvicted) {
         activityRepo.handleOnchainTransactionEvicted(event.txid)
+        // A balance derived before the receipt left the mempool would keep a replaced close out of In Transfer.
+        walletRepo.syncBalances()
         notifyTransactionRemoved(event)
     }
 
@@ -3191,6 +3193,7 @@ class AppViewModel @Inject constructor(
             ?.let { it.isBoosted && it.txType == PaymentType.SENT } == true
 
         activityRepo.handleOnchainTransactionReplaced(event.txid, event.conflicts)
+        walletRepo.syncBalances()
         privatePaykitRepo.handleOnchainActivity()
             .onFailure {
                 Logger.warn("Failed to refresh private Paykit after replacement", it, context = TAG)

@@ -575,13 +575,27 @@ class ActivityService(
         getActivityByTxId(walletId = walletId, txId = txId)
     }
 
-    /** Received only: the channel's funding send carries the same channel ID and is no sign of a sweep. */
-    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean {
-        val activities = get(filter = ActivityFilter.ONCHAIN, limit = 50u, sortDirection = SortDirection.DESC)
-        return activities.any {
-            it is Activity.Onchain && it.v1.channelId == channelId && it.v1.txType == PaymentType.RECEIVED
-        }
+    /**
+     * Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+     * the mempool, such as a cooperative close a force close replaced, is no sign of a sweep.
+     */
+    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean =
+        channelReceipts(channelId).any { it.doesExist }
+
+    /** The channel's close receipt left the mempool and no other receipt exists, as when a force close replaces it. */
+    suspend fun isChannelCloseEvicted(channelId: String): Boolean {
+        val receipts = channelReceipts(channelId)
+        return receipts.isNotEmpty() && receipts.none { it.doesExist }
     }
+
+    private suspend fun channelReceipts(channelId: String): List<OnchainActivity> =
+        get(
+            filter = ActivityFilter.ONCHAIN,
+            txType = PaymentType.RECEIVED,
+            limit = 50u,
+            sortDirection = SortDirection.DESC,
+        ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .filter { it.channelId == channelId && it.txType == PaymentType.RECEIVED }
 
     suspend fun hasOnchainActivityForTxid(txid: String): Boolean =
         getOnchainActivityByTxId(txid) != null
