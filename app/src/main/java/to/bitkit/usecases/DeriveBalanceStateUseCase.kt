@@ -159,10 +159,17 @@ class DeriveBalanceStateUseCase @Inject constructor(
         for (transfer in transfers.filter { it.type == TransferType.COOP_CLOSE }) {
             val channelId = transferRepo.resolveChannelIdForTransfer(transfer, channels)
             val channelBalance = balanceDetails.lightningBalances.find { it.channelId() == channelId }
-            amount = amount.safe() + (channelBalance?.amountSats() ?: 0uL).safe()
+            // A force close's claim, seen by LDK or by the coop close's receipt leaving the mempool, stays in transfer.
+            val isCoopClose = channelBalance?.isCoopCloseClaim() == true &&
+                (channelId == null || !transferRepo.isCloseReplaced(channelId))
+            if (isCoopClose) amount = amount.safe() + channelBalance.amountSats().safe()
         }
         return amount
     }
+
+    /** A cooperative close's output, or a close no transaction confirmed yet. */
+    private fun LightningBalance.isCoopCloseClaim() = this is LightningBalance.ClaimableOnChannelClose ||
+        (this is LightningBalance.ClaimableAwaitingConfirmations && source == BalanceSource.COOP_CLOSE)
 
     private suspend fun getLingeringCoopCloseSats(
         transfers: List<TransferEntity>,

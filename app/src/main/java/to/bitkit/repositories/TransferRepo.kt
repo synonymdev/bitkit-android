@@ -314,7 +314,9 @@ class TransferRepo @Inject constructor(
             }
 
             if (!hasBalance) {
-                if (transfer.type == TransferType.FORCE_CLOSE) {
+                val isForceClose = transfer.type == TransferType.FORCE_CLOSE ||
+                    (transfer.type == TransferType.COOP_CLOSE && channelId != null && isCloseReplaced(channelId))
+                if (isForceClose) {
                     settleForceClose(transfer, channelId, balanceDetails.pendingBalancesFromChannelClosures)
                 } else {
                     markSettled(transfer.id)
@@ -433,6 +435,13 @@ class TransferRepo @Inject constructor(
         coreService.activity.update(activity.v1.id, Activity.Onchain(updated))
         Logger.debug("Marked activity ${activity.v1.id} as transfer for channel $channelId", context = TAG)
     }
+
+    /** Whether a force close replaced the channel's cooperative close, whose output then never reaches savings. */
+    suspend fun isCloseReplaced(channelId: String): Boolean = runSuspendCatching {
+        coreService.activity.isChannelCloseEvicted(channelId)
+    }.onFailure {
+        Logger.warn("Failed to check whether the close of channel '$channelId' was replaced", it, context = TAG)
+    }.getOrDefault(false)
 
     /** Resolve channelId: direct transfer data first, then LSP order metadata, then funding tx fallback. */
     suspend fun resolveChannelIdForTransfer(
