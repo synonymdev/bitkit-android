@@ -78,14 +78,15 @@ class WipeWalletUseCase @Inject constructor(
         var credentialsMayBeErased = false
         val result = try {
             runSuspendCatching {
+                expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
+                backupRepo.setWiping(true)
+                lightningRepo.setWiping(true)
+                wipeAdmitted = true
                 // Drain profile removal first: backup reset must follow it and still precede VSS client suspension.
                 contactPaymentSettingsRepo.get().withWalletWipe(pubkyRepo::withWalletWipeAdmission) {
                     connectionRecovery.withIdentityChange(
                         isStillNeeded = {
                             expectedPendingAttemptId?.let { profileRemovalStore.requirePendingWalletReset(it) }
-                            backupRepo.setWiping(true)
-                            lightningRepo.setWiping(true)
-                            wipeAdmitted = true
                             true
                         },
                         beforeClientsSuspend = { backupRepo.reset() },

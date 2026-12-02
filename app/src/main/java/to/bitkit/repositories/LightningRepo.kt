@@ -484,142 +484,151 @@ class LightningRepo @Inject constructor(
             var shouldRestartForGraphReset = false
             var initialLifecycleState: NodeLifecycleState
 
-            val result = lifecycleMutex.withLock {
-                startRefusal(stopRequestsSeen)?.let { return@withLock Result.failure(it) }
-                // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
-                // Neither Spark nor the caller's handler joins a wallet that a pending reset keeps out.
-                scope.launch { sparkRepo.start(walletIndex) }
-                eventHandler?.let { _eventHandlers.add(it) }
-                dropStoppedNode()
-                initialLifecycleState = _lightningState.value.nodeLifecycleState
-                if (initialLifecycleState.isRunningOrStarting()) {
-                    return@withLock skipStartForRunningNode(
-                        lifecycleState = initialLifecycleState,
-                        customServerUrl = customServerUrl,
-                        customRgsServerUrl = customRgsServerUrl,
-                    )
-                }
-
-                // A changed config starts only a node it built itself, never a handle another start left behind.
-                if (isConfigChange && lightningService.node != null) {
-                    releaseUnsavedConfigNode()
-                    if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
-                }
-
-                runCatching {
-                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
-
-                    // Setup if needed
-                    if (lightningService.node == null) {
-                        val setupResult =
-                            setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
-                        if (setupResult.isFailure) {
-                            _lightningState.update {
-                                it.copy(
-                                    nodeLifecycleState = NodeLifecycleState.ErrorStarting(
-                                        setupResult.exceptionOrNull() ?: NodeSetupError()
-                                    )
-                                )
-                            }
-                            return@withLock setupResult
-                        }
+            // The caller's handler joins before the lock, so it sees events while another start holds it,
+            // and leaves again if this start is refused or cancelled before admission.
+            val handlerAdded = eventHandler?.let { _eventHandlers.add(it) } == true
+            var handlerAdmitted = false
+            val result = try {
+                lifecycleMutex.withLock {
+                    startRefusal(stopRequestsSeen)?.let { return@withLock Result.failure(it) }
+                    handlerAdmitted = true
+                    // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
+                    // Spark does not join a wallet that a pending reset keeps out.
+                    scope.launch { sparkRepo.start(walletIndex) }
+                    dropStoppedNode()
+                    initialLifecycleState = _lightningState.value.nodeLifecycleState
+                    if (initialLifecycleState.isRunningOrStarting()) {
+                        return@withLock skipStartForRunningNode(
+                            lifecycleState = initialLifecycleState,
+                            customServerUrl = customServerUrl,
+                            customRgsServerUrl = customRgsServerUrl,
+                        )
                     }
 
-                    // A stop requested during a server change's or recovery's build wins. A foreground start can cancel
-                    // that stop before it runs, so release the built node here, or that start would reuse it. An
-                    // ordinary start, which cancels pending stops, is not held back by one.
-                    val yieldsToStop = isConfigChange || !shouldCancelPendingStop
-                    if (yieldsToStop && stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
-                        Logger.info("Skipped start because a stop was requested during setup", context = TAG)
+                    // A changed config starts only a node it built itself, never a handle another start left behind.
+                    if (isConfigChange && lightningService.node != null) {
                         releaseUnsavedConfigNode()
-                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
-                        return@withLock Result.failure(NodeStartYieldedToStopError(null))
+                        if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
                     }
 
-                    if (lightningService.status?.isRunning == true) {
-                        Logger.info("LDK node already running", context = TAG)
-                        runSuspendCatching { lightningService.reconcileWatchOnlyAccounts() }
-                            .onFailure {
-                                Logger.warn(
-                                    "Failed to reconcile Paykit Server accounts during startup",
-                                    it,
-                                    context = TAG,
-                                )
-                            }
-                        return@withLock adoptRunningNode()
-                    }
+                    runCatching {
+                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
 
-                    lightningService.start(timeout, ::onEvent)
-
-                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
-                    listPaymentsKeepingSendHashes()
-
-                    // Initial state sync
-                    syncState()
-                    logNodeSupportSummary("node started")
-                    refreshChannelCache()
-
-                    if (shouldValidateGraph && !lightningService.aresRequiredPeersInNetworkGraph()) {
-                        Logger.warn("Network graph is stale, resetting and restarting...", context = TAG)
-
-                        lightningService.stop()
-                        clearNetworkGraph(walletIndex)
-
-                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
-                        shouldRestartForGraphReset = true
-                        return@withLock Result.success(Unit)
-                    }
-
-                    // Post-startup tasks (non-blocking)
-                    disconnectIdlePeers().onFailure {
-                        Logger.error("Failed to disconnect idle peers", it, context = TAG)
-                    }
-                    logNodeSupportSummary("idle peers disconnected")
-                    // Detached, so an unreachable Blocktank never delays the start
-                    scope.launch { connectMovedPeers() }
-
-                    sync().onFailure { e ->
-                        Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
-                    }
-                    Result.success(Unit)
-                }.getOrElse { e ->
-                    if (e is CancellationException) {
-                        withContext(NonCancellable) {
-                            if (isConfigChange) {
-                                // The change was never saved, so neither keep nor adopt a node built with its server.
-                                stopLocked()
-                                Logger.info("Released the node of a cancelled config change", context = TAG)
-                            } else {
-                                reconcileCancelledStart(initialLifecycleState)
+                        // Setup if needed
+                        if (lightningService.node == null) {
+                            val setupResult =
+                                setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
+                            if (setupResult.isFailure) {
+                                _lightningState.update {
+                                    it.copy(
+                                        nodeLifecycleState = NodeLifecycleState.ErrorStarting(
+                                            setupResult.exceptionOrNull() ?: NodeSetupError()
+                                        )
+                                    )
+                                }
+                                return@withLock setupResult
                             }
                         }
-                        throw e
-                    }
 
-                    val currentState = _lightningState.value.nodeLifecycleState
-                    if (currentState.isRunning()) {
-                        Logger.warn("Start error but node is $currentState, skipping retry", e, context = TAG)
-                        return@withLock Result.success(Unit)
-                    }
+                        // A stop requested during a server change's or recovery's build wins. A foreground start can
+                        // cancel that stop before it runs, so release the built node here, or that start would reuse
+                        // it. An ordinary start, which cancels pending stops, is not held back by one.
+                        val yieldsToStop = isConfigChange || !shouldCancelPendingStop
+                        if (yieldsToStop && stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                            Logger.info("Skipped start because a stop was requested during setup", context = TAG)
+                            releaseUnsavedConfigNode()
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                            return@withLock Result.failure(NodeStartYieldedToStopError(null))
+                        }
 
-                    if (lightningService.status?.isRunning == true) {
-                        Logger.warn("Start error but LDK node is running, adopting it", e, context = TAG)
-                        return@withLock adoptRunningNode()
-                    }
+                        if (lightningService.status?.isRunning == true) {
+                            Logger.info("LDK node already running", context = TAG)
+                            runSuspendCatching { lightningService.reconcileWatchOnlyAccounts() }
+                                .onFailure {
+                                    Logger.warn(
+                                        "Failed to reconcile Paykit Server accounts during startup",
+                                        it,
+                                        context = TAG,
+                                    )
+                                }
+                            return@withLock adoptRunningNode()
+                        }
 
-                    if (shouldRetry) {
-                        Logger.warn("Start error, will retry...", e, context = TAG)
-                        _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
-                        shouldRetryStart = true
-                        Result.failure(e)
-                    } else {
-                        // A node built with a changed server must not outlive its failed start: the next start would
-                        // reuse it although the change was never saved.
-                        if (isConfigChange) releaseUnsavedConfigNode()
-                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.ErrorStarting(e)) }
-                        Result.failure(e)
+                        lightningService.start(timeout, ::onEvent)
+
+                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                        listPaymentsKeepingSendHashes()
+
+                        // Initial state sync
+                        syncState()
+                        logNodeSupportSummary("node started")
+                        refreshChannelCache()
+
+                        if (shouldValidateGraph && !lightningService.aresRequiredPeersInNetworkGraph()) {
+                            Logger.warn("Network graph is stale, resetting and restarting...", context = TAG)
+
+                            lightningService.stop()
+                            clearNetworkGraph(walletIndex)
+
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                            shouldRestartForGraphReset = true
+                            return@withLock Result.success(Unit)
+                        }
+
+                        // Post-startup tasks (non-blocking)
+                        disconnectIdlePeers().onFailure {
+                            Logger.error("Failed to disconnect idle peers", it, context = TAG)
+                        }
+                        logNodeSupportSummary("idle peers disconnected")
+                        // Detached, so an unreachable Blocktank never delays the start
+                        scope.launch { connectMovedPeers() }
+
+                        sync().onFailure { e ->
+                            Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
+                        }
+                        Result.success(Unit)
+                    }.getOrElse { e ->
+                        if (e is CancellationException) {
+                            withContext(NonCancellable) {
+                                if (isConfigChange) {
+                                    // The change was never saved, so neither keep nor adopt a node built with
+                                    // its server.
+                                    stopLocked()
+                                    Logger.info("Released the node of a cancelled config change", context = TAG)
+                                } else {
+                                    reconcileCancelledStart(initialLifecycleState)
+                                }
+                            }
+                            throw e
+                        }
+
+                        val currentState = _lightningState.value.nodeLifecycleState
+                        if (currentState.isRunning()) {
+                            Logger.warn("Start error but node is $currentState, skipping retry", e, context = TAG)
+                            return@withLock Result.success(Unit)
+                        }
+
+                        if (lightningService.status?.isRunning == true) {
+                            Logger.warn("Start error but LDK node is running, adopting it", e, context = TAG)
+                            return@withLock adoptRunningNode()
+                        }
+
+                        if (shouldRetry) {
+                            Logger.warn("Start error, will retry...", e, context = TAG)
+                            _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
+                            shouldRetryStart = true
+                            Result.failure(e)
+                        } else {
+                            // A node built with a changed server must not outlive its failed start: the next start
+                            // would reuse it although the change was never saved.
+                            if (isConfigChange) releaseUnsavedConfigNode()
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.ErrorStarting(e)) }
+                            Result.failure(e)
+                        }
                     }
                 }
+            } finally {
+                if (handlerAdded && !handlerAdmitted) _eventHandlers.remove(eventHandler)
             }
 
             // Retry OUTSIDE the mutex to avoid deadlock (Kotlin Mutex is non-reentrant)

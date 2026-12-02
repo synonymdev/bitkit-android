@@ -346,6 +346,20 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(dispatched)
     }
 
+    @Test
+    fun `a refused start leaves the caller handler out of later events`() = test {
+        val received = mutableListOf<Event>()
+        val serviceHandler: NodeEventHandler = { received.add(it) }
+        sut.setWiping(true)
+        assertTrue(sut.start(eventHandler = serviceHandler).isFailure)
+        sut.setWiping(false)
+
+        val nodeListener = startNodeAndCaptureEvents()
+        nodeListener(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+
+        assertTrue(received.isEmpty())
+    }
+
     private suspend fun startNodeAndCaptureEvents(): NodeEventHandler {
         var capturedHandler: NodeEventHandler? = null
         whenever { lightningService.start(anyOrNull(), any()) }.thenAnswer {
@@ -389,6 +403,37 @@ class LightningRepoTest : BaseUnitTest() {
             vssClients = vssClients,
             invoiceParser = { null },
         )
+    }
+
+    @Test
+    fun `caller handler receives events emitted while another start holds the lifecycle lock`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(lightningService.sync()).thenReturn(Unit)
+        val blocktank = mock<BlocktankService>()
+        whenever(coreService.blocktank).thenReturn(blocktank)
+        whenever(blocktank.info(any())).thenReturn(null)
+        var nodeListener: NodeEventHandler? = null
+        val startGate = CompletableDeferred<Unit>()
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer {
+            @Suppress("UNCHECKED_CAST")
+            nodeListener = it.arguments[1] as NodeEventHandler
+            startGate.await()
+        }
+        val received = mutableListOf<Event>()
+        val serviceHandler: NodeEventHandler = { received.add(it) }
+
+        val foregroundStart = async { sut.start() }
+        testScheduler.runCurrent()
+        val serviceStart = async { sut.start(eventHandler = serviceHandler) }
+        testScheduler.runCurrent()
+        val event = Event.PaymentSuccessful("payment", "hash", "preimage", 10uL)
+        requireNotNull(nodeListener).invoke(event)
+        startGate.complete(Unit)
+        assertTrue(foregroundStart.await().isSuccess)
+        assertTrue(serviceStart.await().isSuccess)
+
+        assertEquals(listOf<Event>(event), received)
     }
 
     @Test

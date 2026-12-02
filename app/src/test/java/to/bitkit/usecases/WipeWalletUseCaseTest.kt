@@ -593,6 +593,26 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `invoke should report wiping while profile identity work drains`() = runTest {
+        val drained = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.withWalletWipeAdmission<Unit>(any()) }.doSuspendableAnswer {
+            drained.await()
+            it.getArgument<suspend () -> Unit>(0).invoke()
+        }
+        val job = launch { sut.invoke(resetWalletState = {}, onSuccess = {}) }
+        runCurrent()
+
+        val wipingWhileDraining = runCatching {
+            verify(backupRepo).setWiping(true)
+            verify(lightningRepo).setWiping(true)
+        }.isSuccess
+        drained.complete(Unit)
+        job.join()
+
+        assertTrue(wipingWhileDraining, "isWiping stayed false while the wipe waited for identity work")
+    }
+
+    @Test
     fun `invoke should fail without wiping and restart observers when node stop fails while running`() = runTest {
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
