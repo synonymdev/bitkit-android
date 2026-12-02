@@ -1956,12 +1956,6 @@ class LightningRepo @Inject constructor(
         return !isWiped()
     }
 
-    /** Pays [bolt11] from the node's channels only, for a send quoted on them that must never fall back to Spark. */
-    suspend fun payInvoiceWithNode(bolt11: String): Result<PaymentId> {
-        val paymentHash = runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
-        return payInvoiceWithLdk(bolt11, null, paymentHash, null, null) { true }
-    }
-
     /**
      * The node's pending or paid send of [bolt11]. While the node can't list its payments (stopped or not started yet),
      * a send it started for the invoice may be live or paid, and its event may never come, so the node not started yet
@@ -2046,27 +2040,6 @@ class LightningRepo @Inject constructor(
         is EarlierSend.Pending -> Result.failure(PaymentPendingException(paymentHash))
         is EarlierSend.Paid -> Result.success(paymentHash)
     }
-
-    /** Pays [bolt11] from the channels only, never falling back to Spark, which moving a channel balance needs. */
-    suspend fun payInvoiceOverLdk(
-        bolt11: String,
-        paymentHash: String,
-        sats: ULong?,
-        maxTotalRoutingFeeMsat: ULong?,
-    ): Result<PaymentId> = payInvoiceWithLdk(
-        bolt11 = bolt11,
-        sats = sats,
-        paymentHash = paymentHash,
-        paymentDeadlineAt = null,
-        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
-        onBeforeSend = { true },
-    )
-
-    /** The routing fee for paying [amountSats] to [bolt11] from the channels, never quoted on Spark. */
-    suspend fun estimateLdkRoutingFeesForAmount(bolt11: String, amountSats: ULong): Result<ULong> =
-        executeWhenNodeRunning("estimateLdkRoutingFeesForAmount") {
-            lightningService.estimateRoutingFeesForAmount(bolt11, amountSats)
-        }
 
     private suspend fun payInvoiceWithLdk(
         bolt11: String,

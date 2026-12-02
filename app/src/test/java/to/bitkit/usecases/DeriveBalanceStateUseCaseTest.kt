@@ -55,6 +55,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
             whenever { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
             whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
+            whenever(transferRepo.isCloseReplaced(any())).thenReturn(false)
             whenever(transferRepo.resolveChannelIdForTransfer(any(), any())).thenAnswer { invocation ->
                 val transfer = invocation.getArgument<TransferEntity>(0)
                 transfer.channelId
@@ -446,6 +447,47 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             balanceState.totalLightningSats,
             "Lightning balance reduced - coop close balance subtracted"
         )
+    }
+
+    @Test
+    fun `should keep a force close's claim in transfer when it replaced the coop close`() = test {
+        // The regtest run: the force commitment replaced the 99,724-sat coop close and leaves 99,056 sats to claim.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val balance = newBalanceDetails().copy(
+            totalOnchainBalanceSats = 299_844uL,
+            lightningBalances = listOf(newChannelBalance(channelId, claimSats)),
+            totalLightningBalanceSats = claimSats,
+        )
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        whenever(transferRepo.isCloseReplaced(channelId)).thenReturn(true)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
+        assertEquals(299_844uL + claimSats, balanceState.totalSats)
+    }
+
+    @Test
+    fun `should keep a confirmed force close's claim in transfer under a coop close transfer`() = test {
+        // The wallet never saw the coop close, so no receipt marks it replaced; LDK's source does.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val claim = newClosingChannelBalance(channelId, claimSats, BalanceSource.COUNTERPARTY_FORCE_CLOSED)
+        val balance = newBalanceDetails().copy(lightningBalances = listOf(claim), totalLightningBalanceSats = claimSats)
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
     }
 
     @Test

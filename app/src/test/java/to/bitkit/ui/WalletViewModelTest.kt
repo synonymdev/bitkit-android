@@ -2,12 +2,10 @@ package to.bitkit.ui
 
 import android.content.Context
 import app.cash.turbine.test
-import com.synonym.bitkitcore.BoltzSwapEvent
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -26,7 +24,6 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -59,13 +56,11 @@ import to.bitkit.repositories.RestoredPubkySwaps
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
-import to.bitkit.services.BoltzService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
-import to.bitkit.ui.settings.lightning.MoveToSparkManager
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.viewmodels.RestoreState
@@ -94,12 +89,8 @@ class WalletViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val migrationService = mock<MigrationService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
-    private val boltzService = mock<BoltzService>()
     private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val sparkRepo = idleSparkRepo()
-    private val moveToSparkManager = mock<MoveToSparkManager> {
-        on { hasRetainedMove } doReturn MutableStateFlow(false)
-    }
 
     private val lightningState = MutableStateFlow(LightningState())
     private val walletState = MutableStateFlow(WalletState())
@@ -125,9 +116,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever { migrationService.getRNRemoteBackupTimestamp() }.thenReturn(null)
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
-        whenever(boltzService.events).thenReturn(MutableSharedFlow())
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
-        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(1uL))
 
         connectionRecovery = connectionRecoveryFixture(settingsStore, recoveryKeychain) { currentBinding }
         sut = createViewModel()
@@ -144,11 +133,9 @@ class WalletViewModelTest : BaseUnitTest() {
         pubkyRepo = pubkyRepo,
         migrationService = migrationService,
         connectivityRepo = connectivityRepo,
-        boltzService = boltzService,
         connectionRecovery = connectionRecovery,
         pubkySwapsRouteRepo = pubkySwapsRouteRepo,
         sparkRepo = sparkRepo,
-        moveToSparkManager = moveToSparkManager,
     )
 
     @Test
@@ -361,59 +348,6 @@ class WalletViewModelTest : BaseUnitTest() {
         verify(walletRepo, never()).createWallet(anyOrNull())
         verify(backupRepo, never()).setRestorePending(true)
         verify(lightningRepo, never()).setInitNodeLifecycleState()
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should start updates when swaps are enabled`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(true)
-        whenever(boltzService.isSwapEnabled()).thenReturn(true)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService).startUpdates(anyOrNull(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `swap balance observation survives a retired wallet refresh`() = test {
-        val events = MutableSharedFlow<BoltzSwapEvent>()
-        whenever(boltzService.events).thenReturn(events)
-        whenever(boltzService.isSwapSupported).thenReturn(true)
-        whenever(boltzService.isSwapEnabled()).thenReturn(true)
-        var refreshes = 0
-        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
-            if (++refreshes == 1) throw CancellationException("Wallet retired")
-        }
-        sut.ensureSwapUpdatesRunning()
-        runCurrent()
-
-        events.emit(BoltzSwapEvent.Claimed(swapId = "first", txid = "first-transaction"))
-        runCurrent()
-        events.emit(BoltzSwapEvent.Claimed(swapId = "second", txid = "second-transaction"))
-        runCurrent()
-
-        assertEquals(2, refreshes)
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should do nothing when swaps are unsupported`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(false)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService, never()).startUpdates(anyOrNull(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should do nothing when swaps are disabled in dev settings`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(true)
-        whenever(boltzService.isSwapEnabled()).thenReturn(false)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService, never()).startUpdates(anyOrNull(), any(), anyOrNull())
     }
 
     @Test
@@ -1561,11 +1495,9 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
-            moveToSparkManager = moveToSparkManager,
         )
 
         assertEquals(RestoreState.Initial, testSut.restoreState.value)
@@ -1631,11 +1563,9 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
-            moveToSparkManager = moveToSparkManager,
         )
 
         testSut.start()
@@ -1690,11 +1620,9 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
-            moveToSparkManager = moveToSparkManager,
         )
 
         // Trigger restore to put state in non-idle
@@ -1733,11 +1661,9 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
-            moveToSparkManager = moveToSparkManager,
         )
 
         testSut.restoreWallet("mnemonic", null)
@@ -1827,11 +1753,9 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
-            moveToSparkManager = moveToSparkManager,
         )
         advanceUntilIdle()
 

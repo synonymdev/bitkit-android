@@ -73,7 +73,6 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
-import to.bitkit.repositories.MoveToSparkMath
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.Routes.ExternalConnection
@@ -189,8 +188,6 @@ import to.bitkit.ui.settings.LogDetailScreen
 import to.bitkit.ui.settings.LogsScreen
 import to.bitkit.ui.settings.OrderDetailScreen
 import to.bitkit.ui.settings.SettingsScreen
-import to.bitkit.ui.settings.SwapDetailScreen
-import to.bitkit.ui.settings.SwapsScreen
 import to.bitkit.ui.settings.advanced.AddressTypePreferenceScreen
 import to.bitkit.ui.settings.advanced.AddressViewerScreen
 import to.bitkit.ui.settings.advanced.CoinSelectPreferenceScreen
@@ -239,7 +236,6 @@ import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.ForceTransferSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
-import to.bitkit.ui.sheets.MoveToSparkSheet
 import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
@@ -727,10 +723,6 @@ fun ContentView(
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
                         Sheet.ForceTransfer -> ForceTransferSheet(appViewModel, transferViewModel)
-                        Sheet.MoveToSpark -> MoveToSparkSheet(
-                            viewModel = hiltViewModel(),
-                            onDismiss = { appViewModel.hideSheet() },
-                        )
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
@@ -825,11 +817,6 @@ fun ContentView(
                                         )
                                     }
                                 }
-
-                                TimedSheetType.MOVE_TO_SPARK -> MoveToSparkSheet(
-                                    viewModel = hiltViewModel(),
-                                    onDismiss = { appViewModel.dismissTimedSheet() },
-                                )
 
                                 TimedSheetType.HIGH_BALANCE -> {
                                     HighBalanceWarningSheet(
@@ -1085,13 +1072,10 @@ private fun RootNavHost(
         channelOrdersSettings(navController)
         orderDetailSettings(navController)
         cjitDetailSettings(navController)
-        swapsSettings(navController)
-        swapDetailSettings(navController)
         lightningConnections(
             navController,
             walletViewModel,
             transferViewModel,
-            onMoveToSpark = { appViewModel.showSheet(Sheet.MoveToSpark) },
         )
         activityItem(activityListViewModel, navController, settingsViewModel)
         authCheck(navController)
@@ -1183,7 +1167,6 @@ private fun RootNavHost(
                     wallet = walletViewModel,
                     transfer = transferViewModel,
                     onContinueClick = { navController.navigateOnSavingsTransferExit() },
-                    onTransferUnavailable = { navController.navigateOnSavingsTransferExit() },
                 )
             }
             deepLinkableComposable<Routes.Funding> {
@@ -1456,14 +1439,10 @@ private fun NavGraphBuilder.home(
         val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
         val lightningActivities by activityListViewModel.lightningActivities.collectAsStateWithLifecycle()
-        val hasRetainedMove by walletViewModel.hasRetainedMove.collectAsStateWithLifecycle()
 
         SpendingWalletScreen(
             channels = lightningState.channels,
             hasSparkBalance = sparkState.shownSpendingSats > 0uL,
-            // A move left while it ran keeps its way back to its result, also once nothing is left to move.
-            canMoveToSpark = hasRetainedMove || MoveToSparkMath.canMove(lightningState.channels, sparkState),
-            onMoveToSparkClick = { appViewModel.showSheet(Sheet.MoveToSpark) },
             lightningActivities = lightningActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
             onActivityItemClick = {
@@ -2072,33 +2051,10 @@ private fun NavGraphBuilder.cjitDetailSettings(
     }
 }
 
-private fun NavGraphBuilder.swapsSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapsSettings> {
-        SwapsScreen(
-            onBackClick = { navController.popBackStack() },
-            onSwapItemClick = { navController.navigateToSwapDetail(it) },
-        )
-    }
-}
-
-private fun NavGraphBuilder.swapDetailSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapDetail> {
-        SwapDetailScreen(
-            swapItem = it.toRoute(),
-            onBackClick = { navController.popBackStack() },
-        )
-    }
-}
-
 private fun NavGraphBuilder.lightningConnections(
     navController: NavHostController,
     walletViewModel: WalletViewModel,
     transferViewModel: TransferViewModel,
-    onMoveToSpark: () -> Unit,
 ) {
     navigationWithDefaultTransitions<Routes.ConnectionsNav>(
         startDestination = Routes.LightningConnections,
@@ -2106,7 +2062,7 @@ private fun NavGraphBuilder.lightningConnections(
         deepLinkableComposable<Routes.LightningConnections> {
             val parentEntry = remember(it) { navController.getBackStackEntry(Routes.ConnectionsNav) }
             val viewModel = hiltViewModel<LightningConnectionsViewModel>(parentEntry)
-            LightningConnectionsScreen(navController, viewModel, onMoveToSpark)
+            LightningConnectionsScreen(navController, viewModel)
         }
         deepLinkableComposable<Routes.ChannelDetail> {
             val route = it.toRoute<Routes.ChannelDetail>()
@@ -2462,7 +2418,6 @@ fun NavController.navigateToLocalCurrencySettings() = navigateTo(Routes.LocalCur
 fun NavController.navigateToBackupSettings() = navigateTo(Routes.BackupSettings)
 
 fun NavController.navigateToOrderDetail(id: String) = navigateTo(Routes.OrderDetail(id))
-fun NavController.navigateToSwapDetail(id: String) = navigateTo(Routes.SwapDetail(id))
 
 fun NavController.navigateToCjitDetail(id: String) = navigateTo(Routes.CjitDetail(id))
 
@@ -2669,12 +2624,6 @@ sealed interface Routes {
 
     @Serializable
     data object ChannelOrdersSettings : Routes.DeepLinkable
-
-    @Serializable
-    data object SwapsSettings : Routes.DeepLinkable
-
-    @Serializable
-    data class SwapDetail(val id: String) : Routes.DeepLinkable
 
     @Serializable
     data object Logs : Routes.DeepLinkable

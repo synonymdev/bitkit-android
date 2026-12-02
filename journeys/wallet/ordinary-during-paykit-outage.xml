@@ -12,7 +12,7 @@
   <actions>
     <action>Edit an ordinary receive amount and note, then show its QR while public endpoint publication is delayed; verify the QR contains the current amount and note without waiting for Pubky</action>
     <action>Close and reopen receive, restore Pubky access and verify current public endpoints reconcile without restoring a superseded invoice or a signed-out identity</action>
-    <action>With pending order or swap recovery and disabled Paykit UI, start the wallet while endpoint cleanup is delayed; verify unrelated recovery watchers start</action>
+    <action>With a pending order and disabled Paykit UI, start the wallet while endpoint cleanup is delayed; verify unrelated recovery watchers start</action>
     <action>Hold unrelated proof maintenance, send a controlled ordinary Lightning invoice that fails and verify its error appears without waiting for Paykit; verify no automatic second payment is created</action>
     <action>Repeat with a controlled pending Lightning result and verify the original payment hash is tracked and shown as pending; do not submit another payment</action>
     <action>Release the service faults, restart and verify retained Paykit work reconciles; a real Paykit request must still require authorization and proof bookkeeping</action>

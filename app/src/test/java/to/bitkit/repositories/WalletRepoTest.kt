@@ -59,6 +59,7 @@ import to.bitkit.data.WalletResetRecovery
 import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.json
+import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.services.AddressDerivationInfo
@@ -432,7 +433,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(60_000uL, sut.balanceState.value.totalLightningSats)
         assertEquals(
-            MoveToSparkMath.maxSendSats(listOf(recovered), sparkState.value),
+            maxOf(listOf(recovered).totalNextOutboundHtlcLimitSats(), sparkState.value.sendableSats),
             sut.balanceState.value.maxSendLightningSats,
         )
     }

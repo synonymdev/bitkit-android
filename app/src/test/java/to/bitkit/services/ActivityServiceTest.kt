@@ -117,6 +117,31 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a close receipt that left the mempool marks the close replaced until a receipt exists`() = test {
+        val evictedClose = activity().v1.copy(txType = PaymentType.RECEIVED, channelId = CHANNEL_ID, doesExist = false)
+        val sweep = activity().v1.copy(id = "sweep", txType = PaymentType.RECEIVED, channelId = CHANNEL_ID)
+        ServiceQueue.CORE.background {
+            var rows = listOf<Activity>()
+            mockStatic(binding).use { native ->
+                native.`when`<List<Activity>> {
+                    getActivities(
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                        anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull()
+                    )
+                }.thenAnswer { rows }
+
+                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
+                rows = listOf(Activity.Onchain(evictedClose))
+                assertTrue(sut.isChannelCloseEvicted(CHANNEL_ID))
+                assertFalse(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+                rows = rows + Activity.Onchain(sweep)
+                assertFalse(sut.isChannelCloseEvicted(CHANNEL_ID))
+                assertTrue(sut.hasOnchainActivityForChannel(CHANNEL_ID))
+            }
+        }
+    }
+
+    @Test
     fun `markActivityAsSeen persists the timestamp through the core seen call`() = test {
         ServiceQueue.CORE.background {
             mockStatic(binding).use { native ->

@@ -2,7 +2,7 @@
 name: spark-regtest
 description: >
   This skill should be used when running a Bitkit dev build on Spark's regtest: building it for
-  Spark, funding Savings or the Spark (Spending) balance, paying between dev builds, Move to Spark,
+  Spark, funding Savings or the Spark (Spending) balance, paying between dev builds,
   or Spark emergency exit tests. Triggers: "spark regtest", "local spark", "fund spark",
   "spark faucet", "spark deposit address", "Transfer Unavailable", "ESPLORA_URL",
   "SPARK_LOCAL_CONFIG_B64", "./spark", "Lightspark regtest".
@@ -16,7 +16,7 @@ staging regtest (`stag0.blocktank.to`). Coins and Lightning payments never cross
 
 | | Lightspark hosted (default) | Local `./spark` (bitkit-docker) |
 | --- | --- | --- |
-| Use for | Quick checks, physical phones, two-device Spark payments | Lightning to or from a node you control, Move to Spark with a channel, emergency exits, offline E2E |
+| Use for | Quick checks, physical phones, two-device Spark payments | Lightning to or from a node you control, payments over a channel, emergency exits, offline E2E |
 | Lightning | Only through Lightspark's provider; no node you control | Alice, a Lightning node with a channel to the provider |
 | Chain | Lightspark's own | bitkit-docker's local regtest (`spark-bitcoind` peers with `bitcoind`) |
 | Funding | Faucet | `./spark pay`, `./spark send` |

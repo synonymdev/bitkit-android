@@ -80,7 +80,6 @@ import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
-import to.bitkit.ui.settings.lightning.MoveToSparkManager
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
@@ -133,7 +132,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     ) { mock() }
     private val wakeRepo = mock<WakeRepo>()
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
-    private val moveToSparkManager = mock<MoveToSparkManager>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -205,7 +203,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         contactPaymentSettingsRepo = Provider { sharingRepo },
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
-        moveToSparkManager = Provider { moveToSparkManager },
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -541,7 +538,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo,
             migrationService,
             wakeRepo,
-            moveToSparkManager,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -569,7 +565,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(blocktankRepo).resetState()
         inOrder.verify(activityRepo).resetState()
         inOrder.verify(hwWalletRepo).resetState()
-        inOrder.verify(moveToSparkManager).resetForWipe()
         inOrder.verify(migrationService).markMigrationChecked()
         assertTrue(onWipeCalled)
         assertTrue(onSetWalletExistsStateCalled)

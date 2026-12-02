@@ -2,6 +2,7 @@ package to.bitkit.nearby
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,5 +68,31 @@ class NearbyProtocolTest {
     @Test
     fun `decode fails when chunks do not match the length`() {
         assertNull(NearbyProtocol.decode(listOf("abc".toByteArray()), 4))
+    }
+
+    @Test
+    fun `reads phones down to -75 dBm`() {
+        assertTrue(NearbyProtocol.isInRange(-74))
+        assertTrue(NearbyProtocol.isInRange(-75))
+        assertFalse(NearbyProtocol.isInRange(-76))
+    }
+
+    @Test
+    fun `picks the phone with the strongest median in range`() {
+        val readings = mapOf(
+            "near" to listOf(-60, -62, -90),
+            "peak" to listOf(-50, -70, -72),
+            "spike" to listOf(-84, -75, -83, -82),
+            "few" to listOf(-40, -40),
+        )
+
+        assertEquals("near", NearbyProtocol.closest(readings))
+        assertNull(NearbyProtocol.closest(readings - "near" - "peak"))
+    }
+
+    @Test
+    fun `keeps collecting while a phone has too few readings`() {
+        assertTrue(NearbyProtocol.needsMoreReadings(mapOf("slow" to listOf(-40, -41), "far" to listOf(-90, -91, -92))))
+        assertFalse(NearbyProtocol.needsMoreReadings(mapOf("far" to listOf(-90, -91, -92))))
     }
 }

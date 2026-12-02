@@ -138,7 +138,7 @@ class SparkRepo @Inject constructor(
 
         private val SETTLE_RETRY_INTERVAL = 30.seconds
 
-        /** Sends again under the same key while Spark can't select the leaves, as after a move to Spark lands. */
+        /** Sends again under the same key while Spark can't select the leaves, as after a payment to Spark lands. */
         private const val LEAF_SELECTION_RETRIES = 3
 
         private val LEAF_SELECTION_RETRY_DELAY = 2.seconds
@@ -2476,11 +2476,6 @@ class SparkRepo @Inject constructor(
             return false
         }
         val existing = (stored as? Activity.Lightning)?.v1
-        // A receive sharing its hash with a channel send is a move to Spark, which Activity shows as that send;
-        // the completed receive proves the send settled.
-        if (payment.paymentType == SparkPaymentType.RECEIVE && existing?.txType == PaymentType.SENT) {
-            return settleMoveToSpark(payment, existing)
-        }
         // Another attempt of the same invoice, on either rail, already paid it.
         if (existing?.status == PaymentState.SUCCEEDED && payment.status != PaymentStatus.COMPLETED) {
             markUnsavedOwnFailure(payment.id, isUnsaved = false)
@@ -2541,19 +2536,6 @@ class SparkRepo @Inject constructor(
                 cacheStore.removeSparkUnsavedOwnFailure(paymentId)
             }
         }.onFailure { Logger.warn("Failed to update Spark own failure '$paymentId'", it, context = TAG) }
-    }
-
-    private suspend fun settleMoveToSpark(payment: Payment, send: LightningActivity): Boolean {
-        if (payment.status != PaymentStatus.COMPLETED || send.status == PaymentState.SUCCEEDED) return true
-        val settled = Activity.Lightning(send.copy(status = PaymentState.SUCCEEDED))
-        val saved = activityRepo.get().upsertActivity(settled)
-            .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
-        if (!saved) {
-            unsavedPayments.add(payment.id)
-            return false
-        }
-        unsavedPayments.remove(payment.id)
-        return true
     }
 
     /**
@@ -3010,7 +2992,7 @@ internal fun Throwable.isWithdrawalFeeRise(): Boolean =
 
 /**
  * Spark fails a send with this error when it holds the balance but can't select leaves to spend, for instance right
- * after a move to Spark lands (`select_leaves_with_retry` in the 0.28.3 SDK's `spark-wallet/src/wallet.rs`). The SDK
+ * after a payment to Spark lands (`select_leaves_with_retry` in the 0.28.3 SDK's `spark-wallet/src/wallet.rs`). The SDK
  * selects leaves again after an operator error, so the error can follow a transfer the send committed.
  */
 internal fun Throwable.isLeafSelectionFailure(): Boolean =

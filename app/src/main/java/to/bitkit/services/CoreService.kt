@@ -577,13 +577,27 @@ class ActivityService(
         getActivityByTxId(walletId = walletId, txId = txId)
     }
 
-    /** Received only: the channel's funding send carries the same channel ID and is no sign of a sweep. */
-    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean {
-        val activities = get(filter = ActivityFilter.ONCHAIN, limit = 50u, sortDirection = SortDirection.DESC)
-        return activities.any {
-            it is Activity.Onchain && it.v1.channelId == channelId && it.v1.txType == PaymentType.RECEIVED
-        }
+    /**
+     * Received and still existing only: the channel's funding send carries the same channel ID, and a receipt that left
+     * the mempool, such as a cooperative close a force close replaced, is no sign of a sweep.
+     */
+    suspend fun hasOnchainActivityForChannel(channelId: String): Boolean =
+        channelReceipts(channelId).any { it.doesExist }
+
+    /** The channel's close receipt left the mempool and no other receipt exists, as when a force close replaces it. */
+    suspend fun isChannelCloseEvicted(channelId: String): Boolean {
+        val receipts = channelReceipts(channelId)
+        return receipts.isNotEmpty() && receipts.none { it.doesExist }
     }
+
+    private suspend fun channelReceipts(channelId: String): List<OnchainActivity> =
+        get(
+            filter = ActivityFilter.ONCHAIN,
+            txType = PaymentType.RECEIVED,
+            limit = 50u,
+            sortDirection = SortDirection.DESC,
+        ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+            .filter { it.channelId == channelId && it.txType == PaymentType.RECEIVED }
 
     suspend fun hasOnchainActivityForTxid(txid: String): Boolean =
         getOnchainActivityByTxId(txid) != null
@@ -894,41 +908,6 @@ class ActivityService(
         }
     }
 
-    private suspend fun dropRetriedBefore(paymentId: String) {
-        val retried = cacheStore.data.first().moveToSparkRetriedBefore[paymentId.lowercase()] ?: return
-        retried.forEach { cacheStore.addActivityToDeletedList(it) }
-        cacheStore.takeMoveRetriedBefore(paymentId)
-        retried.forEach { hash ->
-            runSuspendCatching {
-                if (getActivityById(walletId = defaultWalletId, activityId = hash) != null) {
-                    deleteActivityById(walletId = defaultWalletId, activityId = hash)
-                }
-            }.onFailure { Logger.warn("Failed to drop the retried move part '$hash' from Activity", it, context = TAG) }
-        }
-    }
-
-    private suspend fun dropsRetriedMovePart(payment: PaymentDetails): Boolean {
-        val paymentId = payment.id
-        // A smaller move part that settled after a restart still drops the failures of the larger parts it replaced;
-        // one that failed keeps them.
-        if (payment.direction == PaymentDirection.OUTBOUND) {
-            when (payment.status) {
-                PaymentStatus.SUCCEEDED -> dropRetriedBefore(paymentId)
-                PaymentStatus.FAILED -> cacheStore.takeMoveRetriedBefore(paymentId)
-                PaymentStatus.PENDING -> Unit
-            }
-        }
-        // A move's part that did not route, whose amount smaller parts then moved, is no failed payment to show.
-        val cache = cacheStore.data.first()
-        if (!cache.isActivityDeleted(paymentId, defaultWalletId) || paymentId.lowercase() !in cache.moveToSparkHashes) {
-            return false
-        }
-        if (getActivityById(walletId = defaultWalletId, activityId = paymentId) != null) {
-            deleteActivityById(walletId = defaultWalletId, activityId = paymentId)
-        }
-        return true
-    }
-
     private suspend fun processBolt11(
         kind: PaymentKind.Bolt11,
         payment: PaymentDetails,
@@ -943,8 +922,6 @@ class ActivityService(
             return
         }
 
-        if (dropsRetriedMovePart(payment)) return
-
         val pendingMessage = payment.id.takeIf { payment.direction == PaymentDirection.OUTBOUND }
             ?.let { cacheStore.data.first().pendingLightningMessages[it] }
 
@@ -957,12 +934,7 @@ class ActivityService(
         val cache = cacheStore.data.first()
         val applied = receipt.commit {
             if (cache.isActivityDeleted(payment.id, defaultWalletId)) return@commit false
-            // A send whose hash we received in Spark paid our own invoice; success replaces that receive.
-            val existing = (getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Lightning)
-                ?.takeUnless {
-                    it.v1.txType == PaymentType.RECEIVED && payment.direction == PaymentDirection.OUTBOUND &&
-                        state == PaymentState.SUCCEEDED
-                }
+            val existing = getActivityById(walletId = defaultWalletId, activityId = payment.id) as? Activity.Lightning
             // A pending or failed update cannot undo success or end a pending Spark retry.
             if (existing?.v1?.status == PaymentState.SUCCEEDED && state != PaymentState.SUCCEEDED) return@commit false
             if (existing?.v1?.status == PaymentState.PENDING && state == PaymentState.FAILED &&
@@ -973,9 +945,8 @@ class ActivityService(
             val contact = existing?.v1?.contact ?: resolvedContact.takeUnless {
                 cache.isContactDetached(payment.id, defaultWalletId)
             }
-            val feeChanging = payment.feePaidMsat?.let { msatFloorOf(it) != existing?.v1?.fee } == true
             if (existing != null && (existing.v1.updatedAt ?: 0u) > payment.latestUpdateTimestamp &&
-                existing.v1.status == state && !feeChanging && !(existing.v1.contact == null && contact != null)
+                existing.v1.status == state && !(existing.v1.contact == null && contact != null)
             ) {
                 return@commit false
             }
@@ -1005,8 +976,6 @@ class ActivityService(
             true
         }
 
-        // A retried move part dropped while this sync wrote it leaves again.
-        if (applied && state != PaymentState.SUCCEEDED) dropsRetriedMovePart(payment)
         if (applied && pendingMessage != null) cacheStore.removePendingLightningMessage(payment.id)
     }
 

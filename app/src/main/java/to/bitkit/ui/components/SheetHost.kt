@@ -96,7 +96,6 @@ sealed interface Sheet {
     data object ActivityTagSelector : Sheet
     data class LnurlAuth(val domain: String, val lnurl: String, val k1: String) : Sheet
     data object ForceTransfer : Sheet
-    data object MoveToSpark : Sheet
     data object ConnectionClosed : Sheet
     data object TransferUnavailable : Sheet
     data class BTCPayConnection(
@@ -117,7 +116,6 @@ sealed interface Sheet {
 
 /**@param priority Priority levels for timed sheets (higher number = higher priority)*/
 enum class TimedSheetType(val priority: Int) {
-    MOVE_TO_SPARK(priority = 7),
     APP_UPDATE(priority = 6),
     USDT(priority = 5),
     BACKUP(priority = 4),
