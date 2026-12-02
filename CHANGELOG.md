@@ -7,30 +7,42 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-11-27
+## [3.2.0] - 2026-12-02
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments, with an emergency exit that moves its balance on-chain without the Spark operators. #1697
 - Paykit contacts and payment requests can be paid from Spark, including contacts and requests that only accept on-chain bitcoin. #1754
-- Move to Spark: move a Lightning connection's balance to Spark, then close the emptied connection to return its reserve to Savings. #1768
 - When a Paykit payment request you sent is paid, Bitkit now sends the payer a receipt and shows whether it was sent. #1789
-- Moving funds to Spark now shows as a Move to Spark entry in Activity and keeps going after you leave its screen. #1819
 - App Status shows Spark's connection, and Lightning Connection no longer reports an error while Spark carries Lightning payments. #1831
 - App Status shows an emergency exit while it runs. #1832
 - Bitkit can wake in the background for contact payment requests when Background Payments is on. #1847
 - Pay by holding your phone near a payment terminal or another phone over NFC, and send or receive with nearby Bitkit wallets over Bluetooth. #1883
 
 ### Changed
+- The CJIT receive card is removed. #1946
 - Contact payments are now always on while you have a profile, and their two toggles are gone from Settings. #1932
 - The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of November 27, 2026. #1936
-- Moving the spending balance to Spark now runs from one Update modal, closes the channels it empties and lets a Lightning payment combine both balances with one swipe; the CJIT receive card is removed. #1946
 - Supported pubky.app profiles moved to the new social format, and showed each sent receipt as sent or failed from its actual delivery status. #1955
 - Redesigned Transfer to Savings and the Spark force transfer, which can now be paid from another wallet and skips the availability warning when only Spark funds move. #1960
 - Transfers to spending show the new fee breakdown with Fast and Normal speeds, a clearer Learn More, and an updated hardware wallet signing screen. #1963
 - Spark connection details and App Status show Spark's status, provider, balance and deposits, and a force transfer to savings on the Spark row. #1964
-- Moving the spending balance to Spark now takes one swipe for the whole balance, splitting it into smaller payments when needed. #1984
 
 ### Fixed
+- The scanner no longer says it is reading NFC while the phone has NFC polling turned off, such as when NFC is switched off or on phones that pause NFC while the camera is open. #2000
+- Fixed a Lightning invoice paid through Spark being paid twice when the app retried it after an interrupted send, and a payment made right after funds land on Spark staying pending. #2019
+- Fixed QuickPay waiting about 10 seconds for the Lightning node when Bitkit is opened by a payment request and the Spark balance covers the amount. #2036
+- Paying from a contact's page now continues after a display or font size change instead of silently stopping. #2111
+- Fixed a savings payment to a finished force transfer being retried to its old address once a new force transfer started. #2157
+- Bitkit releases the amount held against your daily QuickPay limit when Spark declines a payment before sending it, so you can scan the same invoice and try again. #2161
+- A contact payment request refused just before sending is no longer left open if the app closes before the refusal is saved. #2176
+- Fixed the Lightning node staying offline after an internal error until the app was closed and reopened. #2197
+- Bitkit reconnects a Lightning connection whose Blocktank node moved to a new address. #2198
+- Bitkit shows funds from a force-closed connection as in transfer to savings while they wait to be claimed. #2199
+- Fixed untranslated messages when cancelling an expired payment. #2210
+- In Transfer keeps a closed channel's funds when a force close replaces the cooperative close. #2215
+- Node start no longer stalls for seconds to a minute on slow networks before the first channel backup completes. #2219
+- Bluetooth nearby payments now connect with the phones held close, without pressing them together. #2225
+- Receive now asks for Bluetooth access itself, so nearby phones can read your payment request. #2231
 - Fixed max on-chain sends so the amount always matches the fee speed and recipient it is sent at. #1144
 - Fixed incorrect confirmation estimates for transactions boosted using Replace-by-Fee. #1429
 - Fixed Bitcoin payment URI validation and prevented automatic clipboard inspection from contacting payment endpoints before confirmation. #1454
@@ -72,7 +84,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An edited Receive amount and note now stay on the request when Bitkit returns from the background. #1971
 - Fixed the transfer to savings staying in progress forever after a force close that left only dust, and showing the channel size instead of your balance. #1973
 - Fixed wallet restores reporting Spark exit data as restored when Spark rejects it. #1976
-- Updating the spending balance now quotes its fee more closely, no longer reports success with a balance left or shows failed rows for parts it retried, and no longer fails a payment started during the update. #1989
 - Wallets that still used a retired Bitkit Electrum server, such as fulcrum.bitkit.blocktank.to, now switch to the current default, so the node starts again without resetting the server by hand. #1993
 - Fixed a graphics crash on some Android devices while the camera is open for scanning. #1994
 - Fixed a rare case where restarting the Lightning node could overwrite its newer backed-up state with older data. #2004
@@ -82,7 +93,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed rare cases where a Lightning payment retried over Spark could be sent twice or show a stale outcome. #2014
 - Fixed rare cases where a Spark payment outcome could be missed after a storage error, or a retry of an invoice from before a restore was refused. #2015
 - Keep the payment confirm screen open while a swipe is paying, so leaving can't undo it silently. #2017
-- Fixed a Lightning invoice paid through Spark being paid twice when the app retried it after an interrupted send, and a payment made right after moving funds to Spark staying pending. #2019
 - Bitkit now asks you to update the app when a profile was saved by a newer version, instead of showing a raw error. #2022
 - The "Payment returned to Savings" notice now stays on screen until you close it. #2030
 - Fixed a camera or pasted scan on the Send screen opening its payment after you tapped Enter Manually. #2035
@@ -551,8 +561,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - About screen (content merged into Support) #857
 - Standalone General, Security, and Advanced settings screens (merged into tabs) #857
 
-[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0-rc2...HEAD
-[3.2.0]: https://github.com/synonymdev/bitkit-android/compare/v3.1.1...v3.2.0-rc2
+[Unreleased]: https://github.com/synonymdev/bitkit-android/compare/v3.2.0-rc3...HEAD
+[3.2.0]: https://github.com/synonymdev/bitkit-android/compare/v3.1.1...v3.2.0-rc3
 [3.1.1]: https://github.com/synonymdev/bitkit-android/compare/v3.1.0...v3.1.1
 [3.1.0]: https://github.com/synonymdev/bitkit-android/compare/v3.0.1...v3.1.0
 [3.0.1]: https://github.com/synonymdev/bitkit-android/compare/v3.0.0..v3.0.1
