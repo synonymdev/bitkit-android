@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
@@ -10,10 +11,12 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import to.bitkit.ext.runSuspendCatching
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -123,6 +126,75 @@ class PubkyIdentityOperationsTest {
             transition.cancel()
             wipe.cancel()
         }
+    }
+
+    @Test
+    fun `wipe cancels an admitted session restore and its caller sees busy`() = runTest {
+        val operations = PubkyIdentityOperations()
+        var outcome: Result<Unit>? = null
+        val restore = launch {
+            outcome = runSuspendCatching { operations.transition(cancelOnWipe = true) { awaitCancellation() } }
+        }
+        runCurrent()
+        var wiped = false
+        val wipe = launch { operations.wipe { wiped = true } }
+        runCurrent()
+        restore.join()
+        wipe.join()
+
+        assertTrue(wiped)
+        assertTrue(outcome?.exceptionOrNull() is PubkyIdentityBusy)
+    }
+
+    @Test
+    fun `wipe still drains an ordinary transition next to a cancelled restore`() = runTest {
+        val operations = PubkyIdentityOperations()
+        val save = CompletableDeferred<Unit>()
+        var saved = false
+        var outcome: Result<Unit>? = null
+        val restore = launch {
+            outcome = runSuspendCatching { operations.transition(cancelOnWipe = true) { awaitCancellation() } }
+        }
+        val transition = launch {
+            operations.transition {
+                save.await()
+                saved = true
+            }
+        }
+        runCurrent()
+        val wipe = launch { operations.wipe { assertTrue(saved) } }
+        try {
+            runCurrent()
+            assertTrue(restore.isCompleted)
+            assertIs<PubkyIdentityBusy>(outcome?.exceptionOrNull())
+            assertFalse(wipe.isCompleted)
+            save.complete(Unit)
+            transition.join()
+            wipe.join()
+        } finally {
+            save.complete(Unit)
+            transition.cancel()
+            wipe.cancel()
+        }
+    }
+
+    @Test
+    fun `a restore cancelled by its own caller stays cancelled`() = runTest {
+        val operations = PubkyIdentityOperations()
+        var error: Throwable? = null
+        val restore = launch {
+            try {
+                operations.transition(cancelOnWipe = true) { awaitCancellation() }
+            } catch (e: Throwable) {
+                error = e
+                throw e
+            }
+        }
+        runCurrent()
+        restore.cancel()
+        restore.join()
+
+        assertIs<CancellationException>(error)
     }
 
     @Test

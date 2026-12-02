@@ -493,8 +493,10 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private suspend fun <T> identityTransition(operation: suspend () -> Result<T>): Result<T> =
-        runSuspendCatching { identityOperations.transition { operation().getOrThrow() } }
+    private suspend fun <T> identityTransition(
+        cancelOnWipe: Boolean = false,
+        operation: suspend () -> Result<T>,
+    ): Result<T> = runSuspendCatching { identityOperations.transition(cancelOnWipe) { operation().getOrThrow() } }
 
     fun profileOwner(): PubkyProfileOwner {
         val revision = storedIdentityRevision.get()
@@ -587,7 +589,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun initializeForRevision(expectedRevision: Long? = null): Result<Unit> =
-        identityTransition { initializeForRevisionAdmitted(expectedRevision) }
+        identityTransition(cancelOnWipe = true) { initializeForRevisionAdmitted(expectedRevision) }
 
     private suspend fun initializeForRevisionAdmitted(
         expectedRevision: Long? = null,
@@ -610,7 +612,7 @@ class PubkyRepo @Inject constructor(
     }
 
     suspend fun restoreSessionIfNeeded(): Boolean = try {
-        identityOperations.transition { restoreSessionIfNeededAdmitted() }
+        identityOperations.transition(cancelOnWipe = true) { restoreSessionIfNeededAdmitted() }
     } catch (_: PubkyIdentityBusy) {
         false
     } catch (_: ProfileRemovalPending) {
@@ -681,7 +683,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun restoreSession(expectedGeneration: Long? = null): Boolean = try {
-        identityOperations.transition { restoreSessionAdmitted(expectedGeneration) }
+        identityOperations.transition(cancelOnWipe = true) { restoreSessionAdmitted(expectedGeneration) }
     } catch (_: PubkyIdentityBusy) {
         false
     } catch (_: ProfileRemovalPending) {

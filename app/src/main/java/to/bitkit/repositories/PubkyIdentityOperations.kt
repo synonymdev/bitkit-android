@@ -3,10 +3,13 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import to.bitkit.utils.AppError
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.cancellation.CancellationException
 
 /** Admission covers local completion and rollback as well as the native session change. */
 internal class PubkyIdentityOperations(
@@ -19,18 +22,24 @@ internal class PubkyIdentityOperations(
     private var wiping = false
     private var wipeOperation: Operation? = null
 
-    suspend fun <T> transition(block: suspend () -> T): T {
+    /** A wipe cancels a retryable [cancelOnWipe] transition (a restore); its caller sees [PubkyIdentityBusy]. */
+    suspend fun <T> transition(cancelOnWipe: Boolean = false, block: suspend () -> T): T {
         currentCoroutineContext()[Operation]?.takeIf { it.owner === this }?.let {
             check(synchronized(lock) { it in active }) { "Pubky operation has already finished" }
             return block()
         }
         val operation = synchronized(lock) {
             if (wiping || removal != null) throw PubkyIdentityBusy
-            Operation(this).also(active::add)
+            Operation(this, cancelOnWipe).also(active::add)
         }
-        return run(operation) {
-            beforeTransition()
-            block()
+        return try {
+            run(operation) {
+                beforeTransition()
+                block()
+            }
+        } catch (e: CancellationException) {
+            if (operation.isCancelled && currentCoroutineContext().isActive) throw PubkyIdentityBusy
+            throw e
         }
     }
 
@@ -64,10 +73,10 @@ internal class PubkyIdentityOperations(
         val (draining, cancelled) = synchronized(lock) {
             if (wiping) throw PubkyIdentityBusy
             wiping = true
-            active.toList() to removal
+            active.toList() to (active.filter { it.cancelOnWipe } + listOfNotNull(removal))
         }
         // Revoke and drain before the SDK barrier; no monitor or session mutex is held while awaiting cleanup.
-        cancelled?.cancel()
+        cancelled.forEach { it.cancel() }
         try {
             beforeWipeDrain()
             draining.forEach { it.drained.await() }
@@ -90,6 +99,7 @@ internal class PubkyIdentityOperations(
         try {
             return withContext(operation) {
                 operation.bind(requireNotNull(currentCoroutineContext()[Job]))
+                currentCoroutineContext().ensureActive()
                 block()
             }
         } finally {
@@ -101,13 +111,17 @@ internal class PubkyIdentityOperations(
         }
     }
 
-    private class Operation(val owner: PubkyIdentityOperations) : AbstractCoroutineContextElement(Key) {
+    private class Operation(
+        val owner: PubkyIdentityOperations,
+        val cancelOnWipe: Boolean = false,
+    ) : AbstractCoroutineContextElement(Key) {
         companion object Key : CoroutineContext.Key<Operation>
 
         private val lock = Any()
         private var job: Job? = null
         private var cancelled = false
         val drained = CompletableDeferred<Unit>()
+        val isCancelled get() = synchronized(lock) { cancelled }
 
         fun bind(job: Job) {
             val cancelNow = synchronized(lock) {
