@@ -4408,6 +4408,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `amount Spark can pay is valid above a stale spending limit`() = test {
+        // The cached limit is only re-derived once the node runs, so it can trail Spark's balance
+        balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(5_000u)).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING))
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `canSwitchWallet is false when not unified`() = test {
         sut.setSendEvent(SendEvent.AmountChange(1000u))
         advanceUntilIdle()
