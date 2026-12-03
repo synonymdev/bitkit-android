@@ -484,7 +484,7 @@ private val htmlPrivacy = """
 <br>
 <P><I>This section links to our privacy terms, which set out how we use your data.</I></P>
 <br>
-<P>12.1 The Bitkit Privacy Policy (available at bitkit.to/privacy-policy/) describes how Synonym handles any personal information and data that you provide to us when using the Bitkit Services. You acknowledge and agree that you have carefully read and understand the Bitkit Privacy Policy. Spark Operators, Spark Service Providers and other Third-Party Services to which the Bitkit Wallet connects may receive information directly from your device, and they process it under their own terms and privacy policies and not on behalf of Synonym.</P>
+<P>12.1 The Bitkit Privacy Policy (available at <a href="https://bitkit.to/privacy-policy/">bitkit.to/privacy-policy/</a>) describes how Synonym handles any personal information and data that you provide to us when using the Bitkit Services. You acknowledge and agree that you have carefully read and understand the Bitkit Privacy Policy. Spark Operators, Spark Service Providers and other Third-Party Services to which the Bitkit Wallet connects may receive information directly from your device, and they process it under their own terms and privacy policies and not on behalf of Synonym.</P>
 """.trimIndent()
 
 @Composable
