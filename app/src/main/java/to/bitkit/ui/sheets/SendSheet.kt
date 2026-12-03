@@ -173,6 +173,11 @@ internal fun NavDestination.isRecipientStep(): Boolean =
     hasRoute<SendRoute.Recipient>() || hasRoute<SendRoute.Address>() ||
         hasRoute<SendRoute.ContactSelect>() || hasRoute<SendRoute.QrScanner>()
 
+/** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
+internal fun NavDestination.isPastReview(): Boolean =
+    hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
+        hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
+
 internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
@@ -244,9 +249,11 @@ fun SendSheet(
     // Until navigation settles the entry is null, and the sheet shows its start destination
     val isRecipientStep = entry?.destination?.isRecipientStep() ?: isRecipientStep(startDestination)
     val isAmountStep = entry?.destination?.hasRoute<SendRoute.Amount>() ?: (startDestination == SendRoute.Amount)
+    // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
+    val isPastReview = entry?.destination?.isPastReview() == true
     val shouldShowSyncOverlay = run {
         if (preparingRequest != null || sendUiState.paykitUsesUsdt) return@run false
-        if (sendUiState.hardwareWalletId != null) return@run false
+        if (sendUiState.hardwareWalletId != null || isPastReview) return@run false
         waitsForNode(
             isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
             hasAnyChannels = hasAnyChannels,
