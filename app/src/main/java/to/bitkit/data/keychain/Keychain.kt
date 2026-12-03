@@ -67,8 +67,9 @@ class Keychain @Inject constructor(
         }
     }
 
-    private fun decrypt(stored: String): ByteArray {
+    private fun decrypt(key: String, stored: String): ByteArray {
         if (!stored.startsWith(LARGE_VALUE_PREFIX)) return keyStore.decrypt(stored.fromBase64())
+        check(key in largeValueKeys) { "Unexpected large-value entry for '$key'" }
         return largeValueKeyStore.decrypt(stored.removePrefix(LARGE_VALUE_PREFIX).fromBase64())
     }
 
@@ -93,7 +94,7 @@ class Keychain @Inject constructor(
 
     private fun loadIndexed(key: String, indexedKey: Preferences.Key<String>): ByteArray? {
         try {
-            return snapshot[indexedKey]?.let(::decrypt)
+            return snapshot[indexedKey]?.let { decrypt(key, it) }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -108,7 +109,7 @@ class Keychain @Inject constructor(
     internal inner class BlockingAccess {
         fun load(key: String): ByteArray? {
             try {
-                return blockingSnapshot[key.indexedBlocking]?.let(::decrypt)
+                return blockingSnapshot[key.indexedBlocking]?.let { decrypt(key, it) }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {

@@ -192,7 +192,7 @@ class KeychainTest : BaseAndroidTest() {
             assertFalse(stored.startsWith(Keychain.LARGE_VALUE_PREFIX))
             assertEquals(value, sut.loadString(key))
         } finally {
-            sut.delete(key)
+            deleteLargeValueEntries()
             AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false).deleteKey()
         }
     }
@@ -207,8 +207,34 @@ class KeychainTest : BaseAndroidTest() {
             assertFailsWith<KeychainError.FailedToLoad> { sut.loadString(key) }
             assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
         } finally {
+            deleteLargeValueEntries()
+        }
+    }
+
+    @Test
+    fun loadString_largeValueEntryInOtherSlot_shouldFail() = test {
+        val key = Keychain.Key.BIP39_PASSPHRASE.name
+        val encrypted = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+            .encrypt("".toByteArray())
+        try {
+            appContext.keychainDataStore.edit {
+                it[stringPreferencesKey("${key}_0")] = Keychain.LARGE_VALUE_PREFIX + encrypted.toBase64()
+            }
+
+            assertFailsWith<KeychainError.FailedToLoad> { sut.loadString(key) }
+        } finally {
             sut.delete(key)
         }
+    }
+
+    /** The tests that delete the large-value key also drop entries it encrypted, as a wipe would. */
+    private suspend fun deleteLargeValueEntries() {
+        val keys = listOf(
+            Keychain.Key.PAYKIT_RECOVERY_BACKUP,
+            Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE,
+            Keychain.Key.USDT_PENDING_BACKUP_RESTORE,
+        )
+        keys.map { it.name }.filter(sut::exists).forEach { sut.delete(it) }
     }
 
     @After

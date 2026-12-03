@@ -31,8 +31,7 @@ class AndroidKeyStore(
 
     private val keyStore by lazy { load() }
 
-    private fun generateKey(alias: String = this.alias) {
-        if (keyStore.containsAlias(alias)) return
+    private fun generateKey() {
         try {
             generate(isStrongboxBacked = isStrongBoxPreferred)
         } catch (_: StrongBoxUnavailableException) {
@@ -60,8 +59,12 @@ class AndroidKeyStore(
 
     @Synchronized
     fun encrypt(data: ByteArray): ByteArray {
-        generateKey()
-        val secretKey = keyStore.getKey(alias, password) as SecretKey
+        // getKey returns null only when the key is missing; containsAlias also returns false on lookup errors
+        val secretKey = keyStore.getKey(alias, password) as SecretKey?
+            ?: run {
+                generateKey()
+                keyStore.getKey(alias, password) as SecretKey
+            }
 
         val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, secretKey) }
         val ciphertext = cipher.doFinal(data)
