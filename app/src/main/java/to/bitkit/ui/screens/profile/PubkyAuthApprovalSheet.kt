@@ -52,6 +52,7 @@ import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.ui.appViewModel
@@ -427,7 +428,7 @@ private fun ColumnScope.ChooseAccountContent(
             text = stringResource(R.string.common__cancel),
             onClick = onCancel,
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).testTag("PubkyAuthAccountCancel")
         )
         PrimaryButton(
             text = stringResource(R.string.common__continue),
@@ -942,7 +943,7 @@ private fun previewAccount(id: String, accountIndex: Int, name: String) = WatchO
     id = id,
     walletIndex = 0,
     accountIndex = accountIndex,
-    addressType = "nativeSegwit",
+    addressType = WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE,
     xpub = "",
     requestFingerprint = "",
     createdAt = 0,

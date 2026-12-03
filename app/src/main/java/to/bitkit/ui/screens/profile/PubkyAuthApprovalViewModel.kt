@@ -297,7 +297,11 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return
         }
         val reuseAccountId = approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice }
-        if (!approveRequest(request, authUrl, approvalState.createsIdentity, reuseAccountId)) return
+        if (!approveRequest(request, authUrl, approvalState.createsIdentity, reuseAccountId)) {
+            // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
+            dropAccountChoiceIfSetupUnfinished(authUrl)
+            return
+        }
 
         Logger.info("Auth approved for '${request.serviceNames.firstOrNull().orEmpty()}'", context = TAG)
         if (approvalState.createsIdentity) {
@@ -389,6 +393,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     // The server already holds the reused account, so it is tracked as after a successful approval.
                     isReused && approvalError.isPostDeliveryAuthorizationFailure() -> runSuspendCatching {
                         watchOnlyAccountRepo.setTrackingEnabled(claim.account.id, enabled = true)
+                    }.onFailure {
+                        Logger.error("Failed to track reused account '${claim.account.id}'", it, context = TAG)
                     }
                     !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
@@ -409,6 +415,25 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 }
             }
         }.onFailure { handleApprovalFailure(it, authUrl) }.isSuccess
+    }
+
+    private suspend fun dropAccountChoiceIfSetupUnfinished(authUrl: String) {
+        if (!_uiState.value.showsAccountChoice) return
+        val isUnfinished = runSuspendCatching { watchOnlyAccountRepo.hasIncompleteSetup(authUrl) }.getOrDefault(false)
+        if (!isUnfinished) return
+        _uiState.update { state ->
+            if (state.authUrl == authUrl) {
+                state.copy(
+                    existingAccounts = persistentListOf(),
+                    selectedAccountId = null,
+                    state = state.state
+                        .takeUnless { it == ApprovalState.ChooseAccount }
+                        ?: ApprovalState.WatchOnlyConsent,
+                )
+            } else {
+                state
+            }
+        }
     }
 
     private suspend fun validatedUsdtEndpoint(request: PubkyAuthRequest): Endpoint? {
@@ -489,10 +514,13 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         return context.getString(R.string.profile__auth_approval_watch_only_account_default_name, serviceName)
     }
 
-    /** A same-name account is preselected, tracked first, then newest; with none, a new account keeps servers apart. */
     private fun preselectedAccountId(accounts: List<WatchOnlyAccountRecord>, name: String): String? = accounts
         .filter { it.name == name.trim() }
-        .maxWithOrNull(compareBy<WatchOnlyAccountRecord> { it.isTrackingEnabled }.thenBy { it.createdAt })
+        .maxWithOrNull(
+            compareBy<WatchOnlyAccountRecord> { it.isTrackingEnabled }
+                .thenBy { it.createdAt }
+                .thenBy { it.accountIndex },
+        )
         ?.id
 
     private fun approvalProfile(identityPublicKey: String?): PubkyProfile? {
