@@ -4,7 +4,6 @@ import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import breez_sdk_spark.RecoveryTxKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -39,6 +38,8 @@ import to.bitkit.repositories.SparkExitPrestartFunding
 import to.bitkit.repositories.SparkExitQuote
 import to.bitkit.repositories.SparkExitRecord
 import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitReturned
+import to.bitkit.repositories.SparkExitSavingsRetry
 import to.bitkit.repositories.SparkExitStartCancelled
 import to.bitkit.repositories.SparkExitState
 import to.bitkit.repositories.SparkRepo
@@ -57,6 +58,9 @@ class SparkExitViewModel @Inject constructor(
     companion object {
         /** How often the funding screen looks at the funding address while the user pays from another wallet. */
         private val FUNDING_POLL_INTERVAL = 15.seconds
+
+        /** How often progress prices a refused savings payment again after a failed price, as before the node runs. */
+        private val SAVINGS_RETRY_PRICE_INTERVAL = 15.seconds
     }
 
     /** Spark reads the node's chain, so savings can pay a higher fee's extra funding. */
@@ -69,6 +73,10 @@ class SparkExitViewModel @Inject constructor(
     val effects = _effects.asSharedFlow()
 
     private var fundingWatch: Job? = null
+    private var savingsRetryPricing: Job? = null
+
+    /** Progress screens open, counted so a closing one never stops the pricing of one opened since. */
+    private var savingsRetryScreens = 0
 
     /** The savings fee a higher-fee payment was refused for, by rate: the next confirm approves at least that. */
     private val feeBumpFeeFloors = mutableMapOf<ULong, ULong>()
@@ -98,11 +106,11 @@ class SparkExitViewModel @Inject constructor(
                 fundingAddress = exit.fundingAddress,
                 canCancel = sparkExitRepo.canCancel,
                 isSavingsPaymentRefused = exit.isSavingsPaymentRefused,
-                outsideExitSats = exit.outsideExitSats,
+                isSavingsSendUnresolved = exit.isSavingsSendUnresolved,
                 staysOnSparkSats = SparkExitMath.staysOnSparkSats(balanceSats, exit.record),
                 isSettling = exit.isSettling,
                 networkFees = exit.networkFees,
-                receivedSats = exit.record?.let(::receivedSats),
+                returned = exit.record?.let(::returned),
                 fundingPath = exit.record?.let { record ->
                     SparkExitFundingKey.path(record.fundingIndex.toInt(), Env.network)
                 },
@@ -110,10 +118,9 @@ class SparkExitViewModel @Inject constructor(
         }
     }
 
-    /** What the ended exit paid to savings, read from its sweep and cooperative transactions. */
-    private fun receivedSats(record: SparkExitRecord): ULong? {
+    private fun returned(record: SparkExitRecord): SparkExitReturned? {
         if (record.phase != SparkExitRecord.Phase.Done) return null
-        return SparkExitMath.receivedSats(record)?.takeIf { it > 0uL }
+        return SparkExitMath.returned(record)?.takeIf { it.spendingSats > 0uL }
     }
 
     fun loadQuote() {
@@ -146,10 +153,14 @@ class SparkExitViewModel @Inject constructor(
      */
     fun onFundingShown() {
         stopWatchingFundingAddress()
-        _uiState.update { it.copy(fundFromSavings = false, showsFundingAddress = false) }
+        _uiState.update {
+            it.copy(fundFromSavings = false, showsFundingAddress = false, isReadingFundingAddress = true)
+        }
         viewModelScope.launch {
-            val seen = sparkExitRepo.refreshFundingAddress().getOrNull() ?: return@launch
-            if (seen > 0uL) onFundExternally()
+            val seen = sparkExitRepo.refreshFundingAddress().getOrNull()
+            _uiState.update {
+                it.copy(showsFundingAddress = seen != null && seen > 0uL, isReadingFundingAddress = false)
+            }
         }
     }
 
@@ -157,16 +168,19 @@ class SparkExitViewModel @Inject constructor(
         _uiState.update { it.copy(fundFromSavings = true) }
     }
 
-    fun onFundExternally() {
+    /** Another wallet pays: Pay to confirm watches the funding address from here on. */
+    fun onPayExternally() {
         _uiState.update { it.copy(fundFromSavings = false, showsFundingAddress = true) }
-        watchFundingAddress()
     }
 
+    /** Pay to confirm watches the funding address while it shows, and starts the exit once a read finds it covered. */
     fun watchFundingAddress() {
         if (fundingWatch?.isActive == true) return
         fundingWatch = viewModelScope.launch {
             while (isActive) {
-                sparkExitRepo.refreshFundingAddress()
+                sparkExitRepo.refreshFundingAddress().onSuccess {
+                    _uiState.update { it.copy(hasPayReadFunding = true) }
+                }
                 delay(FUNDING_POLL_INTERVAL)
             }
         }
@@ -175,9 +189,24 @@ class SparkExitViewModel @Inject constructor(
     fun stopWatchingFundingAddress() {
         fundingWatch?.cancel()
         fundingWatch = null
+        _uiState.update { it.copy(hasPayReadFunding = false, hasPayAutoStarted = false) }
+    }
+
+    /** Starts the exit once Pay to confirm finds its funding covered; a failed start waits for a tap on Try again. */
+    fun startOnPayment() {
+        if (!_uiState.value.canAutoStartFunding) return
+        _uiState.update { it.copy(hasPayAutoStarted = true) }
+        start()
+    }
+
+    /** Starts again from Pay to confirm's Try again, after a start that failed. */
+    fun startFromPay() {
+        _uiState.update { it.copy(hasPayAutoStarted = true) }
+        start()
     }
 
     fun start() {
+        if (_uiState.value.isStarting) return
         viewModelScope.launch {
             _uiState.update { it.copy(isStarting = true) }
             sparkExitRepo.start(_uiState.value.fundFromSavings)
@@ -273,21 +302,79 @@ class SparkExitViewModel @Inject constructor(
         viewModelScope.launch { sparkExitRepo.markResultSeen() }
     }
 
-    fun refresh() {
+    /** Reloads the exit; only a user's pull shows the refresh indicator. */
+    fun refresh(showIndicator: Boolean = true) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
+            if (showIndicator) _uiState.update { it.copy(isRefreshing = true) }
             sparkExitRepo.load()
             sparkExitRepo.tick()
             _uiState.update { it.copy(isRefreshing = false, canCancel = sparkExitRepo.canCancel) }
+            loadSavingsRetry()
         }
     }
 
-    /** Pays the refused savings payment again, over the inputs it already spends. */
-    fun retrySavingsPayment() {
-        if (_uiState.value.isRetryingSavingsPayment) return
+    /**
+     * Prices the start's savings payment that was refused before it went out for a higher fee, which progress offers
+     * at the new fee; none when the start had no such refusal.
+     */
+    fun loadSavingsRetry() {
+        if (savingsRetryScreens == 0) return
+        val hasRefusal = _uiState.value.record?.savingsRefusal != null
+        // Only the latest price shows; one below a fee refused since is never offered (savingsRetryOffer).
+        savingsRetryPricing?.cancel()
+        if (!hasRefusal) return _uiState.update { it.copy(savingsRetry = null) }
+        savingsRetryPricing = viewModelScope.launch {
+            // Priced again until it succeeds, while progress can still offer it.
+            // A failed price keeps the last one, which is never offered below a fee refused since.
+            while (isActive) {
+                val retry = sparkExitRepo.priceSavingsRefusal().getOrNull()
+                if (retry != null) return@launch _uiState.update { it.copy(savingsRetry = retry) }
+                if (!_uiState.value.isSavingsRetryDue) return@launch
+                delay(SAVINGS_RETRY_PRICE_INTERVAL)
+            }
+        }
+    }
+
+    /** Progress opened: its refused savings payment is priced from here on. */
+    fun startSavingsRetryPricing() {
+        savingsRetryScreens++
+    }
+
+    /** Progress closed: its refused savings payment is no longer priced, also by a refresh still running. */
+    fun stopSavingsRetryPricing() {
+        savingsRetryScreens = (savingsRetryScreens - 1).coerceAtLeast(0)
+        if (savingsRetryScreens > 0) return
+        savingsRetryPricing?.cancel()
+        savingsRetryPricing = null
+    }
+
+    /**
+     * Pays the refused savings payment again: one a node refused over the inputs it already spends, and one refused
+     * before it went out at [shown], the new fee on screen when tapped.
+     */
+    fun retrySavingsPayment(shown: SparkExitSavingsRetry?) {
+        val state = _uiState.value
+        if (state.isRetryingSavingsPayment || !state.offersSavingsRetry) return
         viewModelScope.launch {
             _uiState.update { it.copy(isRetryingSavingsPayment = true) }
-            sparkExitRepo.retrySavingsPayment().onFailure { ToastEventBus.send(it) }
+            // Never a price published after the tap: one below a fee refused since is refused before it goes out.
+            val retry = shown
+            if (state.isSavingsPaymentRefused || retry == null) {
+                sparkExitRepo.retrySavingsPayment().onFailure { ToastEventBus.send(it) }
+            } else {
+                sparkExitRepo.paySavingsRefusal(retry).onFailure {
+                    // Savings never pays more than the fee shown: progress shows the higher one to confirm.
+                    if (it.cause is OnchainSendChangedError) {
+                        ToastEventBus.send(
+                            type = Toast.ToastType.INFO,
+                            title = context.getString(R.string.lightning__spending_confirm__fees_changed_title),
+                        )
+                    } else {
+                        ToastEventBus.send(it)
+                    }
+                }
+                loadSavingsRetry()
+            }
             _uiState.update { it.copy(isRetryingSavingsPayment = false) }
         }
     }
@@ -327,6 +414,8 @@ data class SparkExitUiState(
     val canFundFromSavings: Boolean = false,
     val fundFromSavings: Boolean = false,
     val showsFundingAddress: Boolean = false,
+    /** The funding step reads its address once on entry: a payment found there means another wallet pays. */
+    val isReadingFundingAddress: Boolean = false,
     val isStarting: Boolean = false,
     /** The exit started: whichever exit screen shows, also one the user went back to meanwhile, opens its progress. */
     val isStarted: Boolean = false,
@@ -335,6 +424,10 @@ data class SparkExitUiState(
     val tipHeight: UInt? = null,
     val fundingSeenSats: ULong = 0uL,
     val fundingSeenCount: Int = 0,
+    /** Pay to confirm read the funding address this visit, so what it holds is current. */
+    val hasPayReadFunding: Boolean = false,
+    /** Pay to confirm started the exit on its own this visit, so a failed start waits for a tap. */
+    val hasPayAutoStarted: Boolean = false,
     /** The quote's fee rate, which prices each extra payment to the funding address. */
     val fundingFeeRate: ULong? = null,
     /** What progress shows while the exit needs fee funding. */
@@ -344,14 +437,20 @@ data class SparkExitUiState(
     /** A node refused the savings payment of the fee funding: progress says so and offers to pay again. */
     val isSavingsPaymentRefused: Boolean = false,
     val isRetryingSavingsPayment: Boolean = false,
+    /** A savings send to the funding address went out and is not known accepted or refused yet. */
+    val isSavingsSendUnresolved: Boolean = false,
+    /** The start's savings payment, refused before it went out for a higher fee, priced again for progress. */
+    val savingsRetry: SparkExitSavingsRetry? = null,
     val backgroundLimits: SparkExitBackgroundLimits = SparkExitBackgroundLimits(),
-    val outsideExitSats: ULong? = null,
     /** Spark's balance beyond the exit's leaves in any phase: what a stopped exit leaves on Spark. */
     val staysOnSparkSats: ULong? = null,
     /** The quote waits for Spark to finish moving leaves first. */
     val isSettling: Boolean = false,
-    /** What a finished exit paid to savings. */
-    val receivedSats: ULong? = null,
+    /**
+     * What a finished exit returned to savings, as spending balance and unspent emergency fees; null when no spending
+     * balance came back, as the note names it first.
+     */
+    val returned: SparkExitReturned? = null,
     /** The derivation path of the exit's funding key, where a leftover that could not be sent stays. */
     val fundingPath: String? = null,
     /** What the network asks now, for the fee bump and its hint. */
@@ -362,13 +461,61 @@ data class SparkExitUiState(
     val savingsFundingSats: ULong
         get() = SparkExitMath.savingsFundingSats(fundingSats, fundingSeenCount, fundingSeenSats, fundingFeeRate ?: 0uL)
 
-    /** What leaves savings when it pays the fee funding: the funding and the fee of the payment that sends it. */
-    val savingsTotalSats: ULong?
+    /** What would leave savings to pay the fee funding: the funding and the fee of the payment that sends it. */
+    val savingsCostSats: ULong?
         get() {
-            val fundingSats = savingsFundingSats.takeIf { fundFromSavings && it > 0uL } ?: return null
+            val fundingSats = savingsFundingSats.takeIf { it > 0uL } ?: return null
             val feeSats = savingsFeeSats ?: return null
             return fundingSats.safe() + feeSats.safe()
         }
+
+    /** What leaves savings once the user goes on with savings paying the fee funding. */
+    val savingsTotalSats: ULong? get() = savingsCostSats.takeIf { fundFromSavings }
+
+    /** The fees screen waits to know who pays: the address read on entry, then savings' price. */
+    val isLoadingFees: Boolean get() = isReadingFundingAddress || (isPricingSavings && !showsFundingAddress)
+
+    /** Savings is still being priced for the fee funding. */
+    val isPricingSavings: Boolean get() = savingsFeeSats == null && !hasSavingsFeeFailed
+
+    /**
+     * Another wallet pays the emergency fees: once a payment reached the funding address, or when savings cannot
+     * cover them.
+     */
+    val paysExternally: Boolean get() = showsFundingAddress || (!isPricingSavings && !canFundFromSavings)
+
+    /**
+     * The start's savings payment progress offers at its new fee, while the exit still waits for it and savings can
+     * cover it.
+     */
+    val savingsRetryOffer: SparkExitSavingsRetry?
+        get() {
+            val refusal = savingsRefusal ?: return null
+            return savingsRetry?.takeIf { it.canPay && it.sats == refusal.sats && it.feeSats >= refusal.feeSats }
+        }
+
+    /** The start's refused savings payment progress can still offer, priced or not. */
+    val isSavingsRetryDue: Boolean get() = savingsRefusal != null
+
+    private val savingsRefusal: SparkExitRecord.SavingsRefusal?
+        get() {
+            val record = record ?: return null
+            val hasSavingsSend = isSavingsSendUnresolved || isSavingsPaymentRefused
+            return SparkExitMath.savingsRefusal(record, fundingState, hasSavingsSend, fundingSeenSats)
+        }
+
+    /** Progress says the savings payment didn't go through and offers to pay it again. */
+    val offersSavingsRetry: Boolean
+        // Never once funding reached the address: paying again would send nothing.
+        get() = (isSavingsPaymentRefused && fundingSeenSats == 0uL) || savingsRetryOffer != null
+
+    /**
+     * The exit waits for its own savings payment, which the send journal has not seen accepted yet: it may still land,
+     * so progress says to wait for it before paying from another wallet.
+     */
+    val isSavingsSendLanding: Boolean
+        get() = record?.isAwaitingOwnPayment == true && isSavingsSendUnresolved && !isSavingsPaymentRefused &&
+            progressFunding == SparkExitFundingState.Paid
 
     /** Progress offers Pay a higher fee. */
     val canPayHigherFee: Boolean get() = record?.canPayHigherFee(tipHeight, networkFees) == true
@@ -388,6 +535,13 @@ data class SparkExitUiState(
      * input fee of each payment beyond the first.
      */
     val canContinueFunding: Boolean get() = prestartFunding.isCovered
+
+    /** Pay to confirm finds the funding covered: the exit starts on its own, once a visit. */
+    val canAutoStartFunding: Boolean
+        get() = canContinueFunding && !isStarting && !hasPayAutoStarted && hasPayReadFunding
+
+    /** Pay to confirm offers Try again: its start this visit failed. */
+    val canTapStartFunding: Boolean get() = canContinueFunding && !isStarting && hasPayAutoStarted
 
     /** Why the quote cannot continue, or null when it can. */
     val quoteBlock: SparkExitQuoteBlock?
@@ -410,22 +564,17 @@ data class SparkExitUiState(
             return running.feeRateSatPerVbyte.takeIf { running.underpricedStep(tipHeight) != null }
         }
 
-    /** The SWEEP transaction of a finished exit, or the one that landed before a retry of leaves replaced it. */
-    val sweepTxid: String?
-        get() {
-            val done = record?.takeIf { it.phase == SparkExitRecord.Phase.Done } ?: return null
-            return done.recovery?.transactions?.firstOrNull { it.kind == RecoveryTxKind.SWEEP }?.txid
-                ?: done.landedSweepTxid
-        }
-
     /**
      * The fee funding progress shows, asking for the whole shortfall, at least the funding output's dust, until the
      * funding address was read.
      */
     val progressFunding: SparkExitFundingState?
         get() {
-            val shortfall = record?.fundingShortfallSats ?: return null
-            return fundingState ?: SparkExitFundingState.Ask(maxOf(shortfall, SparkExitMath.FUNDING_DUST_SATS))
+            val current = record ?: return null
+            val shortfall = current.fundingShortfallSats ?: return null
+            // Before the first read, a payment the record keeps still holds the ask.
+            return fundingState ?: SparkExitFundingState.Paid.takeIf { current.isAwaitingOwnPayment }
+                ?: SparkExitFundingState.Ask(maxOf(shortfall, SparkExitMath.FUNDING_DUST_SATS))
         }
 }
 

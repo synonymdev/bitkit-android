@@ -58,10 +58,13 @@ import to.bitkit.data.sharedpubky.SharedPubkyContract
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isPaykitIdentityError
+import to.bitkit.ext.isPaykitStateFromNewerVersion
 import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.HomegateResponse
+import to.bitkit.models.PUBKY_APP_LINK_TITLE_MAX_LENGTH
+import to.bitkit.models.PUBKY_APP_LINK_URL_MAX_LENGTH
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
@@ -72,14 +75,16 @@ import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
+import to.bitkit.models.isSocialV1WebUri
+import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
+import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.services.PaykitReadLane
 import to.bitkit.services.PaykitReadTimeoutError
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
-import java.net.URI
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
@@ -116,6 +121,8 @@ private fun Throwable.isPaykitReadTimeout(): Boolean =
     generateSequence(this) { it.cause }.any { it is PaykitReadTimeoutError }
 
 data object PubkyAlreadySignedInError : AppError("Already signed in")
+
+data object PubkyIdentityUnavailableError : AppError("Pubky identity is not available yet")
 
 /**
  * The profile an edit starts from and the pubky.app revision it was read at; null when none exists yet. [tagsUnread] is
@@ -208,11 +215,6 @@ class PubkyRepo @Inject constructor(
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
         private const val PUBKY_APP_BIO_MAX_LENGTH = 160
         private const val PUBKY_APP_LINKS_MAX_COUNT = 5
-        private val ISO_DATE = Regex("""\d{4}-\d{2}-\d{2}""")
-        private val WEB_SCHEMES = setOf("http", "https", "ws", "wss", "ftp")
-        private val IPV4 = Regex("""\d{1,3}(\.\d{1,3}){3}""")
-        private const val PUBKY_APP_LINK_TITLE_MAX_LENGTH = 100
-        private const val PUBKY_APP_LINK_URL_MAX_LENGTH = 300
         private const val PUBKY_APP_AVATAR_MAX_BYTES = 5_242_880uL
     }
 
@@ -270,6 +272,9 @@ class PubkyRepo @Inject constructor(
     private var restoreBase: RestoreBase? = null
     private val signInGeneration = AtomicLong(0L)
     private val storedIdentityRevision = AtomicLong(0L)
+
+    @Volatile
+    private var updatePromptIdentityRevision: Long? = null
     private val readOnlyProfileGeneration = AtomicLong(0L)
     private val readOnlyProfileLock = Any()
     private var isServiceInitialized = false
@@ -305,6 +310,14 @@ class PubkyRepo @Inject constructor(
 
     private val _sessionRestorationFailed = MutableStateFlow(false)
     val sessionRestorationFailed: StateFlow<Boolean> = _sessionRestorationFailed.asStateFlow()
+
+    private val _sessionRestorationNeedsUpdate = MutableStateFlow(false)
+    val sessionRestorationNeedsUpdate: StateFlow<Boolean> = _sessionRestorationNeedsUpdate.asStateFlow()
+
+    private val _restorationNeedsUpdate = MutableStateFlow(false)
+
+    /** Stays set after the one-time prompt, so Profile can show why retrying does not help. */
+    val restorationNeedsUpdate: StateFlow<Boolean> = _restorationNeedsUpdate.asStateFlow()
 
     private val _adoptedSourceLost = MutableStateFlow(false)
     val adoptedSourceLost: StateFlow<Boolean> = _adoptedSourceLost.asStateFlow()
@@ -360,6 +373,7 @@ class PubkyRepo @Inject constructor(
         data class Restored(val publicKey: String) : InitResult
         data object RestorationFailed : InitResult
         data object RestorationDeferred : InitResult
+        data object RestorationNeedsUpdate : InitResult
     }
 
     private data class SavedContact(
@@ -538,6 +552,7 @@ class PubkyRepo @Inject constructor(
                 if (notifyFailure && it.isPaykitIdentityError() && hasSavedSession()) {
                     _sessionRestorationFailed.update { true }
                 }
+                if (it.isPaykitStateFromNewerVersion()) askForUpdateOnce()
             }.getOrElse { return false }
 
             if (notifyFailure) _sessionRestorationFailed.update { false }
@@ -552,13 +567,7 @@ class PubkyRepo @Inject constructor(
                 )
             }.onFailure {
                 Logger.error("Failed to initialize paykit", it, context = TAG)
-            }.getOrElse {
-                if (it.isPaykitTemporarilyUnavailable()) {
-                    InitResult.RestorationDeferred
-                } else {
-                    InitResult.RestorationFailed
-                }
-            }
+            }.getOrElse { it.toFailedInitResult() }
 
             when (result) {
                 is InitResult.NoSession -> {
@@ -567,16 +576,20 @@ class PubkyRepo @Inject constructor(
                 }
                 is InitResult.Restored -> {
                     _sessionRestorationFailed.update { false }
+                    _sessionRestorationNeedsUpdate.update { false }
+                    _restorationNeedsUpdate.update { false }
+                    updatePromptIdentityRevision = null
                     continueSignIn(result.publicKey)
                     Logger.info("Restored paykit session for '${redacted(result.publicKey)}'", context = TAG)
                 }
-                InitResult.RestorationFailed, InitResult.RestorationDeferred -> {
+                InitResult.RestorationFailed, InitResult.RestorationDeferred, InitResult.RestorationNeedsUpdate -> {
                     clearAuthenticatedState(
                         clearCachedProfile = false,
                         clearRestorationFailure = notifyFailure,
                         preserveStoredIdentity = true,
                     )
                     if (notifyFailure) _sessionRestorationFailed.update { result == InitResult.RestorationFailed }
+                    if (result == InitResult.RestorationNeedsUpdate) askForUpdateOnce()
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
@@ -624,6 +637,10 @@ class PubkyRepo @Inject constructor(
                     Logger.warn("Deferred session restoration, keeping saved session", it, context = TAG)
                     return@getOrElse InitResult.RestorationDeferred
                 }
+                if (it.isPaykitStateFromNewerVersion()) {
+                    Logger.warn("Kept saved session, paykit state needs an app update", it, context = TAG)
+                    return@getOrElse InitResult.RestorationNeedsUpdate
+                }
                 Logger.warn("Failed to restore paykit session, attempting re-sign-in", it, context = TAG)
                 resolveSignedInSession(savedSessionSecret, storedSecretKeyHex ?: adoptedSecretKeyHex())
             }
@@ -652,17 +669,31 @@ class PubkyRepo @Inject constructor(
                 InitResult.Restored(publicKey)
             }.getOrElse {
                 Logger.error("Failed re-sign-in recovery", it, context = TAG)
-                if (it.isPaykitTemporarilyUnavailable()) {
-                    InitResult.RestorationDeferred
-                } else {
-                    InitResult.RestorationFailed
-                }
+                it.toFailedInitResult()
             }
         }
     }
 
+    private fun Throwable.toFailedInitResult(): InitResult = when {
+        isPaykitTemporarilyUnavailable() -> InitResult.RestorationDeferred
+        isPaykitStateFromNewerVersion() -> InitResult.RestorationNeedsUpdate
+        else -> InitResult.RestorationFailed
+    }
+
     fun clearSessionRestorationFailed() {
         _sessionRestorationFailed.update { false }
+    }
+
+    private fun askForUpdateOnce() {
+        _restorationNeedsUpdate.update { true }
+        val revision = storedIdentityRevision.get()
+        if (updatePromptIdentityRevision == revision) return
+        updatePromptIdentityRevision = revision
+        _sessionRestorationNeedsUpdate.update { true }
+    }
+
+    fun clearSessionRestorationNeedsUpdate() {
+        _sessionRestorationNeedsUpdate.update { false }
     }
 
     // endregion
@@ -859,13 +890,19 @@ class PubkyRepo @Inject constructor(
     fun isCurrent(signIn: PubkySignIn): Boolean =
         signInGeneration.get() == signIn.generation && _publicKey.value == signIn.publicKey
 
-    internal suspend fun savedIdentityGuard(): (() -> Boolean)? {
+    /** Captures the stored identity across session restoration and expires when that identity is replaced. */
+    internal fun storedIdentityGuard(): () -> Boolean {
         val revision = storedIdentityRevision.get()
+        return { storedIdentityRevision.get() == revision }
+    }
+
+    internal suspend fun savedIdentityGuard(): (() -> Boolean)? {
+        val isCurrent = storedIdentityGuard()
         return withContext(ioDispatcher) {
-            if (!runSuspendCatching { hasIdentity() }.getOrDefault(false) || storedIdentityRevision.get() != revision) {
+            if (!runSuspendCatching { hasIdentity() }.getOrDefault(false) || !isCurrent()) {
                 return@withContext null
             }
-            return@withContext { storedIdentityRevision.get() == revision }
+            isCurrent
         }
     }
 
@@ -1424,14 +1461,14 @@ class PubkyRepo @Inject constructor(
         return StoredCopy(tags = data?.tags.orEmpty(), image = data?.image)
     }
 
-    /** [name], [bio] and [links] fitted to pubky.app's limits: one line, cut to length, at most five valid links. */
+    /** [name], [bio] and [links] fitted to pubky.app's limits: one line, cut to length, at most five web links. */
     private fun fitted(name: String, bio: String, links: List<PubkyProfileLink>) = FittedProfile(
         name = name.singleLine().takeCodePoints(PUBKY_APP_NAME_MAX_LENGTH),
         bio = bio.singleLine().takeCodePoints(PUBKY_APP_BIO_MAX_LENGTH),
         links = links
             .mapNotNull { link ->
                 val title = link.label.singleLine().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
-                val url = link.url.toPubkyAppLinkUrl() ?: return@mapNotNull null
+                val url = link.url.toPubkyAppLinkUrl()?.takeIf { it.isSocialV1WebUri() } ?: return@mapNotNull null
                 PubkyProfileLink(label = title.takeCodePoints(PUBKY_APP_LINK_TITLE_MAX_LENGTH), url = url)
             }
             .take(PUBKY_APP_LINKS_MAX_COUNT),
@@ -1541,55 +1578,11 @@ class PubkyRepo @Inject constructor(
     private fun Throwable.isConcurrentUpdate() =
         generateSequence(this) { it.cause }.any { it is PaykitException.ConcurrentUpdate }
 
-    private fun String.singleLine() = map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
-
-    private fun String.toPubkyAppLinkUrl(): String? {
-        val value = trim().takeIf { it.isNotEmpty() } ?: return null
-        val isPhone = value.isPhoneNumber()
-        if (!isPhone && value.any { it.isWhitespace() }) return null
-        val url = when {
-            !isPhone && runCatching { URI(value).scheme }.getOrNull() != null -> value
-            value.isEmailAddress() -> "mailto:$value"
-            isPhone -> "tel:" + value.filterNot { it in " -()." }
-            '.' in value && !value.startsWith('.') -> "https://$value"
-            else -> return null
-        }
-        val parsed = runCatching { URI(url) }.getOrNull()
-        val valid = url.codePointCount(0, url.length) <= PUBKY_APP_LINK_URL_MAX_LENGTH &&
-            parsed?.scheme != null && parsed.hasValidHost()
-        return url.takeIf { valid }
-    }
-
-    /**
-     * Paykit's URL parser reads a web URL's host that ends in an all-digit label as an IPv4 address (one to four
-     * numbers, as in `127.1`) and rejects it when it is not one; other schemes keep such hosts as they are.
-     */
-    private fun URI.hasValidHost(): Boolean {
-        if (scheme?.lowercase() !in WEB_SCHEMES) return true
-        // java.net.URI leaves the host null when the name is not a valid hostname, so fall back to the authority.
-        val host = host ?: rawAuthority?.substringAfterLast('@')?.substringBefore(':') ?: return true
-        if (!host.substringAfterLast('.').all { it.isDigit() }) return true
-        val numbers = host.split('.').map { it.toLongOrNull() ?: return false }
-        if (numbers.size !in 1..4) return false
-        val lastLimit = (1L shl (8 * (5 - numbers.size))) - 1
-        return numbers.dropLast(1).all { it <= 255 } && numbers.last() <= lastLimit
-    }
-
-    private fun String.isEmailAddress(): Boolean {
-        val parts = split('@')
-        return parts.size == 2 && parts[0].isNotEmpty() && '.' in parts[1] && '/' !in this
-    }
-
-    private fun String.isPhoneNumber(): Boolean {
-        val digits = count { it.isDigit() }
-        return (startsWith('+') || digits >= 7) && digits >= 5 && all { it in "+0123456789 -()." } && '+' !in drop(1) &&
-            !ISO_DATE.matches(this) && !IPV4.matches(this)
-    }
-
     private fun String.isPaykitStorage() = "/pub/paykit/" in this
 
     private fun String.isPubkyAppFile() =
-        "/pub/pubky.app/files/" in this && codePointCount(0, length) <= PUBKY_APP_LINK_URL_MAX_LENGTH
+        ("/pub/pubky.app/files/" in this || "/pub/social/v1/files/" in this) &&
+            codePointCount(0, length) <= PUBKY_APP_LINK_URL_MAX_LENGTH
 
     private suspend fun publishPaykitProfileCopy(
         publicKey: String,
@@ -2067,6 +2060,7 @@ class PubkyRepo @Inject constructor(
 
     suspend fun parseAuthUrl(authUrl: String): Result<PubkyAuthRequest> = runSuspendCatching {
         withContext(ioDispatcher) {
+            validatedExpectedSigner(authUrl)
             if (PubkyAuthRequest.isSignupUrl(authUrl) && !PubkyAuthRequest.isGrantSignupUrl(authUrl)) {
                 val request = PubkyAuthRequest.parseSignup(authUrl).getOrThrow()
                 pubkyService.validateSignupRequest(
@@ -2161,6 +2155,7 @@ class PubkyRepo @Inject constructor(
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
+            requireExpectedSigner(authUrl, secretKeyHex)
             pubkyService.approveAuth(authUrl, expectedCapabilities, approvedClientId, secretKeyHex)
         }
     }
@@ -2178,6 +2173,7 @@ class PubkyRepo @Inject constructor(
             val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
                 "No secret key available — use Ring to manage authorizations"
             }
+            requireExpectedSigner(authUrl, secretKeyHex)
             pubkyService.approveAuthWithCompanionClaim(
                 authUrl = authUrl,
                 expectedCapabilities = PubkyAuthClaim.REQUIRED_CAPABILITIES,
@@ -2190,6 +2186,90 @@ class PubkyRepo @Inject constructor(
                 ),
             )
         }
+    }
+
+    /** Fails when [authUrl] names a pubky other than the one that would sign it, before anything is prepared. */
+    suspend fun checkExpectedSigner(authUrl: String): Result<Unit> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            val secretKeyHex = requireNotNull(activeSecretKeyHex()) {
+                "No secret key available — use Ring to manage authorizations"
+            }
+            requireExpectedSigner(authUrl, secretKeyHex)
+        }
+    }
+
+    /**
+     * The pubky [authUrl] must be approved with, or null when it names none or any part of the request is invalid,
+     * so an unusable link is never reported as meant for another pubky.
+     */
+    suspend fun validExpectedSigner(authUrl: String): String? = parseAuthUrl(authUrl).getOrNull()?.expectedSigner
+
+    private suspend fun validatedExpectedSigner(authUrl: String): String? {
+        val expectedSigner = PubkyAuthRequest.parseExpectedSigner(authUrl).getOrThrow() ?: return null
+        runSuspendCatching { pubkyService.validatePublicKey(expectedSigner) }
+            .onFailure { throw PubkyAuthRequestError.InvalidUrl(it) }
+        return expectedSigner
+    }
+
+    private suspend fun requireExpectedSigner(authUrl: String, secretKeyHex: String) {
+        val expectedSigner = validatedExpectedSigner(authUrl) ?: return
+        val signer = pubkyService.publicKeyFromSecret(secretKeyHex)
+        if (!PubkyAuthRequest.isExpectedSigner(expectedSigner, signer)) {
+            throw PubkyAuthRequestError.SignerMismatch(expectedSigner)
+        }
+    }
+
+    // endregion
+
+    // region Wake
+
+    /**
+     * The `pk:` identity a wake registration proves besides `ln:`, or null when it proves `ln:` alone: without a
+     * profile, or with a session whose key this device does not hold. Fails while a saved identity cannot be read yet,
+     * so the caller skips the registration rather than dropping `pk:` and the grants tied to it.
+     */
+    suspend fun wakeIdentity(): Result<String?> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            when (awaitIdentityReady()) {
+                PubkyIdentityReadiness.Missing -> null
+                PubkyIdentityReadiness.Unavailable -> throw PubkyIdentityUnavailableError
+                PubkyIdentityReadiness.Ready -> {
+                    val publicKey = _publicKey.value ?: throw PubkyIdentityUnavailableError
+                    publicKey.takeIf { hasWakeKeyFor(it) }?.let(::pubkyWakeIdentity)
+                }
+            }
+        }
+    }
+
+    /** Signs a wake registration [message] for the `pk:` proof of [identity], with its key read just in time. */
+    suspend fun signWakeRegistration(identity: String, message: String): Result<String> = runSuspendCatching {
+        withContext(ioDispatcher) {
+            val publicKey = checkNotNull(_publicKey.value) { "No active Pubky session" }
+            check(pubkyWakeIdentity(publicKey) == identity) { "Pubky identity changed since the registration" }
+            val secretKeyHex = checkNotNull(wakeSecretKeyFor(publicKey)) { "No key for the Pubky identity" }
+            pubkyService.signWakeRegistration(secretKeyHex, message)
+        }
+    }
+
+    /** Whether this device holds the key of [publicKey], decided without reading a Ring-adopted key from Ring. */
+    private suspend fun hasWakeKeyFor(publicKey: String): Boolean {
+        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+        if (!localKey.isNullOrEmpty()) {
+            return pubkyService.publicKeyFromSecret(localKey).ensurePubkyPrefix() == publicKey
+        }
+        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        return source == "${SharedPubkyContract.RING_SOURCE_PREFIX}${publicKey.removePrefix(PUBKY_PREFIX)}"
+    }
+
+    private suspend fun wakeSecretKeyFor(publicKey: String): String? {
+        val localKey = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+        if (!localKey.isNullOrEmpty()) {
+            return localKey.takeIf { pubkyService.publicKeyFromSecret(it).ensurePubkyPrefix() == publicKey }
+        }
+        val bareKey = publicKey.removePrefix(PUBKY_PREFIX)
+        val source = keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)
+        if (source != "${SharedPubkyContract.RING_SOURCE_PREFIX}$bareKey") return null
+        return sharedPubkyClient.ringCredential(bareKey).getOrThrow()
     }
 
     // endregion
@@ -2665,7 +2745,10 @@ class PubkyRepo @Inject constructor(
     ) = withContext(ioDispatcher) {
         // First, so work of the ending sign-in stops before the store reset below, and cannot write after it.
         signInGeneration.incrementAndGet()
-        if (!preserveStoredIdentity) storedIdentityRevision.incrementAndGet()
+        if (!preserveStoredIdentity) {
+            storedIdentityRevision.incrementAndGet()
+            _restorationNeedsUpdate.update { false }
+        }
         if (clearCachedProfile) {
             invalidateReadOnlyProfile()
             evictPubkyImages()
@@ -2683,7 +2766,10 @@ class PubkyRepo @Inject constructor(
         _contactsLoadVersion.update { 0L }
         _contactsLoadCompletionVersion.update { 0L }
         clearPendingImport()
-        if (clearRestorationFailure) _sessionRestorationFailed.update { false }
+        if (clearRestorationFailure) {
+            _sessionRestorationFailed.update { false }
+            _sessionRestorationNeedsUpdate.update { false }
+        }
     }
 
     private fun updateContacts(transform: (List<PubkyProfile>) -> List<PubkyProfile>) {

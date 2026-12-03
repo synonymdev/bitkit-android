@@ -9,24 +9,26 @@ below are still needed to verify that pending work resumes.
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. It is mirrored on iOS. Deleted contact screens must not remain in Back history.
 
-`contact-payment-sharing.xml` checks disabling private sharing and keeping it off after returning to
-Settings. The same journey is available on iOS.
+Private contact payments have no setting: they stay on while a Pubky profile exists, and the app turns
+them back on when it comes to the foreground. Only sign-out, profile deletion and wallet wipe turn
+private sharing off. The same applies on iOS.
 
 `contact-pay-private-link-pending.xml` checks that a saved contact that supports private payments is
 only paid privately: while only one side has saved the other, Pay shows the private-connection toast
 and opens no payment, and Pay works once both sides have saved each other. It requires two
 disposable, request-capable identities with contact payment sharing enabled.
 
-Network and storage fault injection are outside journey-runner capabilities. With private contact sharing
-on, make one private-list withdrawal fail and let the following app-registry update fail as well.
-Turn off private contact payments. The app must report the failure, keep the private toggle off,
-leave public sharing unchanged, and retain cleanup without republishing cleared private lists.
-Restore connectivity and foreground the app. Cleanup must finish while private sharing stays off.
-Repeat with only the trailing app-registry update failing.
+`contact-pay-font-scale-recreation.xml` checks that Pay on Contact Detail survives the activity
+recreation a font-scale change causes while payment details resolve, opens the amount screen once,
+and is still cancelled by leaving the screen. Android only: iOS does not recreate the screen on a
+Dynamic Type change. The font-scale change must land while the contact is resolving; record a run
+where the amount screen opened first as not proven.
 
-Hold withdrawal in progress and foreground the app. It must not start another cleanup. Request
-sharing on again before withdrawal finishes: publication must wait until the earlier cleanup ends,
-then leave sharing on. Repeat while a foreground cleanup is already running.
+Network and storage fault injection are outside journey-runner capabilities. With private contact sharing
+on, delete the profile with one private-list withdrawal failing and the following app-registry update
+failing as well. The app must report the failure and retain cleanup without republishing cleared
+private lists. Restore connectivity and foreground the app. Cleanup must
+finish. Repeat with only the trailing app-registry update failing.
 
 Import journeys require a disposable identity with a known following list. They save local Bitkit contacts; payment sharing remains a separate step.
 
@@ -136,3 +138,5 @@ public publication. Change the ordinary Receive address while backgrounded, then
 address must stay unchanged. An expired public invoice is refreshed on resume; explicit channel and payment updates
 keep their normal publication behavior. Counting publications and controlling invoice expiry require
 an instrumented fixture, not the standard journey runner.
+
+`import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one follow, "N friends" otherwise, and the locale's own forms in Russian. It is mirrored on the other platform and needs disposable identities that follow one and several profiles.

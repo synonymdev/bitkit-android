@@ -304,7 +304,6 @@ class SparkExitWork @Inject constructor(
         return SparkExitBackgroundLimits(
             isRestricted = battery.isBackgroundRestricted == true,
             isPowerSaveMode = battery.isPowerSaveMode == true,
-            isOptimized = battery.isIgnoringBatteryOptimizations == false,
             areNotificationsEnabled = context.areNotificationsEnabled(),
         )
     }
@@ -344,8 +343,6 @@ data class SparkExitBackgroundLimits(
     /** The user restricted Bitkit's background use: no work or alarm runs while it is closed. */
     val isRestricted: Boolean = false,
     val isPowerSaveMode: Boolean = false,
-    /** Battery optimization is on, Android's default, so background runs wait for Doze's windows. */
-    val isOptimized: Boolean = false,
     val areNotificationsEnabled: Boolean = true,
 )
 
@@ -408,7 +405,7 @@ object SparkExitAlerts {
     /** A started exit nothing was paid into: no adopted funding, no payment from savings. */
     fun isAwaitingFirstFunding(record: SparkExitRecord): Boolean =
         record.phase is SparkExitRecord.Phase.AwaitingFunding && record.fundingShortfallSats != null &&
-            record.fundedSats == 0uL && record.fundingPaymentTxid == null
+            record.fundedSats == 0uL && record.fundingPaymentTxid == null && !record.isSavingsSendUnsaved
 
     /**
      * How long from [nowMillis] until the one reminder about [record] waiting for its first funding, or null when no

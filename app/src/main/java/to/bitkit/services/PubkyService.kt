@@ -1,6 +1,7 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.approvePubkyAuth
+import com.synonym.bitkitcore.wakeSignPubkyProof
 import com.synonym.paykit.ContactRecord
 import com.synonym.paykit.ContactUpdate
 import com.synonym.paykit.PaykitProfile
@@ -11,6 +12,7 @@ import com.synonym.paykit.PubkyAuthCompanionClaim
 import com.synonym.paykit.PubkyProfileSnapshot
 import com.synonym.paykit.PubkyProfileUpdate
 import com.synonym.paykit.PubkySessionBootstrapResult
+import com.synonym.paykit.normalizePubkyPublicKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.withTimeoutOrNull
@@ -92,6 +94,15 @@ class PubkyService @Inject constructor(
 
     // endregion
 
+    // region Wake
+
+    /** Signs a wake gateway registration message for its `pk:` proof. */
+    suspend fun signWakeRegistration(secretKeyHex: String, message: String): String = ServiceQueue.CORE.background {
+        wakeSignPubkyProof(secretKeyHex = secretKeyHex, message = message)
+    }
+
+    // endregion
+
     // region Homeserver auth
 
     suspend fun signUp(secretKeyHex: String, homeserverZ32: String, signupCode: String?): Unit =
@@ -136,6 +147,12 @@ class PubkyService @Inject constructor(
             PaykitPublicKeys.normalize(homeserverPublicKey)
             Unit
         }
+
+    /** Throws unless [publicKey] decodes to an Ed25519 point; `PaykitPublicKeys.normalize` checks only its spelling. */
+    suspend fun validatePublicKey(publicKey: String): Unit = ServiceQueue.PUBKY.background {
+        normalizePubkyPublicKey(publicKey)
+        Unit
+    }
 
     suspend fun approveAuth(
         authUrl: String,

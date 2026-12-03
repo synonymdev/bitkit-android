@@ -27,6 +27,12 @@ Prepare that paid-address fixture separately; the journey itself sends no additi
 If the required issuer or paid-address state is unavailable, report the corresponding journey
 as blocked, not as an app failure or a pass.
 
+`public-node-lightning-endpoint.xml` requires a regtest Lightning node with announced channels
+that reach Bitkit's graph through the regtest RGS server, and an issuer that can send that node's
+bolt11 invoice without route hints as the request's only endpoint. Before running it, export the
+graph's node list from the LDK debug screen and check the payee is listed; otherwise report the
+journey as blocked.
+
 The accepted journey uses:
 
 - Payment Request ID: `71300000-0000-4000-8000-000000000001`
@@ -40,6 +46,10 @@ Rejected fixture shapes stay in unit tests because Bitkit intentionally does not
 `request-note-too-long.xml` checks that a request whose note does not fit one Paykit message is
 refused with "Shorten the note and try again." before anything is sent, and sends after the note is
 shortened. It uses the same two-instance setup as `request-summary.xml`.
+
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+before Retry (bitkit-docker README, "Homeserver proxy").
 
 `success-dismissal.xml` matches iOS's journey: after paying a Lightning request, closing success
 must leave no error toast or duplicate payment; closing a later unpaid request must not send it.
@@ -63,6 +73,8 @@ or-pay.xml` also needs a third linked contact that publishes no payment endpoint
 and retry steps are reproducible.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Its timing step assumes the payer has been running for about a minute: right after launch, the Paykit session restore and link refresh hold the SDK and can push the Pay step well past the budget.
+
+`contact-request-or-pay-compact.xml` uses the same setup on a 320 x 640 dp display (`adb shell wm size` and `wm density`) at font scale 1.0 and 2.0; it resets both at the end. iOS runs it on an iPhone SE simulator with accessibility Dynamic Type.
 
 `definite-pre-broadcast-retry.xml` uses the linked fixture issuer and the local regtest LNURL server. Configure its LNURL-pay metadata endpoint normally, but make its invoice callback fail the first request and succeed after it is switched back to the healthy response. Do not republish the Paykit payment list between attempts. This makes the first send fail before Lightning dispatch and proves that the same private payment details can be opened and paid on retry.
 
@@ -132,7 +144,7 @@ That run established the issuer shapes captured by the fixture: lowercase `btc`,
 - Send failure: `SendFailure` and retry action `Retry`
 - Swipe confirmation control: `GRAB`
 - Contact Detail pay action: `ContactPay`
-- Request or Pay sheet: `RequestOrPaySheet` (its Pay and Request buttons carry no tag; find them by text)
+- Request or Pay sheet: `RequestOrPaySheet`, with its Pay button `RequestOrPayPay` and Request button `RequestOrPayRequest`
 - Payment Request amount screen: `PaymentRequestAmount`
 - Below-minimum on-chain request toast: `PaymentRequestAmountTooLowToast`
 

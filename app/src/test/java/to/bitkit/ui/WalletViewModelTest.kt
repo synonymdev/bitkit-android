@@ -6,7 +6,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -55,7 +54,6 @@ import to.bitkit.repositories.RestoredPubkySwaps
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
-import to.bitkit.services.BoltzService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.test.BaseUnitTest
@@ -89,7 +87,6 @@ class WalletViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val migrationService = mock<MigrationService>()
     private val connectivityRepo = mock<ConnectivityRepo>()
-    private val boltzService = mock<BoltzService>()
     private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val sparkRepo = idleSparkRepo()
 
@@ -114,9 +111,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever { migrationService.getRNRemoteBackupTimestamp() }.thenReturn(null)
         whenever { backupRepo.hasPendingWalletRestore() }.thenReturn(false)
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
-        whenever(boltzService.events).thenReturn(MutableSharedFlow())
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
-        whenever { lightningRepo.getFeeRateForSpeed(any(), anyOrNull()) }.thenReturn(Result.success(1uL))
 
         connectionRecovery = connectionRecoveryFixture(settingsStore, recoveryKeychain) { currentBinding }
         sut = WalletViewModel(
@@ -130,43 +125,10 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
         )
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should start updates when swaps are enabled`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(true)
-        whenever(boltzService.isSwapEnabled()).thenReturn(true)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService).startUpdates(anyOrNull(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should do nothing when swaps are unsupported`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(false)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService, never()).startUpdates(anyOrNull(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `ensureSwapUpdatesRunning should do nothing when swaps are disabled in dev settings`() = test {
-        whenever(boltzService.isSwapSupported).thenReturn(true)
-        whenever(boltzService.isSwapEnabled()).thenReturn(false)
-
-        sut.ensureSwapUpdatesRunning()
-        advanceUntilIdle()
-
-        verify(boltzService, never()).startUpdates(anyOrNull(), any(), anyOrNull())
     }
 
     @Test
@@ -292,6 +254,34 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `openReceive resets the receive request once per sheet presentation`() = test {
+        whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
+
+        assertTrue(sut.openReceive("first"))
+        advanceUntilIdle()
+        assertFalse(sut.openReceive("first"))
+        advanceUntilIdle()
+
+        verify(walletRepo, times(1)).refreshReceiveState()
+        verify(walletRepo, times(1)).resetPreActivityMetadataTagsForCurrentInvoice()
+
+        assertTrue(sut.openReceive("second"))
+        advanceUntilIdle()
+
+        verify(walletRepo, times(2)).refreshReceiveState()
+    }
+
+    @Test
+    fun `updateBip21Invoice should pass the confirmed note to walletRepo`() = test {
+        whenever(walletRepo.updateBip21Invoice(anyOrNull(), any())).thenReturn(Result.success(Unit))
+
+        sut.updateBip21Invoice(4_000uL, "coffee")
+        advanceUntilIdle()
+
+        verify(walletRepo).updateBip21Invoice(4_000uL, "coffee")
+    }
+
+    @Test
     fun `updateBip21Description should call walletRepo updateBip21Description`() = test {
         sut.updateBip21Description("test_description")
 
@@ -367,10 +357,15 @@ class WalletViewModelTest : BaseUnitTest() {
         )
         lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
 
-        sut.restoreWallet("mnemonic", "passphrase")
-        walletState.value = walletState.value.copy(walletExists = true)
-        advanceUntilIdle()
+        ToastEventBus.events.test {
+            sut.restoreWallet("mnemonic", "passphrase")
+            walletState.value = walletState.value.copy(walletExists = true)
+            advanceUntilIdle()
 
+            val toast = awaitItem()
+            assertFalse(toast.autoHide)
+            assertFalse(toast.interruptible)
+        }
         assertEquals(RestoreState.Completed(emptySet()), sut.restoreState.value)
         verify(pubkySwapsRouteRepo).restoredSwaps()
         verify(pubkySwapsRouteRepo).awaitClaim(eq("swap"), any(), anyOrNull())
@@ -1243,7 +1238,6 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
@@ -1312,7 +1306,6 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
@@ -1370,7 +1363,6 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
@@ -1412,7 +1404,6 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,
@@ -1505,7 +1496,6 @@ class WalletViewModelTest : BaseUnitTest() {
             pubkyRepo = pubkyRepo,
             migrationService = migrationService,
             connectivityRepo = connectivityRepo,
-            boltzService = boltzService,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             sparkRepo = sparkRepo,

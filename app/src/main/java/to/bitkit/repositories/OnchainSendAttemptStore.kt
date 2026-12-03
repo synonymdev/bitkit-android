@@ -130,13 +130,21 @@ data class OnchainSendAttempt(
         get() = requestId == null && isTransfer && orderId != null
 
     /**
-     * A Shop payment, or a Blocktank funding, from the node wallet that dispatched but never had its acceptance
-     * confirmed.
+     * An ordinary savings send, which may pay a Spark exit's fee funding. It is released only once that exit no longer
+     * needs it ([SparkExitFundingRelease]).
+     */
+    val mayFundSparkExit: Boolean
+        get() = requestId == null && !isTransfer && orderId == null
+
+    /**
+     * A Shop payment, a Blocktank funding, or a savings send a Spark exit may no longer need, from the node wallet
+     * that dispatched but never had its acceptance confirmed.
      */
     val canBeAbandoned: Boolean
         get() {
             val isShopPayment = requestId != null && !isTransfer && !payerIdentity.isNullOrBlank()
-            return isUnresolved && (isShopPayment || isBlocktankFunding) && walletId == WalletScope.default &&
+            return isUnresolved && (isShopPayment || isBlocktankFunding || mayFundSparkExit) &&
+                walletId == WalletScope.default &&
                 initialDispatchAttempted && txid != null && !originalInputs.isNullOrEmpty() &&
                 candidateTxids.isNotEmpty()
         }
@@ -197,6 +205,13 @@ class OnchainSendNotDispatchedError(cause: Throwable) : AppError("On-chain send 
  */
 class OnchainSendChangedError(val preparedFeeSats: ULong? = null) :
     AppError("On-chain send changed after it was approved")
+
+/** A prepared send that ended unsent at the review of its higher mining fee, which is an expected outcome. */
+open class OnchainSendReviewEndedError(message: String) : AppError(message)
+
+/** A prepared send whose node stopped or changed while its higher mining fee waited for approval. */
+class OnchainSendReviewInterruptedError :
+    OnchainSendReviewEndedError("The node stopped before the on-chain send was approved")
 
 class OnchainSendPendingError(cause: Throwable, val txid: String? = null) :
     AppError("On-chain send outcome is unknown; do not send again", cause)

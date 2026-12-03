@@ -100,6 +100,10 @@ class SparkExitRepo @Inject constructor(
     @Volatile
     private var walletIndex = 0
 
+    /** The last read of a funding address and what it held, so an ask a held payment hid can show again. */
+    @Volatile
+    private var lastFundingRead: Pair<String, List<EsploraUtxo>>? = null
+
     @Volatile
     private var isLoaded = false
 
@@ -128,6 +132,7 @@ class SparkExitRepo @Inject constructor(
                         .onFailure { e -> Logger.warn("Failed to delete the wiped exit addresses", e, context = TAG) }
                     work.cancelAll()
                     _state.update { SparkExitState() }
+                    lastFundingRead = null
                     isLoaded = false
                     // A later exit, of a new or restored wallet, writes again.
                     isWriteClosed = false
@@ -175,7 +180,7 @@ class SparkExitRepo @Inject constructor(
             val index = walletIndex ?: sparkRepo.walletIndex
             if (isLoaded && this@SparkExitRepo.walletIndex == index) return@runSuspendCatching _state.value.record
             this@SparkExitRepo.walletIndex = index
-            val record = runSuspendCatching { store.load() }.getOrElse {
+            val loaded = runSuspendCatching { store.load() }.getOrElse {
                 Logger.error("Failed to read the Spark exit record", it, context = TAG)
                 salvage()
             }
@@ -183,7 +188,14 @@ class SparkExitRepo @Inject constructor(
             val earlier = runCatching { earlierAddressStore.load() }
                 .onFailure { Logger.warn("Failed to read the earlier exit addresses", it, context = TAG) }
                 .getOrDefault(emptyList())
-            _state.update { it.copy(record = record, earlierAddresses = earlier) }
+            _state.update { it.copy(record = loaded, earlierAddresses = earlier) }
+            // A savings payment a stop left unsaved is kept from the journal, under the tick lock so no tick, cancel
+            // or wipe changes the record meanwhile.
+            val record = if (loaded?.savingsSendStarted != null) {
+                tickMutex.withLock { _state.value.record?.let { keepAcceptedSavingsSend(it) } }
+            } else {
+                loaded
+            }
             // A record that kept its change before the list existed is listed too.
             record?.let { keepEarlierAddress(SparkExitEarlierAddress.keptChange(it, Env.network, clock.nowMs())) }
             rememberLostLeaves(record)
@@ -303,14 +315,15 @@ class SparkExitRepo @Inject constructor(
     }
 
     private suspend fun tickLocked(): SparkExitRecord? {
-        val current = _state.value.record?.takeIf { it.needsDriving } ?: return _state.value.record
+        val loaded = _state.value.record?.takeIf { it.needsDriving } ?: return _state.value.record
+        val current = keepAcceptedSavingsSend(loaded)
         val chain = chain ?: return current
         Logger.debug("Driving Spark exit in phase '${current.phase}'", context = TAG)
         val tip = runSuspendCatching { chain.tipHeight() }.getOrNull()
         _state.update { it.copy(tipHeight = tip ?: it.tipHeight) }
         tip?.let { height -> sparkExitTip.height.update { height } }
         refreshNetworkFees(chain)
-        refreshFundingSeen(chain, current)
+        val seen = refreshFundingSeen(chain, current)
         if (current.isActive) noteSavingsSend(current)
         val store = store
         // A reconnect for the exit that failed left Spark ready but disconnected: the tick connects it again.
@@ -322,8 +335,16 @@ class SparkExitRepo @Inject constructor(
         val updated = driver.tick(current)
         rememberLostLeaves(updated)
         _state.update { it.copy(record = updated, lastError = null) }
+        // Funding the tick adopted, or an exit it ended, leaves no refused savings payment to pay again.
+        if (updated.fundedSats != current.fundedSats || updated.isActive != current.isActive) noteSavingsSend(updated)
         // A tick that changed the phase, such as a build short of fees, needs the funding state of the new phase.
-        if (updated.phase != current.phase) refreshFundingSeen(chain, updated)
+        // So does one that forgot the exit's own payment, or stopped waiting for an unsaved one, which brings the ask
+        // back. A failed read then keeps the first: a short payment it saw still counts, so only the rest is asked for.
+        if (updated.phase != current.phase || updated.fundingPaymentTxid != current.fundingPaymentTxid ||
+            updated.isSavingsSendUnsaved != current.isSavingsSendUnsaved
+        ) {
+            refreshFundingSeen(chain, updated, earlier = seen)
+        }
         // Spark's balance next to the exit's leaves shows value outside the exit.
         if (recovering != null) _state.update { it.copy(sparkBalanceSats = sparkRepo.state.value.balanceSats) }
         // A rebuild needs the SDK; every other running step can go out from the stored recovery without it. Steps
@@ -417,18 +438,31 @@ class SparkExitRepo @Inject constructor(
         _state.update { it.copy(networkFees = fees ?: it.networkFees) }
     }
 
-    private suspend fun refreshFundingSeen(chain: SparkExitChain, record: SparkExitRecord) {
-        val address = record.funding.firstOrNull()?.address ?: return
+    /** Reads the funding address for [record], or goes by [earlier] when the read fails; returns the UTXOs used. */
+    private suspend fun refreshFundingSeen(
+        chain: SparkExitChain,
+        record: SparkExitRecord,
+        earlier: List<EsploraUtxo>? = null,
+    ): List<EsploraUtxo>? {
+        val address = record.funding.firstOrNull()?.address ?: return null
         _state.update { it.copy(fundingAddress = address) }
         if (record.fundingShortfallSats == null) {
             _state.update { it.copy(fundingState = null) }
-            return
+            return null
         }
-        val utxos = runSuspendCatching { chain.utxos(address) }.getOrNull()
+        val utxos = runSuspendCatching { chain.utxos(address) }.getOrNull() ?: earlier
+        noteFundingSeen(record, utxos)
+        return utxos
+    }
+
+    /** What [utxos] at the funding address, null when unread, says the exit still needs. */
+    private fun noteFundingSeen(record: SparkExitRecord, utxos: List<EsploraUtxo>?) {
         // Only new funding counts as seen; adopted inputs and their CPFP change are already part of the exit.
         val seen = utxos?.let { SparkExitMath.newFunding(it, record) }?.fold(0uL) { sum, utxo ->
             sum.safe() + utxo.value.safe()
         }
+        val address = record.funding.firstOrNull()?.address
+        if (utxos != null && address != null) lastFundingRead = address to utxos
         _state.update {
             it.copy(
                 fundingSeenSats = seen ?: it.fundingSeenSats,
@@ -468,7 +502,9 @@ class SparkExitRepo @Inject constructor(
                 deadlineAtMillis = clock.nowMs() + deadline.deadlineIn.inWholeMilliseconds
             )
         }
-        if (SparkExitAlerts.isFundingAskBack(record, previous)) work.notify(SparkExitAlert.Funding)
+        // Funding at the address that covers the fees only waits to confirm: there is nothing to ask for.
+        val isCovered = _state.value.fundingState == SparkExitFundingState.Seen
+        if (SparkExitAlerts.isFundingAskBack(record, previous) && !isCovered) work.notify(SparkExitAlert.Funding)
         if (SparkExitAlerts.isFundingAskWithdrawn(record, previous)) work.dismissFundingAsk()
         when (record.phase) {
             // Waiting on the operators for a week needs nothing from the user, so nothing reminds them.
@@ -644,7 +680,11 @@ class SparkExitRepo @Inject constructor(
         // On a chain Spark does not read, the exit would never see the payment.
         require(option.extraSats == 0uL || sharesNodeChain()) { "Spark does not read the node's chain" }
         val txid = if (option.extraSats > 0uL) {
-            sendFunding(address, option.extraSats, option.feeRates, option.totalSats.safe() - option.extraSats.safe())
+            val approvedFeeSats = option.totalSats.safe() - option.extraSats.safe()
+            runSuspendCatching { sendFunding(address, option.extraSats, option.feeRates, approvedFeeSats) }.getOrElse {
+                // With no answer it may still go out: kept like a payment of unknown result.
+                pendingFundingTxid(it, address) ?: throw it
+            }
         } else {
             null
         }
@@ -671,6 +711,8 @@ class SparkExitRepo @Inject constructor(
                 it.copy(record = bumped, fundingState = SparkExitMath.fundingState(bumped, utxos = null))
             }
         }
+        // Progress says at once whether the payment may still land.
+        _state.value.record?.takeIf { it.isActive }?.let { noteSavingsSend(it) }
         if (_state.value.record?.needsDriving == true) work.schedulePeriodic()
         Logger.info(
             "Raised the Spark exit fee to '${option.rateSatPerVbyte}' sat/vB, paying '${option.extraSats}' sats",
@@ -747,6 +789,7 @@ class SparkExitRepo @Inject constructor(
             val chain = requireNotNull(chain) { "No chain host for this network" }
             val address = requireNotNull(_state.value.fundingAddress) { "No Spark exit funding address" }
             val utxos = chain.utxos(address)
+            lastFundingRead = address to utxos
             val seen = utxos.fold(0uL) { sum, utxo -> sum.safe() + utxo.value.safe() }
             _state.update { it.copy(fundingSeenSats = seen, fundingSeenCount = utxos.size) }
             seen
@@ -776,6 +819,21 @@ class SparkExitRepo @Inject constructor(
         val network = requireNotNull(sparkService.networkName) { "Spark is not available on this network" }
         val key = fundingKey(pending.fundingIndex)
         var quote = pending.quote
+        // A savings send to the ended exit this one replaces may still land: its address stays listed, so Payment
+        // Pending releases that send instead of retrying it to an address nothing reads. A record or journal that
+        // can't be read, or a failed write, refuses the start before anything is held.
+        store.load()?.takeIf { !it.isActive }?.let { ended ->
+            val attempt = lightningRepo.currentOnchainSendAttempt()
+            SparkExitEarlierAddress.endedExit(
+                ended,
+                attempt?.takeIf { it.isUnresolved && it.mayFundSparkExit && it.walletIndex == walletIndex }?.address,
+                Env.network,
+                clock.nowMs(),
+            )?.let { entry ->
+                val listed = earlierAddressStore.add(entry)
+                _state.update { it.copy(earlierAddresses = listed) }
+            }
+        }
         // Spark stops paying and receiving in the same step the transfer counts its balance, before any wait.
         sparkRepo.holdForExit()
         val transferId = transferRepo.createTransfer(TransferType.SPARK_EXIT, quote.incomingSats.toLong())
@@ -866,8 +924,9 @@ class SparkExitRepo @Inject constructor(
                 runSuspendCatching {
                     payFunding(createdAt, key.address, savingsSats, pending.savingsFeeRates, pending.savingsFeeSats)
                 }
-                    // A refused payment shows on progress at once, with the offer to pay again.
-                    .onFailure { _state.value.record?.let { current -> noteSavingsSend(current) } }
+                    // A refused payment shows on progress at once, with the offer to pay again, and one that may
+                    // still land with its note.
+                    .also { _state.value.record?.let { current -> noteSavingsSend(current) } }
                     .getOrThrow()
             }
         }
@@ -924,6 +983,7 @@ class SparkExitRepo @Inject constructor(
         sats: ULong,
         feeRates: FeeRates?,
         approvedFeeSats: ULong?,
+        isDue: suspend (SparkExitState) -> Boolean = { true },
     ) {
         // Under the tick lock from the check to the saved txid: a cancel either ends the exit before anything is paid
         // or finds the payment and refuses. After the tick in flight, so its save cannot drop the txid.
@@ -932,20 +992,247 @@ class SparkExitRepo @Inject constructor(
                 Logger.info("Spark exit ended before savings paid its funding; nothing is paid", context = TAG)
                 return@withLock
             }
-            val txid = sendFunding(address, sats, feeRates, approvedFeeSats)
-            val record = _state.value.record ?: return@withLock
-            val paid = record.copy(fundingPaymentTxid = txid)
-            saveRecord(paid)
-            _state.update {
-                it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null))
-            }
+            if (!isDue(_state.value)) throw SparkExitError("No refused savings payment to pay again")
+            markSavingsSend(address, lightningRepo.currentOnchainSendAttempt()?.attemptId)
+            val txid = runSuspendCatching { sendFunding(address, sats, feeRates, approvedFeeSats) }
+                .onFailure {
+                    // Only a send with no answer may still land; any other failure sent nothing, or a node refused it.
+                    if (it !is OnchainSendPendingError) clearSavingsSend()
+                    // Refused before it went out for a higher fee: progress offers it again at that fee.
+                    val changed = (it as? OnchainSendNotDispatchedError)?.cause as? OnchainSendChangedError
+                    changed?.preparedFeeSats?.let { fee -> noteSavingsRefusal(sats, fee) }
+                    // Refused by a node, or with no answer, it went out: its own retry or the exit's wait takes over.
+                    if (it is OnchainSendPendingError || it is SparkExitError) noteSavingsRefusal(null)
+                }
+                .getOrElse {
+                    pendingFundingTxid(it, address)?.let { pending -> keepFundingPayment(pending) }
+                    throw it
+                }
+            keepFundingPayment(txid)
         }
+    }
+
+    /**
+     * Keeps [txid] as the exit's savings payment: progress shows it paid, with no ask, until it lands or the
+     * own-payment wait forgets it. Kept even when the save fails, so progress never offers to pay it again; a later
+     * tick saves it.
+     */
+    private fun keepFundingPayment(txid: String) {
+        val record = _state.value.record ?: return
+        val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
+        runCatching { saveRecord(paid) }
+            .onFailure { Logger.error("Failed to save the Spark exit funding payment '$txid'", it, context = TAG) }
+        _state.update {
+            it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null))
+        }
+    }
+
+    private fun markSavingsSend(address: String, earlierAttemptId: String?) {
+        val record = requireNotNull(_state.value.record) { "No running Spark exit" }
+        // Its height comes from the next tick's tip: the one in memory may be an earlier exit's or stale.
+        val started = SparkExitRecord.SavingsSendStarted(address, atHeight = null, earlierAttemptId)
+        val marked = record.copy(savingsSendStarted = started)
+        saveRecord(marked)
+        _state.update { it.copy(record = marked, fundingState = SparkExitMath.fundingState(marked, lastRead(marked))) }
+    }
+
+    private fun lastRead(record: SparkExitRecord): List<EsploraUtxo>? =
+        lastFundingRead?.takeIf { it.first == record.funding.firstOrNull()?.address }?.second
+
+    private fun clearSavingsSend() {
+        val record = _state.value.record?.takeIf { it.savingsSendStarted != null } ?: return
+        val cleared = record.copy(savingsSendStarted = null)
+        // Kept in memory even when the save fails; a later tick saves it.
+        runCatching { saveRecord(cleared) }
+            .onFailure { Logger.warn("Failed to clear the started Spark exit savings payment", it, context = TAG) }
+        // The hold ends: the ask the last read of the address found shows again, reduced by a partial payment, or the
+        // full ask until the next read when there was none.
+        val isHeld = _state.value.fundingState == SparkExitFundingState.Paid && !cleared.isAwaitingOwnPayment
+        val asked = lastRead(cleared)?.let { SparkExitMath.fundingState(cleared, it) }
+        _state.update { it.copy(record = cleared, fundingState = if (isHeld) asked else it.fundingState) }
+    }
+
+    /**
+     * The transaction of a savings payment to [address] with no answer yet: it may still go out, so it is kept like
+     * one of unknown result. From the error, or else from the send journal. A retry the journal rolled back to refused
+     * never went out, whatever txid its error names.
+     */
+    private suspend fun pendingFundingTxid(error: Throwable, address: String): String? {
+        if (error !is OnchainSendPendingError) return null
+        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
+            ?.takeIf { it.address == address }
+        if (attempt?.evidence == OnchainSendEvidence.Rejected) return null
+        val isPending = attempt?.evidence == OnchainSendEvidence.Pending ||
+            attempt?.evidence == OnchainSendEvidence.Unknown
+        return error.txid ?: attempt?.takeIf { isPending }?.txid
+    }
+
+    private fun noteSavingsRefusal(sats: ULong, feeSats: ULong) =
+        noteSavingsRefusal(SparkExitRecord.SavingsRefusal(sats, feeSats))
+
+    private fun noteSavingsRefusal(refusal: SparkExitRecord.SavingsRefusal?) {
+        val record = _state.value.record?.takeIf { it.savingsRefusal != refusal } ?: return
+        val refused = record.copy(savingsRefusal = refusal)
+        runCatching { saveRecord(refused) }
+            .onFailure { Logger.warn("Failed to save the refused Spark exit savings payment", it, context = TAG) }
+            .onSuccess { _state.update { it.copy(record = refused) } }
+    }
+
+    /**
+     * Prices the start's refused savings payment again at the fast rate, at least at the fee it was refused for. Fails
+     * when nothing is refused or the rates cannot be read; [paySavingsRefusal] sends at the rates it priced.
+     */
+    suspend fun priceSavingsRefusal(): Result<SparkExitSavingsRetry> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val record = requireNotNull(_state.value.record) { "No running Spark exit" }
+            val refusal = requireNotNull(savingsRefusal(_state.value)) { "No refused savings payment to pay again" }
+            val address = requireNotNull(record.funding.firstOrNull()?.address) { "No Spark exit funding address" }
+            val feeRates = lightningRepo.getFeeRates().getOrThrow()
+            val estimateSats = lightningRepo.calculateTotalFee(
+                amountSats = refusal.sats,
+                address = address,
+                speed = TransactionSpeed.Fast,
+                feeRates = feeRates,
+                allowFallback = false,
+            ).getOrThrow()
+            val feeSats = maxOf(estimateSats, refusal.feeSats)
+            val spendable = lightningRepo.getBalancesAsync().getOrThrow().spendableOnchainBalanceSats
+            SparkExitSavingsRetry(
+                sats = refusal.sats,
+                feeSats = feeSats,
+                feeRates = feeRates,
+                canPay = SparkExitMath.canFundFromSavings(spendable, refusal.sats, feeSats, sharesNodeChain()),
+            )
+        }
+    }
+
+    /**
+     * Pays the start's refused savings payment at [retry]'s fee, the one progress showed, which it never exceeds: a
+     * higher one is refused again and noted for the next price.
+     */
+    suspend fun paySavingsRefusal(retry: SparkExitSavingsRetry): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            require(sharesNodeChain()) { "Spark does not read the node's chain" }
+            if (!paymentMutex.tryLock()) throw SparkExitError("A Spark exit payment is already running")
+            try {
+                // Never cut short between the payment and its saved txid.
+                withContext(NonCancellable) {
+                    val record = requireNotNull(_state.value.record) { "No running Spark exit" }
+                    val address = requireNotNull(record.funding.firstOrNull()?.address) {
+                        "No Spark exit funding address"
+                    }
+                    // Checked again under the tick lock, over the address read now: funding may have reached it since
+                    // the last tick, or a tick adopted it.
+                    var isKept = false
+                    runSuspendCatching {
+                        payFunding(record.createdAt, address, retry.sats, retry.feeRates, retry.feeSats) { exit ->
+                            val loaded = exit.record ?: return@payFunding false
+                            // A lost accepted payment is kept: it was paid, so nothing is due.
+                            val current = keepAcceptedSavingsSend(loaded)
+                            isKept = current.fundingPaymentTxid != loaded.fundingPaymentTxid
+                            if (isKept) return@payFunding false
+                            val held = requireNotNull(chain) { "No chain host for this network" }.utxos(address)
+                            // Progress shows what the read found, so it stops offering savings once funding arrived.
+                            noteFundingSeen(current, held)
+                            savingsRefusal(_state.value)?.let {
+                                it.sats == retry.sats && it.feeSats <= retry.feeSats
+                            } == true
+                        }
+                    }
+                        // A payment that went out and failed shows as such, with its own retry.
+                        .also { _state.value.record?.let { current -> noteSavingsSend(current) } }
+                        .recover { if (isKept) Unit else throw it }
+                        .getOrThrow()
+                }
+            } finally {
+                paymentMutex.unlock()
+            }
+        }.onFailure {
+            Logger.error("Failed to pay the refused Spark exit funding from savings", it, context = TAG)
+        }
+    }
+
+    /** Reads the savings send attempt itself: the flags a tick sets are not read yet after a relaunch. */
+    private suspend fun savingsRefusal(exit: SparkExitState): SparkExitRecord.SavingsRefusal? {
+        val record = exit.record ?: return null
+        val attempt = savingsSend(record)
+        // An accepted send counts too: its txid may not be on the record yet, after a stop or a failed save.
+        val hasSavingsSend = exit.isSavingsSendUnresolved || exit.isSavingsPaymentRefused ||
+            attempt?.isUnresolved == true || attempt?.hasPositiveEvidence == true ||
+            SparkExitMath.isSavingsPaymentRefused(record, attempt)
+        return SparkExitMath.savingsRefusal(record, exit.fundingState, hasSavingsSend, exit.fundingSeenSats)
     }
 
     private suspend fun savingsSend(record: SparkExitRecord): OnchainSendAttempt? {
         val address = record.funding.firstOrNull()?.address ?: return null
         val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrNull()
         return attempt?.takeIf { it.address == address }
+    }
+
+    /**
+     * A savings payment that went out, whose txid a stop or failed save lost, is the exit's payment: kept on the record
+     * before a later send can take its place in the journal. Only while a refusal or a started payment is on record,
+     * so a payment the exit forgot since (dropped, or short) is never kept again.
+     */
+    private suspend fun keepAcceptedSavingsSend(record: SparkExitRecord): SparkExitRecord {
+        if (!canKeepAcceptedSavingsSend(record)) return record
+        // The journal's attempt to any address: one elsewhere says the journal moved on, not that nothing went out.
+        val journalWallet = lightningRepo.currentWalletIndex
+        val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }.getOrElse { return record }
+        if (attempt == null && journalWallet == walletIndex && isStartedSendNeverSent(record)) {
+            Logger.info("Forgetting the started Spark exit savings payment the journal never sent", context = TAG)
+            clearSavingsSend()
+            return _state.value.record ?: record
+        }
+        return keepAcceptedSavingsSend(record, attempt)
+    }
+
+    /**
+     * Whether the started savings payment of [record] never went out, once the send journal holds no attempt: the
+     * journal is the exit wallet's, which saves a send before it goes out, and no transaction ever reached the started
+     * payment's address. The address read covers a payment the journal no longer holds: one a later send replaced
+     * before that send was dropped, or one from a journal a restore did not bring back. Called under the tick lock,
+     * so it never runs between marking a payment and its admission to the journal.
+     */
+    private suspend fun isStartedSendNeverSent(record: SparkExitRecord): Boolean {
+        val address = record.savingsSendStarted?.address ?: return false
+        if (lightningRepo.currentWalletIndex != walletIndex) return false
+        val chain = chain ?: return false
+        return runSuspendCatching { !chain.isAddressUsed(address) }.getOrDefault(false)
+    }
+
+    private fun canKeepAcceptedSavingsSend(record: SparkExitRecord): Boolean =
+        record.isActive && record.phase is SparkExitRecord.Phase.AwaitingFunding &&
+            record.fundingPaymentTxid == null && (record.savingsRefusal != null || record.savingsSendStarted != null)
+
+    private fun keepAcceptedSavingsSend(record: SparkExitRecord, attempt: OnchainSendAttempt?): SparkExitRecord {
+        if (!canKeepAcceptedSavingsSend(record)) return record
+        val address = record.funding.firstOrNull()?.address ?: return record
+        val started = record.savingsSendStarted
+        // The journal's attempt from before the started payment is never it.
+        val own = attempt?.takeIf { it.address == address && it.attemptId != started?.earlierAttemptId }
+        val isNoAnswer = own?.evidence == OnchainSendEvidence.Pending || own?.evidence == OnchainSendEvidence.Unknown
+        val txid = own?.takeIf { it.hasPositiveEvidence || (started != null && isNoAnswer) }?.txid
+        if (txid == null) {
+            // Only the earlier attempt: nothing was admitted, so nothing went out. One a node refused is paid again by
+            // its own retry. No attempt at all proves nothing here: the journal may be another wallet's, which only
+            // the journal's wallet and an unused address rule out.
+            val isNotSent = (attempt != null && attempt.attemptId == started?.earlierAttemptId) ||
+                own?.evidence == OnchainSendEvidence.Rejected
+            if (started != null && isNotSent) {
+                Logger.info("Forgetting the started Spark exit savings payment that never went out", context = TAG)
+                clearSavingsSend()
+                return _state.value.record ?: record
+            }
+            return record
+        }
+        Logger.warn("Keeping the Spark exit funding '$txid' the record lost", context = TAG)
+        val paid = record.copy(fundingPaymentTxid = txid, savingsRefusal = null, savingsSendStarted = null)
+        // Kept as paid even when the save fails, as after the payment; a later tick saves it.
+        runCatching { saveRecord(paid) }
+            .onFailure { Logger.error("Failed to save the Spark exit funding payment '$txid'", it, context = TAG) }
+        _state.update { it.copy(record = paid, fundingState = SparkExitMath.fundingState(paid, utxos = null)) }
+        return paid
     }
 
     private suspend fun noteSavingsSend(record: SparkExitRecord) {
@@ -955,6 +1242,27 @@ class SparkExitRepo @Inject constructor(
                 isSavingsSendUnresolved = attempt?.isUnresolved == true,
                 isSavingsPaymentRefused = SparkExitMath.isSavingsPaymentRefused(record, attempt),
             )
+        }
+    }
+
+    /**
+     * Refuses paying [attempt] to a Spark exit again once the stored exit of its wallet no longer asks for it, read
+     * right before dispatch; an exit that cannot be read refuses a send that may fund one.
+     */
+    suspend fun authorizePayAgain(attempt: OnchainSendAttempt) {
+        if (!attempt.mayFundSparkExit) return
+        val exit = withContext(bgDispatcher) { SparkExitFundingRelease.storedExit(attempt) }
+        checkNotNull(exit) { "The Spark exit could not be read" }
+        authorizePayAgain(attempt, exit)
+    }
+
+    /** Funding from another wallet may have reached the address while the payment was prepared. */
+    private suspend fun authorizePayAgain(attempt: OnchainSendAttempt, exit: SparkExitFundingRelease.Exit) {
+        check(!attempt.releaseApproved) { "Its release was approved" }
+        if (!SparkExitFundingRelease.isExitFunding(attempt, exit)) return
+        val utxos = runSuspendCatching { chain?.utxos(attempt.address) }.getOrNull()
+        check(SparkExitFundingRelease.mayPayAgain(attempt, exit, utxos)) {
+            "The Spark exit no longer asks for this funding"
         }
     }
 
@@ -976,23 +1284,40 @@ class SparkExitRepo @Inject constructor(
                         }
                         val refused = savingsSend(record)?.takeIf { SparkExitMath.isSavingsPaymentRefused(record, it) }
                             ?: throw SparkExitError("No refused savings payment to pay again")
+                        // Funding another wallet sent since is not paid again; an address that can't be read pays
+                        // nothing either.
+                        val held = requireNotNull(chain) { "No chain host for this network" }.utxos(refused.address)
+                        noteFundingSeen(record, held)
+                        if (SparkExitMath.newFunding(held, record).isNotEmpty()) {
+                            throw SparkExitError("Funding already reached the Spark exit's address")
+                        }
+                        // The retried attempt is the journal's current one, and this payment.
+                        markSavingsSend(refused.address, earlierAttemptId = null)
                         val outcome = lightningRepo.retryOriginalOnchainSend(
                             attemptId = refused.attemptId,
                             walletId = refused.walletId,
                             feeRateSatsPerVByte = refused.feeRateSatsPerVByte,
-                        ) { check(it.attemptId == refused.attemptId && it.address == refused.address) }
-                            .getOrThrow()
-                        val txid = fundingTxid(outcome, refused.amountSats)
-                        val current = _state.value.record ?: return@withLock
-                        val paid = current.copy(fundingPaymentTxid = txid)
-                        saveRecord(paid)
-                        _state.update {
-                            it.copy(
-                                record = paid,
-                                fundingState = SparkExitMath.fundingState(paid, utxos = null),
-                                isSavingsPaymentRefused = false,
-                            )
+                        ) {
+                            check(it.attemptId == refused.attemptId && it.address == refused.address)
+                            authorizePayAgain(it, SparkExitFundingRelease.Exit(record, _state.value.earlierAddresses))
                         }
+                            .getOrElse {
+                                pendingFundingTxid(it, refused.address)?.let { pending -> keepFundingPayment(pending) }
+                                _state.value.record?.let { current -> noteSavingsSend(current) }
+                                // Only a send with no answer may still land; one the journal rolled back to refused
+                                // never went out.
+                                if (it !is OnchainSendPendingError || _state.value.isSavingsPaymentRefused) {
+                                    clearSavingsSend()
+                                }
+                                throw it
+                            }
+                        val txid = runSuspendCatching { fundingTxid(outcome, refused.amountSats) }
+                            // A node refused it again: its own retry pays it.
+                            .onFailure { clearSavingsSend() }
+                            .getOrThrow()
+                        keepFundingPayment(txid)
+                        _state.value.record?.let { current -> noteSavingsSend(current) }
+                        Unit
                     }
                 }
             } finally {
@@ -1048,6 +1373,7 @@ class SparkExitRepo @Inject constructor(
                 record.recovery == null &&
                 record.fundedSats == 0uL &&
                 record.fundingPaymentTxid == null &&
+                !record.isSavingsSendUnsaved &&
                 !exit.isSavingsSendUnresolved &&
                 exit.fundingSeenSats == 0uL
         }
@@ -1075,13 +1401,15 @@ class SparkExitRepo @Inject constructor(
             // Runs to its end once begun, so a cancel that settled the transfer always releases Spark.
             withContext(NonCancellable) {
                 tickMutex.withLock {
-                    val record = _state.value.record ?: throw SparkExitError("No Spark exit to cancel")
-                    val address = requireNotNull(record.funding.firstOrNull()?.address) {
-                        "No Spark exit funding address"
-                    }
                     // A savings send to the address still unresolved may be retried later: the exit keeps watching it.
                     val attempt = runSuspendCatching { lightningRepo.currentOnchainSendAttempt() }
                         .getOrElse { throw SparkExitCancelUnreadable() }
+                    // A refused start's accepted savings payment the record lost is kept first, so it stops the cancel.
+                    val record = _state.value.record?.let { keepAcceptedSavingsSend(it, attempt) }
+                        ?: throw SparkExitError("No Spark exit to cancel")
+                    val address = requireNotNull(record.funding.firstOrNull()?.address) {
+                        "No Spark exit funding address"
+                    }
                     val isSending = attempt?.address == address && attempt.isUnresolved
                     _state.update { it.copy(isSavingsSendUnresolved = isSending) }
                     if (!canCancel) throw SparkExitError("The Spark exit can no longer be cancelled")
@@ -1252,6 +1580,17 @@ data class SparkExitSavingsFunding(
     val feeSats: ULong,
     val canPay: Boolean,
 )
+
+/** The start's refused savings payment priced again: [sats] at a fee of [feeSats], sent at [feeRates]. */
+data class SparkExitSavingsRetry(
+    val sats: ULong,
+    val feeSats: ULong,
+    val feeRates: FeeRates,
+    val canPay: Boolean,
+) {
+    /** What leaves savings: the funding and the fee of the payment that sends it. */
+    val totalSats: ULong get() = sats.safe() + feeSats.safe()
+}
 
 data class SparkExitState(
     val record: SparkExitRecord? = null,

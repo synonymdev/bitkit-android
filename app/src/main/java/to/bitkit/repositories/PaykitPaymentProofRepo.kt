@@ -144,6 +144,9 @@ class PaykitPaymentProofRepo @Inject constructor(
         private val HARDWARE_OBSERVATION_TIMEOUT = 15.seconds
     }
 
+    /** The Spark exit a savings send may fund, read from its stores; null when it cannot be read. */
+    internal var sparkExit: (OnchainSendAttempt) -> SparkExitFundingRelease.Exit? = SparkExitFundingRelease::storedExit
+
     private val operationMutex = Mutex()
     private val persistenceMutex = Mutex()
     private val deliveryScope = appScope(ioDispatcher, TAG)
@@ -623,6 +626,7 @@ class PaykitPaymentProofRepo @Inject constructor(
     suspend fun onchainRequestHasEnded(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
         // Blocktank no longer sells channels, so its order has always ended.
         if (attempt.isBlocktankFunding) return@withContext attempt.canBeAbandoned
+        if (attempt.mayFundSparkExit) return@withContext sparkExitFundingHasEnded(attempt)
         val identity = currentIdentity()?.takeIf { PubkyPublicKeyFormat.matches(it, attempt.payerIdentity) }
         val record = attempt.takeIf { it.canBeAbandoned && identity != null }?.let { payerRecord(it) }
         val periodStartsAt = attempt.requestId?.billingPeriodStartsAt
@@ -633,6 +637,24 @@ class PaykitPaymentProofRepo @Inject constructor(
             record.paymentProofs.isNotEmpty() -> false
             else -> oneTimeRequestHasEnded(record, identity)
         }
+    }
+
+    /**
+     * Whether [attempt] pays a Spark exit's funding address, current or earlier, or the exit cannot be read: Payment
+     * Pending pays it again only while the exit still asks for it, and offers its release once the exit no longer does.
+     */
+    suspend fun isSparkExitFunding(attempt: OnchainSendAttempt): Boolean = withContext(ioDispatcher) {
+        if (!attempt.mayFundSparkExit) return@withContext false
+        // An approved release is finished from here, even once the exit's record is gone.
+        if (attempt.releaseApproved) return@withContext true
+        val exit = sparkExit(attempt) ?: return@withContext true
+        SparkExitFundingRelease.isExitFunding(attempt, exit)
+    }
+
+    private fun sparkExitFundingHasEnded(attempt: OnchainSendAttempt): Boolean {
+        val exit = sparkExit(attempt)?.takeIf { attempt.canBeAbandoned } ?: return false
+        if (attempt.releaseApproved) return !SparkExitFundingRelease.isAdopted(attempt, exit)
+        return SparkExitFundingRelease.exitNoLongerNeeds(attempt, exit)
     }
 
     private suspend fun payerRecord(attempt: OnchainSendAttempt): PaymentRequestRecord? {
@@ -770,7 +792,7 @@ class PaykitPaymentProofRepo @Inject constructor(
         // failure leaves the release unfinished, to be finished again later.
         attempt.requestId?.let { allowanceExecutor.get().onchainSendReleased(attempt.payerIdentity, it) }
         val removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean =
-            { if (it.isBlocktankFunding) true else removeOriginalShopProofs(it) }
+            { if (it.isBlocktankFunding || it.mayFundSparkExit) true else removeOriginalShopProofs(it) }
         if (!lightningRepo.abandonUnbroadcastOnchainSend(attempt, removeOriginalProof)) {
             throw OnchainSendBlockedError(attempt)
         }
@@ -930,16 +952,39 @@ class PaykitPaymentProofRepo @Inject constructor(
         completed
     }
 
-    suspend fun failLightningPayment(paymentHash: String) = removeProofs {
-        it.kind == PaykitPaymentProofKind.Lightning && it.paymentIdentifier.equals(paymentHash, ignoreCase = true)
+    /**
+     * Clears the Lightning proofs of [paymentHash], only those of [requestId] when given, so a request that sent
+     * nothing leaves another request's proof of the same invoice.
+     */
+    suspend fun failLightningPayment(paymentHash: String, requestId: PaykitPaymentRequestId? = null) = removeProofs {
+        it.kind == PaykitPaymentProofKind.Lightning &&
+            it.paymentIdentifier.equals(paymentHash, ignoreCase = true) &&
+            (requestId == null || it.requestId == requestId)
     }
 
-    suspend fun failLightningPayment(paymentHash: String, submissionError: Throwable): Boolean {
+    /** Clears the proofs as above when [submissionError] proves the payment never left; returns whether it did. */
+    suspend fun failLightningPayment(
+        paymentHash: String,
+        submissionError: Throwable,
+        requestId: PaykitPaymentRequestId? = null,
+    ): Boolean {
+        if (!submissionSentNothing(submissionError)) return false
+        failLightningPayment(paymentHash, requestId)
+        return true
+    }
+
+    /** Whether [submissionError] proves the payment never left. */
+    fun submissionSentNothing(submissionError: Throwable): Boolean {
         val error = generateSequence(submissionError) { it.cause }
-            .firstOrNull { it is ServiceError.PaymentDeadlineExpired || it is SparkError.SendRefused }
+            .firstOrNull {
+                it is ServiceError.PaymentDeadlineExpired || it is SparkError.SendRefused ||
+                    it is ServiceError.PaymentStoppedAtSubmission || it is PaymentAbortedBeforeSend
+            }
             ?: submissionError.asNodeException() ?: submissionError
-        when (error) {
+        return when (error) {
             is SparkError.SendRefused,
+            is ServiceError.PaymentStoppedAtSubmission,
+            is PaymentAbortedBeforeSend,
             is NodeNotRunningError,
             is NodeRunTimeoutError,
             is ServiceError.NodeNotSetup,
@@ -948,10 +993,9 @@ class PaykitPaymentProofRepo @Inject constructor(
             is NodeException.NotRunning,
             is NodeException.InvalidInvoice,
             is NodeException.InvalidAmount,
-            is NodeException.PaymentSendingFailed -> failLightningPayment(paymentHash)
-            else -> return false
+            is NodeException.PaymentSendingFailed -> true
+            else -> false
         }
-        return true
     }
 
     suspend fun retainHardwareOnchainCandidate(
@@ -1486,8 +1530,8 @@ class PaykitPaymentProofRepo @Inject constructor(
         when (payment.status) {
             PaymentStatus.PENDING -> Unit
             // A Spark retry of an invoice the node failed shares its hash and decides the payment.
-            PaymentStatus.FAILED -> when (lightningRepo.sparkLightningSend(paymentHash)) {
-                is SparkLightningSend.Found -> reconcileSparkLightningProof(proof, paymentHash)
+            PaymentStatus.FAILED -> when (val send = lightningRepo.sparkLightningSend(paymentHash)) {
+                is SparkLightningSend.Found -> reconcileSparkLightningProof(proof, paymentHash, send)
                 SparkLightningSend.Unavailable -> Unit
                 SparkLightningSend.NotFound -> removeLightningProofsLocked(paymentHash)
             }
@@ -1499,8 +1543,12 @@ class PaykitPaymentProofRepo @Inject constructor(
         }
     }
 
-    private suspend fun reconcileSparkLightningProof(proof: PendingPaykitPaymentProof, paymentHash: String) {
-        val send = lightningRepo.sparkLightningSend(paymentHash) as? SparkLightningSend.Found ?: return
+    private suspend fun reconcileSparkLightningProof(
+        proof: PendingPaykitPaymentProof,
+        paymentHash: String,
+        read: SparkLightningSend.Found? = null,
+    ) {
+        val send = read ?: lightningRepo.sparkLightningSend(paymentHash) as? SparkLightningSend.Found ?: return
         when (send.status) {
             SparkPaymentStatus.PENDING -> Unit
             SparkPaymentStatus.FAILED -> removeLightningProofsLocked(paymentHash)

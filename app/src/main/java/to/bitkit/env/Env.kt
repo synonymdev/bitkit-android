@@ -2,6 +2,9 @@ package to.bitkit.env
 
 import android.os.Build
 import com.synonym.bitkitcore.UsdtDestination
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import org.lightningdevkit.ldknode.LogLevel
 import org.lightningdevkit.ldknode.Network
 import to.bitkit.BuildConfig
@@ -11,6 +14,17 @@ import to.bitkit.utils.Logger
 import java.io.File
 import kotlin.io.path.Path
 import com.synonym.bitkitcore.Network as BitkitCoreNetwork
+
+internal data class LocalSparkSettings(val configBase64: String, val chainUrl: String) {
+    companion object {
+        fun fromInputs(configBase64: String, chainUrl: String): LocalSparkSettings? {
+            if (configBase64.isBlank() && chainUrl.isBlank()) return null
+            return LocalSparkSettings(configBase64, chainUrl.trimEnd('/'))
+        }
+    }
+
+    val isComplete: Boolean get() = configBase64.isNotBlank() && chainUrl.isNotBlank()
+}
 
 @Suppress("ConstPropertyName", "KotlinConstantConditions", "SimplifyBooleanWithConstants")
 internal object Env {
@@ -40,6 +54,14 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
+    /** Blocktank's nodes, used when its API, which is going away, can't be reached. */
+    val blocktankFallbackPeers
+        get() = listOf(
+            "039b8b4dd1d88c2c5db374290cda397a8f5d79f312d6ea5d5bfdfc7c6ff363eae3@34.65.111.104:9735",
+            "03816141f1dce7782ec32b66a300783b1d436b19777e7c686ed00115bd4b88ff4b@34.65.191.64:9735",
+            "02a371038863605300d0b3fc9de0cf5ccb57728b7f8906535709a831b16e311187@34.65.127.202:9735",
+        ).takeIf { network == Network.BITCOIN }.orEmpty()
+
     val isDebug = BuildConfig.DEBUG
 
     /** Basic auth (`user:password`) for Blocktank's regtest routes, set only in debug builds. */
@@ -51,6 +73,11 @@ internal object Env {
     const val e2eHomegateUrl = BuildConfig.E2E_HOMEGATE_URL
     val e2eHomeserverPubky = BuildConfig.E2E_HOMESERVER_PUBKY.takeIf { isLocalE2eBackend && it.isNotBlank() }
     val network = Network.valueOf(BuildConfig.NETWORK)
+    val localSparkSettings = if (isDebug && isLocalE2eBackend && network == Network.REGTEST) {
+        LocalSparkSettings.fromInputs(BuildConfig.SPARK_LOCAL_CONFIG_B64, BuildConfig.SPARK_LOCAL_CHAIN_URL)
+    } else {
+        null
+    }
     val locales = BuildConfig.LOCALES.split(",")
     const val walletSyncIntervalSecs = 10_uL
     const val walletSyncTimeoutSecs = 10_uL
@@ -58,13 +85,6 @@ internal object Env {
     const val version = "$VERSION_NAME (${BuildConfig.VERSION_CODE})"
 
     val ldkLogLevel = LogLevel.TRACE
-
-    /**
-     * Whether LN -> onchain swaps can reach a Boltz backend. Boltz only serves a public API on
-     * mainnet: its testnet deployment is deprecated and regtest resolves to a local backend that
-     * no build of ours can reach. Elsewhere the transfer to savings closes a channel instead.
-     */
-    val isSwapSupported get() = network == Network.BITCOIN
 
     /**
      * Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
@@ -125,15 +145,22 @@ internal object Env {
 
     val vssServerUrl
         get() = backupTestEndpoints?.vss ?: when (network) {
-            Network.BITCOIN -> "https://bitkit.to/vss_rs_auth"
+            Network.BITCOIN -> "https://api.bitkit.to/vss_rs_auth"
             else -> "https://bitkit.stag0.blocktank.to/vss_rs_auth"
         }
 
     val lnurlAuthServerUrl
         get() = backupTestEndpoints?.auth ?: when (network) {
-            Network.BITCOIN -> "https://bitkit.to/lnurl_auth/auth"
+            Network.BITCOIN -> "https://api.bitkit.to/lnurl_auth/auth"
             else -> "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
         }
+
+    /**
+     * Domain the VSS LNURL-auth linking key is derived for. Mainnet keeps `bitkit.to`, where the auth
+     * server used to live, so wallets keep their VSS identity. `null` uses the returned LNURL's domain.
+     */
+    val lnurlAuthKeyDomain: String?
+        get() = if (backupTestEndpoints == null && network == Network.BITCOIN) "bitkit.to" else null
 
     val blockExplorerUrl
         get() = when (network) {
@@ -143,21 +170,57 @@ internal object Env {
             Network.REGTEST -> "https://mempool.bitkit.stag0.blocktank.to/"
         }
 
+    /** The Electrum server the running node syncs from; null while no node runs or it uses Esplora. */
+    val activeElectrumServerUrl = MutableStateFlow<String?>(null)
+
     /**
      * Whether the node's chain is the one Spark watches, so an on-chain funding of Spark from Savings or a hardware
-     * wallet reaches it. On regtest Spark runs on Lightspark's own chain, which the node joins only through the
-     * Spark regtest Esplora proxy.
+     * wallet reaches it. Hosted regtest supports the node's Spark Esplora proxy. A local fixture shares it only while
+     * Spark reads the fixture's REST on [localHost], or on loopback forwarded there by `adb reverse`, and the node runs
+     * on the fixture's Electrum. Hardware wallets read the node's Electrum setting, so a server selected by a restore
+     * or in settings keeps it false.
      */
-    fun sparkSharesNodeChain(network: Network, regtestEsploraUrl: String?): Boolean =
-        network != Network.REGTEST || regtestEsploraUrl != null
+    fun sparkSharesNodeChain(
+        network: Network,
+        regtestEsploraUrl: String?,
+        localSpark: LocalSparkSettings?,
+        nodeElectrumUrl: String?,
+        localHost: String = e2eLocalHost,
+    ): Boolean = when {
+        network != Network.REGTEST -> true
+        localSpark == null -> regtestEsploraUrl != null
+        else ->
+            regtestEsploraUrl == null &&
+                localSpark.isComplete &&
+                localSpark.chainUrl in setOf(localHost, "127.0.0.1").map { "http://$it:23090/api" } &&
+                nodeElectrumUrl == ElectrumServers.REGTEST.local(localHost)
+    }
 
-    val sparkSharesNodeChain: Boolean get() = sparkSharesNodeChain(network, regtestEsploraUrl)
+    val sparkSharesNodeChain: Boolean get() = sparkSharesChainWith(activeElectrumServerUrl.value)
 
-    /** Esplora REST that Spark reads the chain from; null keeps the SDK's default, on staging and regtest. */
-    fun sparkChainServiceUrl(network: Network): String? = when (network) {
+    /** [sparkSharesNodeChain] as the running node changes, for screens that show it. */
+    val sparkSharesNodeChainFlow: Flow<Boolean> = activeElectrumServerUrl.map(::sparkSharesChainWith)
+
+    private fun sparkSharesChainWith(nodeElectrumUrl: String?): Boolean =
+        sparkSharesNodeChain(network, regtestEsploraUrl, localSparkSettings, nodeElectrumUrl)
+
+    /** REST endpoint for the Spark SDK. An unconfigured regtest uses the SDK's hosted default. */
+    fun sparkChainServiceUrl(
+        network: Network,
+        localSpark: LocalSparkSettings? = localSparkSettings,
+    ): String? = when (network) {
         Network.BITCOIN -> bitkitEsploraUrl
+        Network.REGTEST -> localSpark?.takeIf { it.isComplete }?.chainUrl
         else -> null
     }
+
+    /** Regtest endpoint for app-side payout reads and emergency-exit reads and broadcasts. */
+    fun sparkRegtestEsploraUrl(localSpark: LocalSparkSettings? = localSparkSettings): String? =
+        if (localSpark == null) {
+            "https://regtest-mempool.us-west-2.sparkinfra.net/api"
+        } else {
+            sparkChainServiceUrl(Network.REGTEST, localSpark)
+        }
 
     val blocktankBaseUrl
         get() = when (network) {
@@ -182,7 +245,7 @@ internal object Env {
     const val chatwootUrl = "https://synonym.to/api/chatwoot"
     const val newsBaseUrl = "https://feeds.synonym.to/news-feed/api"
     const val mempoolBaseUrl = "https://mempool.space/api"
-    const val bitkitEsploraUrl = "https://bitkit.to/electrs"
+    const val bitkitEsploraUrl = "https://api.bitkit.to/electrs"
     const val pricesWidgetBaseUrl = "https://feeds.synonym.to/price-feed/api"
 
     const val APP_STORE_URL = "https://apps.apple.com/app/bitkit-wallet/id6502440655"
@@ -234,6 +297,20 @@ internal object Env {
             Network.BITCOIN -> "https://blocktank.synonym.to/backups-ldk"
             else -> "https://bitkit.stag0.blocktank.to/backups-ldk"
         }
+
+    /**
+     * The wake gateway this build registers with for background pushes, or null to leave wakes off. A debug build with
+     * `WAKE_GATEWAY_URL` set uses that one instead, for local testing.
+     */
+    val wakeGatewayUrl: String?
+        get() = BuildConfig.WAKE_GATEWAY_URL.takeIf { isDebug && it.isNotBlank() } ?: wakeGatewayUrl(network)
+
+    /** The deployed gateway for [network], or null where none runs. */
+    fun wakeGatewayUrl(network: Network): String? = when (network) {
+        Network.BITCOIN -> "https://wake.bitkit.to"
+        Network.REGTEST -> "https://wake.staging.bitkit.to"
+        Network.TESTNET, Network.SIGNET -> null
+    }
 
     fun electrumUrlForNetwork(network: BitkitCoreNetwork): String {
         val isE2eLocal = isE2eTest && e2eBackend == "local"
@@ -344,7 +421,9 @@ private object ElectrumServers {
 
     object REGTEST {
         const val STAG = "ssl://electrs.bitkit.stag0.blocktank.to:9999"
-        val LOCAL get() = "tcp://${Env.e2eLocalHost}:60001"
+        val LOCAL get() = local(Env.e2eLocalHost)
+
+        fun local(host: String) = "tcp://$host:60001"
     }
 
     const val TESTNET = "ssl://electrum.blockstream.info:60002"

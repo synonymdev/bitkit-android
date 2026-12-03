@@ -1,0 +1,24 @@
+<journey name="queued lightning receipts">
+  <description>
+    Two different Lightning payments arrive while the wallet is in the foreground. The first
+    Received sheet stays visible until dismissed, then the second appears exactly once.
+    Use the pinned local Send2 fixture in journeys/amount-limits/README.md. Follow its setup
+    through opening a private channel from LND to the disposable dev wallet. Leave at least
+    3 000 sats of inbound capacity. Select sats as the display unit and start on wallet home.
+    Run the payment commands in the fixture's docker directory.
+  </description>
+  <actions>
+    <action>Open Receive, select Spending, and use Edit to create a Lightning invoice for 1 000 sats. Save the invoice as A on the host.</action>
+    <action>Use Edit to change the amount to 2 000 sats. Save the new Lightning invoice as B on the host and close Receive.</action>
+    <action>From the host, pay A with ./bitcoin-cli payinvoice &lt;invoice A&gt; and wait for settlement.</action>
+    <action>Verify that ReceivedTransaction shows 1 000 sats. Leave the sheet open.</action>
+    <action>From the host, pay B with ./bitcoin-cli payinvoice &lt;invoice B&gt; and wait for settlement. Keep the app in the foreground.</action>
+    <action>After Android logs the Lightning PaymentReceived event for B, leave the first sheet open for at least five more seconds so both receipt eligibility checks can finish.</action>
+    <action>Verify that ReceivedTransaction still shows 1 000 sats.</action>
+    <action>Tap ReceivedTransactionButton once.</action>
+    <action>Verify that ReceivedTransaction now shows 2 000 sats.</action>
+    <action>Tap ReceivedTransactionButton once.</action>
+    <action>Verify that wallet home is visible and neither sheet reappears during the next 30 seconds.</action>
+    <action>Open Activity and verify there is one incoming Lightning payment for each of the two test amounts.</action>
+  </actions>
+</journey>

@@ -20,12 +20,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -36,6 +38,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -77,7 +80,9 @@ import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toPeerDetailsList
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
@@ -106,9 +111,11 @@ import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
+import to.bitkit.utils.LdkError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
+import to.bitkit.utils.isStoppedAtSubmission
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -175,8 +182,11 @@ class LightningRepo @Inject constructor(
     /** The rail each Lightning send last went out on, by payment hash, so a retry settles only from its own rail. */
     private val sendRails = ConcurrentHashMap<String, LightningRail>()
 
-    /** Node sends under way, kept so a listing that shows only an earlier failed attempt doesn't drop its hash. */
-    private val ldkSendsInFlight = ConcurrentHashMap.newKeySet<String>()
+    /**
+     * Node sends under way, counted by send key, so a listing that shows only an earlier failed attempt doesn't drop
+     * its hash while any send of the invoice is still under way.
+     */
+    private val ldkSendsInFlight = ConcurrentHashMap<String, Int>()
 
     /** Counts node sends recorded, so a listing drops a failed hash only when it was recorded before the listing. */
     private val ldkSendRecords = AtomicLong()
@@ -196,16 +206,29 @@ class LightningRepo @Inject constructor(
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
+
+    // The prepared send held while its higher mining fee is reviewed, released before its node stops.
+    private val reviewedPreparedSend = AtomicReference<PreparedOnchainSend?>(null)
     private val pendingStopJob = AtomicReference<Job?>(null)
+
+    /** Counts [stop] calls, so a start can tell a stop ran since its caller checked. */
+    private val stopRequestCount = AtomicLong(0)
     private val pendingStopLock = Any()
     private val lifecycleMutex = Mutex()
+
+    /** Starts called and not returned yet, also while one waits for a stop to finish or between its retries. */
+    private val pendingStartCount = MutableStateFlow(0)
+
+    /** Counts [wipeStorage] calls, so a send that waited for the node can tell the wallet was wiped meanwhile. */
+    private val wipeCount = AtomicLong(0)
 
     /**
      * Serializes a whole server-change transaction (stop, start, persist) against the background
      * recovery a failed change launches. [lifecycleMutex] is taken separately by `stop()` and
      * `start()`, so without this a detached recovery can restart the previous config between a
      * request's stop and start, leaving the request to report and persist a config that never
-     * started. Recovery is cheap to wait on: it skips the release gate, so it is a plain rebuild.
+     * started. Recovery skips the release gate, but while the stopped node's VSS writes keep the
+     * store busy it can take up to [BUSY_STORE_START_ATTEMPTS] builds of up to 60 s each.
      */
     private val configChangeMutex = Mutex()
     private val isChangingAddressType = AtomicBoolean(false)
@@ -227,6 +250,8 @@ class LightningRepo @Inject constructor(
                         syncRetryJob.getAndSet(null)?.cancel()
                         return@collect
                     }
+
+                    if (restartStoppedNode()) return@collect
 
                     if (_lightningState.value.nodeLifecycleState.isRunning()) {
                         scheduleOrdinaryFollowupRetry()
@@ -264,6 +289,7 @@ class LightningRepo @Inject constructor(
                 }
 
                 delay(SYNC_RETRY_DELAY_MS)
+                if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
                 sync().onSuccess {
                     Logger.info("Sync retry succeeded", context = TAG)
@@ -273,6 +299,42 @@ class LightningRepo @Inject constructor(
             }
         }
         syncRetryJob.set(job)
+    }
+
+    /**
+     * Replaces a node that stopped itself, which ldk-node does after a panic: the lifecycle still reads as running.
+     *
+     * @return true when the node had stopped and a new start was launched
+     */
+    private fun restartStoppedNode(): Boolean {
+        // Read before the checks, so a stop that lands after them wins over this start.
+        val stops = stopRequestCount.get()
+        // A pending background stop takes care of the node.
+        if (pendingStopJob.get()?.isActive == true) return false
+        if (!_lightningState.value.nodeLifecycleState.isRunning() || !lightningService.hasStoppedNode) return false
+        // Counted before launching, so neither a start in flight nor a second trigger gets another start.
+        if (!pendingStartCount.compareAndSet(expect = 0, update = 1)) return false
+
+        Logger.warn("LDK node stopped itself, restarting it", context = TAG)
+        scope.launch {
+            var attempt = 0
+            // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
+            do {
+                attempt++
+                if (attempt > 1) {
+                    if (pendingStopJob.get()?.isActive == true || stopRequestCount.get() != stops) break
+                    Logger.warn("Retrying stopped node restart '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
+                }
+                val result = startNode(
+                    walletIndex = lightningService.currentWalletIndex,
+                    // A retry would cancel a pending background stop.
+                    shouldRetry = false,
+                    shouldCancelPendingStop = false,
+                    stopRequestsSeen = stops,
+                )
+            } while (result.exceptionOrNull().isKvStoreSetupFailure() && attempt < BUSY_STORE_START_ATTEMPTS)
+        }.invokeOnCompletion { pendingStartCount.update { it - 1 } }
+        return true
     }
 
     /**
@@ -286,7 +348,7 @@ class LightningRepo @Inject constructor(
      */
     suspend fun <T> executeWhenNodeRunning(
         operationName: String,
-        waitTimeout: Duration = 1.minutes,
+        waitTimeout: Duration = NODE_RUN_WAIT_TIMEOUT,
         operation: suspend () -> Result<T>,
     ): Result<T> = withContext(bgDispatcher) {
         Logger.verbose("Operation called: '$operationName'", context = TAG)
@@ -330,8 +392,10 @@ class LightningRepo @Inject constructor(
     }.onFailure {
         // Cancellation is expected during pull-to-refresh, rethrow per Kotlin best practices
         if (it is CancellationException) throw it
-        if (it is PaymentAbortedBeforeSend) {
+        if (it is PaymentAbortedBeforeSend || it.isStoppedAtSubmission()) {
             Logger.debug("Aborted '$operationName' before dispatch", context = TAG)
+        } else if (it.cause is OnchainSendReviewEndedError) {
+            Logger.info("Ended '$operationName' unsent at its fee review", context = TAG)
         } else {
             Logger.error("Error executing '$operationName'", it, context = TAG)
         }
@@ -364,17 +428,28 @@ class LightningRepo @Inject constructor(
         eventHandler: NodeEventHandler? = null,
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
-    ): Result<Unit> = startNode(
-        walletIndex = walletIndex,
-        timeout = timeout,
-        shouldRetry = shouldRetry,
-        customServerUrl = customServerUrl,
-        customRgsServerUrl = customRgsServerUrl,
-        eventHandler = eventHandler,
-        channelMigration = channelMigration,
-        shouldValidateGraph = shouldValidateGraph,
-        shouldRetryYieldToStop = false,
-    )
+    ): Result<Unit> = whileStartPending {
+        startNode(
+            walletIndex = walletIndex,
+            timeout = timeout,
+            shouldRetry = shouldRetry,
+            customServerUrl = customServerUrl,
+            customRgsServerUrl = customRgsServerUrl,
+            eventHandler = eventHandler,
+            channelMigration = channelMigration,
+            shouldValidateGraph = shouldValidateGraph,
+            shouldRetryYieldToStop = false,
+        )
+    }
+
+    private inline fun <T> whileStartPending(start: () -> T): T {
+        pendingStartCount.update { it + 1 }
+        try {
+            return start()
+        } finally {
+            pendingStartCount.update { it - 1 }
+        }
+    }
 
     private suspend fun startNode(
         walletIndex: Int = 0,
@@ -387,12 +462,15 @@ class LightningRepo @Inject constructor(
         shouldValidateGraph: Boolean = true,
         shouldRetryYieldToStop: Boolean = false,
         shouldCancelPendingStop: Boolean = true,
+        stopRequestsSeen: Long? = null,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (_isRecoveryMode.value) {
             return@withContext Result.failure(RecoveryModeError())
         }
 
         if (shouldCancelPendingStop) cancelPendingStop()
+        val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
+        val isConfigChange = customServerUrl != null || customRgsServerUrl != null
 
         // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
         if (!isWiping) scope.launch { sparkRepo.start(walletIndex) }
@@ -406,6 +484,12 @@ class LightningRepo @Inject constructor(
 
         val result = lifecycleMutex.withLock {
             if (isWiping) return@withLock Result.failure(WipeInProgressError())
+            // A stop that ran since the caller checked wins, including one that found the node already stopped.
+            if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                Logger.info("Skipped start because a stop was requested", context = TAG)
+                return@withLock Result.failure(NodeStartYieldedToStopError(null))
+            }
+            dropStoppedNode()
             initialLifecycleState = _lightningState.value.nodeLifecycleState
             if (initialLifecycleState.isRunningOrStarting()) {
                 return@withLock skipStartForRunningNode(
@@ -413,6 +497,12 @@ class LightningRepo @Inject constructor(
                     customServerUrl = customServerUrl,
                     customRgsServerUrl = customRgsServerUrl,
                 )
+            }
+
+            // A changed config starts only a node it built itself, never a handle another start left behind.
+            if (isConfigChange && lightningService.node != null) {
+                releaseUnsavedConfigNode()
+                if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
             }
 
             runCatching {
@@ -432,6 +522,17 @@ class LightningRepo @Inject constructor(
                         }
                         return@withLock setupResult
                     }
+                }
+
+                // A stop requested during a server change's or recovery's build wins. A foreground start can cancel
+                // that stop before it runs, so release the built node here, or that start would reuse it. An ordinary
+                // start, which cancels pending stops, is not held back by one.
+                val yieldsToStop = isConfigChange || !shouldCancelPendingStop
+                if (yieldsToStop && stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                    Logger.info("Skipped start because a stop was requested during setup", context = TAG)
+                    releaseUnsavedConfigNode()
+                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                    return@withLock Result.failure(NodeStartYieldedToStopError(null))
                 }
 
                 if (lightningService.status?.isRunning == true) {
@@ -469,6 +570,8 @@ class LightningRepo @Inject constructor(
                     Logger.error("Failed to disconnect idle peers", it, context = TAG)
                 }
                 logNodeSupportSummary("idle peers disconnected")
+                // Detached, so an unreachable Blocktank never delays the start
+                scope.launch { connectMovedPeers() }
 
                 sync().onFailure { e ->
                     Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
@@ -476,7 +579,15 @@ class LightningRepo @Inject constructor(
                 Result.success(Unit)
             }.getOrElse { e ->
                 if (e is CancellationException) {
-                    withContext(NonCancellable) { reconcileCancelledStart(initialLifecycleState) }
+                    withContext(NonCancellable) {
+                        if (isConfigChange) {
+                            // The change was never saved, so neither keep nor adopt a node built with its server.
+                            stopLocked()
+                            Logger.info("Released the node of a cancelled config change", context = TAG)
+                        } else {
+                            reconcileCancelledStart(initialLifecycleState)
+                        }
+                    }
                     throw e
                 }
 
@@ -497,6 +608,9 @@ class LightningRepo @Inject constructor(
                     shouldRetryStart = true
                     Result.failure(e)
                 } else {
+                    // A node built with a changed server must not outlive its failed start: the next start would
+                    // reuse it although the change was never saved.
+                    if (isConfigChange) releaseUnsavedConfigNode()
                     _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.ErrorStarting(e)) }
                     Result.failure(e)
                 }
@@ -525,7 +639,7 @@ class LightningRepo @Inject constructor(
 
         // Restart after graph reset OUTSIDE the mutex to avoid deadlock
         if (shouldRestartForGraphReset) {
-            return@withContext start(
+            return@withContext startNode(
                 walletIndex = walletIndex,
                 timeout = timeout,
                 shouldRetry = shouldRetry,
@@ -534,10 +648,17 @@ class LightningRepo @Inject constructor(
                 eventHandler = eventHandler,
                 channelMigration = channelMigration,
                 shouldValidateGraph = false, // Prevent infinite loop
+                shouldCancelPendingStop = shouldCancelPendingStop,
+                stopRequestsSeen = stopRequestsAtStart,
             )
         }
 
         result
+    }
+
+    // A node that panicked stopped itself and refuses to start again, so drop it and build a new one.
+    private suspend fun dropStoppedNode() {
+        if (lightningService.hasStoppedNode) stopLocked()
     }
 
     private suspend fun adoptRunningNode(): Result<Unit> {
@@ -546,6 +667,11 @@ class LightningRepo @Inject constructor(
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
+    }
+
+    private suspend fun releaseUnsavedConfigNode() {
+        runSuspendCatching { lightningService.stop() }
+            .onFailure { Logger.warn("Failed to release node built with an unsaved config", it, context = TAG) }
     }
 
     private suspend fun reconcileCancelledStart(initialLifecycleState: NodeLifecycleState) {
@@ -754,6 +880,7 @@ class LightningRepo @Inject constructor(
     fun cancelPendingStop() = synchronized(pendingStopLock) { pendingStopJob.getAndSet(null)?.cancel() }
 
     suspend fun stop(): Result<Unit> = withContext(bgDispatcher) {
+        stopRequestCount.incrementAndGet()
         lifecycleMutex.withLock { stopLocked() }
     }
 
@@ -765,6 +892,9 @@ class LightningRepo @Inject constructor(
 
         return runCatching {
             withContext(NonCancellable) {
+                // Its native handle cancels the unsent transaction through the wallet of the node about to stop,
+                // so it is dropped before the state change that ends its review.
+                reviewedPreparedSend.getAndSet(null)?.release()
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
@@ -960,6 +1090,7 @@ class LightningRepo @Inject constructor(
 
     suspend fun wipeStorage(walletIndex: Int): Result<Unit> = withContext(bgDispatcher) {
         Logger.debug("wipeStorage called, stopping node first", context = TAG)
+        wipeCount.incrementAndGet()
         lifecycleMutex.withLock {
             stopLocked().mapCatching {
                 Logger.debug("node stopped, calling wipeStorage", context = TAG)
@@ -992,23 +1123,25 @@ class LightningRepo @Inject constructor(
         configChangeMutex.withLock {
             waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
 
-            recoverOnCancellation {
-                stop().onFailure {
-                    Logger.error("Failed to stop node during electrum server change", it, context = TAG)
-                    return@withContext Result.failure(it)
+            var stopRequests: Long? = null
+            recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
+                whileStartPending {
+                    stop().onFailure {
+                        Logger.error("Failed to stop node during electrum server change", it, context = TAG)
+                        return@withContext Result.failure(it)
+                    }
+                    // A stop requested from here on, during the change's first build included, wins over every start.
+                    stopRequests = stopRequestCount.get()
+
+                    Logger.debug("Starting node with new electrum server: '$newServerUrl'", context = TAG)
+
+                    startConfigChange(stopRequests = stopRequests, customServerUrl = newServerUrl)
                 }
-
-                Logger.debug("Starting node with new electrum server: '$newServerUrl'", context = TAG)
-
-                start(
-                    shouldRetry = false,
-                    customServerUrl = newServerUrl,
-                )
             }.onFailure {
                 // Recover in the background: a wedged node's release can gate the rebuild for tens of
                 // seconds, and the caller must surface this failure now rather than block on recovery.
                 Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig() }
+                scope.launch { restartWithPreviousConfig(stopRequests) }
             }.onSuccess {
                 runSuspendCatching { settingsStore.update { it.copy(electrumServer = newServerUrl) } }
                     .onFailure {
@@ -1032,23 +1165,25 @@ class LightningRepo @Inject constructor(
         configChangeMutex.withLock {
             waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
 
-            recoverOnCancellation {
-                stop().onFailure {
-                    Logger.error("Failed to stop node during RGS server change", it, context = TAG)
-                    return@withContext Result.failure(it)
+            var stopRequests: Long? = null
+            recoverOnCancellation(stopRequestsSeen = { stopRequests }) {
+                whileStartPending {
+                    stop().onFailure {
+                        Logger.error("Failed to stop node during RGS server change", it, context = TAG)
+                        return@withContext Result.failure(it)
+                    }
+                    // A stop requested from here on, during the change's first build included, wins over every start.
+                    stopRequests = stopRequestCount.get()
+
+                    Logger.debug("Starting node with new RGS server: '$newRgsUrl'", context = TAG)
+
+                    startConfigChange(stopRequests = stopRequests, customRgsServerUrl = newRgsUrl)
                 }
-
-                Logger.debug("Starting node with new RGS server: '$newRgsUrl'", context = TAG)
-
-                start(
-                    shouldRetry = false,
-                    customRgsServerUrl = newRgsUrl,
-                )
             }.onFailure {
                 // Recover in the background: a wedged node's release can gate the rebuild for tens of
                 // seconds, and the caller must surface this failure now rather than block on recovery.
                 Logger.warn("Failed ldk-node config change, recovering in background…", context = TAG)
-                scope.launch { restartWithPreviousConfig() }
+                scope.launch { restartWithPreviousConfig(stopRequests) }
             }.onSuccess {
                 settingsStore.update { it.copy(rgsServerUrl = newRgsUrl) }
 
@@ -1057,7 +1192,42 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private inline fun <T> recoverOnCancellation(block: () -> T): T {
+    /**
+     * Starts the node with a changed server, retrying while the build fails because the stopped node's VSS
+     * writes keep the store busy, which has nothing to do with the new server. A stop requested meanwhile wins.
+     */
+    private suspend fun startConfigChange(
+        stopRequests: Long?,
+        customServerUrl: String? = null,
+        customRgsServerUrl: String? = null,
+    ): Result<Unit> {
+        var result = startNode(
+            shouldRetry = false,
+            customServerUrl = customServerUrl,
+            customRgsServerUrl = customRgsServerUrl,
+            stopRequestsSeen = stopRequests,
+        )
+        var attempt = 1
+        // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
+        while (result.exceptionOrNull().isKvStoreSetupFailure() && attempt < BUSY_STORE_START_ATTEMPTS) {
+            if (pendingStopJob.get() != null) {
+                Logger.info("Skipped server change retry because a stop was requested", context = TAG)
+                return result
+            }
+            attempt++
+            Logger.warn("Retrying server change start '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
+            result = startNode(
+                shouldRetry = false,
+                customServerUrl = customServerUrl,
+                customRgsServerUrl = customRgsServerUrl,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
+        }
+        return result
+    }
+
+    private inline fun <T> recoverOnCancellation(stopRequestsSeen: () -> Long?, block: () -> T): T {
         try {
             return block()
         } catch (e: CancellationException) {
@@ -1065,8 +1235,10 @@ class LightningRepo @Inject constructor(
             // and start() rethrow the cancellation instead of reporting a failure, so the onFailure
             // recovery never runs and the node would stay down until the next ON_START. Hand the
             // recovery to the repo scope, which outlives the caller, then preserve the cancellation.
+            // A stop requested since the change's own stop still wins over that recovery.
             Logger.warn("Cancelled ldk-node config change, recovering in background…", context = TAG)
-            scope.launch { restartWithPreviousConfig() }
+            val stopRequests = stopRequestsSeen()
+            scope.launch { restartWithPreviousConfig(stopRequests) }
             throw e
         }
     }
@@ -1123,7 +1295,14 @@ class LightningRepo @Inject constructor(
         if (!isChangingAddressType.compareAndSet(false, true)) {
             return@withContext Result.failure(AppError("Address type change already in progress"))
         }
+        try {
+            changeAddressType(selectedType, monitoredTypes)
+        } finally {
+            isChangingAddressType.set(false)
+        }
+    }
 
+    private suspend fun changeAddressType(selectedType: String, monitoredTypes: List<String>): Result<Unit> {
         val previousSettings = settingsStore.data.first()
         val oldSelected = previousSettings.selectedAddressType
         val oldMonitored = previousSettings.addressTypesToMonitor
@@ -1133,7 +1312,7 @@ class LightningRepo @Inject constructor(
         suspend fun rollback() =
             settingsStore.update { it.copy(selectedAddressType = oldSelected, addressTypesToMonitor = oldMonitored) }
 
-        runCatching {
+        return runCatching {
             settingsStore.update {
                 it.copy(selectedAddressType = selectedType, addressTypesToMonitor = requiredMonitoredTypes)
             }
@@ -1144,8 +1323,6 @@ class LightningRepo @Inject constructor(
         }.onFailure {
             rollback()
             Logger.error("updateAddressType failed", it, context = TAG)
-        }.also {
-            isChangingAddressType.set(false)
         }
     }
 
@@ -1153,16 +1330,20 @@ class LightningRepo @Inject constructor(
         if (!isChangingAddressType.compareAndSet(false, true)) {
             return@withContext Result.failure(AppError("Address type change already in progress"))
         }
+        try {
+            changeMonitoring(addressType, enabled)
+        } finally {
+            isChangingAddressType.set(false)
+        }
+    }
 
+    private suspend fun changeMonitoring(addressType: AddressType, enabled: Boolean): Result<Unit> {
         val previousSettings = settingsStore.data.first()
         val oldMonitored = previousSettings.addressTypesToMonitor.toList()
 
         if (!enabled) {
             val validationError = validateDisableMonitoring(addressType, previousSettings, oldMonitored)
-            if (validationError != null) {
-                isChangingAddressType.set(false)
-                return@withContext Result.failure(validationError)
-            }
+            if (validationError != null) return Result.failure(validationError)
         }
 
         val typeStr = addressType.toSettingsString()
@@ -1170,7 +1351,7 @@ class LightningRepo @Inject constructor(
 
         suspend fun rollback() = settingsStore.update { it.copy(addressTypesToMonitor = oldMonitored) }
 
-        runCatching {
+        return runCatching {
             settingsStore.update { it.copy(addressTypesToMonitor = newMonitored) }
             if (enabled) {
                 lightningService.addAddressTypeToMonitor(addressType)
@@ -1182,8 +1363,6 @@ class LightningRepo @Inject constructor(
         }.onFailure {
             rollback()
             Logger.error("setMonitoring failed", it, context = TAG)
-        }.also {
-            isChangingAddressType.set(false)
         }
     }
 
@@ -1267,23 +1446,53 @@ class LightningRepo @Inject constructor(
         return remaining.isEmpty()
     }
 
-    private suspend fun restartWithPreviousConfig(): Result<Unit> = withContext(bgDispatcher) {
+    /** [stopRequestsSeen] is the failed change's reading: a stop requested since then wins over recovery. */
+    private suspend fun restartWithPreviousConfig(
+        stopRequestsSeen: Long? = null,
+    ): Result<Unit> = withContext(bgDispatcher) {
         // Runs detached from the failed change, so it takes the same transaction lock: without it
         // this recovery can restart the previous config between a later change's stop and start.
         configChangeMutex.withLock {
+            if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                Logger.info("Skipped recovery because a stop was requested", context = TAG)
+                return@withContext Result.failure(NodeStartYieldedToStopError(null))
+            }
             Logger.debug("Stopping node for recovery attempt", context = TAG)
 
-            stop().onFailure { e ->
-                Logger.error("Failed to stop node during recovery", e, context = TAG)
-                return@withContext Result.failure(e)
-            }
+            whileStartPending {
+                stop().onFailure { e ->
+                    Logger.error("Failed to stop node during recovery", e, context = TAG)
+                    return@withContext Result.failure(e)
+                }
 
-            Logger.debug("Starting node with previous config for recovery", context = TAG)
+                Logger.debug("Starting node with previous config for recovery", context = TAG)
+                val stopRequests = stopRequestCount.get()
 
-            start(shouldRetry = false).onSuccess {
-                Logger.debug("Successfully started node with previous config", context = TAG)
-            }.onFailure {
-                Logger.error("Failed starting node with previous config", it, context = TAG)
+                var result: Result<Unit>
+                var attempt = 0
+                // The stopped node's VSS writes can keep retrying for minutes, past one build's wait for them.
+                do {
+                    // A stop requested since the app went to the background wins over recovery.
+                    if (pendingStopJob.get() != null) {
+                        Logger.info("Skipped recovery start because a stop was requested", context = TAG)
+                        return@withContext Result.failure(NodeStartYieldedToStopError(null))
+                    }
+                    attempt++
+                    if (attempt > 1) {
+                        Logger.warn("Retrying recovery start '$attempt/$BUSY_STORE_START_ATTEMPTS'", context = TAG)
+                    }
+                    // A direct stop since recovery's own stop wins over every attempt.
+                    result = startNode(
+                        shouldRetry = false,
+                        shouldCancelPendingStop = false,
+                        stopRequestsSeen = stopRequests,
+                    )
+                } while (result.exceptionOrNull().isKvStoreSetupFailure() && attempt < BUSY_STORE_START_ATTEMPTS)
+                result.onSuccess {
+                    Logger.debug("Successfully started node with previous config", context = TAG)
+                }.onFailure {
+                    Logger.error("Failed starting node with previous config", it, context = TAG)
+                }
             }
         }
     }
@@ -1309,6 +1518,17 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /** Follows Blocktank nodes that moved, as the node only dials the address it saved for them. */
+    private suspend fun connectMovedPeers() {
+        val listed = runSuspendCatching { coreService.blocktank.info(refresh = true)?.nodes?.toPeerDetailsList() }
+            .onFailure { Logger.warn("Failed to fetch Blocktank nodes", it, context = TAG) }
+            .getOrNull()?.ifEmpty { null } ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
+        runSuspendCatching {
+            lightningService.connectMovedPeers(listed)
+            syncState()
+        }.onFailure { Logger.warn("Failed to connect moved Blocktank peers", it, context = TAG) }
+    }
+
     suspend fun connectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("connectPeer") {
         lightningService.connectPeer(peer).map {
             syncState()
@@ -1319,6 +1539,11 @@ class LightningRepo @Inject constructor(
         lightningService.disconnectPeer(peer).map {
             syncState()
         }
+    }
+
+    /** Signs [message] with the node key as a Lightning signed message, zbase32 encoded. */
+    suspend fun signMessage(message: String): Result<String> = executeWhenNodeRunning("signMessage") {
+        runSuspendCatching { lightningService.sign(message) }
     }
 
     suspend fun newAddress(): Result<String> = executeWhenNodeRunning("newAddress") {
@@ -1509,11 +1734,70 @@ class LightningRepo @Inject constructor(
         onBeforeSend: suspend () -> Boolean,
     ): Result<PaymentId> = payInvoice(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat = null, onBeforeSend)
 
+    /**
+     * Like [payInvoice], with [isAuthorizedAtSubmission] checked again where the send is submitted: on the node's
+     * queue, or right before Spark sends. When it is false, nothing is sent and the result fails with
+     * [ServiceError.PaymentStoppedAtSubmission].
+     */
+    suspend fun payInvoiceAuthorizedAtSubmission(
+        bolt11: String,
+        sats: ULong?,
+        isAuthorizedAtSubmission: () -> Boolean,
+        onBeforeSend: suspend () -> Boolean,
+    ): Result<PaymentId> = payInvoiceChecked(
+        bolt11 = bolt11,
+        sats = sats,
+        paymentDeadlineAt = null,
+        maxTotalRoutingFeeMsat = null,
+        isAuthorizedAtSubmission = isAuthorizedAtSubmission,
+        onBeforeSend = onBeforeSend,
+    )
+
+    /**
+     * Like [payInvoice], with [onBeforeSend] run again right before the send is submitted, after the last journal
+     * write on either rail, for a check with no side effects such as a payment request's authorization. When it is
+     * false there, nothing is sent and the result fails with [ServiceError.PaymentStoppedAtSubmission].
+     */
+    suspend fun payInvoiceRecheckedAtSubmission(
+        bolt11: String,
+        sats: ULong?,
+        paymentDeadlineAt: Instant?,
+        maxTotalRoutingFeeMsat: ULong? = null,
+        onBeforeSend: suspend () -> Boolean,
+    ): Result<PaymentId> = payInvoiceChecked(
+        bolt11 = bolt11,
+        sats = sats,
+        paymentDeadlineAt = paymentDeadlineAt,
+        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+        isAuthorizedAtSubmission = null,
+        rechecksBeforeSend = true,
+        onBeforeSend = onBeforeSend,
+    )
+
     suspend fun payInvoice(
         bolt11: String,
         sats: ULong?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
+        onBeforeSend: suspend () -> Boolean,
+    ): Result<PaymentId> = payInvoiceChecked(
+        bolt11 = bolt11,
+        sats = sats,
+        paymentDeadlineAt = paymentDeadlineAt,
+        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+        isAuthorizedAtSubmission = null,
+        onBeforeSend = onBeforeSend,
+    )
+
+    @Suppress("LongParameterList")
+    private suspend fun payInvoiceChecked(
+        bolt11: String,
+        sats: ULong?,
+        paymentDeadlineAt: Instant?,
+        maxTotalRoutingFeeMsat: ULong?,
+        isAuthorizedAtSubmission: (() -> Boolean)?,
+        rechecksBeforeSend: Boolean = false,
+        isRetryAfterNodeStart: Boolean = false,
         onBeforeSend: suspend () -> Boolean,
     ): Result<PaymentId> {
         // The rail is picked again on every attempt, so each one checks the other holds no live send of the invoice.
@@ -1521,11 +1805,27 @@ class LightningRepo @Inject constructor(
         if (shouldPayWithSpark(bolt11, sats)) {
             runCatching { requireWalletRestoreComplete() }.onFailure { return Result.failure(it) }
             val key = ldkSendKey(bolt11, paymentHash)
+            val wipesBefore = wipeCount.get()
             // Read before the checks, so a send of either rail recorded after them refuses this one at submission.
             val ldkRecordsBefore = ldkSendRecords.get()
             val sparkRecordsBefore = sparkRepo.sendRecordMark()
             runSuspendCatching { earlierNodeSend(bolt11, paymentHash) }
-                .getOrElse { return Result.failure(it) }
+                .getOrElse {
+                    // Nothing is authorized or admitted yet, so the payment starts over once the node can list its
+                    // sends: the rail is picked again, and an earlier node send of the invoice is found.
+                    val canRetry = it is ServiceError.NodeNotStarted && !isRetryAfterNodeStart
+                    if (!canRetry || !awaitNodeListing(wipesBefore)) return Result.failure(it)
+                    return payInvoiceChecked(
+                        bolt11 = bolt11,
+                        sats = sats,
+                        paymentDeadlineAt = paymentDeadlineAt,
+                        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+                        isAuthorizedAtSubmission = isAuthorizedAtSubmission,
+                        rechecksBeforeSend = rechecksBeforeSend,
+                        isRetryAfterNodeStart = true,
+                        onBeforeSend = onBeforeSend,
+                    )
+                }
                 ?.let {
                     // The node paid it, so its caller settles from the node's payment, as its event already fired.
                     if (it is EarlierSend.Paid) recordSendRail(it.paymentHash, LightningRail.Ldk)
@@ -1534,7 +1834,16 @@ class LightningRepo @Inject constructor(
             var isAdmitted = false
             var isRefused = false
             var railBefore: LightningRail? = null
-            val authorizeSend: suspend () -> Boolean = {
+            var isChecked = false
+            val authorizeSend: suspend () -> Boolean = authorize@{
+                // Spark's check right before it sends, and its retry of a send whose leaves it couldn't select, keep
+                // the send's admission and recheck only the caller's check at submission, which has no side effects:
+                // the whole check for a caller that rechecks it, else its check at submission.
+                if (isChecked) {
+                    if (rechecksBeforeSend) return@authorize onBeforeSend()
+                    return@authorize isAuthorizedAtSubmission?.invoke() ?: true
+                }
+                isChecked = true
                 val isAuthorized = onBeforeSend().also { if (it) requireWalletRestoreComplete() }
                 if (isAuthorized) {
                     isAdmitted = admitSend(key, LightningRail.Spark) {
@@ -1575,13 +1884,51 @@ class LightningRepo @Inject constructor(
                 if (isAdmitted) releaseSend(key)
             }
         }
-        return payInvoiceWithLdk(bolt11, sats, paymentHash, paymentDeadlineAt, maxTotalRoutingFeeMsat, onBeforeSend)
+        return payInvoiceWithLdk(
+            bolt11,
+            sats,
+            paymentHash,
+            paymentDeadlineAt,
+            maxTotalRoutingFeeMsat,
+            isAuthorizedAtSubmission = isAuthorizedAtSubmission,
+            rechecksBeforeSend = rechecksBeforeSend,
+            onBeforeSend = onBeforeSend,
+        )
     }
 
-    /** Pays [bolt11] from the node's channels only, for a send quoted on them that must never fall back to Spark. */
-    suspend fun payInvoiceWithNode(bolt11: String): Result<PaymentId> {
-        val paymentHash = runCatching { Bolt11Invoice.fromStr(bolt11).paymentHash() }.getOrNull()
-        return payInvoiceWithLdk(bolt11, null, paymentHash, null, null) { true }
+    /**
+     * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs and lists its payments. A node stopping, or stopped
+     * with a start called, is waited for, also across a start's retry or its restart for a stale graph. The wait
+     * ends without it when the node cannot run and no start is left pending, as after a failed start, or when the
+     * wallet was wiped since [wipesBefore], as the node that runs next can be another wallet's.
+     */
+    private suspend fun awaitNodeListing(wipesBefore: Long): Boolean {
+        val isWiped = { isWiping || wipeCount.get() != wipesBefore }
+        // The two flows only wake the wait. What it decides on is read then, the count before the state: read as a
+        // pair they can show a failed start beside a count another start has left since, which never was the case.
+        val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
+        var isListing = false
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            while (!isListing) {
+                var wasRunning = false
+                changes.first {
+                    val starts = pendingStartCount.value
+                    val lifecycle = _lightningState.value.nodeLifecycleState
+                    val canStillRun = lifecycle.canRun() || lifecycle is NodeLifecycleState.Stopping || starts > 0
+                    wasRunning = lifecycle.isRunning()
+                    wasRunning || isWiped() || !canStillRun
+                }
+                // Decided on what woke the wait: a node that stopped again since is asked for its listing and waited.
+                if (!wasRunning || isWiped()) return@withTimeoutOrNull
+                // A listing that fails is asked again, so the wait ends with the hold's own error, never a throw.
+                isListing = runSuspendCatching { listPaymentsKeepingSendHashes() }.getOrNull() != null
+                if (!isListing) delay(NODE_LISTING_POLL_DELAY)
+            }
+        }
+        if (!isListing || isWiped()) return false
+        // The node is marked running before its channels are published, and the rail is picked from them.
+        refreshChannelsAndPeers()
+        return !isWiped()
     }
 
     /**
@@ -1594,7 +1941,7 @@ class LightningRepo @Inject constructor(
     private suspend fun earlierNodeSend(bolt11: String, paymentHash: String?): EarlierSend? {
         val key = ldkSendKey(bolt11, paymentHash)
         val recordsBefore = ldkSendRecords.get()
-        val inFlightBefore = ldkSendsInFlight.toSet()
+        val inFlightBefore = ldkSendsInFlight.keys.toSet()
         val payments = listPaymentsKeepingSendHashes()
         if (payments == null) {
             val cache = cacheStore.data.first()
@@ -1620,11 +1967,15 @@ class LightningRepo @Inject constructor(
                 (kind.bolt11.equals(bolt11, ignoreCase = true) || kind.hash.equals(paymentHash, ignoreCase = true))
         }
         // A retry in flight, also one that ended while the listing was read, or recorded meanwhile, holds the invoice.
-        val isRetried = key in ldkSendsInFlight || key in inFlightBefore ||
-            (ldkSendRecordedAt[key] ?: 0L) > recordsBefore
+        val isRetried = {
+            ldkSendsInFlight.containsKey(key) || key in inFlightBefore ||
+                (ldkSendRecordedAt[key] ?: 0L) > recordsBefore
+        }
         if (send == null || send.status == PaymentStatus.FAILED) {
-            if (isRetried) return EarlierSend.Pending(key)
-            cacheStore.removeLdkSendHash(key)
+            if (isRetried()) return EarlierSend.Pending(key)
+            // Checked again inside the release and after it, so a node send recorded meanwhile keeps its hash.
+            cacheStore.removeLdkSendHash(key, isKept = isRetried)
+            if (isRetried()) return EarlierSend.Pending(key)
         }
         if (send == null) return null
         val hash = (send.kind as PaymentKind.Bolt11).hash
@@ -1665,33 +2016,14 @@ class LightningRepo @Inject constructor(
         is EarlierSend.Paid -> Result.success(paymentHash)
     }
 
-    /** Pays [bolt11] from the channels only, never falling back to Spark, which moving a channel balance needs. */
-    suspend fun payInvoiceOverLdk(
-        bolt11: String,
-        paymentHash: String,
-        sats: ULong?,
-        maxTotalRoutingFeeMsat: ULong?,
-    ): Result<PaymentId> = payInvoiceWithLdk(
-        bolt11 = bolt11,
-        sats = sats,
-        paymentHash = paymentHash,
-        paymentDeadlineAt = null,
-        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
-        onBeforeSend = { true },
-    )
-
-    /** The routing fee for paying [amountSats] to [bolt11] from the channels, never quoted on Spark. */
-    suspend fun estimateLdkRoutingFeesForAmount(bolt11: String, amountSats: ULong): Result<ULong> =
-        executeWhenNodeRunning("estimateLdkRoutingFeesForAmount") {
-            lightningService.estimateRoutingFeesForAmount(bolt11, amountSats)
-        }
-
     private suspend fun payInvoiceWithLdk(
         bolt11: String,
         sats: ULong?,
         paymentHash: String?,
         paymentDeadlineAt: Instant?,
         maxTotalRoutingFeeMsat: ULong?,
+        isAuthorizedAtSubmission: (() -> Boolean)? = null,
+        rechecksBeforeSend: Boolean = false,
         onBeforeSend: suspend () -> Boolean,
     ): Result<PaymentId> = executeWhenNodeRunning("payInvoice") {
         requireWalletRestoreComplete()
@@ -1715,15 +2047,54 @@ class LightningRepo @Inject constructor(
             Logger.warn("Refused a node send of '$key', Spark sent it meanwhile", context = TAG)
             return@executeWhenNodeRunning Result.failure(PaymentPendingException(paymentHash ?: key))
         }
+        // Counted until the send returns, also when the hash write before it fails or is cancelled.
+        var isCounted = false
+        val uncount = { ldkSendsInFlight.computeIfPresent(key) { _, count -> (count - 1).takeIf { it > 0 } } }
         try {
-            ldkSendsInFlight += key
-            ldkSendRecordedAt[key] = ldkSendRecords.incrementAndGet()
+            ldkSendsInFlight.merge(key, 1, Int::plus)
+            isCounted = true
+            val wasRecorded = key in cacheStore.data.first().ldkSendHashes
+            val recordedAt = ldkSendRecords.incrementAndGet()
+            val recordedAtBefore = ldkSendRecordedAt.put(key, recordedAt)
             cacheStore.addLdkSendHash(key, invoiceExpiresAt(bolt11))
-            runCatching { lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat) }
-                .also { ldkSendsInFlight -= key }
+            // After the hash write, the last step that suspends before the node's queue.
+            if (rechecksBeforeSend && !onBeforeSend()) {
+                // Nothing was sent, so only this send's record goes: one another send of the invoice made before or
+                // after it, or still has in flight, stays.
+                ldkSendRecordedAt.computeIfPresent(key) { _, at ->
+                    if (at == recordedAt) recordedAtBefore else at
+                }
+                // This send's record is gone by now, so a record left is another send's, whatever its order.
+                val isHeldElsewhere = { (ldkSendsInFlight[key] ?: 0) > 1 || ldkSendRecordedAt.containsKey(key) }
+                if (!wasRecorded && recordedAtBefore == null) {
+                    // The refusal reaches the caller even when this write fails: a hash left behind only holds a
+                    // Spark retry until the node's payments show no send.
+                    runSuspendCatching { cacheStore.removeLdkSendHash(key, isKept = isHeldElsewhere) }
+                        .onFailure { Logger.warn("Failed to drop refused node send '$key'", it, context = TAG) }
+                }
+                return@executeWhenNodeRunning Result.failure(ServiceError.PaymentStoppedAtSubmission())
+            }
+            runCatching {
+                if (isAuthorizedAtSubmission == null) {
+                    lightningService.send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat)
+                } else {
+                    lightningService.send(
+                        bolt11,
+                        sats,
+                        paymentDeadlineAt,
+                        maxTotalRoutingFeeMsat,
+                        isAuthorizedAtSubmission,
+                    )
+                }
+            }
+                .also {
+                    isCounted = false
+                    uncount()
+                }
                 .onSuccess { recordSendRail(it, LightningRail.Ldk) }
                 .also { syncState() }
         } finally {
+            if (isCounted) uncount()
             releaseSend(key)
         }
     }
@@ -1754,7 +2125,7 @@ class LightningRepo @Inject constructor(
     private suspend fun listPaymentsKeepingSendHashes(): List<PaymentDetails>? {
         // Read after the records, as a send counts as in flight before it is recorded, so one of the two shows it.
         val recordsBefore = ldkSendRecords.get()
-        val inFlightBefore = ldkSendsInFlight.toSet()
+        val inFlightBefore = ldkSendsInFlight.keys.toSet()
         return listPaymentsOrNull()?.also { keepLdkSendHashes(it, recordsBefore, inFlightBefore) }
     }
 
@@ -1779,12 +2150,17 @@ class LightningRepo @Inject constructor(
                 .mapNotNullTo(mutableSetOf()) { (it.kind as? PaymentKind.Bolt11)?.hash?.lowercase() }
         }
         val recordedSince = ldkSendRecordedAt.filterValues { it > recordsBefore }.keys
-        val live = hashes(PaymentStatus.PENDING) + ldkSendsInFlight + inFlightBefore + recordedSince
+        val live = hashes(PaymentStatus.PENDING) + ldkSendsInFlight.keys + inFlightBefore + recordedSince
         val paid = hashes(PaymentStatus.SUCCEEDED)
         val failed = hashes(PaymentStatus.FAILED) - paid - live
         val listed = outbound.mapNotNullTo(mutableSetOf()) { (it.kind as? PaymentKind.Bolt11)?.hash?.lowercase() }
-        cacheStore.trimLdkSendHashes(paid = paid - live, failed = failed, listed = listed, live = live)
-        failed.forEach { ldkSendRecordedAt.remove(it) }
+        // A send recorded while the listing was read or trimmed keeps its hash and its record.
+        cacheStore.trimLdkSendHashes(paid = paid - live, failed = failed, listed = listed, live = live) {
+            ldkSendsInFlight.containsKey(it) || (ldkSendRecordedAt[it] ?: 0L) > recordsBefore
+        }
+        failed.forEach { hash ->
+            ldkSendRecordedAt.computeIfPresent(hash) { _, at -> at.takeIf { at > recordsBefore } }
+        }
     }
 
     /** When [bolt11] expires, in epoch seconds, or null when it can't be parsed. */
@@ -1830,7 +2206,11 @@ class LightningRepo @Inject constructor(
         lightningService.listPayments()
     }
 
-    suspend fun waitForUsableChannels() = withContext(bgDispatcher) {
+    /**
+     * Publishes current channels and, with [awaitUsable], waits for one to become usable. Without it the call returns
+     * once the channels are published, for a payment another rail (Spark) already covers.
+     */
+    suspend fun waitForUsableChannels(awaitUsable: Boolean = true) = withContext(bgDispatcher) {
         var state = _lightningState.value
         if (!state.nodeLifecycleState.canRun()) {
             delayNoUsableChannelsFeedback()
@@ -1845,6 +2225,7 @@ class LightningRepo @Inject constructor(
         // Usability can stay true while a payment changes the outbound HTLC limit.
         // Publish current channels before callers derive send capacity from them.
         refreshChannelsAndPeers()
+        if (!awaitUsable) return@withContext
         state = _lightningState.value
         if (!state.nodeLifecycleState.canRun()) {
             delayNoUsableChannelsFeedback()
@@ -1920,6 +2301,8 @@ class LightningRepo @Inject constructor(
         paymentDeadlineAt: Instant? = null,
         contactPublicKey: String? = null,
         approvedMiningFeeSats: ULong? = null,
+        reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
+        recheckBeforeSubmission: suspend () -> Unit = {},
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -1997,12 +2380,16 @@ class LightningRepo @Inject constructor(
                     .also { prepared ->
                         checkPreparedSpend(prepared.receipt, sats, isDrain, isTransfer, utxosForSend)
                         if (approvedMiningFeeSats != null) {
-                            val miningFee = prepared.receipt.miningFeeSats
-                            if (prepared.receipt.amountSats != sats || miningFee == null ||
-                                miningFee > approvedMiningFeeSats
-                            ) {
-                                throw OnchainSendChangedError(miningFee)
-                            }
+                            checkApprovedSpend(prepared, sats, satsPerVByte, approvedMiningFeeSats, reviewHigherFee)
+                        }
+                        // Preparing suspends, so a payment request is authorized again before its receipt is kept.
+                        var isAuthorized = false
+                        try {
+                            recheckBeforeSubmission()
+                            isAuthorized = true
+                        } finally {
+                            // A refused send frees its inputs and change now, not when its handle is collected.
+                            if (!isAuthorized) prepared.release()
                         }
                         onchainSendAttemptStore.retainPreparedReceipt(
                             attempt.attemptId,
@@ -2118,6 +2505,43 @@ class LightningRepo @Inject constructor(
         val fee = lightningService.estimateSendAllFee(address, satsPerVByte)
         spendableSats.safe() - fee.safe()
     }.getOrNull()
+
+    private suspend fun checkApprovedSpend(
+        prepared: PreparedOnchainSend,
+        sats: ULong,
+        satsPerVByte: ULong,
+        approvedMiningFeeSats: ULong,
+        reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)?,
+    ) {
+        val receipt = prepared.receipt.copy(feeRateSatsPerVByte = satsPerVByte)
+        val miningFee = receipt.miningFeeSats
+        if (receipt.amountSats != sats || miningFee == null) throw OnchainSendChangedError(miningFee)
+        if (miningFee <= approvedMiningFeeSats) return
+        reviewHigherFee ?: throw OnchainSendChangedError(miningFee)
+        reviewedPreparedSend.set(prepared)
+        var isKept = false
+        try {
+            // Returns once this exact prepared send is approved again, throws to send nothing. A node that stops
+            // meanwhile can no longer submit it, so the review ends there.
+            val isApproved = coroutineScope {
+                val review = async { reviewHigherFee(receipt) }
+                val stop = async { _lightningState.first { !it.nodeLifecycleState.isRunning() } }
+                select {
+                    review.onAwait { true }
+                    stop.onAwait { false }
+                }.also {
+                    review.cancel()
+                    stop.cancel()
+                }
+            }
+            // Nothing of a send its node cannot submit is persisted.
+            if (!isApproved || !prepared.isUsable) throw OnchainSendReviewInterruptedError()
+            isKept = true
+        } finally {
+            // An unapproved send frees its inputs and change now, not when its handle is collected.
+            if (reviewedPreparedSend.compareAndSet(prepared, null) && !isKept) prepared.release()
+        }
+    }
 
     private fun checkPreparedSpend(
         receipt: OnchainPreparedReceipt,
@@ -2348,6 +2772,9 @@ class LightningRepo @Inject constructor(
     val onchainSendAttemptUpdates get() = onchainSendAttemptStore.backupStateVersion
 
     suspend fun currentOnchainSendAttempt(): OnchainSendAttempt? = onchainSendAttemptStore.current()
+
+    /** The wallet whose send journal [currentOnchainSendAttempt] reads. */
+    val currentWalletIndex: Int get() = lightningService.currentWalletIndex
 
     /** Syncs the on-chain wallet, then checks that none of the attempt's candidates reached the mempool or chain. */
     override suspend fun onchainCandidatesNeverReachedNetwork(attempt: OnchainSendAttempt): Boolean =
@@ -2764,21 +3191,46 @@ class LightningRepo @Inject constructor(
 
     /**
      * The completion event of a send that settled before its caller started watching for it, read from the rail it
-     * last went out on: a node send only when it succeeded, as one the node paid earlier gets no new event.
+     * last went out on: a node send once it succeeded, or with [includeNodeFailure] once it failed with no attempt of
+     * it live. The node lists no failure reason, so a caller that can still get the node's failure event leaves it out.
      */
-    suspend fun settledSparkSendEvent(paymentHash: String): Event? =
-        if (isLdkSend(paymentHash)) paidNodeSendEvent(paymentHash) else sparkRepo.settledSendEvent(paymentHash)
+    suspend fun settledSparkSendEvent(paymentHash: String, includeNodeFailure: Boolean = true): Event? =
+        if (isLdkSend(paymentHash)) {
+            settledNodeSendEvent(paymentHash, includeNodeFailure)
+        } else {
+            sparkRepo.settledSendEvent(paymentHash)
+        }
 
-    private suspend fun paidNodeSendEvent(paymentHash: String): Event? {
+    private suspend fun settledNodeSendEvent(paymentHash: String, includeFailure: Boolean): Event? {
+        val key = paymentHash.lowercase()
+        // Read before the row too, so a retry that ends while it is read still counts as live. The marks come first,
+        // so a send they count as recorded is already admitted or in flight when liveness is read.
+        val ldkRecordsBefore = ldkSendRecordedAt[key] ?: 0L
+        val sparkRecordsBefore = sparkRepo.sendRecordMark()
+        val wasLive = isSendLive(paymentHash, key, ldkRecordsBefore)
         val payments = runSuspendCatching { lightningService.listPayments() }
             .onFailure { Logger.warn("Failed to list node payments", it, context = TAG) }
             .getOrNull()
         val payment = payments?.firstOrNull {
-            it.direction == PaymentDirection.OUTBOUND && it.status == PaymentStatus.SUCCEEDED &&
+            it.direction == PaymentDirection.OUTBOUND &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         } ?: return null
         val kind = payment.kind as PaymentKind.Bolt11
-        return Event.PaymentSuccessful(payment.id, kind.hash, kind.preimage, payment.feePaidMsat)
+        return when (payment.status) {
+            PaymentStatus.SUCCEEDED -> Event.PaymentSuccessful(
+                payment.id,
+                kind.hash,
+                kind.preimage,
+                payment.feePaidMsat,
+            )
+            PaymentStatus.FAILED -> {
+                // A failed row can be an earlier attempt's while a retry of it on either rail can still pay it.
+                val isLive = wasLive || isSendLive(paymentHash, key, ldkRecordsBefore) ||
+                    sparkRepo.hasRecordedSendSince(sparkRecordsBefore, paymentHash)
+                Event.PaymentFailed(payment.id, kind.hash, null).takeIf { includeFailure && !isLive }
+            }
+            PaymentStatus.PENDING -> null
+        }
     }
 
     /** Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. */
@@ -2907,6 +3359,12 @@ class LightningRepo @Inject constructor(
         val amountSats = maxSendSats.safe() - MAX_SEND_FEE_BUFFER_SATS.safe()
         return estimateRoutingFeesForAmount(bolt11, amountSats).map { it.safe() + MAX_SEND_FEE_BUFFER_SATS.safe() }
     }
+
+    /** Whether [nodeId] has a channel in the synced network graph, so a payment can route to it without hints. */
+    suspend fun hasPublicChannels(nodeId: String): Result<Boolean> =
+        executeWhenNodeRunning("hasPublicChannels") {
+            runCatching { lightningService.hasPublicChannels(nodeId) }
+        }
 
     // region debug
     fun getNetworkGraphInfo() = lightningService.getNetworkGraphInfo()
@@ -3173,24 +3631,26 @@ class LightningRepo @Inject constructor(
         channelMigration: ChannelDataMigration? = null,
         walletIndex: Int = 0,
     ): Result<Unit> = withContext(bgDispatcher) {
-        Logger.info("Restarting node", context = TAG)
-        stop().onFailure {
-            Logger.error("Failed to stop node during restart", it, context = TAG)
-            return@withContext Result.failure(it)
-        }
-        startNode(
-            walletIndex = walletIndex,
-            channelMigration = channelMigration,
-            shouldRetryYieldToStop = true
-        ).onFailure {
-            if (it is NodeStartYieldedToStopError) {
-                Logger.info("Deferred node restart to a requested stop", context = TAG)
-            } else {
-                Logger.error("Failed to start node during restart", it, context = TAG)
+        whileStartPending {
+            Logger.info("Restarting node", context = TAG)
+            stop().onFailure {
+                Logger.error("Failed to stop node during restart", it, context = TAG)
+                return@withContext Result.failure(it)
             }
-            return@withContext Result.failure(it)
-        }.onSuccess {
-            Logger.info("Node restarted successfully", context = TAG)
+            startNode(
+                walletIndex = walletIndex,
+                channelMigration = channelMigration,
+                shouldRetryYieldToStop = true
+            ).onFailure {
+                if (it is NodeStartYieldedToStopError) {
+                    Logger.info("Deferred node restart to a requested stop", context = TAG)
+                } else {
+                    Logger.error("Failed to start node during restart", it, context = TAG)
+                }
+                return@withContext Result.failure(it)
+            }.onSuccess {
+                Logger.info("Node restarted successfully", context = TAG)
+            }
         }
     }
 
@@ -3202,6 +3662,9 @@ class LightningRepo @Inject constructor(
         private const val MS_SYNC_LOOP_DEBOUNCE = 500L
         private const val SYNC_RETRY_DELAY_MS = 15_000L
         private const val MSATS_PER_SAT = 1_000uL
+
+        /** Starts while a stopped node's VSS writes keep the store busy; each build waits up to 60 s. */
+        private const val BUSY_STORE_START_ATTEMPTS = 5
 
         /** LDK's default routing fee limit is 1% of the amount, this divisor, plus [DEFAULT_ROUTING_FEE_BASE_MSAT]. */
         private const val DEFAULT_ROUTING_FEE_DIVISOR = 100uL
@@ -3219,6 +3682,10 @@ class LightningRepo @Inject constructor(
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds
         private val NO_USABLE_CHANNELS_FEEDBACK_DELAY = 2_500.milliseconds
+
+        /** Max time an operation waits for a starting node to run. */
+        private val NODE_RUN_WAIT_TIMEOUT = 1.minutes
+        private val NODE_LISTING_POLL_DELAY = 500.milliseconds
 
         /** Max time to wait for a starting node before its id is treated as unavailable. */
         private val NODE_ID_WAIT_TIMEOUT = 15.seconds
@@ -3427,3 +3894,6 @@ sealed interface EarlierSend {
 /** Spark invoices hold whole sats, so an exact msat amount the channels can't receive has nowhere to go. */
 class SubSatAmountUnsupportedError(amountMsats: ULong) :
     AppError("Spark can only receive whole sats, not '$amountMsats' msat, and the channels can't receive it")
+
+private fun Throwable?.isKvStoreSetupFailure() =
+    generateSequence(this) { it.cause }.any { (it as? LdkError)?.isKvStoreSetupFailed == true }

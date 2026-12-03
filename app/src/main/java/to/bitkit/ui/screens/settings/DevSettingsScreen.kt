@@ -57,8 +57,8 @@ fun DevSettingsScreen(
     val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
     val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
-    val isSavingsSwapEnabled by settings.isSavingsSwapEnabled.collectAsStateWithLifecycle()
     val subscriptionClockOffsetDays by settings.subscriptionClockOffsetDays.collectAsStateWithLifecycle()
+    val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
     var showPaykitWarning by remember { mutableStateOf(false) }
 
     ScreenColumn {
@@ -83,15 +83,6 @@ fun DevSettingsScreen(
                 isChecked = disableAllToasts,
                 onClick = { settings.setDisableAllToasts(!disableAllToasts) },
                 switchTestTag = "DisableAllToastsToggle",
-            )
-
-            SectionHeader("SWAPS")
-            SettingsButtonRow("Swaps") { navController.navigateTo(Routes.SwapsSettings) }
-            SettingsSwitchRow(
-                title = "Enable Savings Swap",
-                isChecked = isSavingsSwapEnabled,
-                onClick = { settings.setIsSavingsSwapEnabled(!isSavingsSwapEnabled) },
-                switchTestTag = "SavingsSwapToggle",
             )
 
             SectionHeader("RECOVERY")
@@ -128,6 +119,27 @@ fun DevSettingsScreen(
                         onSelect = settings::setSubscriptionClockOffsetDays,
                     )
                 }
+            }
+
+            if (Env.isDebug) {
+                SectionHeader("WAKE")
+                SettingsTextButtonRow(
+                    title = "Gateway",
+                    description = wakeState.gatewayUrl ?: "Off, set WAKE_GATEWAY_URL to test against a local gateway",
+                )
+                SettingsTextButtonRow(
+                    title = "Device",
+                    description = wakeState.deviceStatus ?: "Tap to load from the gateway",
+                    onClick = { viewModel.refreshWakeDevice() },
+                )
+                SettingsTextButtonRow(
+                    title = "Register Now",
+                    onClick = { viewModel.registerWakeNow() },
+                )
+                SettingsTextButtonRow(
+                    title = "Send Test Wake",
+                    onClick = { viewModel.sendTestWake() },
+                )
             }
 
             SectionHeader("HARDWARE WALLET")
