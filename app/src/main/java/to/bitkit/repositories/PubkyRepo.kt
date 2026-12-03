@@ -483,7 +483,7 @@ class PubkyRepo @Inject constructor(
     init {
         scope.launch { initialize() }.invokeOnCompletion {
             // A wipe can cancel startup before the restore clears this flag itself.
-            _isRestoringSession.update { false }
+            if (!initializationReady.isCompleted) _isRestoringSession.update { false }
             initializationReady.complete(Unit)
         }
     }
@@ -643,8 +643,13 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun resumeInterruptedRestore() {
-        if (!restoreSessionIfNeeded() && _publicKey.value != null) loadIdentityData()
-        checkAdoptedSource()
+        runSuspendCatching {
+            identityOperations.transition(cancelOnWipe = true) {
+                if (requiresProfileRecovery()) return@transition
+                if (!restoreSessionIfNeededAdmitted() && _publicKey.value != null) loadIdentityData()
+                checkAdoptedSourceAdmitted()
+            }
+        }
     }
 
     /** Retries a temporarily unavailable saved session while the caller remains active. */

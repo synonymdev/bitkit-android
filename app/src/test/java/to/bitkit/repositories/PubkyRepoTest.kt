@@ -359,6 +359,69 @@ class PubkyRepoTest : BaseUnitTest() {
         verify(pubkyService).forgetLocalProfileAccess()
     }
 
+    @Test
+    fun `failed wipe after pending removal does not resume identity loads`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        advanceUntilIdle()
+        val id = UUID.randomUUID().toString()
+        val wipeEntered = CompletableDeferred<Unit>()
+        val failWipe = CompletableDeferred<Unit>()
+        val wipe = async {
+            runSuspendCatching {
+                sut.withWalletWipeAdmission {
+                    wipeEntered.complete(Unit)
+                    failWipe.await()
+                    profileRemovalStore.withAccess(id) { profileRemovalStore.begin(id) }
+                    error("wipeStorage failed")
+                }
+            }
+        }
+        wipeEntered.await()
+        assertFalse(sut.restoreSessionIfNeeded())
+        clearInvocations(pubkyService)
+        failWipe.complete(Unit)
+        assertTrue(wipe.await().isFailure)
+        advanceUntilIdle()
+        assertTrue(sut.requiresProfileRecovery())
+        verify(pubkyService, never()).fetchPaykitProfile(any())
+        verify(pubkyService, never()).fetchPubkyProfileWithRevision(any())
+        verify(pubkyService, never()).observedContactRecords(any())
+    }
+
+    @Test
+    fun `startup tail does not clear a later restore in flight`() = test {
+        advanceUntilIdle()
+        stubAdoptedRingSource()
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        whenever(sharedPubkyClient.ringCredential(any())).thenReturn(Result.failure(TestAppError("Unavailable")))
+        val ringCheck = CompletableDeferred<Unit>()
+        whenever { sharedPubkyClient.listRingIdentities() }.doSuspendableAnswer {
+            ringCheck.await()
+            Result.success(persistentListOf(VALID_SELF_KEY.removePrefix("pubky")))
+        }
+        val retryImport = CompletableDeferred<Unit>()
+        var imports = 0
+        whenever { pubkyService.importSession("saved_session") }.doSuspendableAnswer {
+            if (imports++ == 0) throw TestAppError("Offline")
+            retryImport.await()
+            VALID_SELF_KEY
+        }
+        val restarted = createSut()
+        restarted.awaitInitialization()
+        runCurrent()
+        assertFalse(restarted.isRestoringSession.value)
+
+        val retry = async { restarted.restoreSessionIfNeeded() }
+        runCurrent()
+        assertTrue(restarted.isRestoringSession.value, "retry restore should be in flight")
+        ringCheck.complete(Unit)
+        runCurrent()
+        assertTrue(restarted.isRestoringSession.value, "startup completion cleared the in-flight restore flag")
+        retryImport.complete(Unit)
+        retry.await()
+        assertFalse(restarted.isRestoringSession.value)
+    }
+
     private val pubkyService = mock<PubkyService>()
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
