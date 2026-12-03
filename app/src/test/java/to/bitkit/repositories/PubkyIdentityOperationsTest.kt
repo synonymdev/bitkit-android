@@ -179,6 +179,58 @@ class PubkyIdentityOperationsTest {
     }
 
     @Test
+    fun `a failed wipe that cancelled a restore lets the restore run again`() = runTest {
+        var retries = 0
+        val operations = PubkyIdentityOperations(afterInterruptedRestore = { retries++ })
+        val restore = launch {
+            runSuspendCatching { operations.transition(cancelOnWipe = true) { awaitCancellation() } }
+        }
+        runCurrent()
+        val wipe = runSuspendCatching { operations.wipe { error("stop failed") } }
+        restore.join()
+
+        assertIs<IllegalStateException>(wipe.exceptionOrNull())
+        assertEquals(1, retries)
+        assertEquals(Unit, operations.transition(cancelOnWipe = true) {})
+    }
+
+    @Test
+    fun `a failed wipe retries a restore it refused while wiping`() = runTest {
+        var retries = 0
+        val operations = PubkyIdentityOperations(afterInterruptedRestore = { retries++ })
+        val stop = CompletableDeferred<Unit>()
+        val wipe = launch {
+            runSuspendCatching {
+                operations.wipe {
+                    stop.await()
+                    error("stop failed")
+                }
+            }
+        }
+        runCurrent()
+        assertFailsWith<PubkyIdentityBusy> { operations.transition(cancelOnWipe = true) {} }
+        stop.complete(Unit)
+        wipe.join()
+
+        assertEquals(1, retries)
+    }
+
+    @Test
+    fun `a wipe retries no restore when it completes or cancelled none`() = runTest {
+        var retries = 0
+        val operations = PubkyIdentityOperations(afterInterruptedRestore = { retries++ })
+        val restore = launch {
+            runSuspendCatching { operations.transition(cancelOnWipe = true) { awaitCancellation() } }
+        }
+        runCurrent()
+        operations.wipe {}
+        restore.join()
+        runSuspendCatching { operations.wipe { error("stop failed") } }
+
+        assertEquals(0, retries)
+    }
+
+    @Test
     fun `a restore cancelled by its own caller stays cancelled`() = runTest {
         val operations = PubkyIdentityOperations()
         var error: Throwable? = null

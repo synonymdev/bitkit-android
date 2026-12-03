@@ -29,6 +29,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -245,8 +246,11 @@ class PubkyRepo @Inject constructor(
     private val scope = appScope(ioDispatcher, TAG)
     private val serviceInitializeMutex = Mutex()
     private val initializeMutex = Mutex()
-    private val identityOperations =
-        PubkyIdentityOperations(::requireNoPendingRemoval, pubkyService::revokeProfileLogout)
+    private val identityOperations = PubkyIdentityOperations(
+        beforeTransition = ::requireNoPendingRemoval,
+        beforeWipeDrain = pubkyService::revokeProfileLogout,
+        afterInterruptedRestore = { scope.launch { resumeInterruptedRestore() } },
+    )
     private val deferredRestoreMutex = Mutex()
     private var deferredRestoreGeneration: Long? = null
     private val completedRestoreVersion = AtomicLong()
@@ -478,6 +482,8 @@ class PubkyRepo @Inject constructor(
 
     init {
         scope.launch { initialize() }.invokeOnCompletion {
+            // A wipe can cancel startup before the restore clears this flag itself.
+            _isRestoringSession.update { false }
             initializationReady.complete(Unit)
         }
     }
@@ -636,6 +642,11 @@ class PubkyRepo @Inject constructor(
         restored
     }
 
+    private suspend fun resumeInterruptedRestore() {
+        if (!restoreSessionIfNeeded() && _publicKey.value != null) loadIdentityData()
+        checkAdoptedSource()
+    }
+
     /** Retries a temporarily unavailable saved session while the caller remains active. */
     suspend fun retryDeferredSessionRestoration() = withContext(ioDispatcher) {
         deferredRestoreMutex.withLock {
@@ -788,14 +799,17 @@ class PubkyRepo @Inject constructor(
         withContext(ioDispatcher) {
             serviceInitializeMutex.withLock {
                 if (isServiceInitialized) return@withLock null
-                val importedSession = if (savedSessionSecret.isNullOrEmpty()) {
-                    pubkyService.initialize()
-                    null
-                } else {
-                    pubkyService.initializeAndImportSession(savedSessionSecret)
-                }
-                isServiceInitialized = true
-                importedSession
+                // The native call is not interruptible, so record it even when a wipe cancels the restore.
+                withContext(NonCancellable) {
+                    val importedSession = if (savedSessionSecret.isNullOrEmpty()) {
+                        pubkyService.initialize()
+                        null
+                    } else {
+                        pubkyService.initializeAndImportSession(savedSessionSecret)
+                    }
+                    isServiceInitialized = true
+                    importedSession
+                }.also { currentCoroutineContext().ensureActive() }
             }
         }
 

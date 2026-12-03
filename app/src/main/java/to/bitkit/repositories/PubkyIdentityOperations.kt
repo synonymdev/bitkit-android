@@ -15,12 +15,14 @@ import kotlin.coroutines.cancellation.CancellationException
 internal class PubkyIdentityOperations(
     private val beforeTransition: suspend () -> Unit = {},
     private val beforeWipeDrain: () -> Unit = {},
+    private val afterInterruptedRestore: () -> Unit = {},
 ) {
     private val lock = Any()
     private val active = mutableSetOf<Operation>()
     private var removal: Operation? = null
     private var wiping = false
     private var wipeOperation: Operation? = null
+    private var restoreRefused = false
 
     /** A wipe cancels a retryable [cancelOnWipe] transition (a restore); its caller sees [PubkyIdentityBusy]. */
     suspend fun <T> transition(cancelOnWipe: Boolean = false, block: suspend () -> T): T {
@@ -29,6 +31,7 @@ internal class PubkyIdentityOperations(
             return block()
         }
         val operation = synchronized(lock) {
+            if (wiping && cancelOnWipe) restoreRefused = true
             if (wiping || removal != null) throw PubkyIdentityBusy
             Operation(this, cancelOnWipe).also(active::add)
         }
@@ -68,6 +71,7 @@ internal class PubkyIdentityOperations(
         }
     }
 
+    /** A wipe that fails after cancelling or refusing a restore calls [afterInterruptedRestore] to run it again. */
     suspend fun <T> wipe(block: suspend () -> T): T {
         check(currentCoroutineContext()[Operation]?.owner !== this) { "Pubky operation cannot start a wallet wipe" }
         val (draining, cancelled) = synchronized(lock) {
@@ -77,6 +81,7 @@ internal class PubkyIdentityOperations(
         }
         // Revoke and drain before the SDK barrier; no monitor or session mutex is held while awaiting cleanup.
         cancelled.forEach { it.cancel() }
+        var wiped = false
         try {
             beforeWipeDrain()
             draining.forEach { it.drained.await() }
@@ -86,12 +91,14 @@ internal class PubkyIdentityOperations(
                     wipeOperation = it
                 }
             }
-            return run(operation, block)
+            return run(operation, block).also { wiped = true }
         } finally {
-            synchronized(lock) {
+            val restoreInterrupted = synchronized(lock) {
                 wiping = false
                 wipeOperation = null
+                (restoreRefused || cancelled.any { it.cancelOnWipe }).also { restoreRefused = false }
             }
+            if (!wiped && restoreInterrupted) afterInterruptedRestore()
         }
     }
 
