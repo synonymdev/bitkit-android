@@ -215,6 +215,25 @@ class KeychainTest : BaseAndroidTest() {
     }
 
     @Test
+    fun upsertString_largeValueKeyMissingWithTaggedEntries_shouldUseMainKeyWithoutCreatingKey() = test {
+        assumeTrue(largeValueKeys.none(sut::exists))
+        val key = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
+        try {
+            sut.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "tagged")
+            largeValueKeyStore().deleteKey()
+
+            sut.upsertString(key, "backup")
+
+            val stored = requireNotNull(appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")])
+            assertFalse(stored.startsWith(Keychain.LARGE_VALUE_PREFIX))
+            assertEquals("backup", sut.loadString(key))
+            assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
+        } finally {
+            deleteLargeValueEntries()
+        }
+    }
+
+    @Test
     fun loadString_largeValueEntryInOtherSlot_shouldFail() = test {
         val key = "keyTaggedElsewhere"
         val encrypted = largeValueKeyStore().apply { createKeyIfMissing() }.encrypt("".toByteArray())

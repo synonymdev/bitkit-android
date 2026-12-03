@@ -60,11 +60,12 @@ class Keychain @Inject constructor(
 
     private fun encrypt(key: String, value: ByteArray): String {
         if (key !in largeValueKeys) return keyStore.encrypt(value).toBase64()
+        val canCreateKey = !hasLargeValueEntries()
         return runCatching {
-            if (!hasLargeValueEntries()) largeValueKeyStore.createKeyIfMissing()
+            if (canCreateKey) largeValueKeyStore.createKeyIfMissing()
             LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64()
         }.getOrElse {
-            if (it !is Exception) throw it
+            if (it !is Exception || it is CancellationException) throw it
             Logger.warn("Failed to encrypt '$key' with the large-value key, using the main key", it, context = TAG)
             keyStore.encrypt(value).toBase64()
         }
