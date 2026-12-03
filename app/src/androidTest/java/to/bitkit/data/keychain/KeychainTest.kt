@@ -213,7 +213,7 @@ class KeychainTest : BaseAndroidTest() {
 
     @Test
     fun loadString_largeValueEntryInOtherSlot_shouldFail() = test {
-        val key = Keychain.Key.BIP39_PASSPHRASE.name
+        val key = "keyTaggedElsewhere"
         val encrypted = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
             .encrypt("".toByteArray())
         try {

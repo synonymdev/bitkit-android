@@ -29,7 +29,7 @@ class AndroidKeyStore(
 
     private val ivLength = 12 // GCM typically uses a 12-byte IV
 
-    private val keyStore by lazy { load() }
+    private val keyStore get() = load()
 
     private fun generateKey() {
         try {
@@ -59,7 +59,8 @@ class AndroidKeyStore(
 
     @Synchronized
     fun encrypt(data: ByteArray): ByteArray {
-        // getKey returns null only when the key is missing; containsAlias also returns false on lookup errors
+        // A freshly loaded keystore returns null only for a missing key: containsAlias also reports false on lookup
+        // errors, and a cached instance keeps a dead binder after a keystore restart on API 28-30
         val secretKey = keyStore.getKey(alias, password) as SecretKey?
             ?: run {
                 generateKey()
