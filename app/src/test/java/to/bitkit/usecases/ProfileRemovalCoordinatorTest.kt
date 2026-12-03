@@ -10,6 +10,7 @@ import com.synonym.paykit.PubkyGrantLogoutReceipt
 import com.synonym.paykit.PublicationStatus
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -497,13 +498,15 @@ class ProfileRemovalCoordinatorTest : BaseUnitTest() {
             override suspend fun updateData(
                 transform: suspend (ProfileRemovalState) -> ProfileRemovalState
             ): ProfileRemovalState {
+                val next = transform(data.value)
+                if (next == data.value) return next
                 writes++
                 throw failure
             }
         })
         val confirmation = sut.prepareLocalDisconnect(original).getOrThrow()
-        val result = assertIs<ProfileRemovalFailure>(sut.remove(confirmation).exceptionOrNull())
-        assertSame(failure, result.cause)
+        assertEquals(failure.message, assertIs<IOException>(sut.remove(confirmation).exceptionOrNull()).message)
+        assertNull(sut.failureFor(confirmation))
         assertEquals(1, writes)
         assertNull(store.pendingAttempt())
         assertTrue(events.isEmpty())
@@ -809,6 +812,55 @@ class ProfileRemovalCoordinatorTest : BaseUnitTest() {
         assertTrue(sut.remove(confirmation).isFailure)
         assertNull(store.pendingAttempt())
         assertTrue(events.isEmpty())
+    }
+
+    @Test
+    fun `failed durable begin releases the deletion session for a fresh confirmation`() = test {
+        val failure = IOException("pending marker not acknowledged")
+        store = ProfileRemovalStore(object : DataStore<ProfileRemovalState> {
+            override val data = MutableStateFlow(ProfileRemovalState())
+            override suspend fun updateData(
+                transform: suspend (ProfileRemovalState) -> ProfileRemovalState
+            ): ProfileRemovalState {
+                val next = transform(data.value)
+                if (next == data.value) return next
+                throw failure
+            }
+        })
+        val confirmation = sut.prepareDeletion(original).getOrThrow()
+
+        assertEquals(failure.message, assertIs<IOException>(sut.remove(confirmation).exceptionOrNull()).message)
+
+        assertNull(sut.failureFor(confirmation))
+        assertFalse(logouts.single().isCurrent())
+        verify(privateRepo, never()).removePublishedEndpointsForProfileRemoval(any())
+        assertTrue(sut.prepareDeletion(original).isSuccess)
+        assertTrue(logouts.last().isCurrent())
+    }
+
+    @Test
+    fun `cancelled durable begin releases the deletion session`() = test {
+        val writing = CompletableDeferred<Unit>()
+        store = ProfileRemovalStore(object : DataStore<ProfileRemovalState> {
+            override val data = MutableStateFlow(ProfileRemovalState())
+            override suspend fun updateData(
+                transform: suspend (ProfileRemovalState) -> ProfileRemovalState
+            ): ProfileRemovalState {
+                val next = transform(data.value)
+                if (next == data.value) return next
+                writing.complete(Unit)
+                awaitCancellation()
+            }
+        })
+        val confirmation = sut.prepareDeletion(original).getOrThrow()
+        val removal = async { sut.remove(confirmation) }
+        writing.await()
+
+        removal.cancelAndJoin()
+
+        assertNull(sut.failureFor(confirmation))
+        assertFalse(logouts.single().isCurrent())
+        assertTrue(sut.prepareDeletion(original).isSuccess)
     }
 
     @Test

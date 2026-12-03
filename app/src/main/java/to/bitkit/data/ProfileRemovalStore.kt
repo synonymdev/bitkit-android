@@ -105,6 +105,9 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
 
     internal suspend fun pendingAttempt(): String? = store.data.first().attemptId
 
+    /** Reads the marker after any in-flight write lands, which a cancelled writer cannot wait for itself. */
+    internal suspend fun settledAttempt(): String? = store.updateData { it }.attemptId
+
     internal suspend fun pendingState(): ProfileRemovalState = store.data.first()
 
     internal suspend fun requireWalletAvailable() {

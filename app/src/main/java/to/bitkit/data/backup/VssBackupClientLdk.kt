@@ -113,7 +113,9 @@ class VssBackupClientLdk @Inject constructor(
     suspend fun deleteObjects(keys: List<String>, walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             coordinator.withWallet {
-                setup(walletIndex).getOrThrow()
+                setup(walletIndex).onFailure {
+                    if (it is TimeoutCancellationException) throw BackupClientSetupTimeout(it)
+                }.getOrThrow()
                 coordinator.withClient(VssClientCoordinator.Domain.LDK) {
                     keys.forEach { vssLdkDelete(key = it, namespace = LdkNamespace.Default) }
                 }

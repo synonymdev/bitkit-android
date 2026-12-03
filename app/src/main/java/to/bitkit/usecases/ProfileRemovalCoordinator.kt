@@ -312,7 +312,17 @@ class ProfileRemovalCoordinator @Inject constructor(
                             }
                             removalMayHaveStarted = true
                             intent?.started?.set(true)
-                            removalStore.begin(confirmation.attemptId)
+                            // Cancellation is caught to roll back too, and getOrThrow rethrows it.
+                            runCatching { removalStore.begin(confirmation.attemptId) }.onFailure {
+                                // An unwritten marker means nothing durable or remote started: release the session.
+                                val pending = withContext(NonCancellable) {
+                                    runCatching { removalStore.settledAttempt() }
+                                }
+                                if (pending.isSuccess && pending.getOrNull() == null) {
+                                    intent?.started?.set(false)
+                                    removalMayHaveStarted = false
+                                }
+                            }.getOrThrow()
                             if (!confirmation.localOnly) {
                                 val original = checkNotNull(intent) { "An original live logout is required" }
                                 withContext(original.logout) {
