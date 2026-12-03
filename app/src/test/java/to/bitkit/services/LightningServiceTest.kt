@@ -1230,6 +1230,38 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `only an enabled account of the current wallet queues the account worker`() = test {
+        val otherWallet = watchOnlyAccount(accountIndex = 1, walletIndex = 1, enabled = true)
+        val disabled = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = false)
+        val enabled = watchOnlyAccount(accountIndex = 3, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled), emptyList()),
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled, enabled), emptyList()),
+        )
+
+        assertFalse(sut.hasTrackedWatchOnlyAccounts())
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
+    }
+
+    @Test
+    fun `the tracked account check waits for an approval holding the account lock`() = test {
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(emptyList(), emptyList()),
+        )
+        val release = CompletableDeferred<Unit>()
+        val holder = launch { watchOnlyAccountLifecycleCoordinator.withLock { release.await() } }
+        testScheduler.runCurrent()
+
+        val check = async { sut.hasTrackedWatchOnlyAccounts() }
+        testScheduler.runCurrent()
+        assertFalse(check.isCompleted)
+
+        release.complete(Unit)
+        holder.join()
+        assertFalse(check.await())
+    }
+
+    @Test
     fun `a pending removal alone queues the account worker`() = test {
         val removedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
@@ -1363,7 +1395,7 @@ class LightningServiceTest : BaseUnitTest() {
             WatchOnlyAccountReconciliationState(listOf(account), emptyList())
         }
 
-        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
+        assertFalse(sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false))
 
         verify(node, never()).listOnchainWalletAccounts()
         verify(node, never()).addOnchainWalletAccount(any(), any(), any())

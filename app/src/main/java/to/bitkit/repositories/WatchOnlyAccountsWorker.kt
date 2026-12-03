@@ -36,14 +36,15 @@ class WatchOnlyAccountsWork @Inject constructor(
     }
 
     fun schedule() {
-        val request = OneTimeWorkRequestBuilder<WatchOnlyAccountsWorker>()
-            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-            // A transient failure (VSS, Electrum) retries soon after it clears, not after an exponential backoff.
-            .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY.toJavaDuration())
-            .build()
         // A new start replaces the work of the node before it, which waits in backoff or loads into a stopped node.
-        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
+        WorkManager.getInstance(context).enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request())
     }
+
+    internal fun request() = OneTimeWorkRequestBuilder<WatchOnlyAccountsWorker>()
+        .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+        // A transient failure (VSS, Electrum) retries soon after it clears, not after an exponential backoff.
+        .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_DELAY.toJavaDuration())
+        .build()
 }
 
 /** Loads the Paykit Server accounts into the running node, then syncs the wallet so their funds and activity show. */

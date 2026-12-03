@@ -544,6 +544,9 @@ class LightningRepo @Inject constructor(
                 lightningService.start(timeout, ::onEvent)
 
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
+                // accounts unloaded.
+                queueWatchOnlyAccountsLoad()
                 listPaymentsKeepingSendHashes()
 
                 // Initial state sync
@@ -561,10 +564,6 @@ class LightningRepo @Inject constructor(
                     shouldRestartForGraphReset = true
                     return@withLock Result.success(Unit)
                 }
-
-                // Queued once the node runs and keeps its graph, so the worker neither syncs a node not yet running nor
-                // holds the LDK queue ahead of a graph reset.
-                queueWatchOnlyAccountsLoad()
 
                 // Post-startup tasks (non-blocking)
                 disconnectIdlePeers().onFailure {
@@ -673,9 +672,11 @@ class LightningRepo @Inject constructor(
 
     /** Queues the load of the Paykit Server accounts, which the node is built without, when the wallet tracks any. */
     private suspend fun queueWatchOnlyAccountsLoad() {
-        runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
+        // On a failed read the worker is queued anyway; it does nothing when no account is tracked.
+        val hasTracked = runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
             .onFailure { Logger.warn("Failed to read tracked Paykit Server accounts", it, context = TAG) }
-            .onSuccess { if (it) watchOnlyAccountsWork.schedule() }
+            .getOrDefault(true)
+        if (hasTracked) watchOnlyAccountsWork.schedule()
     }
 
     private suspend fun releaseUnsavedConfigNode() {

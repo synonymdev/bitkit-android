@@ -2,7 +2,9 @@ package to.bitkit.repositories
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import androidx.work.BackoffPolicy
 import androidx.work.ListenableWorker
+import androidx.work.NetworkType
 import androidx.work.WorkerParameters
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -19,6 +21,7 @@ import org.robolectric.annotation.Config
 import to.bitkit.services.LightningService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 
 @Config(sdk = [34])
 @RunWith(RobolectricTestRunner::class)
@@ -83,6 +86,17 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
         val result = worker().doWork()
 
         assertEquals(ListenableWorker.Result.success(), result)
+        verifyBlocking(walletRepo) { syncNodeAndWallet(any()) }
+    }
+
+    @Test
+    fun `the request needs a network and retries on a linear backoff`() {
+        val spec = WatchOnlyAccountsWork(context).request().workSpec
+
+        assertEquals(NetworkType.CONNECTED, spec.constraints.requiredNetworkType)
+        assertEquals(BackoffPolicy.LINEAR, spec.backoffPolicy)
+        assertEquals(15_000L, spec.backoffDelayDuration)
+        assertFalse(spec.expedited)
     }
 
     private fun stubNodeRunning(isRunning: Boolean) {

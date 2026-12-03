@@ -819,6 +819,21 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start queues the paykit server account load when the tracked read fails`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).doSuspendableAnswer {
+            throw IOException("datastore read failed")
+        }
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(coreService.blocktank).thenReturn(mock())
+
+        val result = sut.start()
+
+        assertTrue(result.isSuccess)
+        verify(watchOnlyAccountsWork).schedule()
+    }
+
+    @Test
     fun `start queues the paykit server account load when the node is already running`() = test {
         sut.setInitNodeLifecycleState()
         whenever(lightningService.hasTrackedWatchOnlyAccounts()).thenReturn(true)
