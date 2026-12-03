@@ -13,7 +13,8 @@
     <action>From the host, pay A with ./bitcoin-cli payinvoice &lt;invoice A&gt; and wait for settlement.</action>
     <action>Verify that ReceivedTransaction shows 1 000 sats. Leave the sheet open.</action>
     <action>From the host, pay B with ./bitcoin-cli payinvoice &lt;invoice B&gt; and wait for settlement. Keep the app in the foreground.</action>
-    <action>Wait until Android logs the Lightning PaymentReceived event for B. Verify that ReceivedTransaction still shows 1 000 sats.</action>
+    <action>After Android logs the Lightning PaymentReceived event for B, leave the first sheet open for at least five more seconds so both receipt eligibility checks can finish.</action>
+    <action>Verify that ReceivedTransaction still shows 1 000 sats.</action>
     <action>Tap ReceivedTransactionButton once.</action>
     <action>Verify that ReceivedTransaction now shows 2 000 sats.</action>
     <action>Tap ReceivedTransactionButton once.</action>
