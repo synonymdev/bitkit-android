@@ -20,7 +20,6 @@ import to.bitkit.ext.fromBase64
 import to.bitkit.ext.toBase64
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
-import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -41,12 +40,16 @@ class Keychain @Inject constructor(
     companion object {
         private const val TAG = "Keychain"
         private const val CAUSE_CHAIN_DEPTH = 4
+
+        /** Marks values encrypted with the large-value key; base64 never contains ':'. */
+        internal const val LARGE_VALUE_PREFIX = "tee:"
+        internal const val LARGE_VALUE_ALIAS = "keychain_large_values"
     }
 
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
 
     private val largeValueKeyStore by lazy {
-        AndroidKeyStore(alias = "keychain_large_values", isStrongBoxPreferred = false)
+        AndroidKeyStore(alias = LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
     }
 
     private val largeValueKeys = setOf(
@@ -55,15 +58,18 @@ class Keychain @Inject constructor(
         Key.USDT_PENDING_BACKUP_RESTORE.name,
     )
 
-    private fun encrypt(key: String, value: ByteArray): ByteArray =
-        if (key in largeValueKeys) largeValueKeyStore.encrypt(value) else keyStore.encrypt(value)
-
-    private fun decrypt(key: String, value: ByteArray): ByteArray {
-        if (key !in largeValueKeys) return keyStore.decrypt(value)
-        return runCatching { largeValueKeyStore.decrypt(value) }.getOrElse {
-            if (it !is GeneralSecurityException) throw it
-            keyStore.decrypt(value)
+    private fun encrypt(key: String, value: ByteArray): String {
+        if (key !in largeValueKeys) return keyStore.encrypt(value).toBase64()
+        return runCatching { LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64() }.getOrElse {
+            if (it !is Exception) throw it
+            Logger.warn("Failed to encrypt '$key' with the large-value key, using the main key", it, context = TAG)
+            keyStore.encrypt(value).toBase64()
         }
+    }
+
+    private fun decrypt(stored: String): ByteArray {
+        if (!stored.startsWith(LARGE_VALUE_PREFIX)) return keyStore.decrypt(stored.fromBase64())
+        return largeValueKeyStore.decrypt(stored.removePrefix(LARGE_VALUE_PREFIX).fromBase64())
     }
 
     @Suppress("MemberNameEqualsClassName")
@@ -87,9 +93,7 @@ class Keychain @Inject constructor(
 
     private fun loadIndexed(key: String, indexedKey: Preferences.Key<String>): ByteArray? {
         try {
-            return snapshot[indexedKey]?.fromBase64()?.let {
-                decrypt(key, it)
-            }
+            return snapshot[indexedKey]?.let(::decrypt)
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -104,9 +108,7 @@ class Keychain @Inject constructor(
     internal inner class BlockingAccess {
         fun load(key: String): ByteArray? {
             try {
-                return blockingSnapshot[key.indexedBlocking]?.fromBase64()?.let {
-                    decrypt(key, it)
-                }
+                return blockingSnapshot[key.indexedBlocking]?.let(::decrypt)
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -119,7 +121,7 @@ class Keychain @Inject constructor(
             try {
                 val encryptedValue = encrypt(key, value)
                 runBlocking {
-                    keychain.edit { it[key.indexedBlocking] = encryptedValue.toBase64() }
+                    keychain.edit { it[key.indexedBlocking] = encryptedValue }
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -150,7 +152,7 @@ class Keychain @Inject constructor(
 
         try {
             val encryptedValue = encrypt(key, value)
-            keychain.edit { it[key.indexed] = encryptedValue.toBase64() }
+            keychain.edit { it[key.indexed] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -170,7 +172,7 @@ class Keychain @Inject constructor(
     private suspend fun upsertIndexed(key: String, value: String, indexedKey: Preferences.Key<String>) {
         try {
             val encryptedValue = encrypt(key, value.toByteArray())
-            keychain.edit { it[indexedKey] = encryptedValue.toBase64() }
+            keychain.edit { it[indexedKey] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -206,7 +208,7 @@ class Keychain @Inject constructor(
         val keys = snapshot.asMap().keys
         keychain.edit { it.clear() }
         keyStore.resetEncryptionKey()
-        largeValueKeyStore.resetEncryptionKey()
+        AndroidKeyStore.deleteKey(LARGE_VALUE_ALIAS)
         val count = keys.size
 
         Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)
@@ -248,7 +250,10 @@ class Keychain @Inject constructor(
     ) {
         if (!loadDiagnosticsEmitted.add(key)) return
 
-        val aliasPresent = probe { keyStore.containsAlias() }
+        val aliasPresent = probe {
+            val isLargeValue = snapshot[preferenceKey()]?.startsWith(LARGE_VALUE_PREFIX) == true
+            if (isLargeValue) AndroidKeyStore.containsAlias(LARGE_VALUE_ALIAS) else keyStore.containsAlias()
+        }
         val entryPresent = probe { snapshot.contains(preferenceKey()) }
         val walletIndex = probe {
             runBlocking { db.configDao().getAll().first() }.firstOrNull()?.walletIndex ?: 0L

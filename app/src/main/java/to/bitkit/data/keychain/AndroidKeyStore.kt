@@ -58,6 +58,7 @@ class AndroidKeyStore(
 
     @Synchronized
     fun encrypt(data: ByteArray): ByteArray {
+        generateKey()
         val secretKey = keyStore.getKey(alias, password) as SecretKey
 
         val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, secretKey) }
@@ -95,4 +96,15 @@ class AndroidKeyStore(
 
     @Synchronized
     fun containsAlias(): Boolean = keyStore.containsAlias(alias)
+
+    companion object {
+        private fun load() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+
+        fun containsAlias(alias: String): Boolean = load().containsAlias(alias)
+
+        fun deleteKey(alias: String) {
+            val keyStore = load()
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        }
+    }
 }

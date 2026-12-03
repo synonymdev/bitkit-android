@@ -21,6 +21,7 @@ import to.bitkit.test.BaseAndroidTest
 import to.bitkit.test.annotations.DeviceIntegration
 import to.bitkit.test.annotations.DeviceStorageIntegration
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -121,23 +122,43 @@ class KeychainTest : BaseAndroidTest() {
         val key = Keychain.Key.PAYKIT_RECOVERY_BACKUP.name
         val value = "a".repeat(1_000_000)
 
-        sut.upsertString(key, value)
+        try {
+            sut.upsertString(key, value)
 
-        assertEquals(value, sut.loadString(key))
-        val stored = appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")]
-        val decrypted = AndroidKeyStore(alias = "keychain_large_values", isStrongBoxPreferred = false)
-            .decrypt(requireNotNull(stored).fromBase64())
-        assertEquals(value, decrypted.decodeToString())
+            assertEquals(value, sut.loadString(key))
+            val stored = requireNotNull(appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")])
+            assertTrue(stored.startsWith(Keychain.LARGE_VALUE_PREFIX))
+            val decrypted = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+                .decrypt(stored.removePrefix(Keychain.LARGE_VALUE_PREFIX).fromBase64())
+            assertEquals(value, decrypted.decodeToString())
+        } finally {
+            sut.delete(key)
+        }
     }
 
     @Test
     fun loadString_largeValueKeyWrittenWithMainKey_shouldDecrypt() = test {
         val key = Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name
         val value = "retained backup"
-        val encrypted = AndroidKeyStore(alias = "keychain").encrypt(value.toByteArray())
-        appContext.keychainDataStore.edit { it[stringPreferencesKey("${key}_0")] = encrypted.toBase64() }
+        try {
+            val encrypted = AndroidKeyStore(alias = "keychain").encrypt(value.toByteArray())
+            appContext.keychainDataStore.edit { it[stringPreferencesKey("${key}_0")] = encrypted.toBase64() }
 
-        assertEquals(value, sut.loadString(key))
+            assertEquals(value, sut.loadString(key))
+        } finally {
+            sut.delete(key)
+        }
+    }
+
+    @Test
+    fun wipe_shouldResetLargeValueKey() = test {
+        val largeValueKeyStore = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+        val encrypted = largeValueKeyStore.encrypt("backup".toByteArray())
+
+        sut.wipe()
+
+        assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
+        assertFailsWith<Exception> { largeValueKeyStore.decrypt(encrypted) }
     }
 
     @After
