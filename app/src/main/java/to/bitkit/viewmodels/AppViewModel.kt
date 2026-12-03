@@ -2750,7 +2750,9 @@ class AppViewModel @Inject constructor(
     private fun handleLdkEvent(update: NodeEventUpdate) {
         val event = update.event
         if (!walletRepo.walletExists()) return
-        val publicPaykitAdmission = publicPaykitPublicationAdmission()
+        val signIn = pubkyRepo.currentSignIn()
+        val publicPaykitAdmission = publicPaykitPublicationAdmission(signIn)
+        val walletGeneration = connectionRecovery.currentGeneration()
         Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
 
         val receiveSheetToClose = receiveSheetContext?.takeIf { context ->
@@ -2779,7 +2781,12 @@ class AppViewModel @Inject constructor(
                     is Event.PaymentClaimable -> Unit
                     is Event.PaymentFailed -> handlePaymentFailed(event)
                     is Event.PaymentForwarded -> Unit
-                    is Event.PaymentReceived -> handlePaymentReceived(event, receiveSheetToClose)
+                    is Event.PaymentReceived -> handlePaymentReceived(
+                        event,
+                        receiveSheetToClose,
+                        walletGeneration,
+                        signIn,
+                    )
                     is Event.PaymentSuccessful -> handlePaymentSuccessful(event)
                     is Event.ProbeFailed -> Unit
                     is Event.ProbeSuccessful -> Unit
@@ -3250,37 +3257,55 @@ class AppViewModel @Inject constructor(
     private suspend fun handlePaymentReceived(
         event: Event.PaymentReceived,
         receiveSheetToClose: ReceiveSheetContext?,
+        walletGeneration: Long?,
+        signIn: PubkySignIn?,
     ) {
-        event.paymentHash.let { paymentHash ->
-            closeSettledReceiveSheet(receiveSheetToClose)
-            activityRepo.notifyPaymentActivityChanged()
-            privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(paymentHash)?.let { publicKey ->
-                activityRepo.setContact(
-                    contactPublicKey = publicKey,
-                    forPaymentId = paymentHash,
-                    syncLdkPayments = false,
-                )
+        val isWalletCurrent = { connectionRecovery.isCurrentGeneration(walletGeneration) }
+        if (!isWalletCurrent()) return
+        closeSettledReceiveSheet(receiveSheetToClose)
+        activityRepo.notifyPaymentActivityChanged()
+
+        val shouldReconcileReceipts = runSuspendCatching { presentPaymentReceived(event, isWalletCurrent) }
+            .onFailure {
+                Logger.warn("Failed to present Lightning receipt for '${event.paymentHash}'", it, context = TAG)
             }
-            publicPaykitRepo.refreshPublishedBolt11ForPayment(
-                paymentHash,
-                canPublish = publicPaykitPublicationAdmission(),
-            ).onFailure {
-                Logger.warn(
-                    "Failed to refresh public Paykit invoice for '$paymentHash'",
-                    it,
-                    context = TAG,
-                )
-            }
-            privatePaykitRepo.handleReceivedPayment(paymentHash)
-                .onFailure {
-                    Logger.warn(
-                        "Failed to rotate private Paykit invoice for '$paymentHash'",
-                        it,
-                        context = TAG,
-                    )
-                }
+            .getOrDefault(false)
+
+        val isPaykitSessionCurrent = {
+            isWalletCurrent() && if (signIn == null) pubkyRepo.currentSignIn() == null else pubkyRepo.isCurrent(signIn)
         }
-        notifyPaymentReceived(event)
+        refreshPaykitAfterLightningReceive(
+            event.paymentHash,
+            isPaykitSessionCurrent,
+            publicPaykitPublicationAdmission(signIn),
+        )
+        if (shouldReconcileReceipts) reconcilePaykitReceipts(isPaykitSessionCurrent)
+    }
+
+    private suspend fun refreshPaykitAfterLightningReceive(
+        paymentHash: String,
+        isSessionCurrent: () -> Boolean,
+        canPublish: () -> Boolean,
+    ) {
+        if (!isSessionCurrent()) return
+        privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(paymentHash)?.let { publicKey ->
+            if (!isSessionCurrent()) return
+            activityRepo.setContact(
+                contactPublicKey = publicKey,
+                forPaymentId = paymentHash,
+                syncLdkPayments = false,
+            )
+        }
+        if (!isSessionCurrent()) return
+        publicPaykitRepo.refreshPublishedBolt11ForPayment(paymentHash, canPublish, isStillCurrent = isSessionCurrent)
+            .onFailure {
+                Logger.warn("Failed to refresh public Paykit invoice for '$paymentHash'", it, context = TAG)
+            }
+        if (!isSessionCurrent()) return
+        privatePaykitRepo.handleReceivedPayment(paymentHash)
+            .onFailure {
+                Logger.warn("Failed to rotate private Paykit invoice for '$paymentHash'", it, context = TAG)
+            }
     }
 
     private fun closeSettledReceiveSheet(context: ReceiveSheetContext?) {
@@ -3382,14 +3407,24 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun notifyPaymentReceived(event: Event) {
-        if (migrationService.isShowingMigrationLoading.value || migrationService.needsPostMigrationSync()) {
-            return
-        }
-        val command = NotifyPaymentReceived.Command.from(event) ?: return
+        if (presentPaymentReceived(event)) reconcilePaykitReceipts()
+    }
+
+    private suspend fun presentPaymentReceived(event: Event, canPresent: () -> Boolean = { true }): Boolean {
+        if (!canPresent()) return false
+        if (migrationService.isShowingMigrationLoading.value || migrationService.needsPostMigrationSync()) return false
+        val command = NotifyPaymentReceived.Command.from(event) ?: return false
         val result = notifyPaymentReceivedHandler(command).getOrNull()
-        if (result !is NotifyPaymentReceived.Result.ShowSheet) return
-        notifyPaymentReceivedHandler.present(command) { showTransactionSheet(result.sheet) }
-        if (isPaykitEnabled.value) viewModelScope.launch { paykitReceiptRepo.reconcile() }
+        if (result !is NotifyPaymentReceived.Result.ShowSheet) return false
+        notifyPaymentReceivedHandler.present(command, canPresent) { showTransactionSheet(result.sheet, canPresent) }
+        return true
+    }
+
+    private fun reconcilePaykitReceipts(canReconcile: () -> Boolean = { true }) {
+        if (!isPaykitEnabled.value) return
+        viewModelScope.launch {
+            if (canReconcile()) paykitReceiptRepo.reconcile()
+        }
     }
 
     private fun notifyTransactionUnconfirmed() = toast(

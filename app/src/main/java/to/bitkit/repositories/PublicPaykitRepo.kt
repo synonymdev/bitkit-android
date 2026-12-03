@@ -364,16 +364,19 @@ class PublicPaykitRepo @Inject constructor(
     suspend fun refreshPublishedBolt11ForPayment(
         paymentHash: String,
         canPublish: () -> Boolean = { true },
+        isStillCurrent: () -> Boolean = { true },
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             val signIn = pubkyRepo.currentSignIn() ?: return@runSuspendCatching
-            val ownsPublication = { pubkyRepo.isCurrent(signIn) && canPublish() }
+            val ownsInvoice = { pubkyRepo.isCurrent(signIn) && isStillCurrent() }
+            val ownsPublication = { ownsInvoice() && canPublish() }
+            if (!ownsInvoice()) return@runSuspendCatching
             val settings = settingsStore.data.first()
             if (!settings.sharesPublicPaykitEndpoints) return@runSuspendCatching
             if (settings.publicPaykitBolt11PaymentHash != paymentHash) return@runSuspendCatching
             val refresh = EndpointRefresh(signIn, lastAcknowledgedPublication.get(), reuseMatching = false)
 
-            clearPublicBolt11Metadata(publicationPending = true, canClear = { pubkyRepo.isCurrent(signIn) })
+            clearPublicBolt11Metadata(publicationPending = true, canClear = { ownsInvoice() })
             if (!isAutomaticPublicationAllowed(ownsPublication)) return@runSuspendCatching
             val desired = buildWalletEndpoints(signIn.publicKey, ownsPublication, refresh = true)
             applyPublishedEndpoints(
