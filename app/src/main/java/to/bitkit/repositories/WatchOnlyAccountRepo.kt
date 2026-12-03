@@ -229,8 +229,12 @@ class WatchOnlyAccountRepo @Inject constructor(
                     it.walletIndex == lightningService.currentWalletIndex &&
                     it.setupState == WatchOnlyAccountSetupState.Active
             } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
-            if (account.isTrackingEnabled) return@withLock
-            saveTracking(current, account, enabled = true)
+            // The store can say tracked while the node lost the account, so the node is always asked to track it.
+            if (account.isTrackingEnabled) {
+                setAccountTracking(account, enabled = true)
+            } else {
+                saveTracking(current, account, enabled = true)
+            }
         }
     }
 

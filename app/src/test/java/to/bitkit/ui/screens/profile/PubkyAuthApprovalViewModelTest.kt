@@ -1489,7 +1489,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
         verifyBlocking(watchOnlyAccountRepo) { beginAuthorization(prepared.account.id) }
         verifyBlocking(watchOnlyAccountRepo) { markActive(prepared.account.id) }
-        verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(any(), any()) }
+        verifyBlocking(watchOnlyAccountRepo, never()) { trackReusedAccount(any()) }
     }
 
     @Test
@@ -1641,7 +1641,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     private suspend fun verifyNoAccountChanges() {
         verify(watchOnlyAccountRepo, never()).prepareUnsignedClaim(any(), any(), anyOrNull())
         verify(watchOnlyAccountRepo, never()).beginAuthorization(any())
-        verify(watchOnlyAccountRepo, never()).setTrackingEnabled(any(), any())
+        verify(watchOnlyAccountRepo, never()).trackReusedAccount(any())
         verify(watchOnlyAccountRepo, never()).markActive(any())
     }
 

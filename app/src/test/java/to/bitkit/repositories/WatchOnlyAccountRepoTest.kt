@@ -150,18 +150,61 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `tracking a reused account fails when it is no longer active`() = test {
+    fun `tracking a reused account fails when it is no longer active on this wallet`() = test {
         val authorizing = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.Authorizing)
+        val otherWallet = account().copy(id = "other-wallet", walletIndex = 1)
         val store = mock<WatchOnlyAccountStore>()
         val lightningService = mock<LightningService>()
-        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(authorizing))))
-        whenever(store.load()).thenReturn(listOf(authorizing))
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(authorizing, otherWallet))))
+        whenever(store.load()).thenReturn(listOf(authorizing, otherWallet))
+        val sut = repository(store, lightningService)
 
-        assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
-            repository(store, lightningService).trackReusedAccount(authorizing.id)
+        listOf(authorizing.id, otherWallet.id, "missing").forEach { id ->
+            assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> { sut.trackReusedAccount(id) }
         }
         verify(lightningService, never()).node
-        verify(store, never()).update(any())
+        verify(store, never()).save(any())
+    }
+
+    @Test
+    fun `tracking a reused account adds it to the node and saves it`() = test {
+        val untracked = account().copy(isTrackingEnabled = false)
+        var storedAccounts = listOf(untracked)
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        val node = mock<Node>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
+        whenever(store.load()).thenAnswer { storedAccounts }
+        whenever(store.save(any())).thenAnswer {
+            storedAccounts = it.getArgument(0)
+            Unit
+        }
+        whenever(lightningService.node).thenReturn(node)
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+
+        repository(store, lightningService).trackReusedAccount(untracked.id)
+
+        assertTrue(storedAccounts.single().isTrackingEnabled)
+        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, untracked.xpub)
+    }
+
+    @Test
+    fun `tracking an already tracked reused account adds it back to the node`() = test {
+        val tracked = account()
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        val node = mock<Node>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(tracked))))
+        whenever(store.load()).thenReturn(listOf(tracked))
+        whenever(lightningService.node).thenReturn(node)
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+
+        repository(store, lightningService).trackReusedAccount(tracked.id)
+
+        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, tracked.xpub)
+        verify(store, never()).save(any())
     }
 
     @Test
