@@ -5597,6 +5597,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `amount Spark can pay keeps the routing fee reserve`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(lightningRepo.canSendWithSpark(9_950u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, estimatedRoutingFee = 100u))
+
+        sut.setSendEvent(SendEvent.AmountChange(9_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(9_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `manual own USDT address explains why sending is blocked`() = test {
         if (!Env.isUsdtEnabled) return@test
         val address = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"

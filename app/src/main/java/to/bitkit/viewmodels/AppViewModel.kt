@@ -5576,9 +5576,11 @@ class AppViewModel @Inject constructor(
             SendMethod.LIGHTNING -> {
                 sparkWithdrawalValidity(amount)?.let { return it }
                 val maxSendable = maxSendableLightningSats()
+                // Spark keeps the routing reserve that Available leaves out
+                val sparkDebit = amount.safe() + _sendUiState.value.estimatedRoutingFee.safe()
                 when (val lnurl = _sendUiState.value.lnurl) {
                     // The cached limit is re-derived only once the node runs, so it can trail Spark's balance
-                    null -> (amount <= maxSendable || lightningRepo.canSendWithSpark(amount)) &&
+                    null -> (amount <= maxSendable || lightningRepo.canSendWithSpark(sparkDebit)) &&
                         lightningRepo.canSend(amount)
                     is LnurlParams.LnurlWithdraw -> amount <= lnurl.data.maxWithdrawableSat()
                     is LnurlParams.LnurlPay -> {
