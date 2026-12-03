@@ -40,6 +40,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -412,14 +414,18 @@ private fun ColumnScope.ChooseAccountContent(
                 subtitle = account.derivationPath,
                 value = SettingsButtonValue.BooleanValue(uiState.selectedAccountId == account.id),
                 onClick = { onSelect(account.id) },
-                modifier = Modifier.testTag("PubkyAuthAccount_${account.accountIndex}")
+                modifier = Modifier
+                    .semantics { selected = uiState.selectedAccountId == account.id }
+                    .testTag("PubkyAuthAccount_${account.accountIndex}")
             )
         }
         SettingsButtonRow(
             title = stringResource(R.string.profile__auth_approval_account_new),
             value = SettingsButtonValue.BooleanValue(uiState.selectedAccountId == null),
             onClick = { onSelect(null) },
-            modifier = Modifier.testTag("PubkyAuthAccountNew")
+            modifier = Modifier
+                .semantics { selected = uiState.selectedAccountId == null }
+                .testTag("PubkyAuthAccountNew")
         )
     }
     VerticalSpacer(32.dp)

@@ -296,7 +296,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             handleApprovalFailure(PubkyAuthRequestError.RequesterChanged, authUrl)
             return
         }
-        val reuseAccountId = approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice }
+        val reuseAccountId = approvalState.deliveredAccountId
+            ?: approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice }
         if (!approveRequest(request, authUrl, approvalState.createsIdentity, reuseAccountId)) {
             // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
             dropAccountChoiceIfSetupUnfinished(authUrl)
@@ -359,8 +360,16 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return false
         }
 
-        // A reused account is already active: it skips the setup states and only needs tracking on after approval.
+        // A reused account is already active: it skips the setup states and only needs tracking on.
         val isReused = preparedClaim?.account?.setupState == WatchOnlyAccountSetupState.Active
+        // The server can hold the claim as soon as it is sent, so a reused account is tracked before delivery and
+        // stays tracked whatever the outcome.
+        preparedClaim?.takeIf { isReused && !it.account.isTrackingEnabled }?.let { claim ->
+            runSuspendCatching { watchOnlyAccountRepo.setTrackingEnabled(claim.account.id, enabled = true) }.getOrElse {
+                handleApprovalFailure(it, authUrl)
+                return false
+            }
+        }
         var preserveAuthorizingState = preparedClaim?.account?.setupState == WatchOnlyAccountSetupState.Authorizing
         preparedClaim?.takeUnless { isReused }?.let { claim ->
             runSuspendCatching { watchOnlyAccountRepo.beginAuthorization(claim.account.id) }
@@ -390,12 +399,9 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             val approvalError = checkNotNull(approvalResult.exceptionOrNull()) { "Authorization failed" }
             preparedClaim?.let { claim ->
                 when {
-                    // The server already holds the reused account, so it is tracked as after a successful approval.
-                    isReused && approvalError.isPostDeliveryAuthorizationFailure() -> runSuspendCatching {
-                        watchOnlyAccountRepo.setTrackingEnabled(claim.account.id, enabled = true)
-                    }.onFailure {
-                        Logger.error("Failed to track reused account '${claim.account.id}'", it, context = TAG)
-                    }
+                    // The server holds the reused account now, so a retry must share the same one.
+                    isReused && approvalError.isPostDeliveryAuthorizationFailure() ->
+                        pinDeliveredAccount(authUrl, claim.account.id)
                     !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
                         preserveAuthorizingState,
@@ -407,14 +413,25 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
 
         return runSuspendCatching {
-            preparedClaim?.let {
-                if (isReused) {
-                    watchOnlyAccountRepo.setTrackingEnabled(it.account.id, enabled = true)
-                } else {
-                    watchOnlyAccountRepo.markActive(it.account.id)
-                }
-            }
+            preparedClaim?.takeUnless { isReused }?.let { watchOnlyAccountRepo.markActive(it.account.id) }
         }.onFailure { handleApprovalFailure(it, authUrl) }.isSuccess
+    }
+
+    private fun pinDeliveredAccount(authUrl: String, accountId: String) {
+        _uiState.update { state ->
+            if (state.authUrl == authUrl) {
+                state.copy(
+                    deliveredAccountId = accountId,
+                    existingAccounts = persistentListOf(),
+                    selectedAccountId = accountId,
+                    state = state.state
+                        .takeUnless { it == ApprovalState.ChooseAccount }
+                        ?: ApprovalState.WatchOnlyConsent,
+                )
+            } else {
+                state
+            }
+        }
     }
 
     private suspend fun dropAccountChoiceIfSetupUnfinished(authUrl: String) {
@@ -556,6 +573,7 @@ data class PubkyAuthApprovalUiState(
     val isUsdtEnabled: Boolean = false,
     val existingAccounts: ImmutableList<WatchOnlyAccountRecord> = persistentListOf(),
     val selectedAccountId: String? = null,
+    val deliveredAccountId: String? = null,
 ) {
     val showsAccountChoice: Boolean get() = bitkitClaim?.sharesBitcoin == true && existingAccounts.isNotEmpty()
     val showsUsdtDetails: Boolean get() = bitkitClaim?.sharesUsdt == true && isUsdtEnabled
