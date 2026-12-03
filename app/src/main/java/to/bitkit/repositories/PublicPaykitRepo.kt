@@ -364,12 +364,15 @@ class PublicPaykitRepo @Inject constructor(
     suspend fun refreshPublishedBolt11ForPayment(
         paymentHash: String,
         canPublish: () -> Boolean = { true },
+        isStillCurrent: () -> Boolean = { true },
         admitPublication: suspend (suspend () -> Unit) -> Unit,
     ): Result<Unit> {
         val signIn = pubkyRepo.currentSignIn() ?: return Result.success(Unit)
         return withContext(ioDispatcher) {
             runSuspendCatching {
-                val ownsPublication = { pubkyRepo.isCurrent(signIn) && canPublish() }
+                val ownsInvoice = { pubkyRepo.isCurrent(signIn) && isStillCurrent() }
+                val ownsPublication = { ownsInvoice() && canPublish() }
+                if (!ownsInvoice()) return@runSuspendCatching
                 val settings = settingsStore.data.first()
                 if (!settings.sharesPublicPaykitEndpoints) return@runSuspendCatching
                 if (settings.publicPaykitBolt11PaymentHash != paymentHash) return@runSuspendCatching
@@ -378,7 +381,7 @@ class PublicPaykitRepo @Inject constructor(
                 // Keep the paid invoice invalidated even when preparation must wait for teardown or sharing.
                 clearPublicBolt11Metadata(
                     publicationPending = true,
-                    canClear = { pubkyRepo.isCurrent(signIn) && it.publicPaykitBolt11PaymentHash == paymentHash },
+                    canClear = { ownsInvoice() && it.publicPaykitBolt11PaymentHash == paymentHash },
                 )
                 admitPublication {
                     if (isAutomaticPublicationAllowed(ownsPublication)) {

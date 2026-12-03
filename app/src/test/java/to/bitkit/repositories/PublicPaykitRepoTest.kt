@@ -327,6 +327,31 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `paid invoice refresh leaves metadata intact when its receive session ends before clearing`() = test {
+        val invoiceSettings = SettingsData(
+            sharesPublicPaykitEndpoints = true,
+            publicPaykitBolt11 = "lnbc1paid",
+            publicPaykitBolt11PaymentHash = "010203",
+            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
+        )
+        settingsFlow.value = invoiceSettings
+        var isReceiveSessionCurrent = true
+        whenever(settingsStore.update(any())).doSuspendableAnswer {
+            isReceiveSessionCurrent = false
+            settingsFlow.value = it.getArgument<(SettingsData) -> SettingsData>(0)(settingsFlow.value)
+        }
+
+        sut.refreshPublishedBolt11ForPayment(
+            "010203",
+            isStillCurrent = { isReceiveSessionCurrent },
+            admitPublication = { it() },
+        ).getOrThrow()
+
+        assertEquals(invoiceSettings, settingsFlow.value)
+        verifyNoInteractions(paykitSdkService)
+    }
+
+    @Test
     fun `paid public invoice replacement checks deletion after invoice preparation`() = test {
         settingsFlow.value = SettingsData(
             sharesPublicPaykitEndpoints = true,

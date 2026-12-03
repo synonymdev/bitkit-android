@@ -1115,13 +1115,19 @@ class PubkyRepo @Inject constructor(
     fun isCurrent(signIn: PubkySignIn): Boolean =
         signInGeneration.get() == signIn.generation && _publicKey.value == signIn.publicKey
 
-    internal suspend fun savedIdentityGuard(): (() -> Boolean)? {
+    /** Captures the stored identity across session restoration and expires when that identity is replaced. */
+    internal fun storedIdentityGuard(): () -> Boolean {
         val revision = storedIdentityRevision.get()
+        return { storedIdentityRevision.get() == revision }
+    }
+
+    internal suspend fun savedIdentityGuard(): (() -> Boolean)? {
+        val isCurrent = storedIdentityGuard()
         return withContext(ioDispatcher) {
-            if (!runSuspendCatching { hasIdentity() }.getOrDefault(false) || storedIdentityRevision.get() != revision) {
+            if (!runSuspendCatching { hasIdentity() }.getOrDefault(false) || !isCurrent()) {
                 return@withContext null
             }
-            return@withContext { storedIdentityRevision.get() == revision }
+            isCurrent
         }
     }
 
