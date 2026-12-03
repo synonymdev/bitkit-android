@@ -616,7 +616,7 @@ private val htmlResponsibilitiesAndLiability = """
 <br>
 <P>18.3 <B>You hereby agree to release Synonym and its Associates from liability for any and all such Losses, and you shall indemnify and save and hold Synonym and its Associates harmless from and against all such Losses incurred by them as a result of your use of any Bitkit Services in breach of these Terms, in violation of applicable Law, or for any stolen, lost, or unauthorized use of any account credentials, private keys, back-up phrases, data or other information. To the maximum extent permitted by applicable Law, the foregoing indemnity and limitations of liability and releases shall apply whether the alleged liability or Losses are based on contract, negligence, tort, unjust enrichment, strict liability, violation of law or regulation, or any other basis, even if Synonym or any of its Associates have been advised of or should have known of the possibility of such Losses and damages, and without regard to the success or effectiveness of any other remedies.</B></P>
 <br>
-<P>18.4 To the fullest extent permissible by Law, the maximum aggregate monetary liability of Synonym under these Terms shall in no event exceed the greater of (i) the fees paid by you to Synonym (if any) in respect of the Bitkit Services in relation to which the liability has arisen and (ii) [US$100].</P>
+<P>18.4 To the fullest extent permissible by Law, the maximum aggregate monetary liability of Synonym under these Terms shall in no event exceed the greater of (i) the fees paid by you to Synonym (if any) in respect of the Bitkit Services in relation to which the liability has arisen and (ii) US$100.</P>
 """.trimIndent()
 
 @Composable
