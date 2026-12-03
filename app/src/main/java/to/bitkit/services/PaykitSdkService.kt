@@ -2133,6 +2133,12 @@ class PaykitSdkService @Inject constructor(
         }
     }
 
+    /** Wipe admission: revoke the captured logout and fail SDK work admitted before the wipe. */
+    internal fun beginWalletWipe() {
+        revokeProfileLogout()
+        operationLock.revokeAdmittedOperations()
+    }
+
     suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
         revokeProfileLogout()
         // Drain setup before closing admission, so cleanup cannot await setup queued behind its own barrier.

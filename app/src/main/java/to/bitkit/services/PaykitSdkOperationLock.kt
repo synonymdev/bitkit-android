@@ -10,6 +10,12 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.cancellation.CancellationException
 
+private const val WALLET_WIPE_IN_PROGRESS = "wallet_wipe_in_progress"
+
+/** A wallet wipe refused this SDK call; callers must not fall back to another native call. */
+internal fun Throwable.isWalletWipeInProgress() =
+    this is PaykitException.Storage && code == WALLET_WIPE_IN_PROGRESS
+
 internal class PaykitSdkOperationLock(
     private val checkRecoveryAccess: suspend () -> Unit = {},
 ) {
@@ -161,6 +167,14 @@ internal class PaykitSdkOperationLock(
         }
     }
 
+    /**
+     * Fails callers admitted so far once they reach the lock, so wipe drains never wait on their queued native calls.
+     * Admission stays open; [withWalletWipe] still takes the barrier later.
+     */
+    fun revokeAdmittedOperations() {
+        synchronized(stateLock) { if (!isWiping) generation++ }
+    }
+
     suspend fun <T> withWalletWipe(operation: suspend () -> T): T {
         check(currentCoroutineContext()[ProfileRemoval] == null) { "Profile removal cannot start a wallet wipe" }
         val removal = synchronized(stateLock) {
@@ -245,7 +259,7 @@ internal class PaykitSdkOperationLock(
     }
 
     private fun wipeError() = PaykitException.Storage(
-        code = "wallet_wipe_in_progress",
+        code = WALLET_WIPE_IN_PROGRESS,
         context = "Paykit operation interrupted by wallet wipe",
     )
 

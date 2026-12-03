@@ -413,6 +413,25 @@ class PaykitSdkOperationLockTest {
     }
 
     @Test
+    fun `revoked admission fails queued work at the lock and admits later work`() = runTest {
+        val lock = PaykitSdkOperationLock()
+        val holder = CompletableDeferred<Unit>()
+        val active = launch { lock.withLock { holder.await() } }
+        runCurrent()
+        var ran = false
+        val queued = async { assertFailsWith<PaykitException.Storage> { lock.withLock { ran = true } } }
+        runCurrent()
+
+        lock.revokeAdmittedOperations()
+        holder.complete(Unit)
+        active.join()
+
+        assertTrue(queued.await().isWalletWipeInProgress())
+        assertFalse(ran)
+        assertEquals(1, lock.withLock { 1 })
+    }
+
+    @Test
     fun `cancelled queued operation never executes`() = runTest {
         val lock = PaykitSdkOperationLock()
         val release = CompletableDeferred<Unit>()

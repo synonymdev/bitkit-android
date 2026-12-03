@@ -85,6 +85,7 @@ import to.bitkit.services.PaykitProfileLogout
 import to.bitkit.services.PaykitReadLane
 import to.bitkit.services.PaykitReadTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.isWalletWipeInProgress
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.io.ByteArrayOutputStream
@@ -248,7 +249,7 @@ class PubkyRepo @Inject constructor(
     private val initializeMutex = Mutex()
     private val identityOperations = PubkyIdentityOperations(
         beforeTransition = ::requireNoPendingRemoval,
-        beforeWipeDrain = pubkyService::revokeProfileLogout,
+        beforeWipeDrain = pubkyService::beginWalletWipe,
         afterInterruptedRestore = { scope.launch { resumeInterruptedRestore() } },
     )
     private val deferredRestoreMutex = Mutex()
@@ -1034,6 +1035,7 @@ class PubkyRepo @Inject constructor(
         var completed = false
         try {
             runSuspendCatching { pubkyService.signIn(secretKeyHex) }.getOrElse {
+                if (it.isWalletWipeInProgress()) throw it
                 val hasIdentityRecord = runSuspendCatching { pubkyService.hasIdentityRecord(publicKey) }
                     .onFailure { Logger.warn("Failed to check ring identity record", it, context = TAG) }
                     .getOrNull()
@@ -1339,6 +1341,7 @@ class PubkyRepo @Inject constructor(
         runSuspendCatching {
             pubkyService.signUp(secretKeyHex, signupDetails.first, signupDetails.second)
         }.getOrElse {
+            if (it.isWalletWipeInProgress()) throw it
             Logger.warn("Retrying sign in after sign up failed", it, context = TAG)
             pubkyService.signIn(secretKeyHex)
         }

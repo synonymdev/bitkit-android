@@ -99,6 +99,8 @@ class PubkyService @Inject constructor(
 
     internal fun revokeProfileLogout() = paykitSdkService.revokeProfileLogout()
 
+    internal fun beginWalletWipe() = paykitSdkService.beginWalletWipe()
+
     internal suspend fun requireWalletWipe() = paykitSdkService.requireWalletWipe()
 
     suspend fun clearSessionAccess() = ServiceQueue.PUBKY.background {
