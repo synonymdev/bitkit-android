@@ -3136,6 +3136,21 @@ class LightningRepo @Inject constructor(
     /** The most Spark can send now, its own fee kept, which the cached Spending limit trails until the node runs. */
     fun sparkSendableSats(): ULong = sparkRepo.state.value.sendableSats
 
+    /**
+     * Waits, up to [NODE_RUN_WAIT_TIMEOUT], while the node is stopping or a start is queued, so a caller that then
+     * checks channels sees the restarted node rather than the stop. Returns at once when no start is coming.
+     */
+    suspend fun awaitPendingNodeStart() {
+        val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            changes.first {
+                val lifecycle = _lightningState.value.nodeLifecycleState
+                val isComing = lifecycle is NodeLifecycleState.Stopping || pendingStartCount.value > 0
+                lifecycle.canRun() || !isComing
+            }
+        }
+    }
+
     /** Whether Spark's whole balance covers a withdrawal debiting [debitSats], its fees included. */
     fun canWithdrawWithSpark(debitSats: ULong): Boolean = sparkRepo.canWithdraw(debitSats)
 

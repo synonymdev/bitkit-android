@@ -3699,6 +3699,10 @@ class AppViewModel @Inject constructor(
         if (invoice.amountSatoshis > 0uL) {
             // Manual entry opens before the node runs, so wait for its channels unless Spark covers the amount
             if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
+                // A foreground start can queue behind a background stop, which reads as unable to run
+                if (!lightningRepo.canSendWithSpark(invoice.amountSatoshis)) {
+                    showingNodeWait { lightningRepo.awaitPendingNodeStart() }
+                }
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
             }
             lightningRepo.syncState()

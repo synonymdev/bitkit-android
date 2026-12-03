@@ -5573,10 +5573,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
             verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
             verify(lightningRepo).canSend(50_000u)
         }
         assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `manual invoice Spark covers skips the queued node start`() = test {
+        val bolt11 = "lnbcrt1manualspark"
+        stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).waitForUsableChannels(awaitUsable = true)
     }
 
     @Test
