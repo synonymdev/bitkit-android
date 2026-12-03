@@ -20,11 +20,6 @@ class AndroidKeyStore(
         private fun load() = KeyStore.getInstance(TYPE).apply { load(null) }
 
         fun containsAlias(alias: String): Boolean = load().containsAlias(alias)
-
-        fun deleteKey(alias: String) {
-            val keyStore = load()
-            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
-        }
     }
 
     private val algorithm = KeyProperties.KEY_ALGORITHM_AES
@@ -80,7 +75,7 @@ class AndroidKeyStore(
 
     @Synchronized
     fun decrypt(data: ByteArray): ByteArray {
-        val secretKey = keyStore.getKey(alias, password) as SecretKey
+        val secretKey = checkNotNull(keyStore.getKey(alias, password) as SecretKey?) { "Missing key '$alias'" }
 
         // Extract the IV from the beginning of the blob
         val iv = data.sliceArray(0 until ivLength)
@@ -99,6 +94,11 @@ class AndroidKeyStore(
             keyStore.deleteEntry(alias)
         }
         generateKey()
+    }
+
+    @Synchronized
+    fun deleteKey() {
+        if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
     }
 
     @Synchronized

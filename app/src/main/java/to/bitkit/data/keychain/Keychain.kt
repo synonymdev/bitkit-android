@@ -208,7 +208,7 @@ class Keychain @Inject constructor(
         val keys = snapshot.asMap().keys
         keychain.edit { it.clear() }
         keyStore.resetEncryptionKey()
-        AndroidKeyStore.deleteKey(LARGE_VALUE_ALIAS)
+        largeValueKeyStore.deleteKey()
         val count = keys.size
 
         Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)

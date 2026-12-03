@@ -1,6 +1,8 @@
 package to.bitkit.data.keychain
 
 import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
@@ -20,9 +22,10 @@ import to.bitkit.ext.toBase64
 import to.bitkit.test.BaseAndroidTest
 import to.bitkit.test.annotations.DeviceIntegration
 import to.bitkit.test.annotations.DeviceStorageIntegration
+import javax.crypto.KeyGenerator
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -169,6 +172,40 @@ class KeychainTest : BaseAndroidTest() {
                 AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
                     .decrypt(before.removePrefix(Keychain.LARGE_VALUE_PREFIX).fromBase64())
             }
+        } finally {
+            sut.delete(key)
+        }
+    }
+
+    @Test
+    fun upsertString_largeValueKeyUnusable_shouldUseMainKey() = test {
+        val key = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
+        val value = "backup"
+        try {
+            KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_HMAC_SHA256, "AndroidKeyStore").apply {
+                init(KeyGenParameterSpec.Builder(Keychain.LARGE_VALUE_ALIAS, KeyProperties.PURPOSE_SIGN).build())
+            }.generateKey()
+
+            sut.upsertString(key, value)
+
+            val stored = requireNotNull(appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")])
+            assertFalse(stored.startsWith(Keychain.LARGE_VALUE_PREFIX))
+            assertEquals(value, sut.loadString(key))
+        } finally {
+            sut.delete(key)
+            AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false).deleteKey()
+        }
+    }
+
+    @Test
+    fun loadString_largeValueKeyMissing_shouldFailWithoutCreatingKey() = test {
+        val key = Keychain.Key.PAYKIT_RECOVERY_BACKUP.name
+        try {
+            sut.upsertString(key, "backup")
+            AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false).deleteKey()
+
+            assertFailsWith<KeychainError.FailedToLoad> { sut.loadString(key) }
+            assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
         } finally {
             sut.delete(key)
         }
