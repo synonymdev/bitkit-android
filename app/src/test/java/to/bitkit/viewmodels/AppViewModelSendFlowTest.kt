@@ -5597,6 +5597,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `closing Send cancels a typed invoice's node wait`() = test {
+        val bolt11 = "lnbcrt1manualclosed"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeReady = CompletableDeferred<Unit>()
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
+        sut.showSheet(Sheet.Send())
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        sut.hideSheet()
+        runCurrent()
+        nodeReady.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `amount Spark can pay keeps the routing fee reserve`() = test {
         balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
         whenever(lightningRepo.canSendWithSpark(9_950u)).thenReturn(true)

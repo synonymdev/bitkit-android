@@ -3595,6 +3595,11 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToAddress)
     }
 
+    /** A typed address can wait for the node, so leaving it must stop that wait and its late result. */
+    fun cancelAddressValidation() {
+        addressValidationJob?.cancel()
+    }
+
     private fun resetAddressInput() {
         addressValidationJob?.cancel()
         _sendUiState.update { state ->
@@ -9569,6 +9574,7 @@ class AppViewModel @Inject constructor(
             // A read still preparing belongs to this Send visit: it must not reopen a sheet or reach QuickPay.
             // A scan that closes Send itself keeps running, and no later visit may cancel it.
             if (isRunningScan.get() != true) cancelSendVisitScan() else sendVisitScanJob = null
+            cancelAddressValidation()
             hasLeftSendRecipient = true
             sendStateGeneration++
             // A closed send is over: a swap failing for it later gives no contact back to whatever comes next.

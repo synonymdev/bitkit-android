@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -465,6 +466,7 @@ fun SendSheet(
                 }
                 composableWithDefaultTransitions<SendRoute.Address> {
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
+                    DisposableEffect(Unit) { onDispose { appViewModel.cancelAddressValidation() } }
                     SendAddressScreen(
                         uiState = uiState,
                         onBack = { navController.popBackStack() },
