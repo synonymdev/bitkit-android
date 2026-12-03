@@ -429,17 +429,27 @@ class AppViewModel @Inject constructor(
         if (canPresent()) _mainScreenEffect.emit(effect)
     }
 
-    /**
-     * Waits for the node's channels before a Lightning send. When Spark covers [amountSats] there is no wait for a
-     * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
-     * running yet is skipped, so a payment opened right after launch does not wait for the node to start.
-     */
-    /** Scanned payments Spark can't cover that wait for the node or a usable channel before they can be reviewed. */
+    /** Scanned payments that wait for the node or a usable channel before they can be reviewed. */
     private val _isSendWaitingForNode = MutableStateFlow(0)
     val isSendWaitingForNode: StateFlow<Boolean> = _isSendWaitingForNode
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
+    /** Runs [wait] counted in [isSendWaitingForNode], since the recipient steps have no overlay of their own. */
+    private suspend fun <T> showingNodeWait(wait: suspend () -> T): T {
+        _isSendWaitingForNode.update { it + 1 }
+        return try {
+            wait()
+        } finally {
+            _isSendWaitingForNode.update { it - 1 }
+        }
+    }
+
+    /**
+     * Waits for the node's channels before a Lightning send. When Spark covers [amountSats] there is no wait for a
+     * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
+     * running yet is skipped, so a payment opened right after launch does not wait for the node to start.
+     */
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         amountSats: ULong? = null,
@@ -447,15 +457,10 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
         val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         val sparkCovers = amountSats != null && lightningRepo.canSendWithSpark(amountSats)
-        if (isNodeRunning || !sparkCovers) {
-            // Only waits Spark doesn't skip are shown: the recipient steps have no overlay of their own
-            val showsWait = !sparkCovers
-            if (showsWait) _isSendWaitingForNode.update { it + 1 }
-            try {
-                lightningRepo.waitForUsableChannels(awaitUsable = !sparkCovers)
-            } finally {
-                if (showsWait) _isSendWaitingForNode.update { it - 1 }
-            }
+        when {
+            // A wait for a usable channel is shown; with Spark covering, only the channels are published
+            !sparkCovers -> showingNodeWait { lightningRepo.waitForUsableChannels(awaitUsable = true) }
+            isNodeRunning -> lightningRepo.waitForUsableChannels(awaitUsable = false)
         }
         requireCurrentPaymentPreparation(walletGeneration)
         walletRepo.refreshMaxSendLightning()
@@ -3862,7 +3867,10 @@ class AppViewModel @Inject constructor(
                 return@takeIf canSend
             }
 
-    private suspend fun LightningInvoice.isOwnInvoice(): Boolean = isPayee(lightningRepo.awaitNodeId())
+    /** On a cold start the node id is known only once the node runs, so that wait is shown. */
+    private suspend fun LightningInvoice.isOwnInvoice(): Boolean = isPayee(
+        lightningRepo.getLastKnownNodeId() ?: showingNodeWait { lightningRepo.awaitNodeId() }
+    )
 
     private fun LightningInvoice.isPayee(nodeId: String?): Boolean {
         val payee = payeeNodeId?.toHex() ?: return false
