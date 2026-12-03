@@ -3692,6 +3692,8 @@ class AppViewModel @Inject constructor(
         }
 
         if (invoice.amountSatoshis > 0uL) {
+            // Manual entry opens before the node runs, so wait for its channels unless Spark covers the amount
+            waitForUsableChannels(amountSats = invoice.amountSatoshis)
             lightningRepo.syncState()
             if (!lightningRepo.canSend(invoice.amountSatoshis)) {
                 val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats

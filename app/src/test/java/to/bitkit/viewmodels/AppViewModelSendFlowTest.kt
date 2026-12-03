@@ -5562,6 +5562,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual invoice Spark cannot cover waits for the node before checking capacity`() = test {
+        val bolt11 = "lnbcrt1manualwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `manual own USDT address explains why sending is blocked`() = test {
         if (!Env.isUsdtEnabled) return@test
         val address = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"
