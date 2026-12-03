@@ -664,6 +664,17 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `unreadable reservation ledger withholds receive addresses and backup ceilings`() = test {
+        reservationData.value = PrivatePaykitReservationData(receiptSourceReadable = false)
+
+        assertTrue(runCatching { sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS) }.isFailure)
+        assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+        assertTrue(sut.backupSnapshot().isFailure)
+        verify(lightningRepo, never()).newAddressInfoForType(any())
+        verify(reservationStore, never()).update(any())
+    }
+
+    @Test
     fun `removeContactAssignments removes selected attribution and preserves unrelated reservations`() = test {
         val historyOnlyKey = "pubky4rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val savedKey = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"

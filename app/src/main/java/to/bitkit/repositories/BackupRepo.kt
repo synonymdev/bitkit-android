@@ -1370,8 +1370,9 @@ class BackupRepo @Inject constructor(
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
-        val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrThrow()
-        val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrThrow()
+        val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrElse { throw BackupIdentityUnavailable(it) }
+        val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides()
+            .getOrElse { throw BackupIdentityUnavailable(it) }
 
         val payload = MetadataBackupV1(
             createdAt = currentTimeMillis(),
@@ -1435,9 +1436,7 @@ class BackupRepo @Inject constructor(
         val privateRepo = privatePaykitRepo.get()
         val privateVersion = privateRepo.backupStateVersion.value
         val paykitSdkBackupState = privateRepo.backupSnapshot().getOrThrow()
-        check(paykitSdkBackupState.state != null || !pubkyRepo.hasIdentityForBackup()) {
-            "Paykit identity is unavailable for backup"
-        }
+        if (paykitSdkBackupState.state == null && pubkyRepo.hasIdentityForBackup()) throw BackupIdentityUnavailable()
         val reservationRepo = privatePaykitAddressReservationRepo.get()
         val reservationVersion = reservationRepo.backupStateVersion.value
         val privateReservations = reservationRepo.backupSnapshot().getOrThrow()
@@ -2084,6 +2083,10 @@ class BackupRepo @Inject constructor(
 
 internal class WalletBackupSnapshotChanged : AppError("Private payment state changed during wallet snapshot")
 
+/** Identity data is unreadable for now: retried with backoff so the backup resumes once it reads again. */
+internal class BackupIdentityUnavailable(cause: Throwable? = null) :
+    AppError("Paykit identity is unavailable for backup", cause)
+
 internal class SparkExitBackupDeferred : AppError("Spark has not connected and synced yet")
 
 internal class BackupStatusWritePending : AppError("Backup changes could not be recorded")
@@ -2128,6 +2131,7 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
         it is PaykitException.Storage && it.code == "profile_removal_in_progress"
     } || when (this) {
         is BackupClientSetupTimeout,
+        is BackupIdentityUnavailable,
         is VssException.ConnectionException,
         is VssException.NetworkException,
         is VssException.StoreException,

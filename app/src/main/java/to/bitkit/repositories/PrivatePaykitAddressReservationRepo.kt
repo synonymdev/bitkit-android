@@ -135,6 +135,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     suspend fun backupSnapshot(): Result<Map<String, Int>?> = withContext(ioDispatcher) {
         runSuspendCatching {
+            requireReadableLedger()
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
             val snapshot = locked { reservationCeilings(it) }
@@ -281,6 +282,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             ensurePublicAddressRestoreComplete()
             quarantineLegacyPublicAddress()
             if (address.isBlank()) return@withLock false
+            requireReadableLedger()
             if (isQuarantinedPublicAddress(address)) return@withLock true
             if (locked { current -> current.publicAssignments.values.any { it.address == address } }) {
                 return@withLock true
@@ -439,6 +441,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         isPublic: Boolean,
     ): Result<String> = withContext(ioDispatcher) {
         runSuspendCatching {
+            requireReadableLedger()
             val addressType = selectedAddressType()
             val addressTypeKey = addressType.toSettingsString()
 
@@ -639,6 +642,11 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
 
     private suspend fun <T> locked(block: suspend (PrivatePaykitReservationData) -> T): T {
         return mutex.withLock { block(ensureLedger()) }
+    }
+
+    /** An unreadable ledger may hold reserved or quarantined addresses: fail closed until a reset replaces it. */
+    private suspend fun requireReadableLedger() = locked {
+        check(it.receiptSourceReadable) { "Address reservation ledger is unreadable" }
     }
 
     private suspend fun persist(data: PrivatePaykitReservationData) {

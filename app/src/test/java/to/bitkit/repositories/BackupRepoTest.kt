@@ -1125,7 +1125,8 @@ class BackupRepoTest : BaseUnitTest() {
         stubMetadataBackupReads()
         val error = AppError("keychain unavailable")
         whenever(pubkyRepo.snapshotSessionBackupState()).thenReturn(Result.failure(error))
-        assertEquals(error, sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+        val failure = assertIs<BackupIdentityUnavailable>(sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+        assertEquals(error.message, failure.cause?.message)
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
 
         stubMetadataBackupReads()
@@ -1138,7 +1139,8 @@ class BackupRepoTest : BaseUnitTest() {
         stubMetadataBackupReads()
         val error = AppError("store unavailable")
         whenever(pubkyRepo.snapshotContactProfileOverrides()).thenReturn(Result.failure(error))
-        assertEquals(error, sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+        val failure = assertIs<BackupIdentityUnavailable>(sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+        assertEquals(error.message, failure.cause?.message)
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
 
         stubMetadataBackupReads()
@@ -3420,6 +3422,42 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
+    }
+
+    @Test
+    fun `automatic wallet backup resumes once the identity can be exported again`() = test {
+        whenever(clock.now()).thenReturn(Instant.fromEpochMilliseconds(3_000))
+        whenever(pubkyRepo.hasIdentityForBackup()).thenReturn(true)
+        val backupStatuses = MutableStateFlow(
+            mapOf(BackupCategory.WALLET to BackupItemStatus(synced = 1_000, required = 2_000)),
+        )
+        val allowWalletClear = CompletableDeferred<Unit>().apply { complete(Unit) }
+        stubBackupStatuses(backupStatuses, allowWalletClear) {}
+        stubBackupObservers()
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(5_000)
+            runCurrent()
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+
+            whenever(privatePaykitRepo.backupSnapshot()).thenReturn(
+                Result.success(PrivatePaykitBackupSnapshot("fresh-sdk-state", 0)),
+            )
+            advanceTimeBy(30_000)
+            runCurrent()
+
+            verify(vssBackupClient, times(1)).putObject(eq(BackupCategory.WALLET.name), any())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `unavailable backup identity is temporary`() {
+        assertTrue(BackupIdentityUnavailable().isTemporaryBackupFailure())
+        assertTrue(BackupIdentityUnavailable(AppError("keychain unavailable")).isTemporaryBackupFailure())
     }
 
     @Test
