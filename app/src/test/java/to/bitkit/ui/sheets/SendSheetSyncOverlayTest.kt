@@ -4,7 +4,9 @@ import org.junit.Test
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendMethod
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SendSheetSyncOverlayTest {
@@ -44,5 +46,36 @@ class SendSheetSyncOverlayTest {
         assertFalse(waitsForNode(true, hasAnyChannels = false, hasUsableChannels = false, sparkCanPay = false))
         assertTrue(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = false, sparkCanPay = false))
         assertFalse(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = true, sparkCanPay = false))
+    }
+
+    @Test
+    fun `recipient steps never wait for the node`() {
+        listOf(SendRoute.Recipient, SendRoute.Address, SendRoute.ContactSelect, SendRoute.QrScanner).forEach {
+            assertTrue(isRecipientStep(it))
+        }
+        listOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.QuickPay).forEach {
+            assertFalse(isRecipientStep(it))
+        }
+    }
+
+    @Test
+    fun `an amountless invoice spark pays uses the entered amount`() {
+        assertEquals(1_000uL, sendInvoiceSats(invoiceSats = 1_000uL, enteredSats = 5uL))
+        assertEquals(5uL, sendInvoiceSats(invoiceSats = 0uL, enteredSats = 5uL))
+        assertNull(sendInvoiceSats(invoiceSats = 0uL, enteredSats = 0uL))
+        assertNull(sendInvoiceSats(invoiceSats = null, enteredSats = 5uL))
+        assertTrue(sparkCanPayInvoice(SendMethod.LIGHTNING, sendInvoiceSats(0uL, 1_000uL), funded))
+    }
+
+    @Test
+    fun `spark takes the amount of an amountless invoice only`() {
+        assertTrue(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 1_000uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, null, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = true, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.ONCHAIN, 0uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(isReady = false)))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(balanceSats = 0uL)))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(isExiting = true)))
     }
 }
