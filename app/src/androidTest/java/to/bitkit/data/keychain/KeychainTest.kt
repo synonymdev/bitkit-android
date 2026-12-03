@@ -152,13 +152,26 @@ class KeychainTest : BaseAndroidTest() {
 
     @Test
     fun wipe_shouldResetLargeValueKey() = test {
-        val largeValueKeyStore = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
-        val encrypted = largeValueKeyStore.encrypt("backup".toByteArray())
+        val key = Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name
+        val storedKey = stringPreferencesKey("${key}_0")
+        try {
+            sut.upsertString(key, "before")
+            val before = requireNotNull(appContext.keychainDataStore.data.first()[storedKey])
 
-        sut.wipe()
+            sut.wipe()
 
-        assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
-        assertFailsWith<Exception> { largeValueKeyStore.decrypt(encrypted) }
+            assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
+            sut.upsertString(key, "after")
+            assertEquals("after", sut.loadString(key))
+            val after = requireNotNull(appContext.keychainDataStore.data.first()[storedKey])
+            assertTrue(after.startsWith(Keychain.LARGE_VALUE_PREFIX))
+            assertFailsWith<Exception> {
+                AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+                    .decrypt(before.removePrefix(Keychain.LARGE_VALUE_PREFIX).fromBase64())
+            }
+        } finally {
+            sut.delete(key)
+        }
     }
 
     @After

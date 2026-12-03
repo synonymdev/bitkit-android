@@ -14,7 +14,18 @@ class AndroidKeyStore(
     private val password: CharArray? = null,
     private val isStrongBoxPreferred: Boolean = true,
 ) {
-    private val type = "AndroidKeyStore"
+    companion object {
+        private const val TYPE = "AndroidKeyStore"
+
+        private fun load() = KeyStore.getInstance(TYPE).apply { load(null) }
+
+        fun containsAlias(alias: String): Boolean = load().containsAlias(alias)
+
+        fun deleteKey(alias: String) {
+            val keyStore = load()
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        }
+    }
 
     private val algorithm = KeyProperties.KEY_ALGORITHM_AES
     private val blockMode = KeyProperties.BLOCK_MODE_GCM
@@ -23,11 +34,7 @@ class AndroidKeyStore(
 
     private val ivLength = 12 // GCM typically uses a 12-byte IV
 
-    private val keyStore by lazy { KeyStore.getInstance(type).apply { load(null) } }
-
-    init {
-        generateKey()
-    }
+    private val keyStore by lazy { load() }
 
     private fun generateKey(alias: String = this.alias) {
         if (keyStore.containsAlias(alias)) return
@@ -39,7 +46,7 @@ class AndroidKeyStore(
     }
 
     private fun generate(isStrongboxBacked: Boolean) {
-        val generator = KeyGenerator.getInstance(algorithm, type)
+        val generator = KeyGenerator.getInstance(algorithm, TYPE)
         generator.init(buildSpec(isStrongboxBacked))
         generator.generateKey()
     }
@@ -96,15 +103,4 @@ class AndroidKeyStore(
 
     @Synchronized
     fun containsAlias(): Boolean = keyStore.containsAlias(alias)
-
-    companion object {
-        private fun load() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-
-        fun containsAlias(alias: String): Boolean = load().containsAlias(alias)
-
-        fun deleteKey(alias: String) {
-            val keyStore = load()
-            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
-        }
-    }
 }
