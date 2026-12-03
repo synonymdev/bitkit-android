@@ -107,6 +107,7 @@ import to.bitkit.services.PaykitReadLane
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.isWalletWipeInProgress
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.usecases.ProfileRemovalCoordinator
@@ -1258,6 +1259,21 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         verifyBlocking(pubkyService) { signIn("secret") }
+    }
+
+    @Test
+    fun `createIdentity stops without signing in when a wallet wipe refuses sign up`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        stubSignupKeys()
+        val wipe = PaykitException.Storage("wallet_wipe_in_progress", "Paykit operation interrupted by wallet wipe")
+        whenever(pubkyService.signUp("secret", "test-homeserver", "test-code")).thenAnswer { throw AppError(wipe) }
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
+        httpClient.close()
+
+        assertTrue(result.exceptionOrNull()?.isWalletWipeInProgress() == true)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
     }
 
     @Test

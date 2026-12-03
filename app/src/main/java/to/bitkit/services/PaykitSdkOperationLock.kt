@@ -12,9 +12,9 @@ import kotlin.coroutines.cancellation.CancellationException
 
 private const val WALLET_WIPE_IN_PROGRESS = "wallet_wipe_in_progress"
 
-/** A wallet wipe refused this SDK call; callers must not fall back to another native call. */
+/** A wallet wipe refused this SDK call, also through `ServiceQueue`'s [to.bitkit.utils.AppError] wrapping. */
 internal fun Throwable.isWalletWipeInProgress() =
-    this is PaykitException.Storage && code == WALLET_WIPE_IN_PROGRESS
+    generateSequence(this) { it.cause }.any { it is PaykitException.Storage && it.code == WALLET_WIPE_IN_PROGRESS }
 
 internal class PaykitSdkOperationLock(
     private val checkRecoveryAccess: suspend () -> Unit = {},
