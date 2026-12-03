@@ -194,6 +194,7 @@ fun SendAmountScreen(
         amountInputViewModel = amountInputViewModel,
         syncNodeVariant = syncNodeVariant,
         currencies = currencies,
+        balances = balances,
         onBack = {
             onEvent(SendEvent.AmountReset)
             onBack()
