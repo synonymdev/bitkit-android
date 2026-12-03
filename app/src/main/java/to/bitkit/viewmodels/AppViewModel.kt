@@ -9230,7 +9230,9 @@ class AppViewModel @Inject constructor(
         val decodedInvoice = currentState.decodedInvoice ?: return
         val bolt11 = decodedInvoice.bolt11
 
-        val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats
+        // The cached limit is re-derived only once the node runs, so Spark's live amount is quoted while it trails
+        val cachedMax = walletRepo.balanceState.value.maxSendLightningSats
+        val maxSendLightning = maxOf(cachedMax, lightningRepo.sparkSendableSats())
         if (maxSendLightning == 0uL) {
             _sendUiState.update { it.copy(estimatedRoutingFee = 0uL) }
             return

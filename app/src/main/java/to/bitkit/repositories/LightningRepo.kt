@@ -3133,6 +3133,9 @@ class LightningRepo @Inject constructor(
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 
+    /** The most Spark can send now, its own fee kept, which the cached Spending limit trails until the node runs. */
+    fun sparkSendableSats(): ULong = sparkRepo.state.value.sendableSats
+
     /** Whether Spark's whole balance covers a withdrawal debiting [debitSats], its fees included. */
     fun canWithdrawWithSpark(debitSats: ULong): Boolean = sparkRepo.canWithdraw(debitSats)
 

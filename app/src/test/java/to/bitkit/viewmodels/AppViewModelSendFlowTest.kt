@@ -5638,6 +5638,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `max routing fee is quoted from Spark while the cached limit trails it`() = test {
+        val bolt11 = "lnbcrt1maxspark"
+        balanceState.value = BalanceState(maxSendLightningSats = 0u)
+        whenever(lightningRepo.sparkSendableSats()).thenReturn(40_000u)
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).thenReturn(Result.success(120u))
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee)
+        advanceUntilIdle()
+
+        assertEquals(120uL, sut.sendUiState.value.estimatedRoutingFee)
+    }
+
+    @Test
     fun `manual own USDT address explains why sending is blocked`() = test {
         if (!Env.isUsdtEnabled) return@test
         val address = "0x18503bD685aF84E6A7bC289898bAa1C3f5d8527E"
