@@ -364,8 +364,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         val isReused = preparedClaim?.account?.setupState == WatchOnlyAccountSetupState.Active
         // The server can hold the claim as soon as it is sent, so a reused account is tracked before delivery and
         // stays tracked whatever the outcome.
-        preparedClaim?.takeIf { isReused && !it.account.isTrackingEnabled }?.let { claim ->
-            runSuspendCatching { watchOnlyAccountRepo.setTrackingEnabled(claim.account.id, enabled = true) }.getOrElse {
+        preparedClaim?.takeIf { isReused }?.let { claim ->
+            runSuspendCatching { watchOnlyAccountRepo.trackReusedAccount(claim.account.id) }.getOrElse {
                 handleApprovalFailure(it, authUrl)
                 return false
             }

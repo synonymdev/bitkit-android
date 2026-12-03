@@ -1430,7 +1430,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(ApprovalState.Success, sut.uiState.value.state)
-        verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(any(), any()) }
+        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(newer.id) }
         verifyBlocking(watchOnlyAccountRepo, never()) { beginAuthorization(any()) }
         verifyBlocking(watchOnlyAccountRepo, never()) { markActive(any()) }
     }
@@ -1547,7 +1547,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()
 
-        verifyBlocking(watchOnlyAccountRepo) { setTrackingEnabled(reused.id, true) }
+        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(reused.id) }
         verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(reused.id, false) }
         verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(any(), any()) }
         verifyBlocking(watchOnlyAccountRepo, never()) { markActive(any()) }
@@ -1584,7 +1584,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()
 
-        verifyBlocking(watchOnlyAccountRepo) { setTrackingEnabled(reused.id, true) }
+        verifyBlocking(watchOnlyAccountRepo) { trackReusedAccount(reused.id) }
         verifyBlocking(watchOnlyAccountRepo, never()) { setTrackingEnabled(reused.id, false) }
         verifyBlocking(watchOnlyAccountRepo, never()) { cancelAuthorization(any(), any()) }
         assertTrue(sut.uiState.value.showsAccountChoice)
@@ -1602,7 +1602,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
             ),
         )
         whenever(watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, "paykit server", reused.id)).thenReturn(prepared)
-        whenever(watchOnlyAccountRepo.setTrackingEnabled(reused.id, true))
+        whenever(watchOnlyAccountRepo.trackReusedAccount(reused.id))
             .thenThrow(IllegalStateException("node stopped"))
         val sut = createSut()
 

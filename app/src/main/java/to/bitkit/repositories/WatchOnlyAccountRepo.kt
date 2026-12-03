@@ -216,16 +216,37 @@ class WatchOnlyAccountRepo @Inject constructor(
             val account = current.firstOrNull { it.id == id } ?: return@withLock
             if (account.setupState != WatchOnlyAccountSetupState.Active) return@withLock
             if (account.isTrackingEnabled == enabled) return@withLock
-
-            setAccountTracking(account, enabled)
-            val saveResult = runSuspendCatching {
-                store.save(current.map { if (it.id == id) it.copy(isTrackingEnabled = enabled) else it })
-            }
-            saveResult.onFailure {
-                runSuspendCatching { setAccountTracking(account, enabled = !enabled) }
-            }
-            saveResult.getOrThrow()
+            saveTracking(current, account, enabled)
         }
+    }
+
+    /** Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet. */
+    suspend fun trackReusedAccount(id: String) = withContext(NonCancellable) {
+        lifecycleCoordinator.withLock {
+            val current = store.load()
+            val account = current.firstOrNull {
+                it.id == id &&
+                    it.walletIndex == lightningService.currentWalletIndex &&
+                    it.setupState == WatchOnlyAccountSetupState.Active
+            } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            if (account.isTrackingEnabled) return@withLock
+            saveTracking(current, account, enabled = true)
+        }
+    }
+
+    private suspend fun saveTracking(
+        current: List<WatchOnlyAccountRecord>,
+        account: WatchOnlyAccountRecord,
+        enabled: Boolean,
+    ) {
+        setAccountTracking(account, enabled)
+        val saveResult = runSuspendCatching {
+            store.save(current.map { if (it.id == account.id) it.copy(isTrackingEnabled = enabled) else it })
+        }
+        saveResult.onFailure {
+            runSuspendCatching { setAccountTracking(account, enabled = !enabled) }
+        }
+        saveResult.getOrThrow()
     }
 
     suspend fun restore(

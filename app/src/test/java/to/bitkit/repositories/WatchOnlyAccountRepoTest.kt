@@ -150,6 +150,21 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `tracking a reused account fails when it is no longer active`() = test {
+        val authorizing = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.Authorizing)
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(authorizing))))
+        whenever(store.load()).thenReturn(listOf(authorizing))
+
+        assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
+            repository(store, lightningService).trackReusedAccount(authorizing.id)
+        }
+        verify(lightningService, never()).node
+        verify(store, never()).update(any())
+    }
+
+    @Test
     fun `current wallet accounts exclude records from other wallets`() = test {
         val currentWalletAccount = account().copy(walletIndex = 1)
         val otherWalletAccount = account().copy(id = "other-account", walletIndex = 0)
