@@ -20,9 +20,9 @@ import to.bitkit.ext.fromBase64
 import to.bitkit.ext.toBase64
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.security.GeneralSecurityException
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
-import javax.crypto.AEADBadTagException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -45,7 +45,6 @@ class Keychain @Inject constructor(
 
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
 
-    /** Holds the multi-MB restore entries off StrongBox, whose ~65 KB/s AES made each pass take ~35 s. */
     private val largeValueKeyStore by lazy {
         AndroidKeyStore(alias = "keychain_large_values", isStrongBoxPreferred = false)
     }
@@ -61,9 +60,8 @@ class Keychain @Inject constructor(
 
     private fun decrypt(key: String, value: ByteArray): ByteArray {
         if (key !in largeValueKeys) return keyStore.decrypt(value)
-        // Entries written before the move to the large-value key still decrypt with the main key.
         return runCatching { largeValueKeyStore.decrypt(value) }.getOrElse {
-            if (it !is AEADBadTagException) throw it
+            if (it !is GeneralSecurityException) throw it
             keyStore.decrypt(value)
         }
     }
