@@ -13,6 +13,7 @@ class AndroidKeyStore(
     private val alias: String,
     private val password: CharArray? = null,
     private val isStrongBoxPreferred: Boolean = true,
+    createsKeyOnInit: Boolean = true,
 ) {
     companion object {
         private const val TYPE = "AndroidKeyStore"
@@ -30,6 +31,10 @@ class AndroidKeyStore(
     private val ivLength = 12 // GCM typically uses a 12-byte IV
 
     private val keyStore get() = load()
+
+    init {
+        if (createsKeyOnInit && !keyStore.containsAlias(alias)) generateKey()
+    }
 
     private fun generateKey() {
         try {
@@ -59,13 +64,7 @@ class AndroidKeyStore(
 
     @Synchronized
     fun encrypt(data: ByteArray): ByteArray {
-        // A freshly loaded keystore returns null only for a missing key: containsAlias also reports false on lookup
-        // errors, and a cached instance keeps a dead binder after a keystore restart on API 28-30
-        val secretKey = keyStore.getKey(alias, password) as SecretKey?
-            ?: run {
-                generateKey()
-                keyStore.getKey(alias, password) as SecretKey
-            }
+        val secretKey = checkNotNull(keyStore.getKey(alias, password) as SecretKey?) { "Missing key '$alias'" }
 
         val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, secretKey) }
         val ciphertext = cipher.doFinal(data)
@@ -96,6 +95,12 @@ class AndroidKeyStore(
     fun resetEncryptionKey() {
         keyStore.deleteEntry(alias)
         generateKey()
+    }
+
+    /** Replaces the key if a lookup error reads it as missing, so call it only where no stored value needs the key. */
+    @Synchronized
+    fun createKeyIfMissing() {
+        if (keyStore.getKey(alias, password) == null) generateKey()
     }
 
     @Synchronized

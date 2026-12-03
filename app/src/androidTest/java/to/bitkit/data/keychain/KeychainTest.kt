@@ -12,6 +12,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -131,7 +132,7 @@ class KeychainTest : BaseAndroidTest() {
             assertEquals(value, sut.loadString(key))
             val stored = requireNotNull(appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")])
             assertTrue(stored.startsWith(Keychain.LARGE_VALUE_PREFIX))
-            val decrypted = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+            val decrypted = largeValueKeyStore()
                 .decrypt(stored.removePrefix(Keychain.LARGE_VALUE_PREFIX).fromBase64())
             assertEquals(value, decrypted.decodeToString())
         } finally {
@@ -169,7 +170,7 @@ class KeychainTest : BaseAndroidTest() {
             val after = requireNotNull(appContext.keychainDataStore.data.first()[storedKey])
             assertTrue(after.startsWith(Keychain.LARGE_VALUE_PREFIX))
             assertFailsWith<Exception> {
-                AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+                largeValueKeyStore()
                     .decrypt(before.removePrefix(Keychain.LARGE_VALUE_PREFIX).fromBase64())
             }
         } finally {
@@ -179,6 +180,7 @@ class KeychainTest : BaseAndroidTest() {
 
     @Test
     fun upsertString_largeValueKeyUnusable_shouldUseMainKey() = test {
+        assumeTrue(largeValueKeys.none(sut::exists))
         val key = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
         val value = "backup"
         try {
@@ -193,16 +195,17 @@ class KeychainTest : BaseAndroidTest() {
             assertEquals(value, sut.loadString(key))
         } finally {
             deleteLargeValueEntries()
-            AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false).deleteKey()
+            largeValueKeyStore().deleteKey()
         }
     }
 
     @Test
     fun loadString_largeValueKeyMissing_shouldFailWithoutCreatingKey() = test {
+        assumeTrue(largeValueKeys.none(sut::exists))
         val key = Keychain.Key.PAYKIT_RECOVERY_BACKUP.name
         try {
             sut.upsertString(key, "backup")
-            AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false).deleteKey()
+            largeValueKeyStore().deleteKey()
 
             assertFailsWith<KeychainError.FailedToLoad> { sut.loadString(key) }
             assertFalse(AndroidKeyStore.containsAlias(Keychain.LARGE_VALUE_ALIAS))
@@ -214,8 +217,7 @@ class KeychainTest : BaseAndroidTest() {
     @Test
     fun loadString_largeValueEntryInOtherSlot_shouldFail() = test {
         val key = "keyTaggedElsewhere"
-        val encrypted = AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
-            .encrypt("".toByteArray())
+        val encrypted = largeValueKeyStore().apply { createKeyIfMissing() }.encrypt("".toByteArray())
         try {
             appContext.keychainDataStore.edit {
                 it[stringPreferencesKey("${key}_0")] = Keychain.LARGE_VALUE_PREFIX + encrypted.toBase64()
@@ -227,14 +229,17 @@ class KeychainTest : BaseAndroidTest() {
         }
     }
 
-    /** The tests that delete the large-value key also drop entries it encrypted, as a wipe would. */
+    private val largeValueKeys = listOf(
+        Keychain.Key.PAYKIT_RECOVERY_BACKUP.name,
+        Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
+        Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name,
+    )
+
+    private fun largeValueKeyStore() =
+        AndroidKeyStore(alias = Keychain.LARGE_VALUE_ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
+
     private suspend fun deleteLargeValueEntries() {
-        val keys = listOf(
-            Keychain.Key.PAYKIT_RECOVERY_BACKUP,
-            Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE,
-            Keychain.Key.USDT_PENDING_BACKUP_RESTORE,
-        )
-        keys.map { it.name }.filter(sut::exists).forEach { sut.delete(it) }
+        largeValueKeys.filter(sut::exists).forEach { sut.delete(it) }
     }
 
     @After

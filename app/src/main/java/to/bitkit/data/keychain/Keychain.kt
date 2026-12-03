@@ -49,7 +49,7 @@ class Keychain @Inject constructor(
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
 
     private val largeValueKeyStore by lazy {
-        AndroidKeyStore(alias = LARGE_VALUE_ALIAS, isStrongBoxPreferred = false)
+        AndroidKeyStore(alias = LARGE_VALUE_ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
     }
 
     private val largeValueKeys = setOf(
@@ -60,12 +60,18 @@ class Keychain @Inject constructor(
 
     private fun encrypt(key: String, value: ByteArray): String {
         if (key !in largeValueKeys) return keyStore.encrypt(value).toBase64()
-        return runCatching { LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64() }.getOrElse {
+        return runCatching {
+            if (!hasLargeValueEntries()) largeValueKeyStore.createKeyIfMissing()
+            LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64()
+        }.getOrElse {
             if (it !is Exception) throw it
             Logger.warn("Failed to encrypt '$key' with the large-value key, using the main key", it, context = TAG)
             keyStore.encrypt(value).toBase64()
         }
     }
+
+    private fun hasLargeValueEntries(): Boolean =
+        snapshot.asMap().values.any { it is String && it.startsWith(LARGE_VALUE_PREFIX) }
 
     private fun decrypt(key: String, stored: String): ByteArray {
         if (!stored.startsWith(LARGE_VALUE_PREFIX)) return keyStore.decrypt(stored.fromBase64())
