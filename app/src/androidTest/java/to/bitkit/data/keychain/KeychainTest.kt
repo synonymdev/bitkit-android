@@ -161,6 +161,7 @@ class KeychainTest : BaseAndroidTest() {
         try {
             sut.upsertString(key, "before")
             val before = requireNotNull(appContext.keychainDataStore.data.first()[storedKey])
+            assertTrue(before.startsWith(Keychain.LARGE_VALUE_PREFIX))
 
             sut.wipe()
 

@@ -58,9 +58,9 @@ class Keychain @Inject constructor(
         Key.USDT_PENDING_BACKUP_RESTORE.name,
     )
 
-    private fun encrypt(key: String, value: ByteArray): String {
+    private fun encrypt(key: String, value: ByteArray, prefs: Preferences): String {
         if (key !in largeValueKeys) return keyStore.encrypt(value).toBase64()
-        val canCreateKey = !hasLargeValueEntries()
+        val canCreateKey = !hasLargeValueEntries(prefs)
         return runCatching {
             if (canCreateKey) largeValueKeyStore.createKeyIfMissing()
             LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64()
@@ -71,8 +71,8 @@ class Keychain @Inject constructor(
         }
     }
 
-    private fun hasLargeValueEntries(): Boolean =
-        snapshot.asMap().values.any { it is String && it.startsWith(LARGE_VALUE_PREFIX) }
+    private fun hasLargeValueEntries(prefs: Preferences): Boolean =
+        prefs.asMap().values.any { it is String && it.startsWith(LARGE_VALUE_PREFIX) }
 
     private fun decrypt(key: String, stored: String): ByteArray {
         if (!stored.startsWith(LARGE_VALUE_PREFIX)) return keyStore.decrypt(stored.fromBase64())
@@ -127,7 +127,7 @@ class Keychain @Inject constructor(
 
         fun upsert(key: String, value: ByteArray) {
             try {
-                val encryptedValue = encrypt(key, value)
+                val encryptedValue = encrypt(key, value, blockingSnapshot)
                 runBlocking {
                     keychain.edit { it[key.indexedBlocking] = encryptedValue }
                 }
@@ -159,7 +159,7 @@ class Keychain @Inject constructor(
         if (exists(key)) throw KeychainError.FailedToSaveAlreadyExists(key)
 
         try {
-            val encryptedValue = encrypt(key, value)
+            val encryptedValue = encrypt(key, value, keychain.data.first())
             keychain.edit { it[key.indexed] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
@@ -179,7 +179,7 @@ class Keychain @Inject constructor(
 
     private suspend fun upsertIndexed(key: String, value: String, indexedKey: Preferences.Key<String>) {
         try {
-            val encryptedValue = encrypt(key, value.toByteArray())
+            val encryptedValue = encrypt(key, value.toByteArray(), keychain.data.first())
             keychain.edit { it[indexedKey] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
