@@ -30,6 +30,7 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
     @Test
     fun `loads the accounts and syncs the wallet`() = test {
         stubNodeRunning(true)
+        whenever(lightningService.reconcileWatchOnlyAccounts(syncAfterReconcile = false)).thenReturn(true)
         whenever(walletRepo.syncNodeAndWallet(any())).thenReturn(Result.success(Unit))
 
         val result = worker().doWork()
@@ -47,6 +48,17 @@ class WatchOnlyAccountsWorkerTest : BaseUnitTest() {
 
         assertEquals(ListenableWorker.Result.success(), result)
         verifyBlocking(lightningService, never()) { reconcileWatchOnlyAccounts(any()) }
+    }
+
+    @Test
+    fun `skips the sync when the node stopped before the accounts loaded`() = test {
+        stubNodeRunning(true)
+        whenever(lightningService.reconcileWatchOnlyAccounts(syncAfterReconcile = false)).thenReturn(false)
+
+        val result = worker().doWork()
+
+        assertEquals(ListenableWorker.Result.success(), result)
+        verifyBlocking(walletRepo, never()) { syncNodeAndWallet(any()) }
     }
 
     @Test

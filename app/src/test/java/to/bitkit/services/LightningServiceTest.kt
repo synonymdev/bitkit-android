@@ -1230,6 +1230,19 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pending removal alone queues the account worker`() = test {
+        val removedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(
+                accounts = emptyList(),
+                accountsPendingRemoval = listOf(removedAccount),
+            ),
+        )
+
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
+    }
+
+    @Test
     fun `restore reconciliation unloads replaced account and loads restored account`() = test {
         val replacedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val restoredAccount = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)

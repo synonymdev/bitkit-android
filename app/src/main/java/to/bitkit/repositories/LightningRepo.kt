@@ -542,7 +542,6 @@ class LightningRepo @Inject constructor(
                 }
 
                 lightningService.start(timeout, ::onEvent)
-                queueWatchOnlyAccountsLoad()
 
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
                 listPaymentsKeepingSendHashes()
@@ -562,6 +561,10 @@ class LightningRepo @Inject constructor(
                     shouldRestartForGraphReset = true
                     return@withLock Result.success(Unit)
                 }
+
+                // Queued once the node runs and keeps its graph, so the worker neither syncs a node not yet running nor
+                // holds the LDK queue ahead of a graph reset.
+                queueWatchOnlyAccountsLoad()
 
                 // Post-startup tasks (non-blocking)
                 disconnectIdlePeers().onFailure {

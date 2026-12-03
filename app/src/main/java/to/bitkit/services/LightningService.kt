@@ -15,7 +15,6 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -545,18 +544,29 @@ class LightningService internal constructor(
     /**
      * Loads the current wallet's Paykit Server accounts into the running node and unloads the ones it no longer wants.
      * Each account loads in its own LDK queue hop and lock hold: one takes about 2 s, and sends and Pubky auth
-     * approvals must not wait behind all of them.
+     * approvals must not wait behind all of them. Returns false when no node ran or it stopped before the accounts
+     * loaded.
      */
-    suspend fun reconcileWatchOnlyAccounts(syncAfterReconcile: Boolean = true) {
-        val node = node ?: return
-        val configs = watchOnlyAccountLifecycleCoordinator.withLock { unloadUnwantedWatchOnlyAccounts(node) } ?: return
+    suspend fun reconcileWatchOnlyAccounts(syncAfterReconcile: Boolean = true): Boolean {
+        val node = node ?: return false
+        val configs = runSuspendCatching {
+            watchOnlyAccountLifecycleCoordinator.withLock { unloadUnwantedWatchOnlyAccounts(node) }
+        }.onFailure {
+            Logger.error("Failed to unload Paykit Server accounts", it, context = TAG)
+        }.getOrThrow() ?: return false
 
         // One account the node rejects must not keep the others from loading. A transient failure is rethrown ahead of
         // a rejected xpub so the caller retries it.
-        val failures = configs.mapNotNull { config ->
-            runSuspendCatching { loadWatchOnlyAccount(node, config) }.exceptionOrNull()?.also {
-                Logger.error("Failed to load Paykit Server account '${config.accountIndex}'", it, context = TAG)
-            }
+        val failures = mutableListOf<Throwable>()
+        for (config in configs) {
+            val isLoaded = runSuspendCatching { loadWatchOnlyAccount(node, config) }
+                .onFailure {
+                    Logger.error("Failed to load Paykit Server account '${config.accountIndex}'", it, context = TAG)
+                    failures += it
+                }
+                .getOrDefault(true)
+            // The node was stopped or replaced; nothing more loads into it.
+            if (!isLoaded) return false
         }
         val retryable = failures.firstOrNull { !it.isRejectedPaykitServerAccount() }
         (retryable ?: failures.firstOrNull())?.let { throw it }
@@ -566,11 +576,21 @@ class LightningService internal constructor(
                 if (this@LightningService.node === node && node.status().isRunning) node.syncWallets()
             }
         }
+        return true
     }
 
-    /** Whether the current wallet tracks any Paykit Server account, which the node loads after start. */
-    suspend fun hasTrackedWatchOnlyAccounts(): Boolean =
-        enabledOnchainWalletAccountConfigs(watchOnlyAccountStore.load(), currentWalletIndex).isNotEmpty()
+    /**
+     * Whether the current wallet tracks any Paykit Server account or has one pending removal, which the node loads or
+     * unloads after start. Reads under the
+     * lifecycle lock so an approval that began before the node ran has saved its tracking first.
+     */
+    suspend fun hasTrackedWatchOnlyAccounts(): Boolean = watchOnlyAccountLifecycleCoordinator.withLock {
+        val walletIndex = currentWalletIndex
+        val state = watchOnlyAccountStore.loadReconciliationState()
+        // A restore can leave removals pending that only the worker completes.
+        state.accountsPendingRemoval.any { it.walletIndex == walletIndex } ||
+            enabledOnchainWalletAccountConfigs(state.accounts, walletIndex).isNotEmpty()
+    }
 
     /**
      * Unloads the accounts the store no longer wants and completes their pending removal in the same lock hold, so a
@@ -607,13 +627,14 @@ class LightningService internal constructor(
         return desiredConfigs
     }
 
-    private suspend fun loadWatchOnlyAccount(node: Node, config: OnchainWalletAccountConfig) =
+    /** Returns false when `node` was stopped or replaced before the account loaded. */
+    private suspend fun loadWatchOnlyAccount(node: Node, config: OnchainWalletAccountConfig): Boolean =
         watchOnlyAccountLifecycleCoordinator.withLock {
             // Tracking may have been turned off while the accounts before this one loaded.
             val records = watchOnlyAccountStore.loadReconciliationState().accounts
-            if (config !in enabledOnchainWalletAccountConfigs(records, currentWalletIndex)) return@withLock
+            if (config !in enabledOnchainWalletAccountConfigs(records, currentWalletIndex)) return@withLock true
             ServiceQueue.LDK.background(ldkQueue) {
-                if (this@LightningService.node !== node) return@background
+                if (this@LightningService.node !== node) return@background false
                 val isTracked = node.listOnchainWalletAccounts().any {
                     it.addressType == config.addressType && it.accountIndex == config.accountIndex
                 }
@@ -625,6 +646,7 @@ class LightningService internal constructor(
                     config.accountIndex,
                     WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
                 )
+                true
             }
         }
 
