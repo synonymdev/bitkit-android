@@ -94,15 +94,13 @@ class AndroidKeyStore(
 
     @Synchronized
     fun resetEncryptionKey() {
-        if (keyStore.containsAlias(alias)) {
-            keyStore.deleteEntry(alias)
-        }
+        keyStore.deleteEntry(alias)
         generateKey()
     }
 
     @Synchronized
     fun deleteKey() {
-        if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        keyStore.deleteEntry(alias)
     }
 
     @Synchronized
