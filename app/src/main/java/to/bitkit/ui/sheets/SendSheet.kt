@@ -57,6 +57,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.repositories.SparkState
+import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.SyncNodeVariant
 import to.bitkit.ui.components.SyncNodeView
@@ -219,6 +220,7 @@ fun SendSheet(
     val isOffline by remember { derivedStateOf { connectivityState != ConnectivityState.CONNECTED } }
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
+    val isWaitingForNode by appViewModel.isSendWaitingForNode.collectAsStateWithLifecycle()
     val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
@@ -519,6 +521,14 @@ fun SendSheet(
                         },
                         canGoBack = startDestination != SendRoute.Amount || uiState.isPaymentRequest,
                         syncNodeVariant = syncNodeVariant,
+                        // The cached limit is not refreshed while the node is down; only Spark can pay then
+                        balances = LocalBalances.current.let { balances ->
+                            if (sparkTakesAmount && !lightningState.nodeLifecycleState.isRunning()) {
+                                balances.copy(maxSendLightningSats = sparkState.sendableSats)
+                            } else {
+                                balances
+                            }
+                        },
                         onBack = {
                             if (!navController.popBackStack()) {
                                 appViewModel.hideSheet()
@@ -1004,7 +1014,8 @@ fun SendSheet(
         }
 
         AnimatedVisibility(
-            visible = shouldShowSyncOverlay && !isRecipientStep && !isOffline,
+            // A recipient step shows it only while a scanned payment waits for the node
+            visible = (if (isRecipientStep) isWaitingForNode else shouldShowSyncOverlay) && !isOffline,
             enter = fadeIn(),
             exit = fadeOut(),
         ) {

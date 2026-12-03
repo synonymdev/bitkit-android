@@ -434,6 +434,12 @@ class AppViewModel @Inject constructor(
      * usable channel: a running node only publishes its current channels, which the send limit reads, and a node not
      * running yet is skipped, so a payment opened right after launch does not wait for the node to start.
      */
+    /** Scanned payments Spark can't cover that wait for the node or a usable channel before they can be reviewed. */
+    private val _isSendWaitingForNode = MutableStateFlow(0)
+    val isSendWaitingForNode: StateFlow<Boolean> = _isSendWaitingForNode
+        .map { it > 0 }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     private suspend fun waitForUsableChannels(
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
         amountSats: ULong? = null,
@@ -441,7 +447,16 @@ class AppViewModel @Inject constructor(
         requireCurrentPaymentPreparation(walletGeneration)
         val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         val sparkCovers = amountSats != null && lightningRepo.canSendWithSpark(amountSats)
-        if (isNodeRunning || !sparkCovers) lightningRepo.waitForUsableChannels(awaitUsable = !sparkCovers)
+        if (isNodeRunning || !sparkCovers) {
+            // Only waits Spark doesn't skip are shown: the recipient steps have no overlay of their own
+            val showsWait = !sparkCovers
+            if (showsWait) _isSendWaitingForNode.update { it + 1 }
+            try {
+                lightningRepo.waitForUsableChannels(awaitUsable = !sparkCovers)
+            } finally {
+                if (showsWait) _isSendWaitingForNode.update { it - 1 }
+            }
+        }
         requireCurrentPaymentPreparation(walletGeneration)
         walletRepo.refreshMaxSendLightning()
         requireCurrentPaymentPreparation(walletGeneration)
