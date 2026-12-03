@@ -27,6 +27,7 @@ import kotlin.random.Random
 const val ID_NOTIFICATION_SKIPPED = -1
 const val ID_NOTIFICATION_NODE = 1
 const val ID_NOTIFICATION_WAKE = 2
+const val ID_NOTIFICATION_WATCH_ONLY_ACCOUNTS = 3
 const val EXTRA_PAYKIT_SUBSCRIPTION_PAYMENT_DUE = "paykit_subscription_payment_due"
 const val EXTRA_PAYKIT_PAYER_IDENTITY = "paykit_payer_identity"
 const val EXTRA_PAYKIT_PAYMENT_REQUEST_ID = "paykit_payment_request_id"

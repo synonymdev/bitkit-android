@@ -148,6 +148,7 @@ class LightningRepo @Inject constructor(
     private val urlValidator: UrlValidator,
     private val electrumProbeService: ElectrumProbeService,
     private val sparkRepo: SparkRepo,
+    private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -537,14 +538,11 @@ class LightningRepo @Inject constructor(
 
                 if (lightningService.status?.isRunning == true) {
                     Logger.info("LDK node already running", context = TAG)
-                    runSuspendCatching { lightningService.reconcileWatchOnlyAccounts() }
-                        .onFailure {
-                            Logger.warn("Failed to reconcile Paykit Server accounts during startup", it, context = TAG)
-                        }
                     return@withLock adoptRunningNode()
                 }
 
                 lightningService.start(timeout, ::onEvent)
+                queueWatchOnlyAccountsLoad()
 
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
                 listPaymentsKeepingSendHashes()
@@ -663,10 +661,18 @@ class LightningRepo @Inject constructor(
 
     private suspend fun adoptRunningNode(): Result<Unit> {
         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
+    }
+
+    /** Queues the load of the Paykit Server accounts, which the node is built without, when the wallet tracks any. */
+    private suspend fun queueWatchOnlyAccountsLoad() {
+        runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
+            .onFailure { Logger.warn("Failed to read tracked Paykit Server accounts", it, context = TAG) }
+            .onSuccess { if (it) watchOnlyAccountsWork.schedule() }
     }
 
     private suspend fun releaseUnsavedConfigNode() {

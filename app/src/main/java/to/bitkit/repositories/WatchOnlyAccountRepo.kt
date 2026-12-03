@@ -231,8 +231,7 @@ class WatchOnlyAccountRepo @Inject constructor(
 
     /**
      * Applies [enabled] to the running node. Without a node (stopped, or being rebuilt after the app returned to the
-     * foreground) only the store changes: the next build loads tracked accounts from it, and
-     * [LightningService.reconcileWatchOnlyAccounts] on start adds or removes any account the build missed.
+     * foreground) only the store changes: [WatchOnlyAccountsWorker] loads the tracked accounts after the next start.
      *
      * The node is checked before queueing because a rebuild holds the LDK queue for the whole build while the node is
      * still null; checking only inside the queue would make the approval wait for the build.
