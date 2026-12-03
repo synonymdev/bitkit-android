@@ -53,6 +53,7 @@ import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
+import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -134,6 +135,7 @@ import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
+import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 
 @OptIn(kotlin.time.ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class LightningRepoTest : BaseUnitTest() {
@@ -201,6 +203,21 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
         )
+    }
+
+    @Test
+    fun `hasAdditionalWallets counts wallets besides the primary and reports a failed read`() = test {
+        val primary = OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u)
+        val derived = OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 1u)
+
+        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(listOf(primary))
+        assertEquals(false, sut.hasAdditionalWallets().getOrNull())
+
+        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(listOf(primary, derived))
+        assertEquals(true, sut.hasAdditionalWallets().getOrNull())
+
+        whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw ServiceError.NodeNotSetup() }
+        assertTrue(sut.hasAdditionalWallets().isFailure)
     }
 
     @Test
