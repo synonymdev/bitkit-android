@@ -12,6 +12,7 @@ import javax.crypto.spec.GCMParameterSpec
 class AndroidKeyStore(
     private val alias: String,
     private val password: CharArray? = null,
+    private val isStrongBoxPreferred: Boolean = true,
 ) {
     private val type = "AndroidKeyStore"
 
@@ -29,17 +30,18 @@ class AndroidKeyStore(
     }
 
     private fun generateKey(alias: String = this.alias) {
-        if (!keyStore.containsAlias(alias)) {
-            try {
-                val generator = KeyGenerator.getInstance(algorithm, type)
-                generator.init(buildSpec(isStrongboxBacked = true))
-                generator.generateKey()
-            } catch (_: StrongBoxUnavailableException) {
-                val generator = KeyGenerator.getInstance(algorithm, type)
-                generator.init(buildSpec(isStrongboxBacked = false))
-                generator.generateKey()
-            }
+        if (keyStore.containsAlias(alias)) return
+        try {
+            generate(isStrongboxBacked = isStrongBoxPreferred)
+        } catch (_: StrongBoxUnavailableException) {
+            generate(isStrongboxBacked = false)
         }
+    }
+
+    private fun generate(isStrongboxBacked: Boolean) {
+        val generator = KeyGenerator.getInstance(algorithm, type)
+        generator.init(buildSpec(isStrongboxBacked))
+        generator.generateKey()
     }
 
     private fun buildSpec(isStrongboxBacked: Boolean): KeyGenParameterSpec {

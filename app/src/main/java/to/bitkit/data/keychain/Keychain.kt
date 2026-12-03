@@ -1,6 +1,7 @@
 package to.bitkit.data.keychain
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -21,11 +22,13 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import javax.crypto.AEADBadTagException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 
-private val Context.keychainDataStore: DataStore<Preferences> by preferencesDataStore(
+@VisibleForTesting
+internal val Context.keychainDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "keychain"
 )
 
@@ -41,6 +44,29 @@ class Keychain @Inject constructor(
     }
 
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
+
+    /** Holds the multi-MB restore entries off StrongBox, whose ~65 KB/s AES made each pass take ~35 s. */
+    private val largeValueKeyStore by lazy {
+        AndroidKeyStore(alias = "keychain_large_values", isStrongBoxPreferred = false)
+    }
+
+    private val largeValueKeys = setOf(
+        Key.PAYKIT_RECOVERY_BACKUP.name,
+        Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
+        Key.USDT_PENDING_BACKUP_RESTORE.name,
+    )
+
+    private fun encrypt(key: String, value: ByteArray): ByteArray =
+        if (key in largeValueKeys) largeValueKeyStore.encrypt(value) else keyStore.encrypt(value)
+
+    private fun decrypt(key: String, value: ByteArray): ByteArray {
+        if (key !in largeValueKeys) return keyStore.decrypt(value)
+        // Entries written before the move to the large-value key still decrypt with the main key.
+        return runCatching { largeValueKeyStore.decrypt(value) }.getOrElse {
+            if (it !is AEADBadTagException) throw it
+            keyStore.decrypt(value)
+        }
+    }
 
     @Suppress("MemberNameEqualsClassName")
     private val keychain = context.keychainDataStore
@@ -64,7 +90,7 @@ class Keychain @Inject constructor(
     private fun loadIndexed(key: String, indexedKey: Preferences.Key<String>): ByteArray? {
         try {
             return snapshot[indexedKey]?.fromBase64()?.let {
-                keyStore.decrypt(it)
+                decrypt(key, it)
             }
         } catch (c: CancellationException) {
             throw c
@@ -81,7 +107,7 @@ class Keychain @Inject constructor(
         fun load(key: String): ByteArray? {
             try {
                 return blockingSnapshot[key.indexedBlocking]?.fromBase64()?.let {
-                    keyStore.decrypt(it)
+                    decrypt(key, it)
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -93,7 +119,7 @@ class Keychain @Inject constructor(
 
         fun upsert(key: String, value: ByteArray) {
             try {
-                val encryptedValue = keyStore.encrypt(value)
+                val encryptedValue = encrypt(key, value)
                 runBlocking {
                     keychain.edit { it[key.indexedBlocking] = encryptedValue.toBase64() }
                 }
@@ -125,7 +151,7 @@ class Keychain @Inject constructor(
         if (exists(key)) throw KeychainError.FailedToSaveAlreadyExists(key)
 
         try {
-            val encryptedValue = keyStore.encrypt(value)
+            val encryptedValue = encrypt(key, value)
             keychain.edit { it[key.indexed] = encryptedValue.toBase64() }
         } catch (c: CancellationException) {
             throw c
@@ -145,7 +171,7 @@ class Keychain @Inject constructor(
 
     private suspend fun upsertIndexed(key: String, value: String, indexedKey: Preferences.Key<String>) {
         try {
-            val encryptedValue = keyStore.encrypt(value.toByteArray())
+            val encryptedValue = encrypt(key, value.toByteArray())
             keychain.edit { it[indexedKey] = encryptedValue.toBase64() }
         } catch (c: CancellationException) {
             throw c
@@ -182,6 +208,7 @@ class Keychain @Inject constructor(
         val keys = snapshot.asMap().keys
         keychain.edit { it.clear() }
         keyStore.resetEncryptionKey()
+        largeValueKeyStore.resetEncryptionKey()
         val count = keys.size
 
         Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)

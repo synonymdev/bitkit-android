@@ -1,6 +1,8 @@
 package to.bitkit.data.keychain
 
 import android.content.Context
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -13,6 +15,8 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import to.bitkit.data.AppDb
 import to.bitkit.data.entities.ConfigEntity
+import to.bitkit.ext.fromBase64
+import to.bitkit.ext.toBase64
 import to.bitkit.test.BaseAndroidTest
 import to.bitkit.test.annotations.DeviceIntegration
 import to.bitkit.test.annotations.DeviceStorageIntegration
@@ -110,6 +114,30 @@ class KeychainTest : BaseAndroidTest() {
         val result = sut.pinAttemptsRemaining().first()
 
         assertEquals(attemptsRemaining, result.toString())
+    }
+
+    @Test
+    fun upsertString_largeValueKey_loadString() = test {
+        val key = Keychain.Key.PAYKIT_RECOVERY_BACKUP.name
+        val value = "a".repeat(1_000_000)
+
+        sut.upsertString(key, value)
+
+        assertEquals(value, sut.loadString(key))
+        val stored = appContext.keychainDataStore.data.first()[stringPreferencesKey("${key}_0")]
+        val decrypted = AndroidKeyStore(alias = "keychain_large_values", isStrongBoxPreferred = false)
+            .decrypt(requireNotNull(stored).fromBase64())
+        assertEquals(value, decrypted.decodeToString())
+    }
+
+    @Test
+    fun loadString_largeValueKeyWrittenWithMainKey_shouldDecrypt() = test {
+        val key = Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name
+        val value = "retained backup"
+        val encrypted = AndroidKeyStore(alias = "keychain").encrypt(value.toByteArray())
+        appContext.keychainDataStore.edit { it[stringPreferencesKey("${key}_0")] = encrypted.toBase64() }
+
+        assertEquals(value, sut.loadString(key))
     }
 
     @After
