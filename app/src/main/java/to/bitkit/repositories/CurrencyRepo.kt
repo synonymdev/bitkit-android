@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -84,6 +85,8 @@ class CurrencyRepo @Inject constructor(
     private fun startPolling() {
         repoScope.launch {
             fxRatePollingFlow.collect {
+                // Android blocks a backgrounded app's network, so a refresh there only fails; ON_START refreshes
+                if (App.currentActivity?.hasStartedActivity == false) return@collect
                 refresh()
             }
         }

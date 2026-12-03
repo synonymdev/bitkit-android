@@ -48,6 +48,7 @@ import kotlinx.serialization.Serializable
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentId
+import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -1024,7 +1025,15 @@ class SparkRepo @Inject constructor(
         val info = runSuspendCatching { sparkService.getInfo() }
             .onFailure { Logger.warn("Failed to read Spark's sync state", it, context = TAG) }
             .getOrNull() ?: return false
-        info.lastSyncError?.let { Logger.warn("Spark's last sync failed: '$it'", context = TAG) }
+        info.lastSyncError?.let {
+            // Spark keeps syncing in the background, where Android blocks the app's network, so a failure there is
+            // expected and not a fault to warn about
+            if (App.currentActivity?.hasStartedActivity == false) {
+                Logger.debug("Spark's last sync failed in the background: '$it'", context = TAG)
+            } else {
+                Logger.warn("Spark's last sync failed: '$it'", context = TAG)
+            }
+        }
         val syncedAt = info.lastSyncedAt
         return info.lastSyncError == null && syncedAt != null && (seconds == null || syncedAt > seconds)
     }

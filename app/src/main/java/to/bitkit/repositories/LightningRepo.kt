@@ -291,8 +291,12 @@ class LightningRepo @Inject constructor(
                 delay(SYNC_RETRY_DELAY_MS)
                 if (restartStoppedNode()) return@launch
                 Logger.info("Retrying sync after failure", context = TAG)
-                sync().onSuccess {
-                    Logger.info("Sync retry succeeded", context = TAG)
+                runSync().onSuccess {
+                    when (it) {
+                        SyncRun.Synced -> Logger.info("Sync retry succeeded", context = TAG)
+                        // The sync in progress runs once more for it, and its outcome decides the next check
+                        SyncRun.Deferred -> Logger.info("Sync retry deferred to the sync in progress", context = TAG)
+                    }
                 }.onFailure {
                     Logger.warn("Sync retry failed, will retry in ${SYNC_RETRY_DELAY_MS / 1000}s", it, context = TAG)
                 }
@@ -946,12 +950,17 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    suspend fun sync(): Result<Unit> = executeWhenNodeRunning("sync") {
+    suspend fun sync(): Result<Unit> = runSync().map { }
+
+    /** Whether a sync ran, or was left to the one in progress, which runs once more after it ends. */
+    private enum class SyncRun { Synced, Deferred }
+
+    private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
         // If sync is in progress, mark pending and skip
         if (!syncMutex.tryLock()) {
             syncPending.set(true)
             Logger.verbose("Sync in progress, pending sync marked", context = TAG)
-            return@executeWhenNodeRunning Result.success(Unit)
+            return@executeWhenNodeRunning Result.success(SyncRun.Deferred)
         }
 
         runCatching {
@@ -969,6 +978,7 @@ class LightningRepo @Inject constructor(
                 }
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
+            SyncRun.Synced
         }.also {
             _lightningState.update { state -> state.copy(isSyncingWallet = false) }
             syncMutex.unlock()
