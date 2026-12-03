@@ -47,6 +47,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.async.appScope
+import to.bitkit.data.PUBKY_IMAGE_MAX_BYTES
 import to.bitkit.data.ProfileRemovalPending
 import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.PubkyCachedProfile
@@ -241,7 +242,6 @@ class PubkyRepo @Inject constructor(
         private const val PUBKY_APP_NAME_MAX_LENGTH = 50
         private const val PUBKY_APP_BIO_MAX_LENGTH = 160
         private const val PUBKY_APP_LINKS_MAX_COUNT = 5
-        private const val PUBKY_APP_AVATAR_MAX_BYTES = 5_242_880uL
     }
 
     private val scope = appScope(ioDispatcher, TAG)
@@ -1891,7 +1891,7 @@ class PubkyRepo @Inject constructor(
         generation: Long,
     ): PubkyProfileSnapshot? = runSuspendCatching {
         val publicKey = signIn.publicKey
-        val bytes = pubkyService.fetchFile(uri, PUBKY_APP_AVATAR_MAX_BYTES)
+        val bytes = pubkyService.fetchFile(uri, PUBKY_IMAGE_MAX_BYTES)
         val contentType = when (uri.substringAfterLast('.').lowercase()) {
             "png" -> "image/png"
             "webp" -> "image/webp"
