@@ -50,7 +50,14 @@ class SendSheetSyncOverlayTest {
 
     @Test
     fun `recipient steps never wait for the node`() {
-        listOf(SendRoute.Recipient, SendRoute.Address, SendRoute.ContactSelect, SendRoute.QrScanner).forEach {
+        // Coming Soon is Contact's fallback while Paykit is off, so it shows at once too
+        listOf(
+            SendRoute.Recipient,
+            SendRoute.Address,
+            SendRoute.ContactSelect,
+            SendRoute.QrScanner,
+            SendRoute.ComingSoon,
+        ).forEach {
             assertTrue(isRecipientStep(it))
         }
         listOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.QuickPay).forEach {

@@ -166,13 +166,13 @@ internal fun waitsForNode(
  * node, and a Lightning invoice Spark can pay must reach it, so the sync overlay waits for the next step.
  */
 internal fun isRecipientStep(route: SendRoute): Boolean = when (route) {
-    SendRoute.Recipient, SendRoute.Address, SendRoute.ContactSelect, SendRoute.QrScanner -> true
+    SendRoute.Recipient, SendRoute.Address, SendRoute.ContactSelect, SendRoute.QrScanner, SendRoute.ComingSoon -> true
     else -> false
 }
 
 internal fun NavDestination.isRecipientStep(): Boolean =
     hasRoute<SendRoute.Recipient>() || hasRoute<SendRoute.Address>() ||
-        hasRoute<SendRoute.ContactSelect>() || hasRoute<SendRoute.QrScanner>()
+        hasRoute<SendRoute.ContactSelect>() || hasRoute<SendRoute.QrScanner>() || hasRoute<SendRoute.ComingSoon>()
 
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
