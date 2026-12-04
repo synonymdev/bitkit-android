@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
@@ -472,12 +474,32 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `a balance read while the wallet is wiped is dropped`() = test {
-        whenever(sparkService.isWiping).thenReturn(true)
+        whenever(sparkService.wipeToken()).thenReturn(null)
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
 
         sut.refreshBalance()
 
         assertNull(sut.walletState.value.balanceSats)
+        verify(sparkService, never()).getInfo()
+    }
+
+    @Test
+    fun `a balance read that outlives a wipe and restore is dropped`() = test {
+        whenever(sparkService.getInfo()).thenReturn(info(500uL))
+        sut.refreshBalance()
+
+        val heldRead = CompletableDeferred<Unit>()
+        whenever(sparkService.getInfo()).doSuspendableAnswer {
+            heldRead.await()
+            info(21_000uL)
+        }
+        val staleRead = async { sut.refreshBalance() }
+        runCurrent()
+        whenever(sparkService.isCurrent(0)).thenReturn(false)
+        heldRead.complete(Unit)
+        staleRead.await()
+
+        assertEquals(500uL, sut.walletState.value.balanceSats)
     }
 
     @Test

@@ -370,12 +370,15 @@ class WalletRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to disconnect wallet", it, context = TAG) }
             .isSuccess
 
-    /** Loads the balance from Spark. A balance read while the wallet is wiped is dropped. */
+    /**
+     * Loads the balance from Spark. A read that a wipe began or ended during is dropped: it can belong to the removed
+     * wallet and finish after another one is restored, so checking for a wipe in progress alone is not enough.
+     */
     suspend fun refreshBalance(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            if (sparkService.isWiping) return@runSuspendCatching
+            val wipeToken = sparkService.wipeToken() ?: return@runSuspendCatching
             val balance = sparkService.getInfo().balanceSats
-            _walletState.update { if (sparkService.isWiping) it else it.copy(balanceSats = balance) }
+            _walletState.update { if (sparkService.isCurrent(wipeToken)) it.copy(balanceSats = balance) else it }
         }
     }
 
