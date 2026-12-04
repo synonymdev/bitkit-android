@@ -10,7 +10,7 @@ import kotlin.test.assertEquals
 class TileStateTest {
     @Test
     fun `without a wallet the tile only opens the app`() {
-        assertEquals(TileState.SignedOut, tileState(hasWallet = false, WalletState(WalletStatus.Idle), Locale.US))
+        assertEquals(TileState.SignedOut, tile(WalletState(WalletStatus.Idle), hasWallet = false))
     }
 
     @Test
@@ -19,11 +19,11 @@ class TileStateTest {
 
         assertEquals(
             TileState.SignedOut,
-            tileState(hasWallet = true, synced.copy(status = WalletStatus.Missing), Locale.US),
+            tile(synced.copy(status = WalletStatus.Missing)),
         )
         assertEquals(
             TileState.SignedOut,
-            tileState(hasWallet = true, synced.copy(status = WalletStatus.Removed), Locale.US),
+            tile(synced.copy(status = WalletStatus.Removed)),
         )
     }
 
@@ -33,7 +33,7 @@ class TileStateTest {
 
         assertEquals(
             TileState.Wallet(DisplayAmount("₿", "125 000")),
-            tileState(hasWallet = true, wallet, Locale.US),
+            tile(wallet),
         )
     }
 
@@ -43,9 +43,9 @@ class TileStateTest {
         val unsynced = WalletState(WalletStatus.Connecting, balanceSats = 0uL, hasSynced = false)
         val failed = WalletState(WalletStatus.Error, balanceSats = 5_000uL, hasSynced = false)
 
-        assertEquals(TileState.Wallet(balance = null), tileState(hasWallet = true, notLoaded, Locale.US))
-        assertEquals(TileState.Wallet(balance = null), tileState(hasWallet = true, unsynced, Locale.US))
-        assertEquals(TileState.Wallet(balance = null), tileState(hasWallet = true, failed, Locale.US))
+        assertEquals(TileState.Wallet(balance = null), tile(notLoaded))
+        assertEquals(TileState.Wallet(balance = null), tile(unsynced))
+        assertEquals(TileState.Wallet(balance = null), tile(failed))
     }
 
     @Test
@@ -53,14 +53,24 @@ class TileStateTest {
         val paused = WalletState(WalletStatus.Paused, balanceSats = 1_000uL, hasSynced = true)
         val offline = paused.copy(status = WalletStatus.Offline)
 
-        assertEquals(TileState.Wallet(DisplayAmount("₿", "1 000")), tileState(hasWallet = true, paused, Locale.US))
-        assertEquals(TileState.Wallet(DisplayAmount("₿", "1 000")), tileState(hasWallet = true, offline, Locale.US))
+        assertEquals(TileState.Wallet(DisplayAmount("₿", "1 000")), tile(paused))
+        assertEquals(TileState.Wallet(DisplayAmount("₿", "1 000")), tile(offline))
     }
 
     @Test
     fun `a locked watch hides the balance`() {
         val locked = WalletState(WalletStatus.Locked, balanceSats = 1_000uL, hasSynced = true)
 
-        assertEquals(TileState.Wallet(balance = null), tileState(hasWallet = true, locked, Locale.US))
+        assertEquals(TileState.Wallet(balance = null), tile(locked, isLocked = true))
     }
+
+    @Test
+    fun `a paused wallet on a locked watch hides the balance`() {
+        val paused = WalletState(WalletStatus.Paused, balanceSats = 1_000uL, hasSynced = true)
+
+        assertEquals(TileState.Wallet(balance = null), tile(paused, isLocked = true))
+    }
+
+    private fun tile(wallet: WalletState, isLocked: Boolean = false, hasWallet: Boolean = true) =
+        tileState(hasWallet, wallet, isLocked, Locale.US)
 }
