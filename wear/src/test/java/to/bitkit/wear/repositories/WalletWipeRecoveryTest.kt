@@ -10,6 +10,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeForegroundMonitor
@@ -218,6 +219,7 @@ class WalletWipeRecoveryTest : BaseUnitTest() {
         FakeDeviceLock(),
         FakeNetworkMonitor(),
         FakeForegroundMonitor(),
+        SendMonitor(),
     )
 
     private fun assertWiped() {

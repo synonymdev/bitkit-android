@@ -1,0 +1,22 @@
+<journey name="wear send paid reopen">
+  <description>
+    An invoice whose pending payment settled, opened again, ends on "Already paid" with no review and no hold to
+    pay, and nothing is paid a second time. Emulator and physical watch.
+
+    Precondition: send-hold-invoice-pending.xml, or send-pending-reopen.xml after it, was run just before, on the
+    same emulator or watch, and its payment is still pending: keep its &lt;preimage&gt;, &lt;hash&gt; and
+    &lt;invoice&gt;. The app is still open on the Balance page. README › Hold invoices has the claim command.
+  </description>
+  <actions>
+    <action>Claim the payment as in README › Hold invoices, with &lt;preimage&gt; and &lt;hash&gt;</action>
+    <action>Wait up to 20 s until "WatchOutcomeSent" is listed, reading the layout at least once a second</action>
+    <action>Wait up to 5 s until "WatchHomeBalance" is listed</action>
+    <action>Note the text of "WatchHomeBalance" as &lt;paid balance&gt;</action>
+    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 10 s until "WatchSendError" is listed</action>
+    <action>Verify "WatchSendError" reads "Already paid"</action>
+    <action>Verify "WatchSendHold" is not listed</action>
+    <action>Tap "WatchSendClose"</action>
+    <action>Verify "WatchHomeBalance" still reads &lt;paid balance&gt;</action>
+  </actions>
+</journey>

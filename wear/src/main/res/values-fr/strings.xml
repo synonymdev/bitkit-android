@@ -63,6 +63,7 @@
     <string name="send__error_unsupported">Non pris en charge</string>
     <string name="send__fee">Frais %1$s</string>
     <string name="send__hold">Maintenir pour payer</string>
+    <string name="send__outcome_description">%1$s, %2$s</string>
     <string name="send__pay">Payer</string>
     <string name="send__pending">En attente</string>
     <string name="send__sent">Envoyé</string>

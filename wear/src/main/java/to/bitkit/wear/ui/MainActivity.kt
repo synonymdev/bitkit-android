@@ -13,10 +13,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.LocalAmbientModeManager
 import androidx.wear.compose.foundation.rememberAmbientModeManager
@@ -25,6 +27,7 @@ import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.nfc.NfcRepeatGuard
 import to.bitkit.wear.ui.components.BezelLoading
+import to.bitkit.wear.ui.components.SendOutcomeOverlay
 import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.start.StartErrorScreen
 import to.bitkit.wear.ui.theme.BitkitWearTheme
@@ -75,13 +78,22 @@ class MainActivity : ComponentActivity() {
                         }
                     ) {
                         val uiState by startViewModel.uiState.collectAsStateWithLifecycle()
+                        // The overlay comes with the start screen, whichever it is: without a wallet it has
+                        // nothing to show, as the repository empties its queue for a wallet that is gone.
                         uiState.startRoute?.let {
+                            val outcomeViewModel = hiltViewModel<SendOutcomeViewModel>()
+                            val outcomeState by outcomeViewModel.uiState.collectAsStateWithLifecycle()
+                            val isOutcomeShown = outcomeState.outcome != null && !isAmbient
                             WearNavHost(
                                 startRoute = it,
                                 launchRequest = launchRequest,
                                 onLaunchRequestHandle = { launchRequest = null },
                                 isSendUnderWay = { launchGate.isSending },
+                                // A screen reader gets only the outcome while it covers the screen beneath, whose
+                                // actions it could otherwise still run unseen.
+                                modifier = if (isOutcomeShown) Modifier.clearAndSetSemantics {} else Modifier
                             )
+                            SendOutcomeOverlay(viewModel = outcomeViewModel)
                         }
                         if (uiState.isStarting) BezelLoading()
                         if (uiState.isRecoveryFailed) {
