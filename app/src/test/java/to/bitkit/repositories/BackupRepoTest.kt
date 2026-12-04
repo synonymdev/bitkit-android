@@ -3455,6 +3455,16 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet backup treats an unreadable identity record as temporary`() = test {
+        whenever { pubkyRepo.hasIdentityForBackup() }.thenAnswer { throw AppError("keychain unavailable") }
+
+        val failure = sut.triggerBackup(BackupCategory.WALLET).exceptionOrNull()
+
+        assertIs<BackupIdentityUnavailable>(failure)
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
     fun `unavailable backup identity is temporary`() {
         assertTrue(BackupIdentityUnavailable().isTemporaryBackupFailure())
         assertTrue(BackupIdentityUnavailable(AppError("keychain unavailable")).isTemporaryBackupFailure())

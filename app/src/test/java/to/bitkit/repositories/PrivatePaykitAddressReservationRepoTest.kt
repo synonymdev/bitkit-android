@@ -669,7 +669,9 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
 
         assertTrue(runCatching { sut.isUnavailableForReusableReceive(PRIVATE_ADDRESS) }.isFailure)
         assertTrue(sut.currentOrRotatedAddress(CONTACT_KEY).isFailure)
+        assertTrue(sut.nextReusableReceiveAddress(AddressType.P2WPKH).isFailure)
         assertTrue(sut.backupSnapshot().isFailure)
+        assertTrue(runCatching { sut.quarantinedPublicAddressesSnapshot() }.isFailure)
         verify(lightningRepo, never()).newAddressInfoForType(any())
         verify(reservationStore, never()).update(any())
     }

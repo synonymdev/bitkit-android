@@ -144,6 +144,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
     }
 
     suspend fun quarantinedPublicAddressesSnapshot(): Set<String> = withContext(ioDispatcher) {
+        requireReadableLedger()
         ensurePublicAddressRestoreComplete()
         quarantineLegacyPublicAddress()
         locked { it.quarantinedPublicAddresses }
@@ -441,7 +442,6 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         isPublic: Boolean,
     ): Result<String> = withContext(ioDispatcher) {
         runSuspendCatching {
-            requireReadableLedger()
             val addressType = selectedAddressType()
             val addressTypeKey = addressType.toSettingsString()
 
@@ -542,6 +542,7 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
         addressType: AddressType,
         ordinaryAddress: String? = null,
     ): AddressDerivationInfo {
+        requireReadableLedger()
         prepareReusableReceive(addressType).getOrThrow()
         val addressTypeKey = addressType.toSettingsString()
         var previousIndex = -1
