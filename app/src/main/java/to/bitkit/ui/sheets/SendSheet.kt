@@ -137,6 +137,12 @@ internal fun sparkCanTakeAmount(
 ): Boolean = payMethod == SendMethod.LIGHTNING && invoiceSats == 0uL && !isLnurl &&
     sparkState.isUsable && sparkState.sendableSats > 0uL
 
+internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, isNodeRunning: Boolean): ULong = when {
+    sparkMax == null -> cachedMax
+    isNodeRunning -> maxOf(cachedMax, sparkMax)
+    else -> sparkMax
+}
+
 /** Whether Spark can pay a Quick Pay invoice; an LNURL one still waits for the node. */
 internal fun sparkCanPayQuickPay(data: QuickPayData, sparkState: SparkState): Boolean =
     data is QuickPayData.Bolt11 && sparkCanPayInvoice(SendMethod.LIGHTNING, data.sats, sparkState)
@@ -530,13 +536,14 @@ fun SendSheet(
                         },
                         canGoBack = startDestination != SendRoute.Amount || uiState.isPaymentRequest,
                         syncNodeVariant = syncNodeVariant,
-                        // The cached limit is not refreshed while the node is down; only Spark can pay then
                         balances = LocalBalances.current.let { balances ->
-                            if (sparkTakesAmount && !lightningState.nodeLifecycleState.isRunning()) {
-                                balances.copy(maxSendLightningSats = sparkState.sendableSats)
-                            } else {
-                                balances
-                            }
+                            balances.copy(
+                                maxSendLightningSats = lightningAmountLimit(
+                                    cachedMax = balances.maxSendLightningSats,
+                                    sparkMax = sparkState.sendableSats.takeIf { sparkTakesAmount },
+                                    isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                                ),
+                            )
                         },
                         onBack = {
                             if (!navController.popBackStack()) {

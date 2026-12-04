@@ -3133,9 +3133,6 @@ class LightningRepo @Inject constructor(
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 
-    /** The most Spark can send now, its own fee kept, which the cached Spending limit trails until the node runs. */
-    fun sparkSendableSats(): ULong = sparkRepo.state.value.sendableSats
-
     /**
      * Waits, up to [NODE_RUN_WAIT_TIMEOUT], while the node is stopping or a start is queued, so a caller that then
      * checks channels sees the restarted node rather than the stop. Returns at once when no start is coming.

@@ -476,6 +476,7 @@ class AppViewModel @Inject constructor(
     /** Bumped only when a new send starts, unlike [sendStateGeneration], which edits within one send also bump. */
     @Volatile
     private var sendSession = 0L
+    private var maxRoutingFeeJob: Job? = null
 
     /** Swipes and payments still running from the confirm screen, by [sendSession]; see [isSendSwipeRunning]. */
     private val sendSwipeRuns = mutableMapOf<Long, Int>()
@@ -3637,9 +3638,7 @@ class AppViewModel @Inject constructor(
                         SendEvent.CancelInitialSubscriptionPayment -> onCancelInitialSubscriptionPayment()
                         is SendEvent.ConfirmAmountWarning -> onConfirmAmountWarning(it.warning)
                         SendEvent.DismissAmountWarning -> onDismissAmountWarning()
-                        SendEvent.EstimateMaxRoutingFee -> viewModelScope.launch {
-                            estimateMaxAmountRoutingFee()
-                        }
+                        is SendEvent.EstimateMaxRoutingFee -> estimateMaxAmountRoutingFee(it)
 
                         SendEvent.PayConfirmed -> onConfirmPay()
                         SendEvent.ClearPayConfirmation -> _sendUiState.update { s -> s.copy(shouldConfirmPay = false) }
@@ -5222,6 +5221,7 @@ class AppViewModel @Inject constructor(
 
     private suspend fun onAmountContinue() {
         if (_sendUiState.value.isLoading || !reviewPaykitAmount()) return
+        if (!isAmountlessInvoiceWithinLimit()) return
         _sendUiState.update {
             it.copy(
                 selectedUtxos = null,
@@ -5259,7 +5259,12 @@ class AppViewModel @Inject constructor(
         }
         updateCanSwitchWallet()
 
-        setSendEffect(SendEffect.NavigateToConfirm)
+        setSendEffect(SendEffect.NavigateToConfirm) { isAmountlessInvoiceWithinLimit() }
+    }
+
+    private suspend fun isAmountlessInvoiceWithinLimit(): Boolean {
+        val state = _sendUiState.value
+        return !state.isAmountlessLightningInvoice || (!state.awaitsSparkMaxFee && validateAmount(state.amount))
     }
 
     /**
@@ -5671,15 +5676,19 @@ class AppViewModel @Inject constructor(
     private suspend fun validateAmount(
         amount: ULong,
         payMethod: SendMethod = _sendUiState.value.payMethod,
+        routingFee: ULong = _sendUiState.value.estimatedRoutingFee,
     ): Boolean {
         if (amount == 0uL) return false
 
         return when (payMethod) {
             SendMethod.LIGHTNING -> {
                 sparkWithdrawalValidity(amount)?.let { return it }
-                val maxSendable = maxSendableLightningSats()
+                val maxSendable = maxSendableLightningSats(routingFee)
                 // Spark keeps the routing reserve that Available leaves out
-                val sparkDebit = amount.safe() + _sendUiState.value.estimatedRoutingFee.safe()
+                val sparkDebit = amount.safe() + routingFee.safe()
+                if (onlySparkTakesInvoiceAmount(_sendUiState.value)) {
+                    return lightningRepo.canSendWithSpark(sparkDebit)
+                }
                 when (val lnurl = _sendUiState.value.lnurl) {
                     // The cached limit is re-derived only once the node runs, so it can trail Spark's balance
                     null -> (amount <= maxSendable || lightningRepo.canSendWithSpark(sparkDebit)) &&
@@ -5745,9 +5754,8 @@ class AppViewModel @Inject constructor(
         return true.takeIf { lightningRepo.canWithdrawWithSpark(amount) }
     }
 
-    private fun maxSendableLightningSats(): ULong {
+    private fun maxSendableLightningSats(fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val max = walletRepo.balanceState.value.maxSendLightningSats
-        val fee = _sendUiState.value.estimatedRoutingFee
         return max.safe() - fee.safe()
     }
 
@@ -9320,26 +9328,40 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun estimateMaxAmountRoutingFee() {
-        val currentState = _sendUiState.value
-        if (currentState.payMethod != SendMethod.LIGHTNING) return
+    private fun onlySparkTakesInvoiceAmount(state: SendUiState) =
+        state.isAmountlessLightningInvoice && !lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
+            lightningRepo.canSendWithSpark(1u)
 
-        val decodedInvoice = currentState.decodedInvoice ?: return
-        val bolt11 = decodedInvoice.bolt11
-
-        // The cached limit is re-derived only once the node runs, so Spark's live amount is quoted while it trails
-        val cachedMax = walletRepo.balanceState.value.maxSendLightningSats
-        val maxSendLightning = maxOf(cachedMax, lightningRepo.sparkSendableSats())
-        if (maxSendLightning == 0uL) {
-            _sendUiState.update { it.copy(estimatedRoutingFee = 0uL) }
-            return
-        }
-
-        lightningRepo.estimateMaxSendFee(bolt11, maxSendLightning).onSuccess { fee ->
-            _sendUiState.update { it.copy(estimatedRoutingFee = fee) }
-        }.onFailure { e ->
-            Logger.error("Failed to estimate routing fee for max amount", e, context = TAG)
-            _sendUiState.update { it.copy(estimatedRoutingFee = 0uL) }
+    private fun estimateMaxAmountRoutingFee(quote: SendEvent.EstimateMaxRoutingFee) {
+        val session = sendSession
+        val current = _sendUiState.value
+        if (current.payMethod != SendMethod.LIGHTNING || current.decodedInvoice?.bolt11 != quote.bolt11) return
+        maxRoutingFeeJob?.cancel()
+        val pendingInvoice = quote.bolt11.takeIf { onlySparkTakesInvoiceAmount(current) }
+        _sendUiState.update { it.copy(pendingSparkMaxInvoice = pendingInvoice) }
+        maxRoutingFeeJob = viewModelScope.launch {
+            val fee = if (quote.maxSendSats == 0uL) {
+                0uL
+            } else {
+                lightningRepo.estimateMaxSendFee(quote.bolt11, quote.maxSendSats).getOrElse { error ->
+                    Logger.warn("Failed to estimate routing fee for max amount", error, context = TAG)
+                    0uL
+                }
+            }
+            ensureActive()
+            _sendUiState.update { state ->
+                if (session != sendSession || state.payMethod != SendMethod.LIGHTNING ||
+                    state.decodedInvoice?.bolt11 != quote.bolt11
+                ) {
+                    return@update state
+                }
+                val valid = if (state.isAmountlessLightningInvoice) {
+                    validateAmount(state.amount, routingFee = fee)
+                } else {
+                    state.isAmountInputValid
+                }
+                state.copy(estimatedRoutingFee = fee, isAmountInputValid = valid, pendingSparkMaxInvoice = null)
+            }
         }
     }
 
@@ -11149,6 +11171,7 @@ data class SendUiState(
     val onchainFeeUi: OnchainFeeUi = OnchainFeeUi(),
     val lightningFeeSats: Long? = null,
     val estimatedRoutingFee: ULong = 0uL,
+    val pendingSparkMaxInvoice: String? = null,
     val lastLightningFee: Long = 0L,
     val contactPaymentProfile: PubkyProfile? = null,
     val isPaymentRequest: Boolean = false,
@@ -11202,6 +11225,14 @@ data class SendUiState(
     /** The Paykit route this payment takes: a Spark leg runs only while Spending is the source. */
     val routedPaykitRoute: PaykitRouteUi?
         get() = paykitRoute?.takeIf { payMethod == SendMethod.LIGHTNING }
+
+    val awaitsSparkMaxFee: Boolean
+        get() = isAmountlessLightningInvoice && pendingSparkMaxInvoice != null &&
+            pendingSparkMaxInvoice == decodedInvoice?.bolt11
+
+    val isAmountlessLightningInvoice: Boolean
+        get() = payMethod == SendMethod.LIGHTNING && decodedInvoice?.amountSatoshis == 0uL &&
+            lnurl == null && paykitRoute == null && !isPaymentRequest && !paykitUsesUsdt
 
     /** Whether bitkit-core's router picks how this contact payment is paid; USDT and hardware wallets pay as picked. */
     val routesPaykitPayment: Boolean
@@ -11493,7 +11524,7 @@ sealed interface SendEvent {
     data object PaymentMethodSwitch : SendEvent
     data class PaymentMethodSelect(val source: SendFundingSource) : SendEvent
     data class ConfirmAmountWarning(val warning: SanityWarning) : SendEvent
-    data object EstimateMaxRoutingFee : SendEvent
+    data class EstimateMaxRoutingFee(val bolt11: String, val maxSendSats: ULong) : SendEvent
     data object DismissAmountWarning : SendEvent
     data object PayConfirmed : SendEvent
     data object ClearPayConfirmation : SendEvent

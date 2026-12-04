@@ -75,6 +75,15 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
+    fun `amount entry and its Max quote use the capacity of the available rails`() {
+        assertEquals(40_000uL, lightningAmountLimit(100_000u, 40_000u, isNodeRunning = false))
+        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, isNodeRunning = false))
+        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, isNodeRunning = true))
+        assertEquals(100_000uL, lightningAmountLimit(100_000u, 40_000u, isNodeRunning = true))
+        assertEquals(100_000uL, lightningAmountLimit(100_000u, null, isNodeRunning = true))
+    }
+
+    @Test
     fun `spark takes the amount of an amountless invoice only`() {
         assertTrue(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded))
         assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 1_000uL, isLnurl = false, funded))
