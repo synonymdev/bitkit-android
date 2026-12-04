@@ -17,10 +17,13 @@
     <string name="home__nfc_off">NFC off</string>
     <string name="home__offline">Offline</string>
     <string name="home__toggle_unit">Switch unit</string>
+    <string name="nfc__open_settings">Open NFC settings</string>
+    <string name="nfc__service_description">Bitkit payment request</string>
     <string name="onboarding__restore">Restore</string>
     <string name="receive__error">Couldn\'t create invoice</string>
     <string name="receive__hidden">QR hidden</string>
     <string name="receive__new">New invoice</string>
+    <string name="receive__nfc_hint">Tap to receive</string>
     <string name="receive__paid">Paid</string>
     <string name="receive__show">Show QR</string>
     <string name="receive__title">Receive</string>

@@ -17,10 +17,13 @@
     <string name="home__nfc_off">NFC aus</string>
     <string name="home__offline">Offline</string>
     <string name="home__toggle_unit">Einheit wechseln</string>
+    <string name="nfc__open_settings">NFC-Einstellungen öffnen</string>
+    <string name="nfc__service_description">Bitkit-Zahlungsanforderung</string>
     <string name="onboarding__restore">Wiederherstellen</string>
     <string name="receive__error">Rechnung nicht erstellt</string>
     <string name="receive__hidden">QR versteckt</string>
     <string name="receive__new">Neue Rechnung</string>
+    <string name="receive__nfc_hint">Zum Empfangen tippen</string>
     <string name="receive__paid">Bezahlt</string>
     <string name="receive__show">QR anzeigen</string>
     <string name="receive__title">Empfangen</string>

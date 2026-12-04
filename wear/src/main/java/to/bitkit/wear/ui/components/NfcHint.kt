@@ -26,6 +26,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.coerceAtLeast
+import androidx.compose.ui.unit.coerceIn
 import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material3.Icon
 import kotlinx.coroutines.Dispatchers
@@ -39,8 +42,8 @@ import to.bitkit.wear.ui.theme.Colors
 /** The hint's icon size. */
 private val HINT_SIZE = 24.dp
 
-/** The extra touch area around the disabled hint, which makes it a 48dp target without moving the icon. */
-private val DISABLED_TOUCH_PADDING = 12.dp
+/** The touch target of the disabled hint; the area around the icon is added without moving the icon. */
+private val DISABLED_TOUCH_SIZE = 48.dp
 
 /** The side of the viewport of `ic_broadcast`, whose path data [BroadcastPaths] holds. */
 private const val VIEWPORT = 16f
@@ -91,46 +94,76 @@ fun nfcHintState(nfc: NfcState, isWalletReady: Boolean, isAmbient: Boolean): Nfc
  * loop; only their alpha animates. When animations are off it is the still icon; that setting is read off the main
  * thread each time the hint appears, and the icon is still until then. With NFC off it is the still icon,
  * dimmed and slashed, and a tap on it opens the NFC settings through [onDisabledClick].
+ *
+ * The Balance page shows it for paying by tap; the receive QR shows it at another [size], with its own
+ * [activeDescription] and test tags, while the watch offers the invoice as a tag. The disabled icon sits where the
+ * active one does when both are aligned by their bottom edge: its touch area reaches below it, by
+ * [disabledTouchBelow] when given, for a hint so near the screen's edge that the full area would leave the screen.
  */
 @Composable
 fun NfcHint(
     state: NfcHintState,
     onDisabledClick: () -> Unit,
     modifier: Modifier = Modifier,
+    size: Dp = HINT_SIZE,
+    activeDescription: String = stringResource(R.string.home__nfc_hint),
+    activeTag: String = "NfcHint",
+    disabledTag: String = "NfcHintDisabled",
+    disabledTouchBelow: Dp? = null,
 ) {
     when (state) {
         NfcHintState.Hidden -> Unit
-        NfcHintState.Active -> ActiveHint(modifier = modifier)
-        NfcHintState.Disabled -> DisabledHint(onClick = onDisabledClick, modifier = modifier)
+        NfcHintState.Active -> ActiveHint(
+            description = activeDescription,
+            hintSize = size,
+            tag = activeTag,
+            modifier = modifier
+        )
+        NfcHintState.Disabled -> DisabledHint(
+            size = size,
+            tag = disabledTag,
+            touchBelow = disabledTouchBelow,
+            onClick = onDisabledClick,
+            modifier = modifier
+        )
     }
 }
 
 @Composable
 private fun DisabledHint(
+    size: Dp,
+    tag: String,
+    touchBelow: Dp?,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val description = stringResource(R.string.home__nfc_off)
+    val touchPadding = ((DISABLED_TOUCH_SIZE - size) / 2).coerceAtLeast(0.dp)
+    val paddingBelow = touchBelow?.coerceIn(0.dp, touchPadding) ?: touchPadding
     Icon(
         painter = painterResource(R.drawable.ic_broadcast_off),
-        contentDescription = description,
+        contentDescription = stringResource(R.string.home__nfc_off),
         tint = Colors.White32,
         modifier = modifier
-            .offset(y = DISABLED_TOUCH_PADDING)
-            .clickableAlpha(onClickLabel = description, onClick = onClick)
-            .padding(DISABLED_TOUCH_PADDING)
-            .size(HINT_SIZE)
-            .testTag("NfcHintDisabled")
+            .offset(y = paddingBelow)
+            // The label says what the tap does: the description alone would read as turning NFC off.
+            .clickableAlpha(onClickLabel = stringResource(R.string.nfc__open_settings), onClick = onClick)
+            .padding(start = touchPadding, top = touchPadding, end = touchPadding, bottom = paddingBelow)
+            .size(size)
+            .testTag(tag)
     )
 }
 
 @Composable
-private fun ActiveHint(modifier: Modifier = Modifier) {
-    val description = stringResource(R.string.home__nfc_hint)
+private fun ActiveHint(
+    description: String,
+    hintSize: Dp,
+    tag: String,
+    modifier: Modifier = Modifier,
+) {
     val hintModifier = modifier
-        .size(HINT_SIZE)
+        .size(hintSize)
         .semantics { contentDescription = description }
-        .testTag("NfcHint")
+        .testTag(tag)
     val context = LocalContext.current
     val isStill by produceState(initialValue = true) {
         value = withContext(Dispatchers.IO) { context.areAnimationsDisabled }
