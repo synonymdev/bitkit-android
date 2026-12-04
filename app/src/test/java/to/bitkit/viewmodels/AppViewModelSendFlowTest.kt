@@ -5676,6 +5676,27 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a home-scanner invoice waiting for the node shows a wait toast until the wait ends`() = test {
+        val bolt11 = "lnbcrt1scantoast"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeStarted = CompletableDeferred<Unit>()
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(bolt11)
+        advanceTimeBy(2.seconds.inWholeMilliseconds)
+        verify(toastManager).enqueue(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+    }
+
+    @Test
     fun `manual invoice Spark covers skips the queued node start`() = test {
         val bolt11 = "lnbcrt1manualspark"
         stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
@@ -12582,7 +12603,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(quickPayRepo, never()).canApply(any<ULong>())
         assertNull(sut.quickPayData.value)
@@ -12605,7 +12626,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(lightningRepo, never()).waitForUsableChannels()
         verify(lightningRepo, never()).canSend(any())

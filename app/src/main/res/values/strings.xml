@@ -534,6 +534,7 @@
     <string name="lightning__spending_learn_more__title">Transfer\n&lt;accent&gt;speed&lt;/accent&gt;</string>
     <string name="lightning__status">Status</string>
     <string name="lightning__support">Support</string>
+    <string name="lightning__sync_connecting_toast">Connecting to network</string>
     <string name="lightning__sync_connecting">&lt;accent&gt;Connecting&lt;/accent&gt;\nto network</string>
     <string name="lightning__total_anchor_channels_reserve">Total Anchor Channels Reserve</string>
     <string name="lightning__total_lightning">Total Lightning</string>

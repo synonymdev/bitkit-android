@@ -435,12 +435,31 @@ class AppViewModel @Inject constructor(
         .map { it > 0 }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-    /** Runs [wait] counted in [isSendWaitingForNode], since the recipient steps have no overlay of their own. */
+    /**
+     * Runs [wait] counted in [isSendWaitingForNode], since the recipient steps have no overlay of their own. Outside
+     * the Send sheet nothing reads the count, so a deeplink or home-scanner payment that waits past
+     * [NODE_WAIT_TOAST_DELAY] shows a toast instead.
+     */
     private suspend fun <T> showingNodeWait(wait: suspend () -> T): T {
         _isSendWaitingForNode.update { it + 1 }
+        var waitToast: Toast? = null
+        val toastJob = viewModelScope.launch {
+            delay(NODE_WAIT_TOAST_DELAY)
+            if (_currentSheet.value is Sheet.Send) return@launch
+            waitToast = Toast(
+                type = Toast.ToastType.INFO,
+                title = context.getString(R.string.lightning__sync_connecting_toast),
+                description = context.getString(R.string.lightning__wait_text_top),
+                autoHide = false,
+                testTag = NODE_WAIT_TOAST_TAG,
+                isLoading = true,
+            ).also { toastManager.enqueue(it) }
+        }
         return try {
             wait()
         } finally {
+            toastJob.cancel()
+            waitToast?.let { toastManager.dismiss(it) }
             _isSendWaitingForNode.update { it - 1 }
         }
     }
@@ -11099,6 +11118,8 @@ class AppViewModel @Inject constructor(
 
         /** Test tag of the toast shown while a sign-in link waits for the Pubky session. */
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"
+        internal const val NODE_WAIT_TOAST_TAG = "NodeWaitToast"
+        private val NODE_WAIT_TOAST_DELAY = 1.seconds
 
         private const val BITKIT_SCHEME = "bitkit"
         private const val RECOVERY_MODE_DEEPLINK = "recovery-mode"
