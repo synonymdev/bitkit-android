@@ -365,30 +365,41 @@ class PublicPaykitRepo @Inject constructor(
         paymentHash: String,
         canPublish: () -> Boolean = { true },
         isStillCurrent: () -> Boolean = { true },
-    ): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            val signIn = pubkyRepo.currentSignIn() ?: return@runSuspendCatching
-            val ownsInvoice = { pubkyRepo.isCurrent(signIn) && isStillCurrent() }
-            val ownsPublication = { ownsInvoice() && canPublish() }
-            if (!ownsInvoice()) return@runSuspendCatching
-            val settings = settingsStore.data.first()
-            if (!settings.sharesPublicPaykitEndpoints) return@runSuspendCatching
-            if (settings.publicPaykitBolt11PaymentHash != paymentHash) return@runSuspendCatching
-            val refresh = EndpointRefresh(signIn, lastAcknowledgedPublication.get(), reuseMatching = false)
+        admitPublication: suspend (suspend () -> Unit) -> Unit,
+    ): Result<Unit> {
+        val signIn = pubkyRepo.currentSignIn() ?: return Result.success(Unit)
+        return withContext(ioDispatcher) {
+            runSuspendCatching {
+                val ownsInvoice = { pubkyRepo.isCurrent(signIn) && isStillCurrent() }
+                val ownsPublication = { ownsInvoice() && canPublish() }
+                if (!ownsInvoice()) return@runSuspendCatching
+                val settings = settingsStore.data.first()
+                if (!settings.sharesPublicPaykitEndpoints) return@runSuspendCatching
+                if (settings.publicPaykitBolt11PaymentHash != paymentHash) return@runSuspendCatching
+                val refresh = EndpointRefresh(signIn, lastAcknowledgedPublication.get(), reuseMatching = false)
 
-            clearPublicBolt11Metadata(publicationPending = true, canClear = { ownsInvoice() })
-            if (!isAutomaticPublicationAllowed(ownsPublication)) return@runSuspendCatching
-            val desired = buildWalletEndpoints(signIn.publicKey, ownsPublication, refresh = true)
-            applyPublishedEndpoints(
-                desired,
-                beforePublish = { markPublicationPending(ownsPublication) },
-                acknowledge = { current ->
-                    acknowledgePublishedEndpoints(desired, signIn.publicKey) { current() && ownsPublication() }
-                },
-                canPublish = { isAutomaticPublicationAllowed(ownsPublication) },
-                refresh = refresh,
-            )
-            Unit
+                // Keep the paid invoice invalidated even when preparation must wait for teardown or sharing.
+                clearPublicBolt11Metadata(
+                    publicationPending = true,
+                    canClear = { ownsInvoice() && it.publicPaykitBolt11PaymentHash == paymentHash },
+                )
+                admitPublication {
+                    if (isAutomaticPublicationAllowed(ownsPublication)) {
+                        val desired = buildWalletEndpoints(signIn.publicKey, ownsPublication, refresh = true)
+                        applyPublishedEndpoints(
+                            desired,
+                            beforePublish = { markPublicationPending(ownsPublication) },
+                            acknowledge = { current ->
+                                acknowledgePublishedEndpoints(desired, signIn.publicKey) {
+                                    current() && ownsPublication()
+                                }
+                            },
+                            canPublish = { isAutomaticPublicationAllowed(ownsPublication) },
+                            refresh = refresh,
+                        )
+                    }
+                }
+            }
         }
     }
 
