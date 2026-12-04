@@ -91,9 +91,10 @@ class SendSheetSyncOverlayTest {
         assertEquals(100_000uL, lightningAmountLimit(100_000u, null, hasUsableChannels = true))
     }
 
-    private fun polls(running: Boolean, overlay: Boolean, any: Boolean, usable: Boolean) =
+    private fun polls(running: Boolean, overlay: Boolean, any: Boolean, usable: Boolean, submitted: Boolean = false) =
         pollsChannels(
             isNodeRunning = running,
+            isPastSubmission = submitted,
             shouldShowSyncOverlay = overlay,
             hasAnyChannels = any,
             hasUsableChannels = usable,
@@ -102,6 +103,7 @@ class SendSheetSyncOverlayTest {
     @Test
     fun `channels are polled while they reconnect even with the overlay off`() {
         assertTrue(polls(running = true, overlay = false, any = true, usable = false))
+        assertFalse(polls(running = true, overlay = false, any = true, usable = false, submitted = true))
         assertTrue(polls(running = true, overlay = true, any = true, usable = false))
         assertFalse(polls(running = true, overlay = false, any = true, usable = true))
         assertFalse(polls(running = true, overlay = false, any = false, usable = false))

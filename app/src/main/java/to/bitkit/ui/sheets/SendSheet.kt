@@ -198,19 +198,21 @@ internal fun NavDestination.isPastReview(): Boolean =
         hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
 /** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
+internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
+    isPastReview || isSendSwipeRunning
+
 /**
  * Whether the sheet polls channels: while its overlay waits for a usable one, and while a running node's channels
- * reconnect behind Amount, whose Spark cap lifts only once the list shows a usable channel.
+ * reconnect behind Amount, whose Spark cap lifts only once the list shows a usable channel. A submitted send has
+ * nothing left that reads them.
  */
 internal fun pollsChannels(
     isNodeRunning: Boolean,
+    isPastSubmission: Boolean,
     shouldShowSyncOverlay: Boolean,
     hasAnyChannels: Boolean,
     hasUsableChannels: Boolean,
-): Boolean = isNodeRunning && (shouldShowSyncOverlay || hasAnyChannels && !hasUsableChannels)
-
-internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
-    isPastReview || isSendSwipeRunning
+): Boolean = isNodeRunning && !isPastSubmission && (shouldShowSyncOverlay || hasAnyChannels && !hasUsableChannels)
 
 internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
@@ -300,6 +302,7 @@ fun SendSheet(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val isWaitingForUsableChannel = pollsChannels(
         isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
         shouldShowSyncOverlay = shouldShowSyncOverlay,
         hasAnyChannels = hasAnyChannels,
         hasUsableChannels = lightningState.channels.any { it.isUsable },
