@@ -6668,6 +6668,13 @@ class AppViewModel @Inject constructor(
                 walletRepo.syncNodeAndWallet()
             }
         }
+        // A sync already running makes another return at once: its deposit is applied only when it ends
+        if (lightningRepo.lightningState.value.isSyncingWallet) {
+            showingNodeWait {
+                lightningRepo.lightningState.first { !it.isSyncingWallet }
+                walletRepo.syncBalances()
+            }
+        }
         requireCurrentPaymentPreparation(walletGeneration)
         return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
     }

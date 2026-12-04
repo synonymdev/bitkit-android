@@ -12229,6 +12229,37 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings refusal waits for a sync already running to apply the deposit`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        val lightning = MutableStateFlow(
+            LightningState(
+                nodeLifecycleState = NodeLifecycleState.Running,
+                lastSuccessfulSyncAt = 1L,
+                isSyncingWallet = true,
+            ),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(lightning)
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            if (!lightning.value.isSyncingWallet) balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Unit
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+
+        lightning.value = lightning.value.copy(isSyncingWallet = false)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
         val first = stubOnchainAmountScan(amountSats = 12_000u)
         sut.showSheet(Sheet.Send())
