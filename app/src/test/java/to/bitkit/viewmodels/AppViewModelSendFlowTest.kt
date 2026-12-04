@@ -10333,10 +10333,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `restore marks activities seen only once the extra wallets synced too`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
-        whenever {
-            activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
-        }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
@@ -10354,7 +10353,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     fun `migration completes only once the extra wallets synced too`() = test {
         whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
         whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
 
@@ -10371,10 +10370,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `restore waits for the wallet sync when the extra wallets sync first`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
-        whenever {
-            activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
-        }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
         advanceUntilIdle()
@@ -10389,20 +10387,19 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `restore waits again for extra wallets added back after all were removed`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
-        whenever {
-            activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
-        }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
         advanceUntilIdle()
 
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(false))
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
         verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
 
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
         advanceUntilIdle()
         verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
@@ -10418,10 +10415,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
         val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
-        whenever {
-            activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
-        }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
         advanceUntilIdle()
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
@@ -10434,7 +10430,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
 
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.failure(AppError("node not set up")))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.failure(AppError("node not set up")))
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
         advanceUntilIdle()
         verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
@@ -10444,8 +10440,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `restore prunes empty address types only once the extra wallets synced too`() = test {
         settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
-        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
-        whenever { lightningRepo.pruneEmptyAddressTypesAfterRestore() }.thenReturn(Result.success(Unit))
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
