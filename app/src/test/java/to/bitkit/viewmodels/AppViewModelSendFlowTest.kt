@@ -5610,6 +5610,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual invoice refreshes channels a dropped peer left marked usable`() = test {
+        val bolt11 = "lnbcrt1manualstale"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "dropped", isUsable = true)
+        val state = MutableStateFlow(
+            LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+        )
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        doAnswer {
+            state.value = state.value.copy(channels = persistentListOf(usable.copy(isUsable = false)))
+            null
+        }.whenever(lightningRepo).syncState()
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).syncState()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
     fun `scanned invoice Spark cannot cover waits for a pending node start before checking capacity`() = test {
         val bolt11 = "lnbcrt1scanwait"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)

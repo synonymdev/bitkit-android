@@ -3794,7 +3794,8 @@ class AppViewModel @Inject constructor(
 
         if (invoice.amountSatoshis > 0uL) {
             // Manual entry opens before the node runs or its channels reconnect, so wait for them unless Spark covers
-            // the amount
+            // the amount. The published channels go stale once a peer drops, so refresh them first.
+            lightningRepo.syncState()
             val lightning = lightningRepo.lightningState.value
             val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
             if (!lightning.nodeLifecycleState.isRunning() || isReconnecting) {
