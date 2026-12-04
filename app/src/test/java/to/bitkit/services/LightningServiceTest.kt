@@ -14,11 +14,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.junit.Before
 import org.junit.Rule
@@ -28,7 +26,6 @@ import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
-import org.lightningdevkit.ldknode.BuildException
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
@@ -95,7 +92,6 @@ import to.bitkit.repositories.PreparedOnchainSend
 import to.bitkit.repositories.PreparedOnchainSendRefused
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
-import to.bitkit.utils.LdkError
 import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import java.io.File
@@ -106,11 +102,9 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
-import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import com.synonym.bitkitcore.AddressType as BitkitAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
@@ -119,7 +113,6 @@ import org.lightningdevkit.ldknode.PreparedOnchainSend as NativePreparedOnchainS
 private const val VERIFY_TIMEOUT_MS = 2_000L
 private const val RELEASE_GATE_PROBE_MS = 200L
 private const val STOP_BOUND_MS = 5_000L
-private const val LOCK_PROBE_TIMEOUT_MS = 200L
 private val SHORT_GATE_TIMEOUT = 200.milliseconds
 private val detachingRecord = LogRecord(
     LdkLogLevel.ERROR,
@@ -1111,7 +1104,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `startup config includes enabled active and authorizing accounts for current wallet`() {
+    fun `account configs include enabled active and authorizing accounts for current wallet`() {
         val enabled = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val disabled = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = false)
         val otherWallet = watchOnlyAccount(accountIndex = 3, walletIndex = 1, enabled = true)
@@ -1153,11 +1146,20 @@ class LightningServiceTest : BaseUnitTest() {
             onchainWalletAccounts = emptyList(),
         )
 
-        val config = nodeConfig(base = base, storageDirPath = "ldk", onchainWalletAccounts = emptyList())
+        val config = nodeConfig(base = base, storageDirPath = "ldk")
 
         assertTrue(config.trustedPeers0conf.isEmpty())
         assertEquals(emptyList(), config.anchorChannelsConfig?.trustedPeersNoReserve)
         assertEquals(1uL, config.anchorChannelsConfig?.perChannelReserveSats)
+    }
+
+    @Test
+    fun `node config loads no paykit server account at build`() {
+        val base = buildConfig(listOf(OnchainWalletAccountConfig(AddressType.NATIVE_SEGWIT, 1u, "xpub-1")))
+
+        val config = nodeConfig(base = base, storageDirPath = "ldk")
+
+        assertTrue(config.onchainWalletAccounts.isEmpty())
     }
 
     @Test
@@ -1244,26 +1246,48 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wallet sync retries watch-only reconciliation and syncs once`() = test {
-        val account = watchOnlyAccount(accountIndex = 5, walletIndex = 0, enabled = true)
-            .copy(setupState = WatchOnlyAccountSetupState.Authorizing)
-        val onchainPayment = mock<OnchainPayment>()
+    fun `only an enabled account of the current wallet queues the account worker`() = test {
+        val otherWallet = watchOnlyAccount(accountIndex = 1, walletIndex = 1, enabled = true)
+        val disabled = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = false)
+        val enabled = watchOnlyAccount(accountIndex = 3, walletIndex = 0, enabled = true)
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
-            WatchOnlyAccountReconciliationState(listOf(account), emptyList()),
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled), emptyList()),
+            WatchOnlyAccountReconciliationState(listOf(otherWallet, disabled, enabled), emptyList()),
         )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 5u))
-        )
-        whenever(node.onchainPayment()).thenReturn(onchainPayment)
 
-        sut.sync()
+        assertFalse(sut.hasTrackedWatchOnlyAccounts())
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
+    }
 
-        verify(onchainPayment).revealReceiveAddressesToAccount(
-            AddressType.NATIVE_SEGWIT,
-            5u,
-            WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+    @Test
+    fun `the tracked account check waits for an approval holding the account lock`() = test {
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(emptyList(), emptyList()),
         )
-        verify(node, times(1)).syncWallets()
+        val release = CompletableDeferred<Unit>()
+        val holder = launch { watchOnlyAccountLifecycleCoordinator.withLock { release.await() } }
+        testScheduler.runCurrent()
+
+        val check = async { sut.hasTrackedWatchOnlyAccounts() }
+        testScheduler.runCurrent()
+        assertFalse(check.isCompleted)
+
+        release.complete(Unit)
+        holder.join()
+        assertFalse(check.await())
+    }
+
+    @Test
+    fun `a pending removal alone queues the account worker`() = test {
+        val removedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
+            WatchOnlyAccountReconciliationState(
+                accounts = emptyList(),
+                accountsPendingRemoval = listOf(removedAccount),
+            ),
+        )
+
+        assertTrue(sut.hasTrackedWatchOnlyAccounts())
     }
 
     @Test
@@ -1297,11 +1321,10 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `failed restore reconciliation retains removals for the next retry`() = test {
+    fun `restore reconciliation completes removals once unloaded even when a load fails`() = test {
         val replacedAccount = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val restoredAccount = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
         val trackedAccounts = mutableListOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u))
-        var failAdd = true
         val onchainPayment = mock<OnchainPayment>()
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
             WatchOnlyAccountReconciliationState(
@@ -1317,17 +1340,12 @@ class LightningServiceTest : BaseUnitTest() {
         }
             .whenever(node).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
         doAnswer {
-            check(!failAdd) { "add failed" }
-            trackedAccounts += OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u)
+            error("add failed")
         }.whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u, restoredAccount.xpub)
 
         assertTrue(runCatching { sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false) }.isFailure)
-        verify(watchOnlyAccountStore, never()).completeReconciliation(walletIndex = 0)
 
-        failAdd = false
-        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
-
-        assertEquals(listOf(OnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u)), trackedAccounts)
+        assertTrue(trackedAccounts.isEmpty())
         verify(watchOnlyAccountStore).completeReconciliation(walletIndex = 0)
     }
 
@@ -1372,53 +1390,6 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `build without paykit server accounts when the node rejects one`() = test {
-        val account = OnchainWalletAccountConfig(AddressType.NATIVE_SEGWIT, 1u, "xpub-1")
-        val built = mock<Node>()
-        val attempts = mutableListOf<List<OnchainWalletAccountConfig>>()
-
-        val result = buildAcceptingPaykitServerAccounts(buildConfig(listOf(account))) {
-            attempts += it.onchainWalletAccounts
-            if (it.onchainWalletAccounts.isNotEmpty()) throw BuildException.InvalidSeedBytes("xpub mismatch")
-            built
-        }
-
-        assertSame(built, result)
-        assertEquals(listOf(listOf(account), emptyList()), attempts)
-    }
-
-    @Test
-    fun `build fails without retry when no paykit server account is configured`() = test {
-        var attempts = 0
-
-        val error = assertFailsWith<LdkError> {
-            buildAcceptingPaykitServerAccounts(buildConfig(emptyList())) {
-                attempts++
-                throw BuildException.InvalidSeedBytes("bad seed")
-            }
-        }
-
-        assertEquals(1, attempts)
-        assertEquals("InvalidSeedBytes", error.compactType)
-    }
-
-    @Test
-    fun `build fails without retry on other build errors`() = test {
-        var attempts = 0
-
-        assertFailsWith<LdkError> {
-            buildAcceptingPaykitServerAccounts(
-                buildConfig(listOf(OnchainWalletAccountConfig(AddressType.NATIVE_SEGWIT, 1u, "xpub-1"))),
-            ) {
-                attempts++
-                throw BuildException.WalletSetupFailed("wallet")
-            }
-        }
-
-        assertEquals(1, attempts)
-    }
-
-    @Test
     fun `reconciliation loads the other accounts when the node rejects one`() = test {
         val rejected = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         val accepted = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
@@ -1442,74 +1413,34 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wallet sync runs when reconciliation fails`() = test {
-        val rejected = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
-        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
-            WatchOnlyAccountReconciliationState(listOf(rejected), emptyList()),
-        )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
-        doThrow(NodeException.InvalidSeedBytes("xpub mismatch"))
-            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, rejected.xpub)
-
-        sut.sync()
-
-        verify(node, times(1)).syncWallets()
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `wallet sync succeeds and retries a transient account failure on its own`() = test {
-        val account = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
-        val status = mock<NodeStatus>()
-        whenever(status.isRunning).thenReturn(true)
-        whenever(node.status()).thenReturn(status)
-        whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
-            WatchOnlyAccountReconciliationState(listOf(account), emptyList()),
-        )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
-        var failAdd = true
-        doAnswer { if (failAdd) throw NodeException.PersistenceFailed("vss write failed") }
-            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        val lockFreeDuringSync = mutableListOf<Boolean>()
-        doAnswer { lockFreeDuringSync += isWatchOnlyLockFree() }.whenever(node).syncWallets()
-
-        sut.sync()
-        verify(node, times(1)).syncWallets()
-
-        failAdd = false
-        advanceTimeBy(16.seconds)
-        runCurrent()
-
-        verify(node, times(2)).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(node, times(2)).syncWallets()
-        assertEquals(listOf(true, true), lockFreeDuringSync)
-
-        advanceTimeBy(60.seconds)
-        runCurrent()
-        verify(node, times(2)).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-    }
-
-    @OptIn(ExperimentalCoroutinesApi::class)
-    @Test
-    fun `stop ends the account retry before releasing the node`() = test {
+    fun `wallet sync leaves paykit server accounts to the worker`() = test {
         val account = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
         whenever(watchOnlyAccountStore.loadReconciliationState()).thenReturn(
             WatchOnlyAccountReconciliationState(listOf(account), emptyList()),
         )
-        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
-        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
-        doThrow(NodeException.PersistenceFailed("vss write failed"))
-            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
 
         sut.sync()
-        sut.stop()
-        advanceTimeBy(60.seconds)
-        runCurrent()
 
-        verify(node, times(1)).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, account.xpub)
-        verify(node, times(1)).syncWallets()
+        verify(node, never()).addOnchainWalletAccount(any(), any(), any())
+        verify(node).syncWallets()
+    }
+
+    @Test
+    fun `reconciliation skips an account whose tracking was turned off while others loaded`() = test {
+        val first = watchOnlyAccount(accountIndex = 1, walletIndex = 0, enabled = true)
+        val second = watchOnlyAccount(accountIndex = 2, walletIndex = 0, enabled = true)
+        var accounts = listOf(first, second)
+        whenever(watchOnlyAccountStore.loadReconciliationState()).thenAnswer {
+            WatchOnlyAccountReconciliationState(accounts, emptyList())
+        }
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+        doAnswer { accounts = listOf(first, second.copy(isTrackingEnabled = false)) }
+            .whenever(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, first.xpub)
+
+        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
+
+        verify(node, never()).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 2u, second.xpub)
     }
 
     @Test
@@ -1520,15 +1451,10 @@ class LightningServiceTest : BaseUnitTest() {
             WatchOnlyAccountReconciliationState(listOf(account), emptyList())
         }
 
-        sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false)
+        assertFalse(sut.reconcileWatchOnlyAccounts(syncAfterReconcile = false))
 
         verify(node, never()).listOnchainWalletAccounts()
         verify(node, never()).addOnchainWalletAccount(any(), any(), any())
-    }
-
-    // Mutex.withLock on a free mutex returns without suspending; a held one times out.
-    private fun isWatchOnlyLockFree(): Boolean = runBlocking {
-        withTimeoutOrNull(LOCK_PROBE_TIMEOUT_MS) { watchOnlyAccountLifecycleCoordinator.withLock { true } } ?: false
     }
 
     private fun buildConfig(accounts: List<OnchainWalletAccountConfig>) = Config(

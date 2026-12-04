@@ -154,6 +154,7 @@ class LightningRepo @Inject constructor(
     private val electrumProbeService: ElectrumProbeService,
     private val profileRemovalStore: ProfileRemovalStore,
     private val sparkRepo: SparkRepo,
+    private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -543,20 +544,15 @@ class LightningRepo @Inject constructor(
 
                         if (lightningService.status?.isRunning == true) {
                             Logger.info("LDK node already running", context = TAG)
-                            runSuspendCatching { lightningService.reconcileWatchOnlyAccounts() }
-                                .onFailure {
-                                    Logger.warn(
-                                        "Failed to reconcile Paykit Server accounts during startup",
-                                        it,
-                                        context = TAG,
-                                    )
-                                }
                             return@withLock adoptRunningNode()
                         }
 
                         lightningService.start(timeout, ::onEvent)
 
                         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                        // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
+                        // accounts unloaded.
+                        queueWatchOnlyAccountsLoad()
                         listPaymentsKeepingSendHashes()
 
                         // Initial state sync
@@ -678,6 +674,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun adoptRunningNode(): Result<Unit> {
         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
@@ -692,6 +689,15 @@ class LightningRepo @Inject constructor(
             return NodeStartYieldedToStopError(null)
         }
         return runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.exceptionOrNull()
+    }
+
+    /** Queues the load of the Paykit Server accounts, which the node is built without, when the wallet tracks any. */
+    private suspend fun queueWatchOnlyAccountsLoad() {
+        // On a failed read the worker is queued anyway; it does nothing when no account is tracked.
+        val hasTracked = runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
+            .onFailure { Logger.warn("Failed to read tracked Paykit Server accounts", it, context = TAG) }
+            .getOrDefault(true)
+        if (hasTracked) watchOnlyAccountsWork.schedule()
     }
 
     private suspend fun releaseUnsavedConfigNode() {
