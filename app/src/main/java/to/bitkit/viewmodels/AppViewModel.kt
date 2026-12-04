@@ -6658,10 +6658,15 @@ class AppViewModel @Inject constructor(
         // Re-read: a Lightning check before this one can have waited for the node while Savings was published
         val currentMax = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
         val refuses = currentMax == 0uL || amountSats > currentMax
-        if (!refuses || hasSyncedSavings()) return currentMax
-        showingNodeWait {
-            lightningRepo.awaitPendingNodeStart()
-            walletRepo.syncNodeAndWallet()
+        if (!refuses) return currentMax
+        if (hasSyncedSavings()) {
+            // The node's sync can end before its balances are published: derive them from the node now
+            walletRepo.syncBalances()
+        } else {
+            showingNodeWait {
+                lightningRepo.awaitPendingNodeStart()
+                walletRepo.syncNodeAndWallet()
+            }
         }
         requireCurrentPaymentPreparation(walletGeneration)
         return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
