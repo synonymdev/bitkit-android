@@ -57,7 +57,6 @@ fun DevSettingsScreen(
     val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
     val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
-    val isSavingsSwapEnabled by settings.isSavingsSwapEnabled.collectAsStateWithLifecycle()
     val subscriptionClockOffsetDays by settings.subscriptionClockOffsetDays.collectAsStateWithLifecycle()
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
     var showPaykitWarning by remember { mutableStateOf(false) }
@@ -84,15 +83,6 @@ fun DevSettingsScreen(
                 isChecked = disableAllToasts,
                 onClick = { settings.setDisableAllToasts(!disableAllToasts) },
                 switchTestTag = "DisableAllToastsToggle",
-            )
-
-            SectionHeader("SWAPS")
-            SettingsButtonRow("Swaps") { navController.navigateTo(Routes.SwapsSettings) }
-            SettingsSwitchRow(
-                title = "Enable Savings Swap",
-                isChecked = isSavingsSwapEnabled,
-                onClick = { settings.setIsSavingsSwapEnabled(!isSavingsSwapEnabled) },
-                switchTestTag = "SavingsSwapToggle",
             )
 
             SectionHeader("RECOVERY")

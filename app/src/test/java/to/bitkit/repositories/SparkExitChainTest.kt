@@ -14,6 +14,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.utils.io.errors.IOException
 import org.junit.Test
+import to.bitkit.env.Env
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -417,10 +418,10 @@ class SparkExitChainTest : BaseUnitTest() {
     fun `mainnet reads bitkit electrs and broadcasts there first`() {
         val hosts = checkNotNull(EsploraSparkExitChain.defaultHosts("mainnet"))
 
-        assertEquals(listOf("https://bitkit.to/electrs"), hosts.reads)
+        assertEquals(listOf("https://api.bitkit.to/electrs"), hosts.reads)
         assertEquals(
             listOf(
-                SparkExitBroadcastHost("https://bitkit.to/electrs", listOf("/txs/package")),
+                SparkExitBroadcastHost("https://api.bitkit.to/electrs", listOf("/txs/package")),
                 SparkExitBroadcastHost("https://mempool.space/api", listOf("/v1/txs/package", "/txs/package")),
                 SparkExitBroadcastHost("https://blockstream.info/api", listOf("/v1/txs/package", "/txs/package")),
             ),
@@ -429,10 +430,15 @@ class SparkExitChainTest : BaseUnitTest() {
     }
 
     @Test
-    fun `regtest reads and broadcasts on the sdk host`() {
-        val regtest = "https://regtest-mempool.us-west-2.sparkinfra.net/api"
-
-        assertEquals(SparkExitHosts.of(regtest), EsploraSparkExitChain.defaultHosts("regtest"))
+    fun `regtest reads and broadcasts on the selected spark chain`() {
+        val fixture = "http://127.0.0.1:23090/api"
+        assertEquals(SparkExitHosts.of(fixture), EsploraSparkExitChain.defaultHosts("regtest", fixture))
+        val hosted = "https://regtest-mempool.us-west-2.sparkinfra.net/api"
+        assertEquals(
+            SparkExitHosts.of(hosted),
+            EsploraSparkExitChain.defaultHosts("regtest", Env.sparkRegtestEsploraUrl(null)),
+        )
+        assertEquals(null, EsploraSparkExitChain.defaultHosts("regtest", regtestUrl = null))
         assertEquals(null, EsploraSparkExitChain.defaultHosts("signet"))
     }
 }

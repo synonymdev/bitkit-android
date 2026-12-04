@@ -15,6 +15,8 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -59,9 +61,9 @@ import kotlin.time.ExperimentalTime
 @Composable
 fun ReceiveSheet(
     appViewModel: AppViewModel,
-    navigateToExternalConnection: () -> Unit,
     walletState: WalletState,
     isOffline: Boolean,
+    presentationId: String,
     startRoute: ReceiveRoute = ReceiveRoute.QR,
     initialTab: ReceiveTab? = null,
     onBlockingChange: (Boolean) -> Unit = {},
@@ -76,13 +78,11 @@ fun ReceiveSheet(
     val rootRoute = startRoute.rootRoute()
     val currencies = LocalCurrencies.current
 
-    LaunchedEffect(Unit) { editInvoiceAmountViewModel.clearInput() }
-    val invoiceEditState = remember { ReceiveInvoiceEditState() }
+    val invoiceEditState = rememberSaveable(saver = ReceiveInvoiceEditState.Saver) { ReceiveInvoiceEditState() }
 
     LaunchedEffect(startRoute) {
         navController.navigateToReceiveStart(startRoute)
     }
-    var editInvoiceSourceTab by remember { mutableStateOf(ReceiveTab.SAVINGS) }
     val lightningState: LightningState by wallet.lightningState.collectAsStateWithLifecycle()
     val sparkState by wallet.sparkState.collectAsStateWithLifecycle()
     val paymentRequestTargets by appViewModel.eligiblePaymentRequestTargets.collectAsStateWithLifecycle()
@@ -124,9 +124,8 @@ fun ReceiveSheet(
         }
     }
 
-    LaunchedEffect(Unit) {
-        wallet.resetPreActivityMetadataTagsForCurrentInvoice()
-        wallet.refreshReceiveState()
+    LaunchedEffect(presentationId) {
+        if (wallet.openReceive(presentationId)) editInvoiceAmountViewModel.clearInput()
     }
 
     Box(
@@ -150,16 +149,13 @@ fun ReceiveSheet(
                         walletState = walletState,
                         lightningState = lightningState,
                         canReceiveWithSpark = sparkState.isUsable,
-                        onClickReceiveCjit = { navController.navigateTo(ReceiveRoute.TransferUnavailable) },
                         onClickEditInvoice = {
-                            editInvoiceSourceTab = it
-                            invoiceEditState.beginSoftwareEdit(it)
+                            invoiceEditState.beginSoftwareEdit(it, walletState.bip21Description)
                             resetEditInvoiceAmount()
                             navController.navigateTo(ReceiveRoute.EditInvoice)
                         },
                         onClickHardwareEditInvoice = {
-                            editInvoiceSourceTab = ReceiveTab.HARDWARE
-                            invoiceEditState.beginHardwareEdit()
+                            invoiceEditState.beginHardwareEdit(walletState.bip21Description)
                             resetEditInvoiceAmount()
                             navController.navigateTo(ReceiveRoute.EditInvoice)
                         },
@@ -269,24 +265,17 @@ fun ReceiveSheet(
                         )
                     }
                 }
-                composableWithDefaultTransitions<ReceiveRoute.TransferUnavailable> {
-                    TransferUnavailableScreen(
-                        onBack = { navController.popBackStack() },
-                        onContinue = navigateToExternalConnection,
-                    )
-                }
                 composableWithDefaultTransitions<ReceiveRoute.EditInvoice> {
                     val walletUiState by wallet.walletState.collectAsStateWithLifecycle()
                     @Suppress("ViewModelForwarding")
                     EditInvoiceScreen(
                         amountInputViewModel = editInvoiceAmountViewModel,
-                        walletUiState = walletUiState,
-                        sourceTab = editInvoiceSourceTab,
+                        walletUiState = walletUiState.copy(bip21Description = invoiceEditState.note),
                         onBack = { navController.popBackStack() },
-                        updateInvoice = wallet::updateBip21Invoice,
+                        updateInvoice = { wallet.updateBip21Invoice(it, invoiceEditState.note) },
                         onClickAddTag = { navController.navigateTo(ReceiveRoute.AddTag) },
                         onClickTag = wallet::removeTag,
-                        onDescriptionUpdate = wallet::updateBip21Description,
+                        onDescriptionUpdate = invoiceEditState::updateNote,
                         showPaymentRequestButton = paymentRequestTargets.isNotEmpty(),
                         onClickPaymentRequest = { amountSats, note ->
                             paymentRequestDraft = PaykitPaymentRequestDraft(
@@ -300,8 +289,10 @@ fun ReceiveSheet(
                             navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
                         },
                         onchainOnly = invoiceEditState.isHardwareInvoice,
-                        updateOnchainInvoice = wallet::setBip21AmountSats,
-                        navigateTransferUnavailable = { navController.navigateTo(ReceiveRoute.TransferUnavailable) },
+                        updateOnchainInvoice = {
+                            wallet.updateBip21Description(invoiceEditState.note)
+                            wallet.setBip21AmountSats(it)
+                        },
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.AddTag> {
@@ -342,14 +333,36 @@ internal class ReceiveInvoiceEditState {
         private set
     private var returnTab by mutableStateOf<ReceiveTab?>(null)
 
-    fun beginSoftwareEdit(sourceTab: ReceiveTab) {
+    /** The note being typed in Edit. It reaches the request only when the edit is confirmed. */
+    var note by mutableStateOf("")
+        private set
+
+    fun beginSoftwareEdit(sourceTab: ReceiveTab, note: String = "") {
         isHardwareInvoice = false
         returnTab = sourceTab
+        this.note = note
     }
 
-    fun beginHardwareEdit() {
+    fun beginHardwareEdit(note: String = "") {
         isHardwareInvoice = true
         returnTab = ReceiveTab.HARDWARE
+        this.note = note
+    }
+
+    fun updateNote(text: String) = run { note = text }
+
+    companion object {
+        /** Keeps the edit across an activity recreation such as a dark mode or font scale change. */
+        val Saver = listSaver<ReceiveInvoiceEditState, Any?>(
+            save = { listOf(it.isHardwareInvoice, it.returnTab?.name, it.note) },
+            restore = { saved ->
+                ReceiveInvoiceEditState().apply {
+                    isHardwareInvoice = saved[0] as Boolean
+                    returnTab = (saved[1] as String?)?.let(ReceiveTab::valueOf)
+                    note = saved[2] as String
+                }
+            },
+        )
     }
 
     fun initialTab(hardwareWalletId: String?): ReceiveTab? =
@@ -400,15 +413,11 @@ sealed interface ReceiveRoute {
     @Serializable
     data object PaymentRequestSent : InternalOnly
 
-    @Serializable
-    data object TransferUnavailable : DeepLinkStart
-
     companion object {
         private val DEEP_LINK_STARTS: List<DeepLinkStart> = listOf(
             QR,
             EditInvoice,
             AddTag,
-            TransferUnavailable,
         )
 
         fun fromDeepLink(path: String): DeepLinkStart? =

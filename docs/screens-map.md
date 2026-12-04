@@ -129,18 +129,18 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
-| FundingScreen.kt | `todo` |
+| FundingScreen.kt | Lightning Onboarding From Suggestion Card › Fund Spending Balance / No Bitkit Savings |
 | SavingsAdvancedScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Advanced |
 | SavingsAvailabilityScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Network Fee & Availability |
 | SavingsConfirmScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Review Transfer to Savings |
 | SavingsIntroScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Transfer to Savings Intro |
 | SavingsProgressScreen.kt | Transfer to Savings (Channel Closure or Spark transfer) › Funds In Transfer |
 | SettingUpScreen.kt | Funds In Transfer (spark) › Transfer - Processing Payment |
-| SpendingAmountScreen.kt | Transfer to Spending Balance From Savings (Channel Opening) › Transfer to Spending Input |
-| SpendingConfirmScreen.kt | Transfer to Spending Balance From Savings (Channel Opening) › Transfer to Spending Confirm |
-| SpendingIntroScreen.kt | Transfer to Spending Balance From Savings (Channel Opening) › Transfer to Spending Intro |
-| TransferIntroScreen.kt | Lightning Onboarding From Suggestion Card › Lightning onboarding Intro |
-| TransferLearnMoreScreen.kt | Transfer to Spending Balance From Savings (Channel Opening) › Transfer to Spending Receiving Capacity |
+| SpendingAmountScreen.kt | Transfer to Spending Balance From Savings (Spark) › Transfer to Spending / Transfer to Spending Balance From HW Device (spark) › Transfer to Spending |
+| SpendingConfirmScreen.kt | Transfer to Spending Balance From Savings (Spark) › Review |
+| SpendingIntroScreen.kt | Transfer to Spending Balance From Savings (Spark) › Introduction |
+| TransferIntroScreen.kt | Lightning Onboarding From Suggestion Card › Introduction |
+| TransferLearnMoreScreen.kt | Transfer to Spending Balance From Savings (Spark) › Learn More |
 
 ## ui/screens/transfer/external
 
@@ -156,8 +156,8 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 
 | Android | Figma |
 | - | - |
-| SpendingHwSignScreen.kt | Transfer to Spending Balance From HW Device › Transfer to Spending Confirm HW |
-| SpendingHwSignedScreen.kt | Transfer to Spending Balance From HW Device › Transfer to Spending Confirmed HW |
+| SpendingHwSignScreen.kt | Transfer to Spending Balance From HW Device (spark) › Review & Sign |
+| SpendingHwSignedScreen.kt | Transfer to Spending Balance From HW Device (spark) › Transfer Confirmed (TX  signed) |
 
 ## ui/screens/trezor
 
@@ -189,7 +189,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | - | - |
 | EditInvoiceScreen.kt | Send (Contact) (Lightning) › Edit invoice populated |
 | ReceiveQrScreen.kt | Receive Lightning Active › Receive Auto (Unified QR) |
-| TransferUnavailableScreen.kt | `todo` |
 
 ## ui/screens/wallets/send
 
@@ -259,7 +258,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | LanguageSettingsScreen.kt | Settings > General › Settings Language |
 | LogsScreen.kt | `n/a` |
 | SettingsScreen.kt | Settings Categories › Settings General |
-| SwapsScreen.kt | `n/a` |
 
 ## ui/settings/advanced
 
@@ -316,8 +314,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | ChannelDetailScreen.kt | Settings > Advanced › Connection details |
 | CloseConnectionScreen.kt | Settings > Advanced › Close connection |
 | LightningConnectionsScreen.kt | Settings > Advanced › Lightning Connections overview |
-| MoveToSparkScreen.kt | `todo` |
-| SparkDetailScreen.kt | `todo` |
+| SparkDetailScreen.kt | Settings > Advanced › Connection details Spark |
 | SparkExitConfirmScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Confirm |
 | SparkExitFeeBumpScreen.kt | `todo` |
 | SparkExitFundingScreen.kt | Force transfer to Savings (Spark emercency exit) › Force Transfer to Savings Emercency fees / Force Transfer to Savings Emercency fees External |

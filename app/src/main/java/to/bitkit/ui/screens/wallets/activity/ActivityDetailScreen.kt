@@ -232,10 +232,9 @@ fun ActivityDetailScreen(
                 ) {
                     AppTopBar(
                         titleText = stringResource(
-                            if (isCpfpChild) {
-                                R.string.wallet__activity_boost_fee
-                            } else {
-                                item.getScreenTitleRes()
+                            when {
+                                isCpfpChild -> R.string.wallet__activity_boost_fee
+                                else -> item.getScreenTitleRes()
                             }
                         ),
                         onBackClick = onBackClick,

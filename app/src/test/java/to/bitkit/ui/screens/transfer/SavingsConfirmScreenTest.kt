@@ -59,18 +59,12 @@ class SavingsConfirmScreenTest {
         composeRule.setContent {
             AppThemeSurface {
                 SavingsConfirmContent(
-                    fallbackAmount = 0u,
+                    channelsAmount = 0u,
                     sparkAmount = 12_000u,
                     sparkFeeSats = null,
                     isSparkFeePricing = isSparkFeePricing,
                     isSparkUnpriced = isSparkUnpriced,
                     isSparkTooSmall = isSparkTooSmall,
-                    isSwapEnabled = false,
-                    quote = null,
-                    isQuoteLoading = false,
-                    minSat = 0u,
-                    maxSat = 0u,
-                    onAmountChange = {},
                     hasMultiple = false,
                     hasSelected = false,
                     onSparkFeeRetry = onSparkFeeRetry,

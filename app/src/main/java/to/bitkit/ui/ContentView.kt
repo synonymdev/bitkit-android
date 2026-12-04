@@ -73,7 +73,6 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
-import to.bitkit.repositories.MoveToSparkMath
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.Routes.ExternalConnection
@@ -82,6 +81,7 @@ import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.DrawerMenu
+import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SheetDragHandle
 import to.bitkit.ui.components.SheetHandlePlacement
@@ -188,8 +188,6 @@ import to.bitkit.ui.settings.LogDetailScreen
 import to.bitkit.ui.settings.LogsScreen
 import to.bitkit.ui.settings.OrderDetailScreen
 import to.bitkit.ui.settings.SettingsScreen
-import to.bitkit.ui.settings.SwapDetailScreen
-import to.bitkit.ui.settings.SwapsScreen
 import to.bitkit.ui.settings.advanced.AddressTypePreferenceScreen
 import to.bitkit.ui.settings.advanced.AddressViewerScreen
 import to.bitkit.ui.settings.advanced.CoinSelectPreferenceScreen
@@ -209,7 +207,6 @@ import to.bitkit.ui.settings.lightning.ChannelDetailScreen
 import to.bitkit.ui.settings.lightning.CloseConnectionScreen
 import to.bitkit.ui.settings.lightning.LightningConnectionsScreen
 import to.bitkit.ui.settings.lightning.LightningConnectionsViewModel
-import to.bitkit.ui.settings.lightning.MoveToSparkScreen
 import to.bitkit.ui.settings.lightning.SparkDetailScreen
 import to.bitkit.ui.settings.lightning.SparkExitConfirmScreen
 import to.bitkit.ui.settings.lightning.SparkExitFeeBumpScreen
@@ -223,6 +220,7 @@ import to.bitkit.ui.settings.lightning.SparkExitViewModel
 import to.bitkit.ui.settings.pin.PinManagementScreen
 import to.bitkit.ui.settings.quickPay.QuickPayIntroScreen
 import to.bitkit.ui.settings.quickPay.QuickPaySettingsScreen
+import to.bitkit.ui.settings.quickPay.QuickPaySettingsViewModel
 import to.bitkit.ui.settings.support.ReportIssueResultScreen
 import to.bitkit.ui.settings.support.ReportIssueScreen
 import to.bitkit.ui.settings.support.SupportScreen
@@ -238,7 +236,7 @@ import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.ForceTransferSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
-import to.bitkit.ui.sheets.MoveToSparkSheet
+import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
 import to.bitkit.ui.sheets.QuickPayIntroSheet
@@ -601,6 +599,7 @@ fun ContentView(
         val isRetryingInitialSubscriptionPayment by
             appViewModel.isRetryingInitialSubscriptionPayment.collectAsStateWithLifecycle()
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
+        var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
         val navigateToHomeWallet = {
             homeWalletPageRequest++
@@ -630,6 +629,7 @@ fun ContentView(
                 dismissEnabled = !isCreatingPaymentRequest &&
                     !isAcceptingSubscription &&
                     !isRetryingInitialSubscriptionPayment &&
+                    !isSendConfirmLocked &&
                     canDismissSheet,
                 sheetDragHandle = { SheetDragHandle(topPadding = if (usesFlatSheetStyle) 8.dp else 12.dp) },
                 sheetHandlePlacement = when (currentSheet) {
@@ -655,6 +655,7 @@ fun ContentView(
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     preparingRequest = sheet.preparingRequest,
                                     hwSendViewModel = hwSendViewModel,
+                                    onConfirmLockChange = { isSendConfirmLocked = it },
                                 )
                             }
                         }
@@ -673,10 +674,7 @@ fun ContentView(
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     walletState = walletState,
                                     isOffline = connectivityState != ConnectivityState.CONNECTED,
-                                    navigateToExternalConnection = {
-                                        navController.navigateTo(ExternalConnection())
-                                        appViewModel.hideSheet()
-                                    },
+                                    presentationId = receiveSheetPresentationKey(sheet),
                                 )
                             }
                         }
@@ -795,13 +793,30 @@ fun ContentView(
                                     )
                                 }
 
-                                TimedSheetType.MOVE_TO_SPARK -> MoveToSparkSheet(
-                                    onLater = { appViewModel.dismissTimedSheet() },
-                                    onMove = {
-                                        appViewModel.dismissTimedSheet()
-                                        navController.navigateTo(Routes.MoveToSpark)
-                                    },
-                                )
+                                TimedSheetType.NFC -> {
+                                    // Turning QuickPay on asks for the payment PIN, as in QuickPay settings.
+                                    val quickPaySettings: QuickPaySettingsViewModel = hiltViewModel()
+                                    val quickPayState by quickPaySettings.uiState.collectAsStateWithLifecycle()
+                                    val authorization = quickPayState.authorization
+                                    PaymentAuthorizationHost(
+                                        useBiometrics = authorization?.useBiometrics,
+                                        pinDescriptionRes = R.string.security__pin_quickpay,
+                                        onCancel = quickPaySettings::onAuthorizationCancelled,
+                                        onVerify = { authorization?.let(quickPaySettings::onAuthorized) },
+                                    ) {
+                                        NfcIntroSheet(
+                                            isQuickPayEnabled = quickPayState.isQuickPayEnabled,
+                                            onToggleQuickPay = {
+                                                quickPaySettings.setQuickPayEnabled(!quickPayState.isQuickPayEnabled)
+                                            },
+                                            onSettings = {
+                                                appViewModel.dismissTimedSheet()
+                                                navController.navigateTo(Routes.QuickPaySettings)
+                                            },
+                                            onContinue = { appViewModel.dismissTimedSheet() },
+                                        )
+                                    }
+                                }
 
                                 TimedSheetType.HIGH_BALANCE -> {
                                     HighBalanceWarningSheet(
@@ -1057,9 +1072,11 @@ private fun RootNavHost(
         channelOrdersSettings(navController)
         orderDetailSettings(navController)
         cjitDetailSettings(navController)
-        swapsSettings(navController)
-        swapDetailSettings(navController)
-        lightningConnections(navController, walletViewModel, transferViewModel)
+        lightningConnections(
+            navController,
+            walletViewModel,
+            transferViewModel,
+        )
         activityItem(activityListViewModel, navController, settingsViewModel)
         authCheck(navController)
         logs(navController)
@@ -1150,16 +1167,17 @@ private fun RootNavHost(
                     wallet = walletViewModel,
                     transfer = transferViewModel,
                     onContinueClick = { navController.navigateOnSavingsTransferExit() },
-                    onTransferUnavailable = { navController.navigateOnSavingsTransferExit() },
                 )
             }
             deepLinkableComposable<Routes.Funding> {
                 val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
                 val balances = LocalBalances.current
                 val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
+                val canFundOnChain by Env.sparkSharesNodeChainFlow
+                    .collectAsStateWithLifecycle(initialValue = Env.sparkSharesNodeChain)
                 FundingScreen(
                     canFundWithSpark = sparkState.isUsable,
-                    canFundOnChain = Env.sparkSharesNodeChain,
+                    canFundOnChain = canFundOnChain,
                     onTransfer = { navController.navigateToTransferSpendingStart(hasSeenSpendingIntro) },
                     onFund = {
                         scope.launch {
@@ -1210,7 +1228,6 @@ private fun RootNavHost(
                         walletId = walletId,
                         viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
                         onBackClick = { navController.popBackStack() },
-                        onLearnMoreClick = { navController.navigateTo(Routes.TransferLearnMore) },
                         onSent = {
                             navController.navigateTo(Routes.SpendingHwSigned) {
                                 popUpTo<Routes.SpendingHwSign> { inclusive = true }
@@ -1243,11 +1260,7 @@ private fun RootNavHost(
                     )
                 }
                 composableWithDefaultTransitions<Routes.TransferLearnMore> {
-                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SparkFundingNav) }
-                    val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
                     TransferLearnMoreScreen(
-                        viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
-                        spendingBalanceSats = sparkState.spendingSats.toLong(),
                         onBackClick = { navController.popBackStack() },
                         onContinueClick = { navController.popBackStack() },
                     )
@@ -1430,8 +1443,6 @@ private fun NavGraphBuilder.home(
         SpendingWalletScreen(
             channels = lightningState.channels,
             hasSparkBalance = sparkState.shownSpendingSats > 0uL,
-            canMoveToSpark = MoveToSparkMath.canMove(lightningState.channels, sparkState),
-            onMoveToSparkClick = { navController.navigateTo(Routes.MoveToSpark) },
             lightningActivities = lightningActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
             onActivityItemClick = {
@@ -2040,28 +2051,6 @@ private fun NavGraphBuilder.cjitDetailSettings(
     }
 }
 
-private fun NavGraphBuilder.swapsSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapsSettings> {
-        SwapsScreen(
-            onBackClick = { navController.popBackStack() },
-            onSwapItemClick = { navController.navigateToSwapDetail(it) },
-        )
-    }
-}
-
-private fun NavGraphBuilder.swapDetailSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapDetail> {
-        SwapDetailScreen(
-            swapItem = it.toRoute(),
-            onBackClick = { navController.popBackStack() },
-        )
-    }
-}
-
 private fun NavGraphBuilder.lightningConnections(
     navController: NavHostController,
     walletViewModel: WalletViewModel,
@@ -2105,18 +2094,6 @@ private fun NavGraphBuilder.lightningConnections(
             )
         }
         sparkExit(navController)
-        composableWithDefaultTransitions<Routes.MoveToSpark> {
-            MoveToSparkScreen(
-                viewModel = hiltViewModel(),
-                onBack = { navController.popBackStack() },
-                onCloseChannel = { channelId ->
-                    // Closing returns to Lightning Connections, so the close screen opens on top of it.
-                    navController.popBackStack()
-                    navController.navigateTo(Routes.LightningConnections)
-                    channelId?.let { navController.navigateTo(Routes.CloseConnection(it)) }
-                },
-            )
-        }
         deepLinkableComposable<Routes.CloseConnection> {
             val route = it.toRoute<Routes.CloseConnection>()
             CloseConnectionScreen(
@@ -2441,7 +2418,6 @@ fun NavController.navigateToLocalCurrencySettings() = navigateTo(Routes.LocalCur
 fun NavController.navigateToBackupSettings() = navigateTo(Routes.BackupSettings)
 
 fun NavController.navigateToOrderDetail(id: String) = navigateTo(Routes.OrderDetail(id))
-fun NavController.navigateToSwapDetail(id: String) = navigateTo(Routes.SwapDetail(id))
 
 fun NavController.navigateToCjitDetail(id: String) = navigateTo(Routes.CjitDetail(id))
 
@@ -2650,12 +2626,6 @@ sealed interface Routes {
     data object ChannelOrdersSettings : Routes.DeepLinkable
 
     @Serializable
-    data object SwapsSettings : Routes.DeepLinkable
-
-    @Serializable
-    data class SwapDetail(val id: String) : Routes.DeepLinkable
-
-    @Serializable
     data object Logs : Routes.DeepLinkable
 
     @Serializable
@@ -2702,9 +2672,6 @@ sealed interface Routes {
 
     @Serializable
     data object SparkExitFeeBump : Routes.InternalOnly
-
-    @Serializable
-    data object MoveToSpark : Routes.InternalOnly
 
     @Serializable
     data object DevSettings : Routes.DeepLinkable

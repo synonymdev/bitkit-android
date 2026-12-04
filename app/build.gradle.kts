@@ -131,6 +131,8 @@ val bcp47Locales = listOf(
 )
 val e2eEnv = envFlag("E2E", default = false)
 val e2eBackendEnv = providers.environmentVariable("E2E_BACKEND").orElse("local")
+val sparkLocalConfigEnv = providers.environmentVariable("SPARK_LOCAL_CONFIG_B64").orElse("")
+val sparkLocalChainUrlEnv = providers.environmentVariable("SPARK_LOCAL_CHAIN_URL").orElse("")
 val e2eLocalHostEnv = providers.environmentVariable("E2E_LOCAL_HOST").orElse("10.0.2.2")
 val e2eHomegateUrlEnv = providers.environmentVariable("E2E_HOMEGATE_URL")
     .orElse(e2eLocalHostEnv.map { "http://$it:6288" })
@@ -141,6 +143,8 @@ val pubkySwapsProvidersEnv = providers.environmentVariable("PUBKY_SWAPS_PROVIDER
 val paykitUiDisabledEnv = envFlag("PAYKIT_UI_DISABLED", default = false)
 val trezorBridgeEnv = localProp("TREZOR_BRIDGE").map { it.toBoolean().toString() }.orElse("false")
 val trezorBridgeUrlEnv = localProp("TREZOR_BRIDGE_URL").orElse("http://10.0.2.2:21325")
+val jadeEmulatorEnv = localProp("JADE_EMULATOR").map { it.toBoolean().toString() }.orElse("false")
+val jadeEmulatorUrlEnv = localProp("JADE_EMULATOR_URL").orElse("10.0.2.2:30121")
 val networkPerFlavor = mapOf("dev" to "REGTEST", "mainnet" to "BITCOIN", "tnet" to "TESTNET")
 val requestedNdkVersion = providers.environmentVariable("NDK_VERSION").orNull?.takeIf { it.isNotBlank() }
 val androidTestAnnotationPackage = "to.bitkit.test.annotations"
@@ -398,25 +402,27 @@ androidComponents {
         }
         buildConfigFields.put(
             "USDT_BUNDLER_URL",
-            localProp("USDT_BUNDLER_URL").orElse("https://bitkit.to/v1/usdt/rpc").stringField(),
+            localProp("USDT_BUNDLER_URL").orElse("https://api.bitkit.to/v1/usdt/rpc").stringField(),
         )
         buildConfigFields.put(
             "USDT_BRIDGES_URL",
-            localProp("USDT_BRIDGES_URL").orElse("https://bitkit.to/v1/usdt/bridges").stringField(),
+            localProp("USDT_BRIDGES_URL").orElse("https://api.bitkit.to/v1/usdt/bridges").stringField(),
         )
         buildConfigFields.put(
             "USDT_DEPOSITS_URL",
-            localProp("USDT_DEPOSITS_URL").orElse("https://bitkit.to/v1/usdt/deposits").stringField(),
+            localProp("USDT_DEPOSITS_URL").orElse("https://api.bitkit.to/v1/usdt/deposits").stringField(),
         )
         buildConfigFields.put("USDT_BRIDGE_NETWORKS", localProp("USDT_BRIDGE_NETWORKS").orElse("").stringField())
         buildConfigFields.put(
             "USDT_RPC_URL",
-            localProp("USDT_RPC_URL").orElse("https://bitkit.to/v1/usdt/chain-rpc").stringField(),
+            localProp("USDT_RPC_URL").orElse("https://api.bitkit.to/v1/usdt/chain-rpc").stringField(),
         )
         buildConfigFields.put("BREEZ_API_KEY", breezApiKey().stringField())
         buildConfigFields.put("ESPLORA_URL", localProp("ESPLORA_URL").orElse("").stringField())
         buildConfigFields.put("E2E", e2eEnv.booleanField())
         buildConfigFields.put("E2E_BACKEND", e2eBackendEnv.stringField())
+        buildConfigFields.put("SPARK_LOCAL_CONFIG_B64", sparkLocalConfigEnv.stringField())
+        buildConfigFields.put("SPARK_LOCAL_CHAIN_URL", sparkLocalChainUrlEnv.stringField())
         buildConfigFields.put("E2E_LOCAL_HOST", e2eLocalHostEnv.stringField())
         buildConfigFields.put("E2E_HOMEGATE_URL", e2eHomegateUrlEnv.stringField())
         buildConfigFields.put("E2E_HOMESERVER_PUBKY", e2eHomeserverPubkyEnv.stringField())
@@ -437,6 +443,12 @@ androidComponents {
         }
         buildConfigFields.put("TREZOR_BRIDGE", trezorBridgeEnv.booleanField())
         buildConfigFields.put("TREZOR_BRIDGE_URL", trezorBridgeUrlEnv.stringField())
+        val isDebug = variant.buildType == "debug"
+        buildConfigFields.put(
+            "JADE_EMULATOR",
+            (if (isDebug) jadeEmulatorEnv else provider { "false" }).booleanField(),
+        )
+        buildConfigFields.put("JADE_EMULATOR_URL", jadeEmulatorUrlEnv.stringField())
         buildConfigFields.put("FEATURE_PAYKIT_UI_DISABLED", paykitUiDisabledEnv.booleanField())
         buildConfigFields.put("LOCALES", provider { bcp47Locales.joinToString(",") }.stringField())
         buildConfigFields.put(
