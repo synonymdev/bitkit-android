@@ -12800,6 +12800,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `unified fallback reads savings published during its lightning wait`() = test {
+        val bolt11 = "lnbcrt1foreignunifiedfreshsavings"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.009&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 900_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        balanceState.value = BalanceState(maxSendOnchainSats = 799_821u)
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 1_099_753u)
+            Unit
+        }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(900_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `unified scan with foreign lightning invoice and no savings keeps insufficient savings toast`() = test {
         val bolt11 = "lnbcrt1foreignunifiednosavings"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"

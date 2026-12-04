@@ -6654,8 +6654,11 @@ class AppViewModel @Inject constructor(
         hardwareWalletId: String?,
         walletGeneration: Long?,
     ): ULong {
-        val refuses = cachedMax == 0uL || amountSats > cachedMax
-        if (!refuses || hardwareWalletId != null || hasSyncedSavings()) return cachedMax
+        if (hardwareWalletId != null) return cachedMax
+        // Re-read: a Lightning check before this one can have waited for the node while Savings was published
+        val currentMax = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
+        val refuses = currentMax == 0uL || amountSats > currentMax
+        if (!refuses || hasSyncedSavings()) return currentMax
         showingNodeWait {
             lightningRepo.awaitPendingNodeStart()
             walletRepo.syncNodeAndWallet()
