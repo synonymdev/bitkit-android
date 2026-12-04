@@ -9340,7 +9340,8 @@ class AppViewModel @Inject constructor(
         val current = _sendUiState.value
         if (current.payMethod != SendMethod.LIGHTNING || current.decodedInvoice?.bolt11 != quote.bolt11) return
         maxRoutingFeeJob?.cancel()
-        val pendingInvoice = quote.bolt11.takeIf { onlySparkTakesInvoiceAmount(current) }
+        // Any rail's late reserve can lower the limit, so Continue waits for the quote before it leaves Amount
+        val pendingInvoice = quote.bolt11.takeIf { current.isAmountlessLightningInvoice }
         _sendUiState.update { it.copy(pendingSparkMaxInvoice = pendingInvoice) }
         maxRoutingFeeJob = viewModelScope.launch {
             val fee = if (quote.maxSendSats == 0uL) {

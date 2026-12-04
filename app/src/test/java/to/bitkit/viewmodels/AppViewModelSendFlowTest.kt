@@ -5735,6 +5735,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `max quote holds Continue with the node running too`() = test {
+        val bolt11 = "lnbcrt1maxrunning"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 40_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val quote = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.AmountMax(40_000u))
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
+        runCurrent()
+
+        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        quote.complete(Result.success(120u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
+    }
+
+    @Test
     fun `a delayed Max quote cannot update another invoice or a reopened Send`() = test {
         val bolt11 = "lnbcrt1maxfirst"
         val first = SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u))
