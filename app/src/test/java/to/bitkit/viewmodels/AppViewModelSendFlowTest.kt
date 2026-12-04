@@ -12206,6 +12206,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address refused by savings a just-started node has not synced waits for fresh balances`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+        )
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        verify(walletRepo).syncNodeAndWallet()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `back from manual entry drops the request its continue was preparing`() = test {
         val input = stubOnchainAmountScan(amountSats = 10_000u)
         val entered = CompletableDeferred<Unit>()

@@ -3899,9 +3899,8 @@ class AppViewModel @Inject constructor(
             invoice.amountSatoshis,
         )
 
-        // Savings cached while the node is down can predate a deposit: Continue checks it after the node starts
-        val isCachedSavings = hardwareWalletId == null &&
-            !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync
+        val isCachedSavings = hardwareWalletId == null && !hasSyncedSavings()
         if (maxSendOnchain == 0uL) {
             if (hardwareWalletId == null && hasOwnLightningInvoice(invoice.params)) {
                 showAddressValidationError(
@@ -6646,7 +6645,7 @@ class AppViewModel @Inject constructor(
         hwWalletRepo.wallets.value.maxOfOrNull { it.fundingBalanceSats } ?: 0uL
 
     /**
-     * Savings cached from the last run can predate a deposit, so while the node is down a refusal waits for the node
+     * Savings cached from the last run can predate a deposit, so until the node has synced a refusal waits for the node
      * and its fresh balances instead of turning the recipient away. A hardware wallet reads its own balance.
      */
     private suspend fun liveMaxSendOnchain(
@@ -6656,14 +6655,19 @@ class AppViewModel @Inject constructor(
         walletGeneration: Long?,
     ): ULong {
         val refuses = cachedMax == 0uL || amountSats > cachedMax
-        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
-        if (!refuses || hardwareWalletId != null || isNodeRunning) return cachedMax
+        if (!refuses || hardwareWalletId != null || hasSyncedSavings()) return cachedMax
         showingNodeWait {
             lightningRepo.awaitPendingNodeStart()
             walletRepo.syncNodeAndWallet()
         }
         requireCurrentPaymentPreparation(walletGeneration)
         return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
+    }
+
+    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
+    private fun hasSyncedSavings(): Boolean {
+        val state = lightningRepo.lightningState.value
+        return state.nodeLifecycleState.isRunning() && state.lastSuccessfulSyncAt != null
     }
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
