@@ -2963,7 +2963,11 @@ class AppViewModel @Inject constructor(
         val hasAdditionalWallets = lightningRepo.hasAdditionalWallets().getOrNull() ?: return null
         // Read after the suspension: a node restart meanwhile clears the heights.
         val primary = onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] ?: return null
-        if (!hasAdditionalWallets) return primary
+        if (!hasAdditionalWallets) {
+            // Drop a height left by extra wallets since removed, so adding one back waits for its sync.
+            onchainSyncedSinceStart.remove(SyncType.ADDITIONAL_ONCHAIN_WALLETS)
+            return primary
+        }
         val additional = onchainSyncedSinceStart[SyncType.ADDITIONAL_ONCHAIN_WALLETS] ?: return null
         return minOf(primary, additional)
     }
