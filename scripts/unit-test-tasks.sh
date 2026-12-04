@@ -4,6 +4,8 @@
 set -euo pipefail
 
 filter=${1:?usage: scripts/unit-test-tasks.sh FILTER}
+# The class part of a method filter (`*Test.some method*`), matched with its own wildcards.
+method_class=${filter%.*}
 tasks=()
 
 for module in app wear; do
@@ -14,7 +16,7 @@ for module in app wear; do
     simple=${class##*.}
     # Unquoted on the right so the filter's `*` stays a wildcard: a class, a simple name, or a method of either.
     # shellcheck disable=SC2053
-    if [[ $class == $filter || $simple == $filter || $filter == "$class".* || $filter == "$simple".* ]]; then
+    if [[ $class == $filter || $simple == $filter || $class == $method_class || $simple == $method_class ]]; then
       tasks+=(":$module:testDevDebugUnitTest")
       break
     fi
