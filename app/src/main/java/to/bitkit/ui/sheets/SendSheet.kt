@@ -509,9 +509,14 @@ fun SendSheet(
                 composableWithDefaultTransitions<SendRoute.Address> {
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     DisposableEffect(Unit) { onDispose { appViewModel.cancelAddressValidation() } }
+                    val back = {
+                        appViewModel.onAddressBack()
+                        navController.popBackStack()
+                    }
+                    BackHandler(onBack = { back() })
                     SendAddressScreen(
                         uiState = uiState,
-                        onBack = { navController.popBackStack() },
+                        onBack = { back() },
                         onEvent = { appViewModel.setSendEvent(it) },
                     )
                 }

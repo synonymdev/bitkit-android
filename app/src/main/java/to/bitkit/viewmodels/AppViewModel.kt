@@ -3719,6 +3719,12 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToAddress)
     }
 
+    /** Back from manual entry drops the request its Continue was preparing, so it cannot open Amount later. */
+    fun onAddressBack() {
+        cancelAddressValidation()
+        cancelSendVisitScan()
+    }
+
     /** A typed address can wait for the node, so leaving it must stop that wait and its late result. */
     fun cancelAddressValidation() {
         addressValidationJob?.cancel()
