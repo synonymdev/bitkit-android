@@ -34,4 +34,20 @@ class WalletRemovedViewModelTest : BaseUnitTest() {
         }
         verify(walletRepo, times(1)).acknowledgeRemoval()
     }
+
+    @Test
+    fun `a failed acknowledgement stays on the screen and retries on the next tap`() = test {
+        whenever(walletRepo.acknowledgeRemoval())
+            .thenReturn(Result.failure(IllegalStateException("write failed")))
+            .thenReturn(Result.success(Unit))
+
+        sut.effects.test {
+            sut.onConfirm()
+            expectNoEvents()
+
+            sut.onConfirm()
+            assertEquals(WalletRemovedEffect.Acknowledged, awaitItem())
+        }
+        verify(walletRepo, times(2)).acknowledgeRemoval()
+    }
 }

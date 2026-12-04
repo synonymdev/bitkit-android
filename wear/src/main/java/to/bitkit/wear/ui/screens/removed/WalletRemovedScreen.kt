@@ -90,12 +90,16 @@ class WalletRemovedViewModel @Inject constructor(
 
     private var confirmJob: Job? = null
 
-    /** Leaves the screen once the acknowledgement is stored, so the notice does not show again. */
+    /**
+     * Leaves the screen only once the acknowledgement is stored: a failed write keeps the notice pending, and leaving
+     * anyway would show it again at the next launch, over any wallet restored since. Another tap retries.
+     */
     fun onConfirm() {
         if (confirmJob?.isActive == true) return
         confirmJob = viewModelScope.launch {
-            walletRepo.acknowledgeRemoval()
-            _effects.emit(WalletRemovedEffect.Acknowledged)
+            walletRepo.acknowledgeRemoval().onSuccess {
+                _effects.emit(WalletRemovedEffect.Acknowledged)
+            }
         }
     }
 }
