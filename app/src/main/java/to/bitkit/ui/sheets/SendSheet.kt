@@ -148,9 +148,16 @@ internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, hasUsableC
 internal fun sparkCanPayQuickPay(data: QuickPayData, sparkState: SparkState): Boolean =
     data is QuickPayData.Bolt11 && sparkCanPayInvoice(SendMethod.LIGHTNING, data.sats, sparkState)
 
-/** Whether a send can go ahead now: the node runs, a hardware wallet signs it, or Spark pays it without the node. */
-internal fun canSendWithoutWaiting(isNodeRunning: Boolean, isHardwareWallet: Boolean, sparkCanPay: Boolean): Boolean =
-    isNodeRunning || isHardwareWallet || sparkCanPay
+/**
+ * Whether a send can go ahead now: the node runs, a hardware wallet signs it, or Spark pays it without the node. A send
+ * already submitted keeps its progress, since Spark's balance can drop below it before the result arrives.
+ */
+internal fun canSendWithoutWaiting(
+    isNodeRunning: Boolean,
+    isHardwareWallet: Boolean,
+    sparkCanPay: Boolean,
+    isSubmitted: Boolean = false,
+): Boolean = isNodeRunning || isHardwareWallet || sparkCanPay || isSubmitted
 
 /**
  * A Lightning payment Spark can pay goes ahead without the node. Otherwise the node must run, and with channels a
@@ -666,6 +673,7 @@ fun SendSheet(
                             isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
                             isHardwareWallet = uiState.hardwareWalletId != null,
                             sparkCanPay = sparkCanPay,
+                            isSubmitted = isSendSwipeRunning,
                         ),
                         canAutoStart = !isOffline && !shouldShowSyncOverlay,
                         syncNodeVariant = syncNodeVariant,

@@ -25,6 +25,14 @@ class SendSheetSyncOverlayTest {
     fun `confirm and quick pay go ahead without the node when spark can pay`() {
         assertTrue(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = true))
         assertFalse(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = false))
+        assertTrue(
+            canSendWithoutWaiting(
+                isNodeRunning = false,
+                isHardwareWallet = false,
+                sparkCanPay = false,
+                isSubmitted = true,
+            )
+        )
         assertTrue(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded))
         assertFalse(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded.copy(isReady = false)))
     }
