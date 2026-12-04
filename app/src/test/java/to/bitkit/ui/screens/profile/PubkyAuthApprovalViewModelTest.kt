@@ -1398,7 +1398,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `re-approval preselects the same-name account and shares it again`() = test {
+    fun `re-approval preselects no account and shares a picked one again`() = test {
         val authUrl = "pubkyauth://signin?x-bitkit-claim=paykit-access-v1.watch-only-account-v1"
         val request = authRequest(
             authUrl,
@@ -1423,8 +1423,9 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
 
         assertEquals(ApprovalState.ChooseAccount, sut.uiState.value.state)
         assertEquals(listOf(untracked, tracked, newer, other), sut.uiState.value.existingAccounts)
-        assertEquals(newer.id, sut.uiState.value.selectedAccountId)
+        assertEquals(null, sut.uiState.value.selectedAccountId)
 
+        sut.selectAccount(authUrl, newer.id)
         sut.confirmAccountChoice(authUrl)
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()
@@ -1436,7 +1437,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `re-approval with no same-name account preselects a new account`() = test {
+    fun `a picked account stays selected after going back`() = test {
         val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
         whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
             Result.success(
@@ -1543,6 +1544,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.load(authUrl)
         advanceUntilIdle()
         sut.approveWatchOnlyConsent(authUrl)
+        sut.selectAccount(authUrl, reused.id)
         sut.confirmAccountChoice(authUrl)
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()
@@ -1580,6 +1582,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.load(authUrl)
         advanceUntilIdle()
         sut.approveWatchOnlyConsent(authUrl)
+        sut.selectAccount(authUrl, reused.id)
         sut.confirmAccountChoice(authUrl)
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()
@@ -1609,6 +1612,7 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         sut.load(authUrl)
         advanceUntilIdle()
         sut.approveWatchOnlyConsent(authUrl)
+        sut.selectAccount(authUrl, reused.id)
         sut.confirmAccountChoice(authUrl)
         sut.confirmAuthorize(authUrl)
         advanceUntilIdle()

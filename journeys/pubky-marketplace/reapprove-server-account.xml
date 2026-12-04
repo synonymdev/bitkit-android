@@ -11,13 +11,14 @@
     <action>Open the second setup auth URL in the wallet</action>
     <action>Verify the Earn introduction is visible and tap Approve (id "PubkyAuthWatchOnlyApprove")</action>
     <action>Verify the account choice (id "PubkyAuthChooseAccount") lists the existing account (id "PubkyAuthAccount_1") with its name and derivation path, and a "New account" row (id "PubkyAuthAccountNew")</action>
-    <action>Verify the existing account is preselected, since its name matches the server's default account name</action>
+    <action>Verify "New account" is selected and the existing account is not</action>
+    <action>Select the existing account</action>
     <action>Tap Back and verify the Earn introduction is shown again; tap Approve and verify the account choice returns with the same selection</action>
     <action>Tap Continue (id "PubkyAuthAccountContinue"), verify the authorization screen, then tap Back and verify the account choice is shown</action>
     <action>Tap Cancel and verify Server Accounts still lists exactly one account, unchanged</action>
-    <action>Open the second setup auth URL again, tap Approve, keep the existing account, tap Continue and Authorize</action>
+    <action>Open the second setup auth URL again, tap Approve, select the existing account, tap Continue and Authorize</action>
     <action>Verify the success screen, then verify Server Accounts still lists exactly one account with the same derivation path and xpub, tracked</action>
-    <action>Open a third fresh setup auth URL, tap Approve, select "New account", tap Continue and Authorize</action>
+    <action>Open a third fresh setup auth URL, tap Approve, keep "New account" selected, tap Continue and Authorize</action>
     <action>Verify Server Accounts now lists two accounts, the new one at the next derivation path</action>
   </actions>
 </journey>

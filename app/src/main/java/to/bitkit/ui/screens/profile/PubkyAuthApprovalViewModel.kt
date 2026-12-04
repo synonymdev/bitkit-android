@@ -159,8 +159,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                     isUsdtEnabled = usdtEnabled,
                     shareUsdt = usdtEnabled,
                     existingAccounts = existingAccounts.toImmutableList(),
-                    selectedAccountId = existingAccounts.takeIf { accounts -> accounts.isNotEmpty() }
-                        ?.let { accounts -> preselectedAccountId(accounts, defaultWatchOnlyAccountName(request)) },
                 )
             }
             if (usdtEnabled) loadUsdtAddress(authUrl)
@@ -530,15 +528,6 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             ?: context.getString(R.string.profile__auth_approval_service_unknown)
         return context.getString(R.string.profile__auth_approval_watch_only_account_default_name, serviceName)
     }
-
-    private fun preselectedAccountId(accounts: List<WatchOnlyAccountRecord>, name: String): String? = accounts
-        .filter { it.name == name.trim() }
-        .maxWithOrNull(
-            compareBy<WatchOnlyAccountRecord> { it.isTrackingEnabled }
-                .thenBy { it.createdAt }
-                .thenBy { it.accountIndex },
-        )
-        ?.id
 
     private fun approvalProfile(identityPublicKey: String?): PubkyProfile? {
         pubkyRepo.profile.value?.let { return it }
