@@ -111,7 +111,7 @@ import kotlin.time.Duration.Companion.seconds
 
 private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
 
-/** A peer reconnecting makes a channel usable again without any node event, so the overlay polls. */
+/** A peer reconnecting makes a channel usable again without any node event, so the sheet polls. */
 private val CHANNELS_REFRESH_INTERVAL = 1.seconds
 
 /** Whether Spark can pay a Lightning invoice's amount: its own, or for an amountless one the amount entered. */
@@ -198,6 +198,17 @@ internal fun NavDestination.isPastReview(): Boolean =
         hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
 /** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
+/**
+ * Whether the sheet polls channels: while its overlay waits for a usable one, and while a running node's channels
+ * reconnect behind Amount, whose Spark cap lifts only once the list shows a usable channel.
+ */
+internal fun pollsChannels(
+    isNodeRunning: Boolean,
+    shouldShowSyncOverlay: Boolean,
+    hasAnyChannels: Boolean,
+    hasUsableChannels: Boolean,
+): Boolean = isNodeRunning && (shouldShowSyncOverlay || hasAnyChannels && !hasUsableChannels)
+
 internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
     isPastReview || isSendSwipeRunning
 
@@ -287,7 +298,12 @@ fun SendSheet(
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val isWaitingForUsableChannel = shouldShowSyncOverlay && lightningState.nodeLifecycleState.isRunning()
+    val isWaitingForUsableChannel = pollsChannels(
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        shouldShowSyncOverlay = shouldShowSyncOverlay,
+        hasAnyChannels = hasAnyChannels,
+        hasUsableChannels = lightningState.channels.any { it.isUsable },
+    )
     LaunchedEffect(isWaitingForUsableChannel) {
         if (!isWaitingForUsableChannel) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
