@@ -5700,7 +5700,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         nodeStarted.complete(Unit)
         advanceUntilIdle()
-        verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+        // Dismissed before the scan goes on to a result toast, which would otherwise re-queue it
+        inOrder(toastManager, lightningRepo) {
+            verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+            verify(lightningRepo).canSend(50_000u)
+        }
     }
 
     @Test

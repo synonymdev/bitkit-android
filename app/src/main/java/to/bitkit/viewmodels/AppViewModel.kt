@@ -62,6 +62,7 @@ import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -286,6 +287,7 @@ import to.bitkit.ui.sheets.hardware.HardwareRoute
 import to.bitkit.ui.theme.TRANSITION_SCREEN_MS
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.localizedPubkyAuthMessage
+import to.bitkit.ui.utils.removeAccentTags
 import to.bitkit.usecases.FormatMoneyValue
 import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.usecases.RefreshContactPaykitLinkUseCase
@@ -449,7 +451,7 @@ class AppViewModel @Inject constructor(
             if (_currentSheet.value is Sheet.Send) return@launch
             val waitToast = Toast(
                 type = Toast.ToastType.INFO,
-                title = context.getString(R.string.lightning__sync_connecting).withoutAccentMarkup(),
+                title = context.getString(R.string.lightning__sync_connecting).removeAccentTags().replace('\n', ' '),
                 description = context.getString(R.string.lightning__wait_text_top),
                 autoHide = false,
                 testTag = NODE_WAIT_TOAST_TAG,
@@ -465,7 +467,8 @@ class AppViewModel @Inject constructor(
         return try {
             wait()
         } finally {
-            toastJob.cancel()
+            // Joined so the toast is gone before the caller can enqueue a result toast that would re-queue it
+            withContext(NonCancellable) { toastJob.cancelAndJoin() }
             _isSendWaitingForNode.update { it - 1 }
         }
     }
@@ -11125,10 +11128,6 @@ class AppViewModel @Inject constructor(
         /** Test tag of the toast shown while a sign-in link waits for the Pubky session. */
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"
         internal const val NODE_WAIT_TOAST_TAG = "NodeWaitToast"
-        private val ACCENT_MARKUP = Regex("</?accent>")
-
-        /** The overlay's translated "Connecting to network", as one plain line. */
-        private fun String.withoutAccentMarkup(): String = replace(ACCENT_MARKUP, "").replace('\n', ' ')
         private val NODE_WAIT_TOAST_DELAY = 1.seconds
 
         private const val BITKIT_SCHEME = "bitkit"
