@@ -84,6 +84,13 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
+    fun `a submitted send keeps the overlay off until its result route`() {
+        assertTrue(isPastSubmission(isPastReview = false, isSendSwipeRunning = true))
+        assertTrue(isPastSubmission(isPastReview = true, isSendSwipeRunning = false))
+        assertFalse(isPastSubmission(isPastReview = false, isSendSwipeRunning = false))
+    }
+
+    @Test
     fun `spark takes the amount of an amountless invoice only`() {
         assertTrue(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded))
         assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 1_000uL, isLnurl = false, funded))

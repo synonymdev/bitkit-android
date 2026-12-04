@@ -190,6 +190,10 @@ internal fun NavDestination.isPastReview(): Boolean =
     hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
         hasRoute<SendRoute.WithdrawError>() || hasRoute<SendRoute.QuickPay>()
 
+/** A send Confirm submitted keeps its progress visible: Spark's balance can drop before the result route arrives. */
+internal fun isPastSubmission(isPastReview: Boolean, isSendSwipeRunning: Boolean): Boolean =
+    isPastReview || isSendSwipeRunning
+
 internal fun NavDestination.isPaymentReview(): Boolean =
     hasRoute<SendRoute.Confirm>() || hasRoute<SendRoute.PinCheck>() ||
         hasRoute<SendRoute.RecoveryPinCheck>() || hasRoute<SendRoute.HardwareSign>()
@@ -238,6 +242,7 @@ fun SendSheet(
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
     val sendUiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
     val isWaitingForNode by appViewModel.isSendWaitingForNode.collectAsStateWithLifecycle()
+    val isSendSwipeRunning by appViewModel.isSendSwipeRunning.collectAsStateWithLifecycle()
     val contacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
@@ -265,7 +270,7 @@ fun SendSheet(
     val isPastReview = entry?.destination?.isPastReview() == true
     val shouldShowSyncOverlay = run {
         if (preparingRequest != null || sendUiState.paykitUsesUsdt) return@run false
-        if (sendUiState.hardwareWalletId != null || isPastReview) return@run false
+        if (sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)) return@run false
         waitsForNode(
             isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
             hasAnyChannels = hasAnyChannels,
