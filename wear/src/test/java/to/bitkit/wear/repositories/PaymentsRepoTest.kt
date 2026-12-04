@@ -85,6 +85,8 @@ class PaymentsRepoTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(sparkService.events).thenReturn(events)
+        whenever(sparkService.wipeToken()).thenReturn(0)
+        whenever(sparkService.isCurrent(any())).thenReturn(true)
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever { sparkService.identityPubkey() }.thenReturn(IDENTITY)
         whenever { sparkService.getInfo() }.thenReturn(SparkFixtures.info(BALANCE))
@@ -154,6 +156,17 @@ class PaymentsRepoTest : BaseUnitTest() {
     fun `an invoice made while the wallet is wiped is forgotten and not handed out`() = test {
         whenever(sparkService.receiveBolt11(null, "", PaymentsRepo.INVOICE_EXPIRY_SECS)).doSuspendableAnswer {
             walletState.update { it.copy(status = WalletStatus.Idle) }
+            BOLT11
+        }
+
+        assertIs<ReceiveError.NotReady>(sut.createInvoice().exceptionOrNull())
+        assertTrue(ownInvoices.invoices.isEmpty())
+    }
+
+    @Test
+    fun `an invoice that outlives a wipe and restore is forgotten and not handed out`() = test {
+        whenever(sparkService.receiveBolt11(null, "", PaymentsRepo.INVOICE_EXPIRY_SECS)).doSuspendableAnswer {
+            whenever(sparkService.isCurrent(0)).thenReturn(false)
             BOLT11
         }
 
@@ -940,9 +953,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     @Test
     fun `a send noted while the wallet is wiped is not sent and leaves no note`() = test {
         val prepared = preparedSend()
-        var isWiping = false
-        whenever(sparkService.isWiping).thenAnswer { isWiping }
-        doAnswer { isWiping = true }.whenever(sparkService).holdSend()
+        doAnswer { whenever(sparkService.isCurrent(0)).thenReturn(false) }.whenever(sparkService).holdSend()
 
         assertIs<SendError.NotReady>(sut.send(prepared).exceptionOrNull())
 
