@@ -54,6 +54,14 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
+    /** Blocktank's nodes, used when its API, which is going away, can't be reached. */
+    val blocktankFallbackPeers
+        get() = listOf(
+            "039b8b4dd1d88c2c5db374290cda397a8f5d79f312d6ea5d5bfdfc7c6ff363eae3@34.65.111.104:9735",
+            "03816141f1dce7782ec32b66a300783b1d436b19777e7c686ed00115bd4b88ff4b@34.65.191.64:9735",
+            "02a371038863605300d0b3fc9de0cf5ccb57728b7f8906535709a831b16e311187@34.65.127.202:9735",
+        ).takeIf { network == Network.BITCOIN }.orEmpty()
+
     val isDebug = BuildConfig.DEBUG
 
     /** Basic auth (`user:password`) for Blocktank's regtest routes, set only in debug builds. */
@@ -77,13 +85,6 @@ internal object Env {
     const val version = "$VERSION_NAME (${BuildConfig.VERSION_CODE})"
 
     val ldkLogLevel = LogLevel.TRACE
-
-    /**
-     * Whether LN -> onchain swaps can reach a Boltz backend. Boltz only serves a public API on
-     * mainnet: its testnet deployment is deprecated and regtest resolves to a local backend that
-     * no build of ours can reach. Elsewhere the transfer to savings closes a channel instead.
-     */
-    val isSwapSupported get() = network == Network.BITCOIN
 
     /**
      * Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
@@ -150,9 +151,16 @@ internal object Env {
 
     val lnurlAuthServerUrl
         get() = backupTestEndpoints?.auth ?: when (network) {
-            Network.BITCOIN -> "https://bitkit.to/lnurl_auth/auth"
+            Network.BITCOIN -> "https://api.bitkit.to/lnurl_auth/auth"
             else -> "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
         }
+
+    /**
+     * Domain the VSS LNURL-auth linking key is derived for. Mainnet keeps `bitkit.to`, where the auth
+     * server used to live, so wallets keep their VSS identity. `null` uses the returned LNURL's domain.
+     */
+    val lnurlAuthKeyDomain: String?
+        get() = if (backupTestEndpoints == null && network == Network.BITCOIN) "bitkit.to" else null
 
     val blockExplorerUrl
         get() = when (network) {

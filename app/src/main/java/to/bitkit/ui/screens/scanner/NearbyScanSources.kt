@@ -33,6 +33,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
 import to.bitkit.ext.findActivity
 import to.bitkit.ext.startActivityAppSettings
@@ -41,21 +42,26 @@ import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.Text13Up
+import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.effects.BluetoothState
 import to.bitkit.ui.shared.effects.NearbyRole
 import to.bitkit.ui.shared.effects.NearbyScanEffect
 import to.bitkit.ui.shared.effects.NfcReaderEffect
 import to.bitkit.ui.shared.effects.NfcState
+import to.bitkit.ui.shared.effects.RequestAdvertisePermissionEffect
 import to.bitkit.ui.shared.effects.isNearbyPaused
 import to.bitkit.ui.shared.effects.nearbyPermissions
 import to.bitkit.ui.shared.effects.openNfcSettings
 import to.bitkit.ui.shared.effects.rememberBluetoothState
 import to.bitkit.ui.shared.effects.rememberNfcState
+import to.bitkit.ui.shared.effects.rememberNfcStoppedByCamera
+import to.bitkit.ui.shared.effects.shouldScannerRequestAdvertisePermission
 import to.bitkit.ui.theme.Colors
 
 /**
  * NFC and Bluetooth availability on a payment scanner, with the actions that turn each one on.
- * While [isPaused], neither source reads, so neither counts as active.
+ * While [isPaused], neither source reads, so neither counts as active. NFC does not count while
+ * [isNfcStoppedByCamera]: the phone stops polling while a camera is open, though NFC stays on.
  */
 @Stable
 data class NearbyScanSources(
@@ -64,8 +70,9 @@ data class NearbyScanSources(
     val onEnableNfc: () -> Unit,
     val onEnableBluetooth: () -> Unit,
     val isPaused: Boolean = false,
+    val isNfcStoppedByCamera: Boolean = false,
 ) {
-    val isNfcActive get() = nfcState == NfcState.ON && !isPaused
+    val isNfcActive get() = nfcState == NfcState.ON && !isPaused && !isNfcStoppedByCamera
     val isBluetoothActive get() = bluetoothState == BluetoothState.ON && !isPaused
     val canEnableNfc get() = nfcState == NfcState.OFF
     val canEnableBluetooth
@@ -95,7 +102,15 @@ fun rememberNearbyScanSources(
     val isPaused = isNearbyPaused()
     var refreshKey by remember { mutableIntStateOf(0) }
     val nfcState = rememberNfcState()
+    val isNfcStoppedByCamera = rememberNfcStoppedByCamera(nfcState)
     val bluetoothState = rememberBluetoothState(NearbyRole.SCAN, refreshKey)
+    val advertiseState = rememberBluetoothState(NearbyRole.ADVERTISE, refreshKey)
+    val isNearbyEnabled by settingsViewModel?.isNearbyPaymentsEnabled?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) }
+    RequestAdvertisePermissionEffect(
+        shouldRequest = shouldScannerRequestAdvertisePermission(isNearbyEnabled, bluetoothState, advertiseState),
+        onResult = { refreshKey++ },
+    )
 
     var permissionRequested by remember { mutableStateOf(false) }
     val permissionLauncher = rememberLauncherForActivityResult(
@@ -123,6 +138,7 @@ fun rememberNearbyScanSources(
         nfcState = nfcState,
         bluetoothState = bluetoothState,
         isPaused = isPaused,
+        isNfcStoppedByCamera = isNfcStoppedByCamera,
         onEnableNfc = { context.openNfcSettings() },
         onEnableBluetooth = {
             when (bluetoothState) {

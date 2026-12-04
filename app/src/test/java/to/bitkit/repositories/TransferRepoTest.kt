@@ -1313,6 +1313,36 @@ class TransferRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `syncTransferStates does not settle a replaced COOP_CLOSE while its sweep is pending`() = test {
+        val transfer = TransferEntity(
+            id = ID_TRANSFER,
+            type = TransferType.COOP_CLOSE,
+            amountSats = 99_724L,
+            channelId = ID_CHANNEL,
+            isSettled = false,
+            createdAt = 1000L,
+        )
+        val pendingSweep = PendingSweepBalance.PendingBroadcast(channelId = ID_CHANNEL, amountSatoshis = 99_056u)
+        val balances = BalanceDetails(
+            totalOnchainBalanceSats = 0u,
+            spendableOnchainBalanceSats = 0u,
+            totalAnchorChannelsReserveSats = 0u,
+            totalLightningBalanceSats = 0u,
+            lightningBalances = emptyList(),
+            pendingBalancesFromChannelClosures = listOf(pendingSweep),
+        )
+        whenever(transferDao.getActiveTransfers()).thenReturn(flowOf(listOf(transfer)))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
+        whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
+
+        val result = sut.syncTransferStates()
+
+        assertTrue(result.isSuccess)
+        verify(transferDao, never()).markSettled(any(), any())
+    }
+
+    @Test
     fun `syncTransferStates settles FORCE_CLOSE when its sweep is dust`() = test {
         val settledAt = setupClockNowMock()
         // Stored with the channel capacity, as transfers created before the amount fix were.

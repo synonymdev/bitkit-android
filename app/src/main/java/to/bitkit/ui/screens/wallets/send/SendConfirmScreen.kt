@@ -427,10 +427,6 @@ private fun ContentRunning(
     onSwipeToConfirm: () -> Unit = {},
 ) {
     var showDetails by rememberSaveable(initialShowDetails) { mutableStateOf(initialShowDetails) }
-    // The update fee sits in the details: each new quote opens them, and the swipe waits for the quote.
-    LaunchedEffect(uiState.sparkUpdateQuote) {
-        if (uiState.sparkUpdateQuote != null) showDetails = true
-    }
     val swipeProgress = remember { mutableFloatStateOf(0f) }
     val isPreparing = preparingRequest != null
     val isLnurlPay = !isPreparing && uiState.paysLnurl
@@ -608,7 +604,6 @@ private fun ContentRunning(
 private fun SendUiState.canSwipeToPay() = isAmountInputValid &&
     !isFundingSourceLoading &&
     isHardwareReviewReady &&
-    !isSparkUpdateQuoting &&
     !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
 
 @Composable
@@ -945,8 +940,6 @@ private fun LightningDetails(
             }
         }
 
-        UpdateFeeCell(uiState.sparkUpdateQuote?.feeSats)
-
         val swapRoute = uiState.paykitSwapRoute
         val swapQuote = swapRoute?.quote
         if (swapQuote != null) {
@@ -1063,8 +1056,6 @@ private fun LnurlPayDetails(
                     } ?: BodySSB(text = stringResource(R.string.fee__instant__title))
             }
         }
-
-        UpdateFeeCell(uiState.sparkUpdateQuote?.feeSats)
 
         if (lnurlPay.data.commentAllowed()) {
             LnurlCommentSection(uiState, onEvent, enabled = !isLoading)
@@ -1427,20 +1418,5 @@ private fun PreviewNodeNotRunning() {
                 modifier = Modifier.sheetHeight(),
             )
         }
-    }
-}
-
-/** The fee of the spending balance update a payment that fits only across the channels and Spark runs first. */
-@Composable
-private fun UpdateFeeCell(feeSats: ULong?) {
-    if (feeSats == null) return
-    SendCell(caption = stringResource(R.string.wallet__send_update_fee)) {
-        BodySSB(
-            text = (rememberMoneyText(feeSats.toLong(), showSymbol = true) ?: "").withAccent(
-                accentColor = Colors.White
-            ),
-            maxLines = 1,
-            modifier = Modifier.testTag("ReviewUpdateFee")
-        )
     }
 }

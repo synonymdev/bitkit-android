@@ -10,12 +10,17 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
@@ -32,10 +37,12 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.ui.LocalIsAppLocked
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.settingsViewModel
+import to.bitkit.utils.Logger
 
 /**
- * Permissions requested from the scanner's Bluetooth button: the Android 12+ "Nearby devices" group
- * (all three, so Receive can advertise afterwards), or location before Android 12, which scanning needs.
+ * Permissions requested from the scanner's Bluetooth button: the Android 12+ "Nearby devices" group, or location
+ * before Android 12, which scanning needs. A wallet can still hold scan and connect without advertise (hardware
+ * wallets ask for those two only), so Receive and the scanner request the whole group when advertise is missing.
  */
 val nearbyPermissions: Array<String> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
     arrayOf(
@@ -216,9 +223,14 @@ fun offerPaymentNearby(request: String?): Boolean {
     // A failed registration is retried when the request or the NFC state changes.
     var emitFailed by remember(uri, canEmitNfc) { mutableStateOf(false) }
     val emitsNfc = canEmitNfc && !emitFailed
-    val bluetoothState = rememberBluetoothState(NearbyRole.ADVERTISE)
+    var permissionResults by remember { mutableIntStateOf(0) }
+    val bluetoothState = rememberBluetoothState(NearbyRole.ADVERTISE, permissionResults)
     val isNearbyEnabled by settingsViewModel?.isNearbyPaymentsEnabled?.collectAsStateWithLifecycle()
         ?: remember { mutableStateOf(false) }
+    RequestAdvertisePermissionEffect(
+        shouldRequest = shouldRequestAdvertisePermission(isNearbyEnabled, uri, bluetoothState),
+        onResult = { permissionResults++ },
+    )
     // A failed start is retried when the request or the Bluetooth state changes.
     var advertiseFailed by remember(uri, bluetoothState) { mutableStateOf(false) }
     val canAdvertise = isNearbyEnabled && bluetoothState == BluetoothState.ON && !advertiseFailed
@@ -226,4 +238,56 @@ fun offerPaymentNearby(request: String?): Boolean {
     NfcEmitterEffect(uri = uri.takeIf { emitsNfc }, onFailed = { emitFailed = true })
     NearbyAdvertiseEffect(uri = uri.takeIf { canAdvertise }, onFailed = { advertiseFailed = true })
     return uri != null && (emitsNfc || canAdvertise)
+}
+
+/**
+ * Whether Receive asks for the permissions it advertises with: only while it has a request to offer and the nearby
+ * setting is on. The scanner's permissions don't include advertising, so a wallet can scan without being able to
+ * advertise, for example after a hardware wallet asked for Bluetooth.
+ */
+internal fun shouldRequestAdvertisePermission(
+    isNearbyEnabled: Boolean,
+    uri: String?,
+    bluetoothState: BluetoothState,
+): Boolean = isNearbyEnabled && uri != null && bluetoothState == BluetoothState.NEEDS_PERMISSION
+
+/**
+ * Whether the scanner asks for the advertise permissions Receive needs: when scanning is already allowed, so its
+ * Bluetooth button never shows, but advertising is not. Android grants them without a dialog in that case.
+ */
+internal fun shouldScannerRequestAdvertisePermission(
+    isNearbyEnabled: Boolean,
+    scanState: BluetoothState,
+    advertiseState: BluetoothState,
+): Boolean = isNearbyEnabled && scanState == BluetoothState.ON && advertiseState == BluetoothState.NEEDS_PERMISSION
+
+/**
+ * Asks once per screen for the whole "Nearby devices" group, so allowing it from Receive also lets the scanner
+ * scan. Android grants it without a dialog when part of the group is already allowed, and stops showing the
+ * dialog after it was denied twice. A request Android drops because another permission dialog is open, such as
+ * the scanner's camera request, returns no results; it is asked again once the screen resumes.
+ */
+@Composable
+internal fun RequestAdvertisePermissionEffect(shouldRequest: Boolean, onResult: () -> Unit) {
+    val currentOnResult by rememberUpdatedState(onResult)
+    var hasRequested by rememberSaveable { mutableStateOf(false) }
+    var resumes by remember { mutableIntStateOf(0) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        if (results.isEmpty()) hasRequested = false
+        currentOnResult()
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) resumes++
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(shouldRequest, resumes) {
+        if (!shouldRequest || hasRequested) return@LaunchedEffect
+        hasRequested = true
+        Logger.info("Requesting nearby permissions", context = "NearbyEffects")
+        launcher.launch(nearbyPermissions)
+    }
 }
