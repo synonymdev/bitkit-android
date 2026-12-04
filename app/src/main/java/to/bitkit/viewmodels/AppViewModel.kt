@@ -3899,6 +3899,9 @@ class AppViewModel @Inject constructor(
             invoice.amountSatoshis,
         )
 
+        // Savings cached while the node is down can predate a deposit: Continue checks it after the node starts
+        val isCachedSavings = hardwareWalletId == null &&
+            !lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
         if (maxSendOnchain == 0uL) {
             if (hardwareWalletId == null && hasOwnLightningInvoice(invoice.params)) {
                 showAddressValidationError(
@@ -3908,6 +3911,8 @@ class AppViewModel @Inject constructor(
                 )
                 return
             }
+        }
+        if (maxSendOnchain == 0uL && !isCachedSavings) {
             showAddressValidationError(
                 titleRes = R.string.other__pay_insufficient_savings,
                 descriptionRes = R.string.other__pay_insufficient_savings_description,
@@ -3916,7 +3921,7 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        if (invoice.amountSatoshis > 0uL && invoice.amountSatoshis > maxSendOnchain) {
+        if (invoice.amountSatoshis > 0uL && invoice.amountSatoshis > maxSendOnchain && !isCachedSavings) {
             val shortfall = invoice.amountSatoshis - maxSendOnchain
             showAddressValidationError(
                 titleRes = R.string.other__pay_insufficient_savings,
@@ -6360,7 +6365,7 @@ class AppViewModel @Inject constructor(
         } else {
             walletRepo.balanceState.value.maxSendOnchainSats
         }
-        val maxSendOnchain = maxSendOnchainWithRetainedRetry(
+        var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
             hardwareWalletId,
             invoice.address,
@@ -6487,6 +6492,15 @@ class AppViewModel @Inject constructor(
             refreshOnchainSendIfNeeded(walletGeneration)
             estimateLightningRoutingFeesIfNeeded(walletGeneration)
             return
+        }
+
+        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) {
+            maxSendOnchain = liveMaxSendOnchain(
+                cachedMax = maxSendOnchain,
+                amountSats = invoice.amountSatoshis,
+                hardwareWalletId = hardwareWalletId,
+                walletGeneration = walletGeneration,
+            )
         }
 
         // Check on-chain balance before proceeding to amount screen
@@ -6630,6 +6644,27 @@ class AppViewModel @Inject constructor(
 
     private fun maximumHardwareFundingBalanceSats(): ULong =
         hwWalletRepo.wallets.value.maxOfOrNull { it.fundingBalanceSats } ?: 0uL
+
+    /**
+     * Savings cached from the last run can predate a deposit, so while the node is down a refusal waits for the node
+     * and its fresh balances instead of turning the recipient away. A hardware wallet reads its own balance.
+     */
+    private suspend fun liveMaxSendOnchain(
+        cachedMax: ULong,
+        amountSats: ULong,
+        hardwareWalletId: String?,
+        walletGeneration: Long?,
+    ): ULong {
+        val refuses = cachedMax == 0uL || amountSats > cachedMax
+        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        if (!refuses || hardwareWalletId != null || isNodeRunning) return cachedMax
+        showingNodeWait {
+            lightningRepo.awaitPendingNodeStart()
+            walletRepo.syncNodeAndWallet()
+        }
+        requireCurrentPaymentPreparation(walletGeneration)
+        return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
+    }
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
         if (hardwareWalletId == null) maxOf(selectedMax, maximumHardwareFundingBalanceSats()) else selectedMax
