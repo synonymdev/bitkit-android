@@ -3,6 +3,7 @@ package to.bitkit.ui.sheets
 import org.junit.Test
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -11,6 +12,14 @@ import kotlin.test.assertTrue
 
 class SendSheetSyncOverlayTest {
     private val funded = SparkState(isSupported = true, isReady = true, balanceSats = 100_000uL)
+
+    @Test
+    fun `a max quote reaches the view model only while amount entry is active`() {
+        val quote = SendEvent.EstimateMaxRoutingFee("lnbcrt1quote", 100_000u)
+        assertTrue(forwardsAmountEvent(quote, isAmountActive = true))
+        assertFalse(forwardsAmountEvent(quote, isAmountActive = false))
+        assertTrue(forwardsAmountEvent(SendEvent.AmountContinue, isAmountActive = false))
+    }
 
     @Test
     fun `a scanned invoice a ready funded spark can pay skips the wait for a stopped node`() {

@@ -192,6 +192,13 @@ internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipi
 
 internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
 
+/**
+ * A Max quote from an Amount screen already left (still composed while it animates out) must not reprice the amount
+ * Continue accepted, or it can disable Confirm without a word.
+ */
+internal fun forwardsAmountEvent(event: SendEvent, isAmountActive: Boolean): Boolean =
+    event !is SendEvent.EstimateMaxRoutingFee || isAmountActive
+
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
     hasRoute<SendRoute.Pending>() || hasRoute<SendRoute.Success>() || hasRoute<SendRoute.Error>() ||
@@ -592,7 +599,10 @@ fun SendSheet(
                                 appViewModel.hideSheet()
                             }
                         },
-                        onEvent = { appViewModel.setSendEvent(it) }
+                        onEvent = { event ->
+                            val isAmountActive = navController.currentDestination?.hasRoute<SendRoute.Amount>() == true
+                            if (forwardsAmountEvent(event, isAmountActive)) appViewModel.setSendEvent(event)
+                        }
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.QrScanner> {
