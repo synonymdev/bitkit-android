@@ -5610,6 +5610,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual invoice with usable channels refreshes node state once`() = test {
+        val bolt11 = "lnbcrt1manualusable"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "usable", isUsable = true)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, times(1)).syncState()
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo).canSend(50_000u)
+    }
+
+    @Test
     fun `manual invoice refreshes channels a dropped peer left marked usable`() = test {
         val bolt11 = "lnbcrt1manualstale"
         stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)

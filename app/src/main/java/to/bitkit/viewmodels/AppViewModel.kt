@@ -3794,14 +3794,15 @@ class AppViewModel @Inject constructor(
 
         if (invoice.amountSatoshis > 0uL) {
             // Manual entry opens before the node runs or its channels reconnect, so wait for them unless Spark covers
-            // the amount. The published channels go stale once a peer drops, so refresh them first.
-            lightningRepo.syncState()
-            val lightning = lightningRepo.lightningState.value
-            val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
-            if (!lightning.nodeLifecycleState.isRunning() || isReconnecting) {
+            // the amount. The published channels go stale once a peer drops, so a running node refreshes them first.
+            val isRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+            if (isRunning) lightningRepo.syncState()
+            val channels = lightningRepo.lightningState.value.channels
+            val isReconnecting = channels.isNotEmpty() && channels.none { it.isUsable }
+            if (!isRunning || isReconnecting) {
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
+                lightningRepo.syncState()
             }
-            lightningRepo.syncState()
             if (!lightningRepo.canSend(invoice.amountSatoshis)) {
                 val maxSendLightning = walletRepo.balanceState.value.maxSendLightningSats
                 val shortfall = invoice.amountSatoshis.safe() - maxSendLightning.safe()
