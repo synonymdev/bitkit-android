@@ -23,7 +23,7 @@
     <action>Return to Home and wait two minutes, then read the app log and verify `LDK event fired` lines carry `SyncCompleted` for both `ONCHAIN_WALLET` and `ADDITIONAL_ONCHAIN_WALLETS`, each repeating on its own schedule</action>
     <action>Open Settings, then the "Security" tab, then "Data Backups" (testTag "BackupSettings"), and wait on the list (testTag "BackupScrollView") until the "Transaction Log" row reports a recent backup — that row carries no testTag, so read its text</action>
     <action>Open Settings, then the "Security" tab, then "Reset And Restore" (testTag "ResetAndRestore"), tap "Reset Wallet" (testTag "restore_reset_button") and confirm in the dialog (testTag "restore_reset_dialog")</action>
-    <action>On the onboarding screen tap "Restore" (testTag "RestoreWallet"), enter the recorded words into the word inputs (testTag "Word-0" onwards) and tap Restore (testTag "RestoreButton")</action>
+    <action>Accept the terms (testTag "Continue"), skip the intro (testTag "SkipIntro"), tap "Restore" (testTag "RestoreWallet"), confirm the multiple-devices warning (testTag "MultipleDevices-button"), enter the recorded words into the word inputs (testTag "Word-0" onwards) and tap Restore (testTag "RestoreButton")</action>
     <action>Wait for the restore to finish and tap "Get Started" (testTag "GetStartedButton")</action>
     <action>Stay on Home for two minutes and verify no "Received" sheet opens for the 300 000 sat receive</action>
     <action>Verify Home lists the 300 000 sat receive and the savings balance includes it</action>
