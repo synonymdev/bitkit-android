@@ -3793,8 +3793,11 @@ class AppViewModel @Inject constructor(
         }
 
         if (invoice.amountSatoshis > 0uL) {
-            // Manual entry opens before the node runs, so wait for its channels unless Spark covers the amount
-            if (!lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
+            // Manual entry opens before the node runs or its channels reconnect, so wait for them unless Spark covers
+            // the amount
+            val lightning = lightningRepo.lightningState.value
+            val isReconnecting = lightning.channels.isNotEmpty() && lightning.channels.none { it.isUsable }
+            if (!lightning.nodeLifecycleState.isRunning() || isReconnecting) {
                 waitForUsableChannels(amountSats = invoice.amountSatoshis)
             }
             lightningRepo.syncState()

@@ -134,6 +134,7 @@ import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.callbackAmountMsats
+import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -5580,6 +5581,32 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             verify(lightningRepo).canSend(50_000u)
         }
         assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `manual invoice waits for a running node's channels to reconnect`() = test {
+        val bolt11 = "lnbcrt1manualreconnect"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
     }
 
     @Test
