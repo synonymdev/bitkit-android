@@ -786,6 +786,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(connectionRecovery.isCurrentGeneration(anyOrNull())).thenAnswer {
             it.getArgument<Long?>(0) == walletGeneration
         }
+        doReturn({ true }).whenever(pubkyRepo).storedIdentityGuard()
         whenever(currencyRepo.currencyState).thenReturn(MutableStateFlow(CurrencyState()))
         whenever(context.getString(any())).thenReturn("")
         whenever(context.getSystemService(Context.CLIPBOARD_SERVICE)).thenReturn(clipboardManager)
@@ -972,7 +973,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(any()) }
             .thenReturn(null)
-        whenever { publicPaykitRepo.refreshPublishedBolt11ForPayment(any(), any()) }
+        whenever { publicPaykitRepo.refreshPublishedBolt11ForPayment(any(), any(), any()) }
             .thenReturn(Result.success(Unit))
         whenever { privatePaykitRepo.handleReceivedPayment(any()) }
             .thenReturn(Result.success(Unit))
@@ -1019,6 +1020,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         timedSheetManagerProvider: (CoroutineScope) -> TimedSheetManager = { timedSheetManager },
         usdtSheet: UsdtTimedSheet = UsdtTimedSheet(settingsStore),
         backupSheet: BackupTimedSheet = mock { on { type } doReturn TimedSheetType.BACKUP },
+        receiveHandler: NotifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
     ) = AppViewModel(
         connectivityRepo = connectivityRepo,
         healthRepo = healthRepo,
@@ -1041,7 +1043,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         preActivityMetadataRepo = preActivityMetadataRepo,
         blocktankRepo = blocktankRepo,
         appUpdaterService = appUpdaterService,
-        notifyPaymentReceivedHandler = notifyPaymentReceivedHandler,
+        notifyPaymentReceivedHandler = receiveHandler,
         notifyChannelReadyHandler = notifyChannelReadyHandler,
         cacheStore = cacheStore,
         quickPayRepo = quickPayRepo,
@@ -10635,6 +10637,246 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(notifyPaymentReceivedHandler).present(any(), any(), any())
         assertEquals(details, sut.transactionSheet.value)
+    }
+
+    @Test
+    fun `contact invoice refresh cannot delay or repeat a foreground lightning receipt`() = test {
+        val paymentHash = "payment-hash"
+        val paymentId = "payment-id"
+        val contactKey = "contact-key"
+        val resumePublicRefresh = CompletableDeferred<Unit>()
+        val resumePrivateRotation = CompletableDeferred<Unit>()
+        val signIn = PubkySignIn(testPublicKey, 1L)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
+        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        whenever(privatePaykitRepo.contactPublicKeyForPrivateInvoicePaymentHash(paymentHash)).thenReturn(contactKey)
+        whenever(publicPaykitRepo.refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())).doSuspendableAnswer {
+            resumePublicRefresh.await()
+            Result.failure<Unit>(AppError("Public invoice refresh failed"))
+        }
+        whenever(privatePaykitRepo.handleReceivedPayment(paymentHash)).doSuspendableAnswer {
+            resumePrivateRotation.await()
+            Result.success(Unit)
+        }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, paymentHash, 11_000uL, emptyList())
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(
+            NewTransactionSheetDetails(
+                type = NewTransactionSheetType.LIGHTNING,
+                direction = NewTransactionSheetDirection.RECEIVED,
+                paymentHashOrTxId = paymentHash,
+                sats = 11L,
+            ),
+            sut.transactionSheet.value,
+        )
+        inOrder(activityRepo, publicPaykitRepo) {
+            verify(activityRepo).notifyPaymentActivityChanged()
+            verify(activityRepo).markActivityAsSeen(paymentId)
+            verify(activityRepo).setContact(contactKey, paymentHash, syncLdkPayments = false)
+            verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())
+        }
+        verify(privatePaykitRepo, never()).handleReceivedPayment(paymentHash)
+
+        sut.hideNewTransactionSheet()
+        resumePublicRefresh.complete(Unit)
+        advanceUntilIdle()
+        verify(privatePaykitRepo).handleReceivedPayment(paymentHash)
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+
+        resumePrivateRotation.complete(Unit)
+        advanceUntilIdle()
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+    }
+
+    @Test
+    fun `lightning receipt cannot present or refresh contacts after wallet replacement`() = test {
+        val paymentId = "payment-id"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, "payment-hash", 1_000uL, emptyList())
+        emitNodeEvent(event)
+        runCurrent()
+        verify(activityRepo).notifyPaymentActivityChanged()
+        walletGeneration++
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).isActivitySeen(paymentId)
+        verify(activityRepo, never()).markActivityAsSeen(any(), any())
+        verify(privatePaykitRepo, never()).contactPublicKeyForPrivateInvoicePaymentHash(any())
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+        verify(privatePaykitRepo, never()).handleReceivedPayment(any())
+    }
+
+    @Test
+    fun `distinct lightning receipts wait in order for transfer progress and sheet dismissal`() = test {
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        val nextPaymentId = "next-payment-id"
+        val nextPaymentHash = "next-payment-hash"
+        val laterPaymentId = "later-payment-id"
+        val laterPaymentHash = "later-payment-hash"
+        val resumeRotation = CompletableDeferred<Unit>()
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        whenever(activityRepo.isActivitySeen(nextPaymentId)).thenReturn(false)
+        whenever(activityRepo.isActivitySeen(laterPaymentId)).thenReturn(false)
+        whenever(privatePaykitRepo.handleReceivedPayment(paymentHash)).doSuspendableAnswer {
+            resumeRotation.await()
+            Result.success(Unit)
+        }
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
+        useRealReceiveHandler()
+
+        val event = Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList())
+        val nextEvent = Event.PaymentReceived(nextPaymentId, nextPaymentHash, 2_000uL, emptyList())
+        emitNodeEvent(event)
+        runCurrent()
+        sut.enabledTransactionSheet(false)
+        emitNodeEvent(nextEvent)
+        emitNodeEvent(event)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo, never()).markActivityAsSeen(any(), any())
+        verify(privatePaykitRepo, times(2)).handleReceivedPayment(paymentHash)
+
+        sut.enabledTransactionSheet(true)
+        advanceUntilIdle()
+        emitNodeEvent(Event.PaymentReceived(laterPaymentId, laterPaymentHash, 3_000uL, emptyList()))
+        advanceUntilIdle()
+
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+        verify(activityRepo, never()).markActivityAsSeen(nextPaymentId)
+        verify(activityRepo, never()).markActivityAsSeen(laterPaymentId)
+        sut.hideNewTransactionSheet()
+        advanceUntilIdle()
+
+        assertEquals(nextPaymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(nextPaymentId)
+        sut.hideNewTransactionSheet()
+        advanceUntilIdle()
+
+        assertEquals(laterPaymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(activityRepo).markActivityAsSeen(laterPaymentId)
+        sut.hideNewTransactionSheet()
+        resumeRotation.complete(Unit)
+        emitNodeEvent(event)
+        emitNodeEvent(nextEvent)
+        advanceUntilIdle()
+
+        assertEquals(NewTransactionSheetDetails.EMPTY, sut.transactionSheet.value)
+        verify(activityRepo).markActivityAsSeen(paymentId)
+        verify(activityRepo).markActivityAsSeen(nextPaymentId)
+        verify(activityRepo).markActivityAsSeen(laterPaymentId)
+    }
+
+    @Test
+    fun `settled public invoice can refresh when the saved identity restores during the receipt`() = test {
+        var signIn: PubkySignIn? = null
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        isRestoringPubkySession.value = true
+        useRealReceiveHandler()
+
+        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        advanceUntilIdle()
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+
+        signIn = PubkySignIn(testPublicKey, 1L)
+        isRestoringPubkySession.value = false
+        advanceUntilIdle()
+
+        val canPublish = argumentCaptor<() -> Boolean>()
+        val isStillCurrent = argumentCaptor<() -> Boolean>()
+        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(
+            eq(paymentHash),
+            canPublish.capture(),
+            isStillCurrent.capture(),
+        )
+        assertTrue(canPublish.firstValue())
+        assertTrue(isStillCurrent.firstValue())
+        verify(privatePaykitRepo).handleReceivedPayment(paymentHash)
+    }
+
+    @Test
+    fun `settled public invoice cannot refresh for a new identity while the original is signed out`() = test {
+        var signIn: PubkySignIn? = null
+        var isStoredIdentityCurrent = true
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        doReturn({ isStoredIdentityCurrent }).whenever(pubkyRepo).storedIdentityGuard()
+        val paymentId = "payment-id"
+        val paymentHash = "payment-hash"
+        whenever(activityRepo.isActivitySeen(paymentId)).thenReturn(false)
+        useRealReceiveHandler()
+
+        emitNodeEvent(Event.PaymentReceived(paymentId, paymentHash, 1_000uL, emptyList()))
+        runCurrent()
+        isStoredIdentityCurrent = false
+        signIn = PubkySignIn(testPublicKey, 1L)
+        advanceUntilIdle()
+
+        assertEquals(paymentHash, sut.transactionSheet.value.paymentHashOrTxId)
+        verify(publicPaykitRepo, never()).refreshPublishedBolt11ForPayment(any(), any(), any())
+        verify(privatePaykitRepo, never()).handleReceivedPayment(any())
+    }
+
+    @Test
+    fun `contact invoice refresh cannot continue under a replacement sign-in for the same key`() = test {
+        var signIn = PubkySignIn(testPublicKey, 1L)
+        whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+        whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
+        val refreshAdmission = CompletableDeferred<() -> Boolean>()
+        val resumeRefresh = CompletableDeferred<Unit>()
+        val paymentHash = "payment-hash"
+        whenever(publicPaykitRepo.refreshPublishedBolt11ForPayment(eq(paymentHash), any(), any())).doSuspendableAnswer {
+            refreshAdmission.complete(it.getArgument(2))
+            resumeRefresh.await()
+            Result.success(Unit)
+        }
+
+        emitNodeEvent(Event.PaymentReceived("payment-id", paymentHash, 1_000uL, emptyList()))
+        val isStillCurrent = refreshAdmission.await()
+        assertTrue(isStillCurrent())
+
+        signIn = PubkySignIn(testPublicKey, 2L)
+        assertFalse(isStillCurrent())
+        resumeRefresh.complete(Unit)
+        advanceUntilIdle()
+
+        verify(privatePaykitRepo, never()).handleReceivedPayment(paymentHash)
+    }
+
+    private fun useRealReceiveHandler() {
+        sut.viewModelScope.cancel()
+        sut = createViewModel(
+            receiveHandler = NotifyPaymentReceivedHandler(
+                ioDispatcher = testDispatcher,
+                activityRepo = activityRepo,
+                backupRepo = backupRepo,
+                migrationService = migrationService,
+                settingsStore = settingsStore,
+                clock = Clock.System,
+                receivedNotificationContent = mock(),
+                sparkRepo = mock(),
+            ),
+        )
     }
 
     @Test
@@ -22209,7 +22451,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(privatePaykitRepo).handleReceivedPayment("received-hash")
         verify(paykitPaymentRequestRepo, never()).refresh(any(), any())
         val publicationAdmission = argumentCaptor<() -> Boolean>()
-        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(eq("received-hash"), publicationAdmission.capture())
+        verify(publicPaykitRepo).refreshPublishedBolt11ForPayment(
+            eq("received-hash"),
+            publicationAdmission.capture(),
+            any(),
+        )
         assertFalse(publicationAdmission.firstValue())
         isProfileDeletionInProgress.value = false
         assertTrue(publicationAdmission.firstValue())
