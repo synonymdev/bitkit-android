@@ -5583,6 +5583,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `scanned invoice Spark cannot cover waits for a pending node start before checking capacity`() = test {
+        val bolt11 = "lnbcrt1scanwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
     fun `manual invoice Spark covers skips the queued node start`() = test {
         val bolt11 = "lnbcrt1manualspark"
         stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
