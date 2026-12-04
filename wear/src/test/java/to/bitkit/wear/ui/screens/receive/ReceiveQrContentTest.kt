@@ -1,6 +1,10 @@
 package to.bitkit.wear.ui.screens.receive
 
 import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertContentDescriptionEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.click
@@ -16,9 +20,11 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowSystemClock
+import to.bitkit.wear.ui.components.NfcHintState
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 
@@ -32,6 +38,7 @@ class ReceiveQrContentTest {
     private val paid = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "50 000"))
     private val shown = ReceiveUiState(qrContent = "LNBCRT1TEST")
     private var shows = 0
+    private var nfcSettingsOpens = 0
 
     @Test
     fun `a paid invoice shows the check with its amount`() {
@@ -78,7 +85,100 @@ class ReceiveQrContentTest {
         composeRule.onNodeWithTag("WatchReceiveQr").assertDoesNotExist()
     }
 
-    private fun setContent(uiState: ReceiveUiState, isAmbient: Boolean, isResting: Boolean = false) {
+    @Test
+    fun `the nfc hint shows below the qr, clear of its square`() = assertHintPlaced()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `the nfc hint shows below the qr, clear of its square, on the smallest round screen`() = assertHintPlaced()
+
+    @Test
+    fun `the nfc hint with nfc off sits in the same place and opens the nfc settings`() = assertDisabledHint()
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `the nfc hint with nfc off stays on the smallest round screen and opens the nfc settings`() =
+        assertDisabledHint()
+
+    private fun assertHintPlaced() {
+        setContent(shown, isAmbient = false, nfcHint = NfcHintState.Active)
+
+        val hint = composeRule.onNodeWithTag("WatchReceiveNfc")
+        hint.assertContentDescriptionEquals("Tap to receive")
+        val qr = composeRule.onNodeWithTag("WatchReceiveQr").fetchSemanticsNode().boundsInRoot
+        val bounds = hint.fetchSemanticsNode().boundsInRoot
+        val screen = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.top >= qr.bottom, "$bounds overlaps $qr")
+        assertTrue(bounds.bottom <= screen.bottom, "$bounds leaves $screen")
+        assertEquals(screen.center.x, bounds.center.x, 1f)
+        // Its corners stay inside the round screen.
+        val radius = screen.width / 2
+        val corner = bounds.bottomRight - screen.center
+        assertTrue(corner.getDistance() <= radius, "$bounds leaves the round screen")
+    }
+
+    /** The disabled hint's bounds are its touch area: on screen, around the place of the active hint's icon. */
+    private fun assertDisabledHint() {
+        setContent(shown, isAmbient = false, nfcHint = NfcHintState.Disabled)
+
+        val hint = composeRule.onNodeWithTag("WatchReceiveNfcOff")
+        hint.assertContentDescriptionEquals("NFC off")
+        hint.assert(
+            SemanticsMatcher("click label is 'Open NFC settings'") {
+                it.config.getOrNull(SemanticsActions.OnClick)?.label == "Open NFC settings"
+            }
+        )
+        composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+        val bounds = hint.fetchSemanticsNode().boundsInRoot
+        val screen = composeRule.onRoot().fetchSemanticsNode().boundsInRoot
+        val qr = composeRule.onNodeWithTag("WatchReceiveQr").fetchSemanticsNode().boundsInRoot
+        assertTrue(bounds.bottom <= screen.bottom + 0.5f, "$bounds leaves $screen")
+        assertTrue(bounds.top >= screen.top && bounds.left >= screen.left && bounds.right <= screen.right)
+        assertEquals(screen.center.x, bounds.center.x, 1f)
+        // The icon keeps the active hint's place: centred in the strip below the QR's square.
+        val density = composeRule.density.density
+        val iconCenterY = bounds.top + 14 * density + 10 * density
+        assertEquals((qr.bottom + screen.bottom) / 2, iconCenterY, 1.5f)
+        ShadowSystemClock.advanceBy(2.seconds.toJavaDuration())
+        hint.performTouchInput { click() }
+        composeRule.waitForIdle()
+
+        assertEquals(1, nfcSettingsOpens)
+    }
+
+    @Test
+    fun `no nfc hint shows in ambient mode`() {
+        setContent(shown, isAmbient = true, nfcHint = NfcHintState.Active)
+        composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+    }
+
+    @Test
+    fun `no nfc hint shows while the qr rests`() {
+        setContent(shown, isAmbient = false, isResting = true, nfcHint = NfcHintState.Active)
+        composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+    }
+
+    @Test
+    fun `no nfc hint shows once paid`() {
+        setContent(paid, isAmbient = false, nfcHint = NfcHintState.Active)
+        composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+    }
+
+    @Test
+    fun `the qr shows without a hint when there is none`() {
+        setContent(shown, isAmbient = false)
+
+        composeRule.onNodeWithTag("WatchReceiveQr").assertExists()
+        composeRule.onNodeWithTag("WatchReceiveNfc").assertDoesNotExist()
+        composeRule.onNodeWithTag("WatchReceiveNfcOff").assertDoesNotExist()
+    }
+
+    private fun setContent(
+        uiState: ReceiveUiState,
+        isAmbient: Boolean,
+        isResting: Boolean = false,
+        nfcHint: NfcHintState = NfcHintState.Hidden,
+    ) {
         composeRule.setContent {
             WearPreview {
                 ReceiveQrContent(
@@ -86,7 +186,9 @@ class ReceiveQrContentTest {
                     isAmbient = isAmbient,
                     onRefreshClick = {},
                     isResting = isResting,
+                    nfcHint = nfcHint,
                     onShowClick = { shows++ },
+                    onNfcSettingsClick = { nfcSettingsOpens++ },
                 )
             }
         }
