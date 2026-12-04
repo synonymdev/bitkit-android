@@ -9333,9 +9333,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun onlySparkTakesInvoiceAmount(state: SendUiState) =
-        state.isAmountlessLightningInvoice && !lightningRepo.lightningState.value.nodeLifecycleState.isRunning() &&
-            lightningRepo.canSendWithSpark(1u)
+    /** Until a channel is usable only Spark can take the amount, even with the node running. */
+    private fun onlySparkTakesInvoiceAmount(state: SendUiState): Boolean {
+        val lightning = lightningRepo.lightningState.value
+        val hasUsableChannels = lightning.nodeLifecycleState.isRunning() && lightning.channels.any { it.isUsable }
+        return state.isAmountlessLightningInvoice && !hasUsableChannels && lightningRepo.canSendWithSpark(1u)
+    }
 
     private fun estimateMaxAmountRoutingFee(quote: SendEvent.EstimateMaxRoutingFee) {
         val session = sendSession

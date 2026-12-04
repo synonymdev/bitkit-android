@@ -5749,6 +5749,39 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `amount over Spark's reserve is refused while a running node's channels reconnect`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11 = "lnbcrt1amountless", amountSats = 0u),
+                estimatedRoutingFee = 100u,
+            )
+        )
+
+        sut.setSendEvent(SendEvent.AmountChange(39_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(39_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
         val bolt11 = "lnbcrt1maxspark"
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
