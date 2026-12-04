@@ -171,14 +171,18 @@ internal fun waitsForNode(
  * Whether [route] comes before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the
  * node, and a Lightning invoice Spark can pay must reach it, so the sync overlay waits for the next step.
  */
-internal fun isRecipientStep(route: SendRoute): Boolean = when (route) {
-    SendRoute.Recipient, SendRoute.Address, SendRoute.ContactSelect, SendRoute.QrScanner, SendRoute.ComingSoon -> true
-    else -> false
-}
+/** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
+private val recipientRoutes = setOf(
+    SendRoute.Recipient::class,
+    SendRoute.Address::class,
+    SendRoute.ContactSelect::class,
+    SendRoute.QrScanner::class,
+    SendRoute.ComingSoon::class,
+)
 
-internal fun NavDestination.isRecipientStep(): Boolean =
-    hasRoute<SendRoute.Recipient>() || hasRoute<SendRoute.Address>() ||
-        hasRoute<SendRoute.ContactSelect>() || hasRoute<SendRoute.QrScanner>() || hasRoute<SendRoute.ComingSoon>()
+internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipientRoutes
+
+internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
 
 /** Whether [this] comes after a payment was submitted, where waiting for the node no longer applies. */
 internal fun NavDestination.isPastReview(): Boolean =
