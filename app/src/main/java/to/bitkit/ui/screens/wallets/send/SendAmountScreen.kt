@@ -182,9 +182,10 @@ fun SendAmountScreen(
         }
     }
 
-    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod) {
+    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod, balances.maxSendLightningSats) {
         if (uiState.payMethod == SendMethod.LIGHTNING && uiState.decodedInvoice != null) {
-            currentOnEvent(SendEvent.EstimateMaxRoutingFee)
+            val quote = SendEvent.EstimateMaxRoutingFee(uiState.decodedInvoice.bolt11, balances.maxSendLightningSats)
+            currentOnEvent(quote)
         }
     }
 
@@ -194,6 +195,7 @@ fun SendAmountScreen(
         amountInputViewModel = amountInputViewModel,
         syncNodeVariant = syncNodeVariant,
         currencies = currencies,
+        balances = balances,
         onBack = {
             onEvent(SendEvent.AmountReset)
             onBack()
@@ -463,7 +465,7 @@ private fun SendAmountNodeRunning(
 
             PrimaryButton(
                 text = stringResource(R.string.common__continue),
-                enabled = uiState.isAmountInputValid && !uiState.isFundingSourceLoading,
+                enabled = uiState.isAmountInputValid && !uiState.isFundingSourceLoading && !uiState.awaitsSparkMaxFee,
                 isLoading = uiState.isLoading,
                 onClick = onContinue,
                 textStyle = if (uiState.paykitUsesUsdt) AppTextStyles.BodySSB.copy(letterSpacing = 0.sp) else null,
