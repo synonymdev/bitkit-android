@@ -452,7 +452,7 @@ class AppViewModel @Inject constructor(
             val waitToast = Toast(
                 type = Toast.ToastType.INFO,
                 title = context.getString(R.string.lightning__sync_connecting).removeAccentTags().replace('\n', ' '),
-                description = context.getString(R.string.lightning__wait_text_top),
+                // No time estimate: this wait can include a node start of up to a minute
                 autoHide = false,
                 testTag = NODE_WAIT_TOAST_TAG,
                 isLoading = true,
