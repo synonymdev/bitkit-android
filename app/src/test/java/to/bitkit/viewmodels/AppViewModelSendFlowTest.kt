@@ -14967,6 +14967,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a below minimum request is refused without waiting for savings`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description))
+            .thenReturn("The minimum amount for this invoice is ₿ {amount}.")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val request = paymentRequest().copy(amount = PaykitAmount(PaykitAsset.BTC, 100uL))
+        stubIncomingOnchainRequest(request)
+
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        runCurrent()
+
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestAmountTooLowToast", it.testTag) })
+        assertNull(activeContactPaymentContext())
+        verify(walletRepo, never()).syncNodeAndWallet()
+    }
+
+    @Test
     fun `below minimum request closes preparation and does not block another request`() = test {
         val request = paymentRequest().copy(amount = PaykitAmount(PaykitAsset.BTC, 100uL))
         stubIncomingOnchainRequest(request)

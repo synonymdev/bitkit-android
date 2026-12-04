@@ -6383,8 +6383,10 @@ class AppViewModel @Inject constructor(
             if (lnInvoice != null) MethodId.Bolt11 else PublicPaykitRepo.onchainMethodId(invoice.address),
             Clock.System.now()
         )?.amount?.atomic ?: lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
-        // Before the send state changes, so a request left during this wait leaves the current review as it was
-        if (lnInvoice == null) {
+        // Before the send state changes, so a request left during this wait leaves the current review as it was.
+        // A request below the on-chain minimum is refused on its amount alone, without that wait.
+        val isBelowRequestMinimum = incomingPaymentRequest != null && amount <= Defaults.dustLimit.toULong()
+        if (lnInvoice == null && !isBelowRequestMinimum) {
             maxSendOnchain = liveMaxSendOnchain(
                 cachedMax = maxSendOnchain,
                 amountSats = invoice.amountSatoshis,
