@@ -223,7 +223,7 @@ just test android
 just e2e
 
 # Build for E2E tests using network Electrum (not local; staging/mainnet based on flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetRelease
 
 # Lint using detekt and Android Lint
 just lint
@@ -604,3 +604,4 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

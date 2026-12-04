@@ -169,6 +169,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val electrumProbeService = mock<ElectrumProbeService>()
+    private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
     private val urlValidator = UrlValidator { Result.success(Unit) }
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
@@ -182,6 +183,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()))
             .thenReturn(Unit)
         whenever(lightningService.start(anyOrNull(), any())).thenReturn(Unit)
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).thenReturn(false)
         whenever { electrumProbeService.probe(any(), any()) }.thenReturn(Result.success(Unit))
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashesSeeded = true)))
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
@@ -202,6 +204,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
     }
 
@@ -806,40 +809,63 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `start reconciles watch-only accounts when the underlying node is already running`() = test {
+    fun `start queues the paykit server account load after starting the node`() = test {
         sut.setInitNodeLifecycleState()
-        val node = mock<Node>()
-        val status = mock<NodeStatus>()
-        whenever(lightningService.node).thenReturn(node)
-        whenever(lightningService.status).thenReturn(status)
-        whenever(status.isRunning).thenReturn(true)
-        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).thenReturn(true)
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(coreService.blocktank).thenReturn(mock())
 
-        val result = sut.start(shouldRetry = false)
+        val result = sut.start()
 
         assertTrue(result.isSuccess)
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-        verifyBlocking(lightningService) { reconcileWatchOnlyAccounts() }
-        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        verify(watchOnlyAccountsWork).schedule()
+        verifyBlocking(lightningService, never()) { reconcileWatchOnlyAccounts(any()) }
     }
 
     @Test
-    fun `start remains running when watch-only reconciliation fails for an already running node`() = test {
+    fun `start queues no paykit server account load when the wallet tracks none`() = test {
         sut.setInitNodeLifecycleState()
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).thenReturn(false)
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(coreService.blocktank).thenReturn(mock())
+
+        val result = sut.start()
+
+        assertTrue(result.isSuccess)
+        verify(watchOnlyAccountsWork, never()).schedule()
+    }
+
+    @Test
+    fun `start queues the paykit server account load when the tracked read fails`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).doSuspendableAnswer {
+            throw IOException("datastore read failed")
+        }
+        whenever(lightningService.node).thenReturn(mock())
+        whenever(coreService.blocktank).thenReturn(mock())
+
+        val result = sut.start()
+
+        assertTrue(result.isSuccess)
+        verify(watchOnlyAccountsWork).schedule()
+    }
+
+    @Test
+    fun `start queues the paykit server account load when the node is already running`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(lightningService.hasTrackedWatchOnlyAccounts()).thenReturn(true)
         val node = mock<Node>()
         val status = mock<NodeStatus>()
         whenever(lightningService.node).thenReturn(node)
         whenever(lightningService.status).thenReturn(status)
         whenever(status.isRunning).thenReturn(true)
-        whenever { lightningService.reconcileWatchOnlyAccounts() }
-            .thenThrow(IllegalStateException("reconciliation failed"))
         whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
 
         val result = sut.start(shouldRetry = false)
 
         assertTrue(result.isSuccess)
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
-        verifyBlocking(lightningService) { reconcileWatchOnlyAccounts() }
+        verify(watchOnlyAccountsWork).schedule()
         verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
     }
 
@@ -2818,6 +2844,7 @@ class LightningRepoTest : BaseUnitTest() {
         urlValidator = urlValidator,
         electrumProbeService = electrumProbeService,
         sparkRepo = sparkRepo,
+        watchOnlyAccountsWork = watchOnlyAccountsWork,
     )
 
     @Test
@@ -2938,6 +2965,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = spark,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -4208,6 +4236,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -4668,6 +4697,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5070,6 +5100,7 @@ class LightningRepoTest : BaseUnitTest() {
             vssBackupClientLdk = vssBackupClientLdk, urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5141,6 +5172,7 @@ class LightningRepoTest : BaseUnitTest() {
             vssBackupClientLdk = vssBackupClientLdk, urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5223,6 +5255,7 @@ class LightningRepoTest : BaseUnitTest() {
             vssBackupClientLdk = vssBackupClientLdk, urlValidator = urlValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -6287,6 +6320,7 @@ class LightningRepoTest : BaseUnitTest() {
             urlValidator = failingValidator,
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
