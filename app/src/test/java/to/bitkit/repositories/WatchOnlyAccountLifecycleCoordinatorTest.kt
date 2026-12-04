@@ -100,7 +100,8 @@ class WatchOnlyAccountLifecycleCoordinatorTest : BaseUnitTest() {
         assertTrue(tracked.get())
         assertTrue(storedAccounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Authorizing, storedAccounts.single().setupState)
-        assertEquals(2, loadCount.get())
+        // The authorization's read, the reconciliation's plan, and its check before loading the account.
+        assertEquals(3, loadCount.get())
         verify(node, never()).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
     }
 
