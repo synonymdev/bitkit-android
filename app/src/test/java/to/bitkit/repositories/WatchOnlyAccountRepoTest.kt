@@ -77,6 +77,64 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `chosen active account is shared again without reserving an index`() = test {
+        val active = account()
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(active))))
+        whenever(store.load()).thenReturn(listOf(active))
+
+        val prepared = repository(store, lightningService).prepareUnsignedClaim(
+            "pubkyauth://signin?secret=again&x-bitkit-claim=watch-only-account-v1",
+            "paykit server",
+            reuseAccountId = active.id,
+        )
+
+        assertSame(active, prepared.account)
+        assertEquals(WatchOnlyAccountClaimCodec.PAYLOAD_LENGTH, prepared.payload.size)
+        verify(store, never()).reserveAccountIndex(any(), any())
+        verify(store, never()).save(any())
+    }
+
+    @Test
+    fun `unfinished setup for the request is resumed instead of a chosen account`() = test {
+        val active = account()
+        val pending = account().copy(
+            id = "pending",
+            accountIndex = 2,
+            requestFingerprint = RESTORED_REQUEST_FINGERPRINT,
+            setupState = WatchOnlyAccountSetupState.Authorizing,
+        )
+        val store = mock<WatchOnlyAccountStore>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(active, pending))))
+        whenever(store.load()).thenReturn(listOf(active, pending))
+        val sut = repository(store, mock<LightningService>())
+
+        assertTrue(sut.hasIncompleteSetup(RESTORED_AUTH_URL))
+        val prepared = sut.prepareUnsignedClaim(RESTORED_AUTH_URL, "paykit server", reuseAccountId = active.id)
+
+        assertEquals(pending.id, prepared.account.id)
+        verify(store, never()).reserveAccountIndex(any(), any())
+    }
+
+    @Test
+    fun `chosen account must be active on the current wallet`() = test {
+        val pending = account().copy(setupState = WatchOnlyAccountSetupState.PendingDelivery)
+        val otherWallet = account().copy(id = "other-wallet", walletIndex = 1)
+        val store = mock<WatchOnlyAccountStore>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(pending, otherWallet))))
+        whenever(store.load()).thenReturn(listOf(pending, otherWallet))
+        val sut = repository(store, mock<LightningService>())
+
+        listOf(pending.id, otherWallet.id, "missing").forEach { id ->
+            assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> {
+                sut.prepareUnsignedClaim("pubkyauth://signin?secret=again", "paykit server", reuseAccountId = id)
+            }
+        }
+        verify(store, never()).reserveAccountIndex(any(), any())
+    }
+
+    @Test
     fun `authorization rejects an active account before tracking`() = test {
         val active = account()
         val store = mock<WatchOnlyAccountStore>()
@@ -89,6 +147,64 @@ class WatchOnlyAccountRepoTest : BaseUnitTest() {
         }
         verify(lightningService, never()).node
         verify(store, never()).update(any())
+    }
+
+    @Test
+    fun `tracking a reused account fails when it is no longer active on this wallet`() = test {
+        val authorizing = account().copy(isTrackingEnabled = false, setupState = WatchOnlyAccountSetupState.Authorizing)
+        val otherWallet = account().copy(id = "other-wallet", walletIndex = 1)
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(authorizing, otherWallet))))
+        whenever(store.load()).thenReturn(listOf(authorizing, otherWallet))
+        val sut = repository(store, lightningService)
+
+        listOf(authorizing.id, otherWallet.id, "missing").forEach { id ->
+            assertFailsWith<WatchOnlyAccountError.AuthorizationAccountMissing> { sut.trackReusedAccount(id) }
+        }
+        verify(lightningService, never()).node
+        verify(store, never()).save(any())
+    }
+
+    @Test
+    fun `tracking a reused account adds it to the node and saves it`() = test {
+        val untracked = account().copy(isTrackingEnabled = false)
+        var storedAccounts = listOf(untracked)
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        val node = mock<Node>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = storedAccounts)))
+        whenever(store.load()).thenAnswer { storedAccounts }
+        whenever(store.save(any())).thenAnswer {
+            storedAccounts = it.getArgument(0)
+            Unit
+        }
+        whenever(lightningService.node).thenReturn(node)
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+
+        repository(store, lightningService).trackReusedAccount(untracked.id)
+
+        assertTrue(storedAccounts.single().isTrackingEnabled)
+        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, untracked.xpub)
+    }
+
+    @Test
+    fun `tracking an already tracked reused account adds it back to the node`() = test {
+        val tracked = account()
+        val store = mock<WatchOnlyAccountStore>()
+        val lightningService = mock<LightningService>()
+        val node = mock<Node>()
+        whenever(store.data).thenReturn(flowOf(WatchOnlyAccountData(accounts = listOf(tracked))))
+        whenever(store.load()).thenReturn(listOf(tracked))
+        whenever(lightningService.node).thenReturn(node)
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        whenever(node.onchainPayment()).thenReturn(mock<OnchainPayment>())
+
+        repository(store, lightningService).trackReusedAccount(tracked.id)
+
+        verify(node).addOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u, tracked.xpub)
+        verify(store, never()).save(any())
     }
 
     @Test

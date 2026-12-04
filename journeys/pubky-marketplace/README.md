@@ -16,6 +16,7 @@ The companion journey is shared with iOS; only platform build instructions diffe
 
 - `paykit-only-approval.xml` checks Paykit-only consent and cancellation without account creation.
 - `paykit-reconnect.xml` checks Paykit-only reconnect consent and cancellation without changing the existing service account.
+- `reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account" selected, keeps one account when the existing one is picked and adds one when "New account" is kept. Every server's request has the same default account name, so no account is preselected.
 - `approval-while-node-restarts.xml` checks that a Bitcoin watch-only setup approved while the node is stopped or rebuilding completes on the first Authorize and is tracked once the node starts.
 
 These visible consent and cancel checks require valid auth URL fixtures but do not authorize a

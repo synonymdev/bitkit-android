@@ -1,0 +1,24 @@
+<journey name="reapprove server account">
+  <description>
+    Verifies that re-approving a Paykit server offers the existing server accounts instead of
+    always creating a new one. Precondition: an isolated wallet with one active server account
+    created by approving the setup fixture once (combined x-bitkit-claim=paykit-access-v1.watch-only-account-v1),
+    and a second fresh setup auth URL for the same server. The cancel steps need no live
+    authorization relay; the approve step needs the same fixture runtime as wallet-leg.xml.
+  </description>
+  <actions>
+    <action>Open Settings, Advanced, Server Accounts and record the existing account's name, derivation path and xpub</action>
+    <action>Open the second setup auth URL in the wallet</action>
+    <action>Verify the Earn introduction is visible and tap Approve (id "PubkyAuthWatchOnlyApprove")</action>
+    <action>Verify the account choice (id "PubkyAuthChooseAccount") lists the existing account (id "PubkyAuthAccount_1") with its name and derivation path, and a "New account" row (id "PubkyAuthAccountNew")</action>
+    <action>Verify "New account" is selected and the existing account is not</action>
+    <action>Select the existing account</action>
+    <action>Tap Back and verify the Earn introduction is shown again; tap Approve and verify the account choice returns with the same selection</action>
+    <action>Tap Continue (id "PubkyAuthAccountContinue"), verify the authorization screen, then tap Back and verify the account choice is shown</action>
+    <action>Tap Cancel and verify Server Accounts still lists exactly one account, unchanged</action>
+    <action>Open the second setup auth URL again, tap Approve, select the existing account, tap Continue and Authorize</action>
+    <action>Verify the success screen, then verify Server Accounts still lists exactly one account with the same derivation path and xpub, tracked</action>
+    <action>Open a third fresh setup auth URL, tap Approve, keep "New account" selected, tap Continue and Authorize</action>
+    <action>Verify Server Accounts now lists two accounts, the new one at the next derivation path</action>
+  </actions>
+</journey>
