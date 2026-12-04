@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.2.0] - 2026-12-02
+## [3.2.0] - 2026-12-04
 
 ### Added
 - Spending keeps Lightning without channels: transfers from Savings now fund a Spark wallet that sends and receives Lightning payments, with an emergency exit that moves its balance on-chain without the Spark operators. #1697
@@ -19,15 +19,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Pay by holding your phone near a payment terminal or another phone over NFC, and send or receive with nearby Bitkit wallets over Bluetooth. #1883
 
 ### Changed
+- The terms of use now carry the December 2026 text: Lightning payments through Spark, the USDT feature, legacy Lightning channels, and public payments while you have a Pubky profile. #1933
+- The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of December 7, 2026. #1936
+- The wallet starts faster when it tracks Paykit server accounts. #2238
 - The CJIT receive card is removed. #1946
 - Contact payments are now always on while you have a profile, and their two toggles are gone from Settings. #1932
-- The terms of use now cover Pubky and Paykit in place of Slashtags, with an effective date of November 27, 2026. #1936
 - Supported pubky.app profiles moved to the new social format, and showed each sent receipt as sent or failed from its actual delivery status. #1955
 - Redesigned Transfer to Savings and the Spark force transfer, which can now be paid from another wallet and skips the availability warning when only Spark funds move. #1960
 - Transfers to spending show the new fee breakdown with Fast and Normal speeds, a clearer Learn More, and an updated hardware wallet signing screen. #1963
 - Spark connection details and App Status show Spark's status, provider, balance and deposits, and a force transfer to savings on the Spark row. #1964
 
 ### Fixed
+- Restoring a wallet with a large Paykit backup takes seconds instead of minutes. #2227
+- Show the Received sheet promptly when a Lightning payment settles, even while contact payment details are being refreshed. #2235
+- Fixed Pubky profile pictures over 1 MB not loading. #2252
 - The scanner no longer says it is reading NFC while the phone has NFC polling turned off, such as when NFC is switched off or on phones that pause NFC while the camera is open. #2000
 - Fixed a Lightning invoice paid through Spark being paid twice when the app retried it after an interrupted send, and a payment made right after funds land on Spark staying pending. #2019
 - Fixed QuickPay waiting about 10 seconds for the Lightning node when Bitkit is opened by a payment request and the Spark balance covers the amount. #2036
@@ -117,12 +122,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Update BouncyCastle to 1.86, which fixes certificate-validation and ASN.1 parsing vulnerabilities in the crypto provider the app installs. #1787
 - QuickPay now asks for your payment PIN before it can be turned on or its limits raised. #1909
-
-
-
-
-
-
 
 ## [3.1.1] - 2026-11-12
 
