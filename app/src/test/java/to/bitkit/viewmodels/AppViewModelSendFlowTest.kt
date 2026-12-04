@@ -10387,6 +10387,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restore waits again for extra wallets added back after all were removed`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
+        whenever {
+            activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        }.thenReturn(Result.success(Unit))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+
+        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(true))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(2)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertEquals(101L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
     fun `restore does not count syncs from before a node restart or when the wallets are unknown`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
         val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
