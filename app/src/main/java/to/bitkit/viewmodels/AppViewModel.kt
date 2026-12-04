@@ -2957,10 +2957,6 @@ class AppViewModel @Inject constructor(
         if (isOnchainSync(event)) onchainSyncedSinceStart[event.syncType] = event.syncedBlockHeight
     }
 
-    /**
-     * The lowest height every on-chain wallet has synced to since the node started, once each has: the wallet's
-     * pass and, when the node tracks extra wallets, their own pass.
-     */
     private suspend fun allOnchainWalletsSyncedHeight(): UInt? {
         if (onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] == null) return null
         // Unknown wallets wait for the next sync rather than count as none.
