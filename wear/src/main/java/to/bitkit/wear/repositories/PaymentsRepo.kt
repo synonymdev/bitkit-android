@@ -489,13 +489,14 @@ class PaymentsRepo @Inject constructor(
         }
         try {
             val sent = sendNoted(prepared, key)
-            // Spark lists the payment from here on, so the list tells its outcome.
-            settle(key)
             val payment = if (sent.status == PaymentStatus.PENDING) {
                 withTimeoutOrNull(SETTLE_TIMEOUT) { settled.first { sent.id in it }.getValue(sent.id) } ?: sent
             } else {
                 sent
             }
+            // A send still pending keeps its note: a transfer has no payment hash, so the note is the only way a retry
+            // to the same wallet finds it in Spark's list, as in flight, rather than paying again under a new key.
+            if (payment.status != PaymentStatus.PENDING) settle(key)
             if (payment.status == PaymentStatus.FAILED) throw SendError.Failed()
             if (payment.amount.toLong().toULong() != prepared.amountSats) {
                 Logger.warn("Sent payment '${payment.id}' is an earlier send at another amount", context = TAG)

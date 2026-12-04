@@ -1099,6 +1099,29 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a spark transfer still pending after the wait is not sent again under a new key`() = test {
+        val keys = stubTransfer()
+        whenever(sparkService.send(any(), any())).thenAnswer {
+            keys += it.arguments[1] as String
+            payment(keys.last(), PaymentStatus.PENDING, paymentHash = null)
+        }
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+        val sent = sut.send(sut.prepare(request, 500uL).getOrThrow()).getOrThrow()
+        assertEquals(PaymentState.Pending, sent.state)
+        val key = keys.single()
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment(key, PaymentStatus.PENDING, paymentHash = null)))
+        assertIs<SendError.InFlight>(sut.prepare(request, 500uL).exceptionOrNull())
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment(key, PaymentStatus.COMPLETED, paymentHash = null)))
+        assertIs<SendError.AlreadyPaid>(sut.prepare(request, 500uL).exceptionOrNull())
+        assertEquals(1, keys.size)
+        assertTrue(uncertainSends.sends.isEmpty())
+    }
+
+    @Test
     fun `a spark transfer of unknown outcome that spark lists failed is sent under a new key`() = test {
         val keys = stubTransfer()
         var outcome: () -> Payment = { throw SdkException.NetworkException("reset") }
