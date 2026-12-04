@@ -185,7 +185,7 @@ install:
     {{ gradle }} :app:installDevDebug
 
 test target="" value="":
-    {{ if target == "" { gradle + " testDevDebugUnitTest" } else if target == "android" { gradle + " :app:connectedDevDebugAndroidTest" } else if target == "file" { if value == "" { error("usage: just test file PATTERN") } else { "tasks=; for m in app wear; do if grep -rqF -- '" + value + "' $m/src/test; then tasks=\"$tasks :$m:testDevDebugUnitTest\"; fi; done; " + gradle + " ${tasks:-:app:testDevDebugUnitTest} --tests '" + value + "'" } } else if target == "lane" { if value == "" { error("usage: just test lane LANE") } else { gradle + " :app:connectedDevDebug" + value + "AndroidTest" } } else { error("usage: just test [file PATTERN|android|lane LANE]") } }}
+    {{ if target == "" { gradle + " testDevDebugUnitTest" } else if target == "android" { gradle + " :app:connectedDevDebugAndroidTest" } else if target == "file" { if value == "" { error("usage: just test file PATTERN") } else { gradle + " $(scripts/unit-test-tasks.sh '" + value + "') --tests '" + value + "'" } } else if target == "lane" { if value == "" { error("usage: just test lane LANE") } else { gradle + " :app:connectedDevDebug" + value + "AndroidTest" } } else { error("usage: just test [file PATTERN|android|lane LANE]") } }}
 
 # Install the dev watch app on the device in ANDROID_SERIAL, or else on the first connected watch.
 wear-install:
