@@ -235,6 +235,9 @@ class LightningService internal constructor(
         private const val RELEASE_AMOUNT_SATS = 1_000uL
         private const val NODE_ID_PREVIEW_LEN = 20
 
+        /** Paykit Server accounts and other extra wallets sync on their own, less often than the wallet. */
+        private const val ADDITIONAL_WALLET_SYNC_INTERVAL_SECS = 60uL
+
         /** LDK's defaults for route parameters, kept when only the routing fee is capped. */
         private const val DEFAULT_MAX_TOTAL_CLTV_EXPIRY_DELTA = 1008u
         private const val DEFAULT_MAX_PATH_COUNT: UByte = 10u
@@ -479,6 +482,7 @@ class LightningService internal constructor(
                         onchainWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                         lightningWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                         feeRateCacheUpdateIntervalSecs = Env.walletSyncIntervalSecs,
+                        additionalWalletSyncIntervalSecs = ADDITIONAL_WALLET_SYNC_INTERVAL_SECS,
                     ),
                 ),
             )
@@ -494,6 +498,7 @@ class LightningService internal constructor(
                     onchainWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                     lightningWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                     feeRateCacheUpdateIntervalSecs = Env.walletSyncIntervalSecs,
+                    additionalWalletSyncIntervalSecs = ADDITIONAL_WALLET_SYNC_INTERVAL_SECS,
                 ),
                 connectionTimeoutSecs = Env.walletSyncTimeoutSecs,
                 additionalWalletFullScanBatchSize = 100u,

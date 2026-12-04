@@ -1,0 +1,32 @@
+<journey name="restore waits for the extra wallets">
+  <description>
+    ldk-node syncs the wallet's own address type and its extra wallets (other monitored address types,
+    Paykit Server accounts) in separate background passes: the wallet's every 10 s, the extras' every
+    60 s. A restore must not treat the wallet's pass alone as "every wallet synced": the restore hold
+    that marks replayed activities seen waits until both passes have completed since the node started.
+
+    Funds on a monitored Taproot address make the extras' pass matter: their receive is only found by
+    that pass, so it must not pop a "Received" sheet after the restore, and the balance must include it.
+
+    Precondition: a dev (regtest) build, onboarded with a NEW wallet, and the staging LSP reachable
+    through the `lsp` helper at the repo root for funding and mining (see ../README.md). The journey
+    wipes the wallet half way through, so do not run it against a wallet whose funds matter.
+  </description>
+  <actions>
+    <action>Launch the Bitkit app and go to the wallet home screen</action>
+    <action>Open Settings, then the "Advanced" tab (testTag "Tab-advanced"), then "Address Type" (testTag "AddressTypePreference"), and verify the monitoring section is shown; a debug build has dev mode on by default, otherwise turn it on by opening the menu, Support (testTag "DrawerSupport") and tapping the version row five times</action>
+    <action>Select Taproot as the primary address type (testTag "p2tr") and wait for the change to apply</action>
+    <action>Return to Home, tap the Receive button (testTag "Receive"), tap "Show Details" (testTag "ShowDetails") and read the on-chain savings address (testTag "ReceiveOnchainAddress"); verify it starts with `bcrt1p`</action>
+    <action>Run `./lsp POST /regtest/chain/deposit '{"address":"&lt;taproot address&gt;","amountSat":300000}'` then `./lsp POST /regtest/chain/mine '{"count":3}'`, and wait for the 300 000 sat receive to appear on Home</action>
+    <action>Open Settings, then the "Advanced" tab, then "Address Type", select Native Segwit as the primary address type (testTag "p2wpkh") and verify Taproot stays monitored (testTag "MonitorToggle-p2tr" on)</action>
+    <action>Open Settings, then the "Security" tab (testTag "Tab-security"), then tap "Back Up Your Money" (testTag "BackupWallet"), tap to reveal the phrase (testTag "TapToReveal") and record the phrase from the word grid (testTag "SeedContainer")</action>
+    <action>Return to Home and wait two minutes, then read the app log and verify `LDK event fired` lines carry `SyncCompleted` for both `ONCHAIN_WALLET` and `ADDITIONAL_ONCHAIN_WALLETS`, each repeating on its own schedule</action>
+    <action>Open Settings, then the "Security" tab, then "Data Backups" (testTag "BackupSettings"), and wait on the list (testTag "BackupScrollView") until the "Transaction Log" row reports a recent backup — that row carries no testTag, so read its text</action>
+    <action>Open Settings, then the "Security" tab, then "Reset And Restore" (testTag "ResetAndRestore"), tap "Reset Wallet" (testTag "restore_reset_button") and confirm in the dialog (testTag "restore_reset_dialog")</action>
+    <action>Accept the terms (testTag "Continue"), skip the intro (testTag "SkipIntro"), tap "Restore" (testTag "RestoreWallet"), confirm the multiple-devices warning (testTag "MultipleDevices-button"), enter the recorded words into the word inputs (testTag "Word-0" onwards) and tap Restore (testTag "RestoreButton")</action>
+    <action>Wait for the restore to finish and tap "Get Started" (testTag "GetStartedButton")</action>
+    <action>Stay on Home for two minutes and verify no "Received" sheet opens for the 300 000 sat receive</action>
+    <action>Verify Home lists the 300 000 sat receive and the savings balance includes it</action>
+    <action>Read the app log after the restore and verify `Marking activities replayed by the first sync after restore as seen` comes after a `SyncCompleted` for `ADDITIONAL_ONCHAIN_WALLETS`, not straight after the first `ONCHAIN_WALLET` one</action>
+  </actions>
+</journey>
