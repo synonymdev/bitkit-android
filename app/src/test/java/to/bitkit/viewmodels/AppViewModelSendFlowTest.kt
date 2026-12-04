@@ -12229,6 +12229,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
+        val first = stubOnchainAmountScan(amountSats = 12_000u)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(first))
+        advanceUntilIdle()
+        assertEquals(12_000uL, sut.sendUiState.value.amount)
+
+        val replacement = "bitcoin:$REGTEST_ADDRESS?amount=0.0012"
+        whenever(coreService.decode(replacement)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 120_000u, null, null, null)),
+        )
+        val synced = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            synced.await()
+            balanceState.value = BalanceState(maxSendOnchainSats = 200_000u)
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.AddressContinue(replacement))
+        advanceUntilIdle()
+        sut.onAddressBack()
+        synced.complete(Unit)
+        advanceUntilIdle()
+
+        assertNotEquals(120_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `back from manual entry drops the request its continue was preparing`() = test {
         val input = stubOnchainAmountScan(amountSats = 10_000u)
         val entered = CompletableDeferred<Unit>()

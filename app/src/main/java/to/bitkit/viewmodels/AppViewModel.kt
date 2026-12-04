@@ -6383,6 +6383,15 @@ class AppViewModel @Inject constructor(
             if (lnInvoice != null) MethodId.Bolt11 else PublicPaykitRepo.onchainMethodId(invoice.address),
             Clock.System.now()
         )?.amount?.atomic ?: lnInvoice?.amountSatoshis?.takeIf { it > 0uL } ?: invoice.amountSatoshis
+        // Before the send state changes, so a request left during this wait leaves the current review as it was
+        if (lnInvoice == null) {
+            maxSendOnchain = liveMaxSendOnchain(
+                cachedMax = maxSendOnchain,
+                amountSats = invoice.amountSatoshis,
+                hardwareWalletId = hardwareWalletId,
+                walletGeneration = walletGeneration,
+            )
+        }
         _sendUiState.update {
             it.copy(
                 address = invoice.address,
@@ -6491,15 +6500,6 @@ class AppViewModel @Inject constructor(
             refreshOnchainSendIfNeeded(walletGeneration)
             estimateLightningRoutingFeesIfNeeded(walletGeneration)
             return
-        }
-
-        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) {
-            maxSendOnchain = liveMaxSendOnchain(
-                cachedMax = maxSendOnchain,
-                amountSats = invoice.amountSatoshis,
-                hardwareWalletId = hardwareWalletId,
-                walletGeneration = walletGeneration,
-            )
         }
 
         // Check on-chain balance before proceeding to amount screen
