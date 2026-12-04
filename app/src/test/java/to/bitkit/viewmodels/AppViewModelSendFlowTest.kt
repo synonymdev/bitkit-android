@@ -5683,13 +5683,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
         val nodeStarted = CompletableDeferred<Unit>()
         whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        whenever(context.getString(R.string.lightning__sync_connecting))
+            .thenReturn("<accent>Connecting</accent>\nto network")
         sut.setIsAuthenticated(true)
         runCurrent()
         clearInvocations(toastManager)
 
         sut.onScanResult(bolt11)
         advanceTimeBy(2.seconds.inWholeMilliseconds)
-        verify(toastManager).enqueue(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag)
+                assertEquals("Connecting to network", it.title)
+            }
+        )
 
         nodeStarted.complete(Unit)
         advanceUntilIdle()

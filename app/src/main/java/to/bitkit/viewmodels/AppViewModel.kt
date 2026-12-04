@@ -61,6 +61,7 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.asContextElement
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -442,24 +443,29 @@ class AppViewModel @Inject constructor(
      */
     private suspend fun <T> showingNodeWait(wait: suspend () -> T): T {
         _isSendWaitingForNode.update { it + 1 }
-        var waitToast: Toast? = null
+        // Shown and dismissed in one coroutine, so a wait ending as the toast appears cannot leave it behind
         val toastJob = viewModelScope.launch {
             delay(NODE_WAIT_TOAST_DELAY)
             if (_currentSheet.value is Sheet.Send) return@launch
-            waitToast = Toast(
+            val waitToast = Toast(
                 type = Toast.ToastType.INFO,
-                title = context.getString(R.string.lightning__sync_connecting_toast),
+                title = context.getString(R.string.lightning__sync_connecting).withoutAccentMarkup(),
                 description = context.getString(R.string.lightning__wait_text_top),
                 autoHide = false,
                 testTag = NODE_WAIT_TOAST_TAG,
                 isLoading = true,
-            ).also { toastManager.enqueue(it) }
+            )
+            toastManager.enqueue(waitToast)
+            try {
+                awaitCancellation()
+            } finally {
+                toastManager.dismiss(waitToast)
+            }
         }
         return try {
             wait()
         } finally {
             toastJob.cancel()
-            waitToast?.let { toastManager.dismiss(it) }
             _isSendWaitingForNode.update { it - 1 }
         }
     }
@@ -11119,6 +11125,10 @@ class AppViewModel @Inject constructor(
         /** Test tag of the toast shown while a sign-in link waits for the Pubky session. */
         internal const val PUBKY_AUTH_WAIT_TOAST_TAG = "PubkyAuthWaitToast"
         internal const val NODE_WAIT_TOAST_TAG = "NodeWaitToast"
+        private val ACCENT_MARKUP = Regex("</?accent>")
+
+        /** The overlay's translated "Connecting to network", as one plain line. */
+        private fun String.withoutAccentMarkup(): String = replace(ACCENT_MARKUP, "").replace('\n', ' ')
         private val NODE_WAIT_TOAST_DELAY = 1.seconds
 
         private const val BITKIT_SCHEME = "bitkit"
