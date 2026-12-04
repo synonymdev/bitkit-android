@@ -52,6 +52,16 @@ class ActivityViewModel internal constructor(
                 .map { }
             merge(connected, paymentsRepo.paymentChanges).collectLatest { load() }
         }
+        viewModelScope.launch {
+            walletRepo.walletState.collect { wallet ->
+                _uiState.update { it.copy(isError = wallet.status == WalletStatus.Error) }
+            }
+        }
+    }
+
+    /** Starts the wallet again after a start that failed, which nothing else retries. */
+    fun onRetryClick() {
+        viewModelScope.launch { walletRepo.start() }
     }
 
     private suspend fun load() {
@@ -71,6 +81,8 @@ data class ActivityUiState(
     val payments: ImmutableList<WatchPayment> = persistentListOf(),
     /** Whether a list was read this session; until then the loading ring shows. */
     val isLoaded: Boolean = false,
+    /** Whether the wallet could not start, so no list can be read until a retry. */
+    val isError: Boolean = false,
     /** When the list was read, in epoch seconds, which the relative times count from. */
     val nowSecs: Long = 0,
 ) {

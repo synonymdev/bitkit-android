@@ -12,11 +12,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.FilledTonalButton
+import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.IconButtonDefaults
 import androidx.wear.compose.material3.ListHeader
 import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.SurfaceTransformation
@@ -63,6 +66,7 @@ fun ActivityScreen(
         uiState = uiState.copy(nowSecs = rememberNowSecs(loadedSecs = uiState.nowSecs)),
         isAmbient = isAmbient(),
         onPaymentClick = onPaymentClick,
+        onRetryClick = viewModel::onRetryClick,
         modifier = modifier
     )
 }
@@ -91,10 +95,30 @@ private fun Content(
     uiState: ActivityUiState,
     isAmbient: Boolean,
     onPaymentClick: (String) -> Unit,
+    onRetryClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     when {
         isAmbient -> CenteredScreen(modifier = modifier) { DimIcon(modifier = Modifier.testTag("WatchActivityHidden")) }
+        !uiState.isLoaded && uiState.isError -> CenteredScreen(modifier = modifier) {
+            Text(
+                text = stringResource(R.string.home__error),
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.testTag("WatchActivityError")
+            )
+            FilledTonalIconButton(
+                onClick = onRetryClick,
+                shapes = IconButtonDefaults.animatedShapes(),
+                modifier = Modifier.testTag("WatchActivityRetry")
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_refresh),
+                    contentDescription = stringResource(R.string.common__retry),
+                )
+            }
+        }
         !uiState.isLoaded -> CenteredScreen(overlay = { BezelLoading() }, modifier = modifier) { DimIcon() }
         uiState.payments.isEmpty() -> CenteredScreen(modifier = modifier) {
             DimIcon()
@@ -206,6 +230,7 @@ private fun Preview() {
             ),
             isAmbient = false,
             onPaymentClick = {},
+            onRetryClick = {},
         )
     }
 }
@@ -214,7 +239,15 @@ private fun Preview() {
 @Composable
 private fun PreviewEmpty() {
     WearPreview {
-        Content(uiState = ActivityUiState(isLoaded = true), isAmbient = false, onPaymentClick = {})
+        Content(uiState = ActivityUiState(isLoaded = true), isAmbient = false, onPaymentClick = {}, onRetryClick = {})
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewError() {
+    WearPreview {
+        Content(uiState = ActivityUiState(isError = true), isAmbient = false, onPaymentClick = {}, onRetryClick = {})
     }
 }
 

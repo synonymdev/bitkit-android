@@ -128,6 +128,19 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that fails to start ends the flow instead of loading forever`() = test {
+        walletState.update { WalletState(WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        val sut = createSut()
+        assertEquals(SendStep.Loading, sut.uiState.value.step)
+
+        walletState.update { it.copy(status = WalletStatus.Error) }
+
+        assertEquals(SendStep.Offline, sut.uiState.value.step)
+        verify(paymentsRepo, never()).parse(any())
+    }
+
+    @Test
     fun `a request that arrives offline ends on the offline error without being read`() = test {
         walletState.update { it.copy(status = WalletStatus.Offline) }
         stubInvoice(prepared())

@@ -88,7 +88,8 @@ class SendViewModel @Inject constructor(
         viewModelScope.launch {
             walletRepo.walletState.collect { wallet ->
                 _uiState.update { it.copy(isWalletReady = wallet.status == WalletStatus.Ready) }
-                if (wallet.status == WalletStatus.Offline) dropOffline()
+                // A start that failed is not retried by itself, so the flow ends rather than wait for Ready.
+                if (wallet.status == WalletStatus.Offline || wallet.status == WalletStatus.Error) dropOffline()
             }
         }
     }
@@ -126,8 +127,9 @@ class SendViewModel @Inject constructor(
     }
 
     /**
-     * Ends a flow whose send has not started on [SendStep.Offline]: on arrival, while the input is read or priced,
-     * during the amount entry or on review. A send already under way keeps its own outcome.
+     * Ends a flow whose send has not started on [SendStep.Offline], also when the wallet could not start: on arrival,
+     * while the input is read or priced, during the amount entry or on review. A send already under way keeps its own
+     * outcome.
      */
     private fun dropOffline() {
         val step = _uiState.value.step
