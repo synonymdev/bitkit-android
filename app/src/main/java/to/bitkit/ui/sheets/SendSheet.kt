@@ -114,7 +114,7 @@ private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
 /** A peer reconnecting makes a channel usable again without any node event, so the overlay polls. */
 private val CHANNELS_REFRESH_INTERVAL = 1.seconds
 
-/** Whether Spark can pay the scanned Lightning invoice's own amount, so an amountless one still waits for the node. */
+/** Whether Spark can pay a Lightning invoice's amount: its own, or for an amountless one the amount entered. */
 internal fun sparkCanPayInvoice(payMethod: SendMethod, invoiceSats: ULong?, sparkState: SparkState): Boolean =
     payMethod == SendMethod.LIGHTNING && invoiceSats != null && invoiceSats > 0uL && sparkState.canSend(invoiceSats)
 
@@ -168,10 +168,6 @@ internal fun waitsForNode(
     return hasAnyChannels && !hasUsableChannels
 }
 
-/**
- * Whether [route] comes before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the
- * node, and a Lightning invoice Spark can pay must reach it, so the sync overlay waits for the next step.
- */
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
     SendRoute.Recipient::class,
@@ -181,6 +177,10 @@ private val recipientRoutes = setOf(
     SendRoute.ComingSoon::class,
 )
 
+/**
+ * Whether [route] comes before a payment is decoded: choosing, scanning or typing a recipient. Nothing there needs the
+ * node, and a Lightning invoice Spark can pay must reach it, so the sync overlay waits for the next step.
+ */
 internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipientRoutes
 
 internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
