@@ -7,6 +7,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseSettings
 import android.bluetooth.le.BluetoothLeAdvertiser
 import android.content.Context
@@ -111,6 +112,46 @@ class NearbyAdvertiserTest {
 
         verify(manager, times(1)).openGattServer(any(), any())
         val expected = NearbyProtocol.meta(OTHER_URI.toByteArray())
+        verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_SUCCESS), eq(0), eq(expected))
+    }
+
+    @Test
+    fun `serves a payer the chunks of the request it read the meta of`() {
+        val first = "bitcoin:" + "a".repeat(NearbyProtocol.CHUNK_SIZE + 100)
+        sut.start(first)
+        reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
+        val callback = serverCallback()
+        readMeta(callback)
+
+        sut.start("bitcoin:" + "b".repeat(NearbyProtocol.CHUNK_SIZE + 100))
+        callback.onCharacteristicReadRequest(
+            device,
+            REQUEST_ID,
+            0,
+            BluetoothGattCharacteristic(NearbyProtocol.DATA_UUIDS[1], 0, 0),
+        )
+
+        val expected = NearbyProtocol.chunk(first.toByteArray(), 1)
+        verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_SUCCESS), eq(0), eq(expected))
+    }
+
+    @Test
+    fun `serves the current request after the payer disconnects`() {
+        sut.start(URI)
+        reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
+        val callback = serverCallback()
+        readMeta(callback)
+
+        callback.onConnectionStateChange(device, BluetoothGatt.GATT_SUCCESS, BluetoothProfile.STATE_DISCONNECTED)
+        sut.start(OTHER_URI)
+        callback.onCharacteristicReadRequest(
+            device,
+            REQUEST_ID,
+            0,
+            BluetoothGattCharacteristic(NearbyProtocol.DATA_UUIDS[0], 0, 0),
+        )
+
+        val expected = NearbyProtocol.chunk(OTHER_URI.toByteArray(), 0)
         verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_SUCCESS), eq(0), eq(expected))
     }
 

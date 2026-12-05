@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattServer
 import android.bluetooth.BluetoothGattServerCallback
 import android.bluetooth.BluetoothGattService
+import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.AdvertiseCallback
 import android.bluetooth.le.AdvertiseData
 import android.bluetooth.le.AdvertiseSettings
@@ -18,6 +19,7 @@ import android.os.ParcelUuid
 import androidx.annotation.RequiresPermission
 import to.bitkit.ext.bluetoothManager
 import to.bitkit.utils.Logger
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -55,6 +57,13 @@ class NearbyAdvertiser(
 
     private fun newServerCallback(generation: Int, server: AtomicReference<BluetoothGattServer?>) =
         object : BluetoothGattServerCallback() {
+            /** The request each payer read the meta of, so its chunks come from that request when it changes. */
+            private val requestsByPayer = ConcurrentHashMap<BluetoothDevice, ByteArray>()
+
+            override fun onConnectionStateChange(device: BluetoothDevice, status: Int, newState: Int) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED) requestsByPayer.remove(device)
+            }
+
             override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
                 mainHandler.post { onServiceRegistered(generation, status == BluetoothGatt.GATT_SUCCESS) }
             }
@@ -67,7 +76,7 @@ class NearbyAdvertiser(
                 characteristic: BluetoothGattCharacteristic,
             ) {
                 val owner = server.get() ?: return
-                val value = valueFor(characteristic).takeIf { generation == serverGeneration }
+                val value = if (generation == serverGeneration) valueFor(characteristic, device) else null
                 val response = value?.let { NearbyProtocol.readAt(it, offset) }
                 val status = when {
                     value == null -> BluetoothGatt.GATT_FAILURE
@@ -76,6 +85,16 @@ class NearbyAdvertiser(
                 }
                 runCatching { owner.sendResponse(device, requestId, status, offset, response) }
                     .onFailure { Logger.warn("Failed to answer a nearby read", it, context = TAG) }
+            }
+
+            private fun valueFor(characteristic: BluetoothGattCharacteristic, payer: BluetoothDevice): ByteArray? {
+                val current = request ?: return null
+                if (characteristic.uuid == NearbyProtocol.META_UUID) {
+                    requestsByPayer[payer] = current
+                    return NearbyProtocol.meta(current)
+                }
+                val index = NearbyProtocol.DATA_UUIDS.indexOf(characteristic.uuid)
+                return if (index >= 0) NearbyProtocol.chunk(requestsByPayer[payer] ?: current, index) else null
             }
         }
 
@@ -116,13 +135,6 @@ class NearbyAdvertiser(
         gattServer = null
         isServiceRegistered = false
         serverGeneration++
-    }
-
-    private fun valueFor(characteristic: BluetoothGattCharacteristic): ByteArray? {
-        val current = request ?: return null
-        if (characteristic.uuid == NearbyProtocol.META_UUID) return NearbyProtocol.meta(current)
-        val index = NearbyProtocol.DATA_UUIDS.indexOf(characteristic.uuid)
-        return if (index >= 0) NearbyProtocol.chunk(current, index) else null
     }
 
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
