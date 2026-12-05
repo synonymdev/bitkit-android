@@ -162,36 +162,37 @@ private fun startScanner(scanner: NearbyScanner) = scanner.start()
 /**
  * Serves [uri] to nearby Bitkit wallets over Bluetooth while the calling screen is resumed.
  * [onFailed] runs when advertising can't start, so the screen stops saying it can be tapped.
+ * A new [uri] is served from the open GATT server, so request updates don't close and reopen it.
  */
 @Composable
 fun NearbyAdvertiseEffect(uri: String?, onFailed: () -> Unit = {}) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFailed by rememberUpdatedState(onFailed)
+    val advertiser = remember(context) { NearbyAdvertiser(context.applicationContext) { currentOnFailed() } }
 
-    DisposableEffect(context, lifecycleOwner, uri) {
-        if (uri.isNullOrBlank()) return@DisposableEffect onDispose {}
-        val advertiser = NearbyAdvertiser(context.applicationContext) { currentOnFailed() }
+    DisposableEffect(advertiser) {
+        onDispose { stopAdvertiser(advertiser) }
+    }
+    DisposableEffect(lifecycleOwner, advertiser, uri) {
+        // Adding the observer replays ON_RESUME when the screen is already resumed, which serves the new uri.
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> startAdvertiser(advertiser, uri)
+                Lifecycle.Event.ON_RESUME -> serveNearby(advertiser, uri)
                 Lifecycle.Event.ON_PAUSE -> stopAdvertiser(advertiser)
                 else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) startAdvertiser(advertiser, uri)
-        onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
-            stopAdvertiser(advertiser)
-        }
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 }
 
 @SuppressLint("MissingPermission") // NearbyAdvertiseEffect gets a uri only while the advertise permissions are granted.
-private fun startAdvertiser(advertiser: NearbyAdvertiser, uri: String) = advertiser.start(uri)
+private fun serveNearby(advertiser: NearbyAdvertiser, uri: String?) =
+    if (uri.isNullOrBlank()) advertiser.stop() else advertiser.start(uri)
 
-@SuppressLint("MissingPermission") // Same as startAdvertiser.
+@SuppressLint("MissingPermission") // Same as serveNearby.
 private fun stopAdvertiser(advertiser: NearbyAdvertiser) = advertiser.stop()
 
 /**

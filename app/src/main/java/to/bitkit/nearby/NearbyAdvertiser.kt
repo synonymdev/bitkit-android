@@ -18,6 +18,7 @@ import android.os.ParcelUuid
 import androidx.annotation.RequiresPermission
 import to.bitkit.ext.bluetoothManager
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * Serves one payment request to nearby Bitkit wallets: a GATT server with the nearby service and a
@@ -28,7 +29,7 @@ class NearbyAdvertiser(
     private val context: Context,
     private val onFailed: () -> Unit = {},
 ) {
-    private val bluetoothManager = context.bluetoothManager
+    private val bluetoothManager by lazy { context.bluetoothManager }
 
     @Volatile
     private var request: ByteArray? = null
@@ -37,7 +38,8 @@ class NearbyAdvertiser(
     private val isAdvertising get() = advertiseCallback != null
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    /** Counts opened servers, so a registration result for a closed server is ignored. */
+    /** Counts opened servers, so a registration result or read for a closed server is ignored. */
+    @Volatile
     private var serverGeneration = 0
     private var isServiceRegistered = false
 
@@ -51,28 +53,31 @@ class NearbyAdvertiser(
         }
     }
 
-    private fun newServerCallback(generation: Int) = object : BluetoothGattServerCallback() {
-        override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
-            mainHandler.post { onServiceRegistered(generation, status == BluetoothGatt.GATT_SUCCESS) }
-        }
+    private fun newServerCallback(generation: Int, server: AtomicReference<BluetoothGattServer?>) =
+        object : BluetoothGattServerCallback() {
+            override fun onServiceAdded(status: Int, service: BluetoothGattService?) {
+                mainHandler.post { onServiceRegistered(generation, status == BluetoothGatt.GATT_SUCCESS) }
+            }
 
-        @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
-        override fun onCharacteristicReadRequest(
-            device: BluetoothDevice,
-            requestId: Int,
-            offset: Int,
-            characteristic: BluetoothGattCharacteristic,
-        ) {
-            val server = gattServer ?: return
-            val value = valueFor(characteristic)
-            val response = value?.let { NearbyProtocol.readAt(it, offset) }
-            if (response == null) {
-                server.sendResponse(device, requestId, BluetoothGatt.GATT_INVALID_OFFSET, offset, null)
-            } else {
-                server.sendResponse(device, requestId, BluetoothGatt.GATT_SUCCESS, offset, response)
+            @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
+            override fun onCharacteristicReadRequest(
+                device: BluetoothDevice,
+                requestId: Int,
+                offset: Int,
+                characteristic: BluetoothGattCharacteristic,
+            ) {
+                val owner = server.get() ?: return
+                val value = valueFor(characteristic).takeIf { generation == serverGeneration }
+                val response = value?.let { NearbyProtocol.readAt(it, offset) }
+                val status = when {
+                    value == null -> BluetoothGatt.GATT_FAILURE
+                    response == null -> BluetoothGatt.GATT_INVALID_OFFSET
+                    else -> BluetoothGatt.GATT_SUCCESS
+                }
+                runCatching { owner.sendResponse(device, requestId, status, offset, response) }
+                    .onFailure { Logger.warn("Failed to answer a nearby read", it, context = TAG) }
             }
         }
-    }
 
     @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE])
     fun start(uri: String) {
@@ -103,7 +108,11 @@ class NearbyAdvertiser(
             runCatching { bluetoothManager.adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
         }
         advertiseCallback = null
-        runCatching { gattServer?.close() }
+        // Removing the service first keeps a stack that fails to drop a closed server's services from serving it.
+        gattServer?.let { server ->
+            runCatching { server.clearServices() }
+            runCatching { server.close() }
+        }
         gattServer = null
         isServiceRegistered = false
         serverGeneration++
@@ -119,9 +128,12 @@ class NearbyAdvertiser(
     @RequiresPermission(Manifest.permission.BLUETOOTH_CONNECT)
     private fun openServer(): BluetoothGattServer? {
         val generation = ++serverGeneration
-        val server = runCatching { bluetoothManager.openGattServer(context, newServerCallback(generation)) }
+        val opened = AtomicReference<BluetoothGattServer?>()
+        val callback = newServerCallback(generation, opened)
+        val server = runCatching { bluetoothManager.openGattServer(context, callback) }
             .onFailure { Logger.warn("Failed to open nearby GATT server", it, context = TAG) }
             .getOrNull() ?: return null
+        opened.set(server)
         val service = BluetoothGattService(NearbyProtocol.SERVICE_UUID, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         (listOf(NearbyProtocol.META_UUID) + NearbyProtocol.DATA_UUIDS).forEach {
             service.addCharacteristic(
