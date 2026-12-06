@@ -2,11 +2,16 @@
   <description>
     Verifies that re-approving a Paykit server offers the existing server accounts instead of
     always creating a new one. Precondition: an isolated wallet with one active server account
-    created by approving the setup fixture once (combined x-bitkit-claim=paykit-access-v1.watch-only-account-v1).
-    Each later approval uses a fresh Bitcoin-capable reconnect auth URL for the same creator, from the
-    Paykit Server's /setup/reconnect?creator=&lt;wallet pubky&gt; page with its flow id: the server rejects
-    a second /setup flow once the creator exists, while Bitkit can still show success. The cancel steps
-    need no live authorization relay; the authorize steps need the same fixture runtime as wallet-leg.xml.
+    created by approving the setup fixture once (combined x-bitkit-claim=paykit-access-v1.watch-only-account-v1)
+    and completing it with ./pubky-marketplace setup-wait &lt;flow&gt;.
+    The server rejects a second /setup flow once the creator exists, while Bitkit can still show success,
+    so each later approval uses a fresh reconnect auth URL for the same creator. Fetch the Paykit Server's
+    /setup/reconnect?return_to=&lt;setup origin&gt;&amp;state=&lt;new state&gt;&amp;creator=&lt;wallet pubky&gt; page
+    (with the marketplace profile: curl 'http://127.0.0.1:3001/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&amp;state=…&amp;creator=…')
+    and take the auth URL from its "Continue with Bitkit" link and the flow id from its flowId. Without an asset
+    parameter it requests the same claims as /setup, the watch-only account included, so the account step is shown;
+    a Paykit-only reconnect has none.
+    The cancel steps need no live authorization relay; the authorize steps need the same fixture runtime as wallet-leg.xml.
   </description>
   <actions>
     <action>Open Settings, Advanced, Server Accounts and record the existing account's name, derivation path and xpub</action>
@@ -19,8 +24,12 @@
     <action>Tap Continue (id "PubkyAuthAccountContinue"), verify the authorization screen, then tap Back and verify the account choice is shown</action>
     <action>Tap Cancel and verify Server Accounts still lists exactly one account, unchanged</action>
     <action>Open a fresh reconnect auth URL, tap Approve, select the existing account, tap Continue and Authorize</action>
-    <action>Verify the success screen and that the server completes the flow (`setup-wait &lt;flow&gt;` reports complete), then verify Server Accounts still lists exactly one account with the same derivation path and xpub, tracked</action>
+    <action>Verify the success screen and tap OK (id "PubkyAuthOK")</action>
+    <action>Run `./pubky-marketplace setup-wait &lt;flow&gt;` and verify it reports the flow complete</action>
+    <action>Open Settings, Advanced, Server Accounts and verify it still lists exactly one account, tracked, with the same derivation path; open it and verify the same xpub</action>
     <action>Open a fresh reconnect auth URL, tap Approve, keep "New account" selected, tap Continue and Authorize</action>
-    <action>Verify the success screen and that the server completes the flow (`setup-wait &lt;flow&gt;` reports complete), then verify Server Accounts now lists two accounts, the new one at the next derivation path</action>
+    <action>Verify the success screen and tap OK (id "PubkyAuthOK")</action>
+    <action>Run `./pubky-marketplace setup-wait &lt;flow&gt;` and verify it reports the flow complete</action>
+    <action>Open Settings, Advanced, Server Accounts and verify it now lists two accounts, the new one at the next derivation path</action>
   </actions>
 </journey>
