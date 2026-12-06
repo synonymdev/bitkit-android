@@ -122,13 +122,19 @@ class NearbyAdvertiser(
         if (request != null && !isAdvertising) startAdvertising()
     }
 
-    @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE])
-    fun stop() {
+    /** Stops offering a request but keeps the GATT server open, so the next [start] serves from it. */
+    @RequiresPermission(Manifest.permission.BLUETOOTH_ADVERTISE)
+    fun withdraw() {
         request = null
         advertiseCallback?.let { callback ->
             runCatching { bluetoothManager.adapter?.bluetoothLeAdvertiser?.stopAdvertising(callback) }
         }
         advertiseCallback = null
+    }
+
+    @RequiresPermission(allOf = [Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_ADVERTISE])
+    fun stop() {
+        withdraw()
         // Removing the service first keeps a stack that fails to drop a closed server's services from serving it.
         gattServer?.let { server ->
             runCatching { server.clearServices() }

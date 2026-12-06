@@ -162,10 +162,17 @@ private fun startScanner(scanner: NearbyScanner) = scanner.start()
 /**
  * Serves [uri] to nearby Bitkit wallets over Bluetooth while the calling screen is resumed.
  * [onFailed] runs when advertising can't start, so the screen stops saying it can be tapped.
- * A new [uri] is served from the open GATT server, so request updates don't close and reopen it.
+ * A new [uri] is served from the open GATT server, so request updates don't close and reopen it. While
+ * [isUpdating], a missing [uri] only stops advertising and keeps the server for the next request; otherwise,
+ * or when not [isEnabled], the server closes.
  */
 @Composable
-fun NearbyAdvertiseEffect(uri: String?, onFailed: () -> Unit = {}) {
+fun NearbyAdvertiseEffect(
+    uri: String?,
+    isEnabled: Boolean = true,
+    isUpdating: Boolean = false,
+    onFailed: () -> Unit = {},
+) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFailed by rememberUpdatedState(onFailed)
@@ -174,11 +181,11 @@ fun NearbyAdvertiseEffect(uri: String?, onFailed: () -> Unit = {}) {
     DisposableEffect(advertiser) {
         onDispose { stopAdvertiser(advertiser) }
     }
-    DisposableEffect(lifecycleOwner, advertiser, uri) {
+    DisposableEffect(lifecycleOwner, advertiser, uri, isEnabled, isUpdating) {
         // Adding the observer replays ON_RESUME when the screen is already resumed, which serves the new uri.
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> serveNearby(advertiser, uri)
+                Lifecycle.Event.ON_RESUME -> serveNearby(advertiser, uri, isEnabled, isUpdating)
                 Lifecycle.Event.ON_PAUSE -> stopAdvertiser(advertiser)
                 else -> Unit
             }
@@ -188,9 +195,13 @@ fun NearbyAdvertiseEffect(uri: String?, onFailed: () -> Unit = {}) {
     }
 }
 
-@SuppressLint("MissingPermission") // NearbyAdvertiseEffect gets a uri only while the advertise permissions are granted.
-private fun serveNearby(advertiser: NearbyAdvertiser, uri: String?) =
-    if (uri.isNullOrBlank()) advertiser.stop() else advertiser.start(uri)
+@SuppressLint("MissingPermission") // The caller enables the effect only while the advertise permissions are granted.
+private fun serveNearby(advertiser: NearbyAdvertiser, uri: String?, isEnabled: Boolean, isUpdating: Boolean) = when {
+    !isEnabled -> advertiser.stop()
+    !uri.isNullOrBlank() -> advertiser.start(uri)
+    isUpdating -> advertiser.withdraw()
+    else -> advertiser.stop()
+}
 
 @SuppressLint("MissingPermission") // Same as serveNearby.
 private fun stopAdvertiser(advertiser: NearbyAdvertiser) = advertiser.stop()
@@ -215,11 +226,12 @@ internal fun nearbyOfferUri(request: String?, isPaused: Boolean): String? =
  * are not paused: over NFC when the device can emulate a tag, and over Bluetooth when it is on and the
  * nearby setting allows it. Returns whether either is active, which is when Receive says it can be tapped.
  * NFC stops counting as active once its tag service fails to register, and Bluetooth once its advertising
- * fails to start.
+ * fails to start. While [isUpdating] the Bluetooth server stays open for the coming request.
  */
 @Composable
-fun offerPaymentNearby(request: String?): Boolean {
-    val uri = nearbyOfferUri(request, isPaused = isNearbyPaused())
+fun offerPaymentNearby(request: String?, isUpdating: Boolean = false): Boolean {
+    val isPaused = isNearbyPaused()
+    val uri = nearbyOfferUri(request, isPaused = isPaused)
     val canEmitNfc = rememberCanEmitNfc()
     // A failed registration is retried when the request or the NFC state changes.
     var emitFailed by remember(uri, canEmitNfc) { mutableStateOf(false) }
@@ -237,7 +249,12 @@ fun offerPaymentNearby(request: String?): Boolean {
     val canAdvertise = isNearbyEnabled && bluetoothState == BluetoothState.ON && !advertiseFailed
 
     NfcEmitterEffect(uri = uri.takeIf { emitsNfc }, onFailed = { emitFailed = true })
-    NearbyAdvertiseEffect(uri = uri.takeIf { canAdvertise }, onFailed = { advertiseFailed = true })
+    NearbyAdvertiseEffect(
+        uri = uri,
+        isEnabled = canAdvertise,
+        isUpdating = isUpdating && !isPaused,
+        onFailed = { advertiseFailed = true },
+    )
     return uri != null && (emitsNfc || canAdvertise)
 }
 

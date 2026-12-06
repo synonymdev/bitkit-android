@@ -196,6 +196,34 @@ class NearbyAdvertiserTest {
     }
 
     @Test
+    fun `withdraw stops advertising and keeps the server open`() {
+        sut.start(URI)
+        reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
+
+        sut.withdraw()
+        readMeta(serverCallback())
+
+        verify(advertiser).stopAdvertising(any())
+        verify(server, never()).close()
+        verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_FAILURE), eq(0), anyOrNull())
+    }
+
+    @Test
+    fun `serves the next request from the server kept by withdraw`() {
+        sut.start(URI)
+        reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
+
+        sut.withdraw()
+        sut.start(OTHER_URI)
+        readMeta(serverCallback())
+
+        verify(manager, times(1)).openGattServer(any(), any())
+        verify(advertiser, times(2)).startAdvertising(any(), any(), any())
+        val expected = NearbyProtocol.meta(OTHER_URI.toByteArray())
+        verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_SUCCESS), eq(0), eq(expected))
+    }
+
+    @Test
     fun `clears the service before closing the server`() {
         sut.start(URI)
 
