@@ -130,13 +130,25 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 return@launch
             }
             val profile = approvalProfile(identityPublicKey)
-            val existingAccounts = if (request.bitkitClaim?.sharesBitcoin == true &&
-                !watchOnlyAccountRepo.hasIncompleteSetup(authUrl)
-            ) {
-                watchOnlyAccountRepo.currentWalletAccounts.first()
-                    .filter { it.setupState == WatchOnlyAccountSetupState.Active }
-            } else {
-                emptyList()
+            val existingAccounts = runSuspendCatching {
+                if (request.bitkitClaim?.sharesBitcoin == true &&
+                    !watchOnlyAccountRepo.hasIncompleteSetup(authUrl)
+                ) {
+                    watchOnlyAccountRepo.currentWalletAccounts.first()
+                        .filter { it.setupState == WatchOnlyAccountSetupState.Active }
+                } else {
+                    emptyList()
+                }
+            }.getOrElse {
+                if (_uiState.value.authUrl != authUrl) return@launch
+                Logger.error("Failed to load server accounts", it, context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.profile__auth_error_title),
+                    description = it.localizedPubkyAuthMessage(context),
+                )
+                _effects.emit(PubkyAuthApprovalEffect.Dismiss)
+                return@launch
             }
             if (_uiState.value.authUrl != authUrl) return@launch
             _uiState.update {

@@ -1642,6 +1642,31 @@ class PubkyAuthApprovalViewModelTest : BaseUnitTest() {
         assertTrue(sut.uiState.value.existingAccounts.isEmpty())
     }
 
+    @Test
+    fun `unreadable server accounts end the request before consent`() = test {
+        val authUrl = "pubkyauth://signin?x-bitkit-claim=watch-only-account-v1"
+        whenever(pubkyRepo.parseAuthUrl(authUrl)).thenReturn(
+            Result.success(
+                authRequest(authUrl, PubkyAuthClaim.REQUIRED_CAPABILITIES, PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1)),
+            ),
+        )
+        whenever(watchOnlyAccountRepo.hasIncompleteSetup(authUrl)).thenThrow(IllegalStateException("store"))
+        val sut = createSut()
+        val toasts = mutableListOf<Toast>()
+        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.load(authUrl)
+            advanceUntilIdle()
+            assertEquals(PubkyAuthApprovalEffect.Dismiss, awaitItem())
+        }
+
+        assertEquals(ApprovalState.Loading, sut.uiState.value.state)
+        assertEquals("Authorization failed", toasts.single().title)
+        verifyNoAccountChanges()
+        toastJob.cancel()
+    }
+
     private suspend fun verifyNoAccountChanges() {
         verify(watchOnlyAccountRepo, never()).prepareUnsignedClaim(any(), any(), anyOrNull())
         verify(watchOnlyAccountRepo, never()).beginAuthorization(any())
