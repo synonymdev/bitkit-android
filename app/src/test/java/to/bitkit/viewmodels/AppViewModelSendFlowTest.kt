@@ -12966,6 +12966,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual input reads the node's savings when the published balance still refuses it`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `manual input of unified own lightning invoice with no savings shows self payment toast`() = test {
         val bolt11 = "lnbcrt1ownunifiedmanual"
         val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.00001&lightning=$bolt11"

@@ -3892,15 +3892,22 @@ class AppViewModel @Inject constructor(
         val selectedMaxSendOnchain = hardwareWalletId?.let {
             hardwareMaxSpendable(it, invoice.address, _sendUiState.value.speed)
         } ?: walletRepo.balanceState.value.maxSendOnchainSats
-        val maxSendOnchain = maxSendOnchainWithRetainedRetry(
+        var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
             hardwareWalletId,
             invoice.address,
             invoice.amountSatoshis,
         )
 
-        // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync
-        val isCachedSavings = hardwareWalletId == null && !hasSyncedSavings()
+        // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync. Once synced,
+        // the published balance can still lag the node's, so a refusal reads the node's balances first.
+        val isCachedSavings = hardwareWalletId == null &&
+            (!hasSyncedSavings() || lightningRepo.lightningState.value.isSyncingWallet)
+        val refusesSavings = maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain
+        if (hardwareWalletId == null && refusesSavings && !isCachedSavings) {
+            walletRepo.syncBalances()
+            maxSendOnchain = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
+        }
         if (maxSendOnchain == 0uL) {
             if (hardwareWalletId == null && hasOwnLightningInvoice(invoice.params)) {
                 showAddressValidationError(
