@@ -8,7 +8,7 @@
     so each later approval uses a fresh reconnect auth URL for the same creator. Fetch the Paykit Server's
     /setup/reconnect?return_to=&lt;setup origin&gt;&amp;state=&lt;new state&gt;&amp;creator=&lt;wallet pubky&gt; page
     (with the marketplace profile: curl 'http://127.0.0.1:23101/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&amp;state=…&amp;creator=…', or the MARKETPLACE_PAYKIT_PORT override)
-    and take the auth URL from its "Continue with Bitkit" link and the flow id from its flowId. Without an asset
+    and take the auth URL from its "Continue with Bitkit" link HTML-decoded (&amp;amp; becomes &amp;, or Bitkit rejects the request), and the flow id from its flowId. Without an asset
     parameter it requests the same claims as /setup, the watch-only account included, so the account step is shown;
     a Paykit-only reconnect has none.
     The cancel steps need no live authorization relay; the authorize steps need the same fixture runtime as wallet-leg.xml.

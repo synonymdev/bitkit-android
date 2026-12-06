@@ -77,7 +77,7 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
 - `./pubky-marketplace setup-url` prints the `/setup` auth URL; `setup-wait <flow>` waits for the setup to complete.
 - The fixture has no reconnect command. For a creator whose setup completed (`setup-wait`), fetch Paykit Server's
   `/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&state=<new state>&creator=<wallet pubky>` page
-  (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link and the flow id from its
+  (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link HTML-decoded (`&amp;` becomes `&`, or Bitkit rejects the request), and the flow id from its
   `flowId`; `setup-wait <flow>` then waits for that flow too. Without an `asset` parameter it requests the same claims as
   `/setup`, the watch-only account included (`reapprove-server-account.xml`), not the Paykit-only claim.
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
