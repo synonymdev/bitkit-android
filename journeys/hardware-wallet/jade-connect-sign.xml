@@ -18,13 +18,13 @@
       Tap "Continue" (testTag "HardwareWalletIntroContinue"); if the system asks for Nearby devices or Bluetooth permission, allow it
     </action>
     <action>
-      Verify the "Found Device" step (testTag "HardwareWalletFoundScreen") appears within 15 seconds, headed "Found Jade" with Jade device artwork and a "Connect" button
+      Verify the "Found Device" step (testTag "HardwareWalletFoundScreen") appears within 15 seconds, headed "Found" with "Jade" in blue on the line below, the text "Want to pair this Jade with Bitkit?", Jade device artwork and a "Connect" button
     </action>
     <action>
       Tap "Connect" (testTag "HardwareWalletFoundConnect") and verify the hint "Enter your PIN on your Jade to unlock it." (testTag "HwFoundUnlockHint") shows while the device unlocks (on the emulator this can last under a second, so a missed hint is not a failure when the next step follows)
     </action>
     <action>
-      Verify the "Device Connected" step (testTag "HardwareWalletPairedScreen") headed "Paired Jade" appears within 30 seconds, with a balance and a "Label Funds" field (testTag "HardwareWalletLabelInput") reading "Jade"
+      Verify the "Device Connected" step (testTag "HardwareWalletPairedScreen") headed "Paired" with "Jade" in blue on the line below appears within 30 seconds, with a balance and a "Label Funds" field (testTag "HardwareWalletLabelInput") reading "Jade"
     </action>
     <action>
       Tap "Finish" (testTag "HardwareWalletPairedFinish") and verify the home screen shows the Jade tile (testTag "ActivityHardware") with a green connection indicator
