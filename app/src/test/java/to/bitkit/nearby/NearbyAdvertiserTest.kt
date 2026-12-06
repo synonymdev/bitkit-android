@@ -28,6 +28,8 @@ import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
+import to.bitkit.utils.Logger
 import kotlin.test.assertEquals
 
 @Config(sdk = [34])
@@ -44,8 +46,11 @@ class NearbyAdvertiserTest {
 
     @Before
     fun setUp() {
+        Logger.reset()
+        ShadowLog.clear()
         whenever(manager.openGattServer(any(), any())).thenReturn(server)
         whenever(server.addService(any())).thenReturn(true)
+        whenever(server.sendResponse(any(), any(), any(), any(), anyOrNull())).thenReturn(true)
         sut = NearbyAdvertiser(context) { failures++ }
     }
 
@@ -54,6 +59,8 @@ class NearbyAdvertiserTest {
         verify(manager).openGattServer(any(), captor.capture())
         return captor.lastValue
     }
+
+    private fun unansweredReads() = ShadowLog.getLogsForTag("APP").count { it.msg.contains("Sent no answer") }
 
     private fun reportServiceAdded(status: Int) {
         serverCallback().onServiceAdded(status, null)
@@ -113,6 +120,7 @@ class NearbyAdvertiserTest {
         verify(manager, times(1)).openGattServer(any(), any())
         val expected = NearbyProtocol.meta(OTHER_URI.toByteArray())
         verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_SUCCESS), eq(0), eq(expected))
+        assertEquals(0, unansweredReads())
     }
 
     @Test
@@ -156,19 +164,21 @@ class NearbyAdvertiserTest {
     }
 
     @Test
-    fun `answers a read after stop with an error`() {
+    fun `fails a read that arrives after stop on its own server`() {
         sut.start(URI)
         reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
         val callback = serverCallback()
 
         sut.stop()
+        whenever(server.sendResponse(any(), any(), any(), any(), anyOrNull())).thenReturn(false)
         readMeta(callback)
 
         verify(server).sendResponse(eq(device), eq(REQUEST_ID), eq(BluetoothGatt.GATT_FAILURE), eq(0), anyOrNull())
+        assertEquals(1, unansweredReads())
     }
 
     @Test
-    fun `answers a read on a closed server through that server`() {
+    fun `never answers a closed server's read on the new server`() {
         sut.start(URI)
         reportServiceAdded(BluetoothGatt.GATT_SUCCESS)
         val staleCallback = serverCallback()
@@ -177,6 +187,7 @@ class NearbyAdvertiserTest {
         whenever(manager.openGattServer(any(), any())).thenReturn(newServer)
 
         sut.stop()
+        whenever(server.sendResponse(any(), any(), any(), any(), anyOrNull())).thenReturn(false)
         sut.start(OTHER_URI)
         readMeta(staleCallback)
 

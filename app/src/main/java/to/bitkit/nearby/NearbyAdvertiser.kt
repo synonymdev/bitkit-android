@@ -83,7 +83,9 @@ class NearbyAdvertiser(
                     response == null -> BluetoothGatt.GATT_INVALID_OFFSET
                     else -> BluetoothGatt.GATT_SUCCESS
                 }
+                // False means nothing was sent (a closed server returns it), so the payer waits for its own timeout.
                 runCatching { owner.sendResponse(device, requestId, status, offset, response) }
+                    .onSuccess { sent -> if (!sent) Logger.warn("Sent no answer to a nearby read", context = TAG) }
                     .onFailure { Logger.warn("Failed to answer a nearby read", it, context = TAG) }
             }
 
