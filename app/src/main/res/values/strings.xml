@@ -767,6 +767,9 @@
     <string name="profile__add_tag">Add Tag</string>
     <string name="profile__add_tag_label">TAG</string>
     <string name="profile__add_tag_placeholder">For example: \'Developer\'</string>
+    <string name="profile__auth_approval_account_description">Choose the Bitcoin account this server can view. A new account keeps this server apart from your other servers.</string>
+    <string name="profile__auth_approval_account_nav_title">Bitcoin Account</string>
+    <string name="profile__auth_approval_account_new">New account</string>
     <string name="profile__auth_approval_authorize">Authorize</string>
     <string name="profile__auth_approval_authorizing">Authorizing…</string>
     <string name="profile__auth_approval_before_continue">Before you continue</string>

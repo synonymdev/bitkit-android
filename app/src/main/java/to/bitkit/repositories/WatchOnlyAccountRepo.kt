@@ -64,18 +64,34 @@ class WatchOnlyAccountRepo @Inject constructor(
     }
     val currentWalletAccountCount: Flow<Int> = currentWalletAccounts.map { it.size }
 
-    suspend fun prepareUnsignedClaim(authUrl: String, name: String): PreparedWatchOnlyAccountClaim =
+    /**
+     * Prepares the claim for a Paykit server approval. With [reuseAccountId] the claim shares that active account
+     * of the current wallet again instead of reserving a new one; the user picks it when re-approving a server.
+     */
+    suspend fun prepareUnsignedClaim(
+        authUrl: String,
+        name: String,
+        reuseAccountId: String? = null,
+    ): PreparedWatchOnlyAccountClaim =
         withContext(bgDispatcher) {
             lifecycleCoordinator.withLock {
-                val normalizedName = normalizeName(name)
                 val walletIndex = lightningService.currentWalletIndex
                 val fingerprint = requestFingerprint(authUrl)
                 val current = store.load()
-                current.firstOrNull {
-                    it.walletIndex == walletIndex &&
-                        it.requestFingerprint == fingerprint &&
-                        it.setupState != WatchOnlyAccountSetupState.Active
-                }?.let { existing ->
+                val incomplete = current.incompleteSetup(walletIndex, fingerprint)
+                if (reuseAccountId != null && incomplete == null) {
+                    val reused = current.firstOrNull {
+                        it.id == reuseAccountId &&
+                            it.walletIndex == walletIndex &&
+                            it.setupState == WatchOnlyAccountSetupState.Active
+                    } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+                    return@withLock PreparedWatchOnlyAccountClaim(
+                        account = reused,
+                        payload = WatchOnlyAccountClaimCodec.encode(reused, xpubSerializer::serialize),
+                    )
+                }
+                val normalizedName = normalizeName(name)
+                incomplete?.let { existing ->
                     val refreshed = existing.copy(name = normalizedName)
                     if (refreshed != existing) {
                         store.save(current.map { if (it.id == existing.id) refreshed else it })
@@ -200,16 +216,41 @@ class WatchOnlyAccountRepo @Inject constructor(
             val account = current.firstOrNull { it.id == id } ?: return@withLock
             if (account.setupState != WatchOnlyAccountSetupState.Active) return@withLock
             if (account.isTrackingEnabled == enabled) return@withLock
-
-            setAccountTracking(account, enabled)
-            val saveResult = runSuspendCatching {
-                store.save(current.map { if (it.id == id) it.copy(isTrackingEnabled = enabled) else it })
-            }
-            saveResult.onFailure {
-                runSuspendCatching { setAccountTracking(account, enabled = !enabled) }
-            }
-            saveResult.getOrThrow()
+            saveTracking(current, account, enabled)
         }
+    }
+
+    /** Tracks a reused account before its claim is sent, failing when it is no longer active on this wallet. */
+    suspend fun trackReusedAccount(id: String) = withContext(NonCancellable) {
+        lifecycleCoordinator.withLock {
+            val current = store.load()
+            val account = current.firstOrNull {
+                it.id == id &&
+                    it.walletIndex == lightningService.currentWalletIndex &&
+                    it.setupState == WatchOnlyAccountSetupState.Active
+            } ?: throw WatchOnlyAccountError.AuthorizationAccountMissing()
+            // The store can say tracked while the node lost the account, so the node is always asked to track it.
+            if (account.isTrackingEnabled) {
+                setAccountTracking(account, enabled = true)
+            } else {
+                saveTracking(current, account, enabled = true)
+            }
+        }
+    }
+
+    private suspend fun saveTracking(
+        current: List<WatchOnlyAccountRecord>,
+        account: WatchOnlyAccountRecord,
+        enabled: Boolean,
+    ) {
+        setAccountTracking(account, enabled)
+        val saveResult = runSuspendCatching {
+            store.save(current.map { if (it.id == account.id) it.copy(isTrackingEnabled = enabled) else it })
+        }
+        saveResult.onFailure {
+            runSuspendCatching { setAccountTracking(account, enabled = !enabled) }
+        }
+        saveResult.getOrThrow()
     }
 
     suspend fun restore(
@@ -294,6 +335,17 @@ class WatchOnlyAccountRepo @Inject constructor(
         lifecycleCoordinator.withLock {
             store.update { accounts -> accounts.map { if (it.id == id) transform(it) else it } }
         }
+    }
+
+    /** Whether this request already has an account whose setup has not finished; approving it resumes that account. */
+    suspend fun hasIncompleteSetup(authUrl: String): Boolean = withContext(bgDispatcher) {
+        store.load().incompleteSetup(lightningService.currentWalletIndex, requestFingerprint(authUrl)) != null
+    }
+
+    private fun List<WatchOnlyAccountRecord>.incompleteSetup(walletIndex: Int, fingerprint: String) = firstOrNull {
+        it.walletIndex == walletIndex &&
+            it.requestFingerprint == fingerprint &&
+            it.setupState != WatchOnlyAccountSetupState.Active
     }
 
     private fun normalizeName(name: String): String {
