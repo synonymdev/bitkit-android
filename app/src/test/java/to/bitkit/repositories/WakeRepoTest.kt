@@ -202,7 +202,7 @@ class WakeRepoTest : BaseUnitTest() {
         sut.onNewPushToken(PUSH_TOKEN)
         advanceUntilIdle()
 
-        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
+        verify(lightningRepo, times(1)).getNodeId()
     }
 
     @Test
