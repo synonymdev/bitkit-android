@@ -794,7 +794,7 @@ class ActivityService(
     suspend fun mergePreActivityMetadata(
         merge: (
             local: List<PreActivityMetadata>,
-            isUsed: (PreActivityMetadata) -> Boolean
+            isUsed: (PreActivityMetadata) -> Boolean,
         ) -> List<PreActivityMetadata>,
     ): Boolean = ServiceQueue.CORE.background {
         val receivedAddresses by lazy {
@@ -810,12 +810,16 @@ class ActivityService(
                 sortDirection = null,
             ).mapNotNull { (it as? Activity.Onchain)?.v1?.let { tx -> tx.walletId to tx.address } }.toSet()
         }
-        val isUsed = { row: PreActivityMetadata ->
-            listOfNotNull(row.paymentId, row.paymentHash).any { getActivityById(row.walletId, it) != null } ||
-                row.txId?.let { getActivityByTxId(row.walletId, it) } != null ||
-                (row.isReceive && !row.address.isNullOrEmpty() && (row.walletId to row.address) in receivedAddresses)
+
+        // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+        fun isUsed(row: PreActivityMetadata): Boolean {
+            if (row.walletId != WalletScope.default) return false
+            val ids = listOfNotNull(row.paymentId, row.paymentHash)
+            if (ids.any { getActivityById(row.walletId, it) != null }) return true
+            if (row.txId?.let { getActivityByTxId(row.walletId, it) } != null) return true
+            return row.isReceive && !row.address.isNullOrEmpty() && (row.walletId to row.address) in receivedAddresses
         }
-        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), isUsed)
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::isUsed)
         if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
         changed.isNotEmpty()
     }
