@@ -1,11 +1,14 @@
 package to.bitkit.data.backup
 
+import com.synonym.vssclient.ConditionalKeyValue
+import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.vssDelete
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
+import com.synonym.vssclient.vssPutConditional
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -17,6 +20,8 @@ import kotlinx.coroutines.withTimeout
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import javax.inject.Inject
@@ -24,6 +29,8 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
 class MnemonicNotAvailableException : Exception("Mnemonic not available")
+
+class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
 class VssBackupClient @Inject constructor(
@@ -136,6 +143,42 @@ class VssBackupClient @Inject constructor(
         }
     }
 
+    /**
+     * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
+     * the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at [seenVersion]
+     * (the version this device last wrote or merged), hands it to [merge] to fold into local state first; then it
+     * stores what [build] returns over that copy's version. A copy stored in between starts the next try. Returns the
+     * version stored.
+     */
+    suspend fun putMerged(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ): Result<Long> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            repeat(MERGE_ATTEMPTS) { attempt ->
+                val stored = vssGet(key = key)
+                if (stored != null && stored.version != seenVersion) merge(stored.value)
+                val item = ConditionalKeyValue(key = key, value = build(), expectedVersion = stored?.version ?: 0)
+                try {
+                    val version = vssPutConditional(listOf(item)).single().version
+                    Logger.verbose("VSS 'putMerged' success for '$key' at version: '$version'", context = TAG)
+                    return@runSuspendCatching version
+                } catch (_: ConditionalWriteException.Conflict) {
+                    Logger.debug(
+                        "Retrying VSS 'putMerged' for '$key' after a concurrent write '${attempt + 1}'",
+                        context = TAG,
+                    )
+                }
+            }
+            throw VssMergeConflict(key)
+        }.onFailure {
+            Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
+        }
+    }
+
     suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
         isSetup.await()
         Logger.verbose("VSS 'getObject' call for '$key'", context = TAG)
@@ -202,5 +245,6 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
+        private const val MERGE_ATTEMPTS = 5
     }
 }

@@ -212,6 +212,11 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
+        // Uploads that merge another device's copy end in putObject here, so tests check every upload in one place.
+        whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
+            val build = it.getArgument<suspend () -> ByteArray>(3)
+            vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+        }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClientLdk.setup() }.thenReturn(Result.success(Unit))

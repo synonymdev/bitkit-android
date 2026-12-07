@@ -9,6 +9,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.services.ActivityService
@@ -629,4 +630,43 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
     }
 
     // endregion
+
+    @Test
+    fun `mergeStored adds missing entries and the other device's tags without dropping local ones`() = test {
+        val other = testMetadata.copy(paymentId = "payment-456", tags = listOf("rent"))
+        whenever(activityService.getAllPreActivityMetadata())
+            .thenReturn(listOf(testMetadata.copy(tags = listOf("tag1"))))
+
+        val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2")), other))
+
+        assertTrue(result.getOrThrow())
+        val merged = testMetadata.copy(tags = listOf("tag1", "tag2"))
+        verify(activityService).upsertPreActivityMetadata(listOf(merged, other))
+    }
+
+    @Test
+    fun `mergeStored changes nothing when the stored tags are already here`() = test {
+        whenever(activityService.getAllPreActivityMetadata()).thenReturn(listOf(testMetadata))
+
+        val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2"))))
+
+        assertEquals(false, result.getOrThrow())
+        verify(activityService, never()).upsertPreActivityMetadata(any())
+    }
+
+    @Test
+    fun `mergeStored adds a stored row's tags to the local row for the same receive address`() = test {
+        val own = testMetadata.copy(
+            paymentId = "my-invoice",
+            address = "bcrt1qsame",
+            isReceive = true,
+            tags = listOf("food")
+        )
+        whenever(activityService.getAllPreActivityMetadata()).thenReturn(listOf(own))
+
+        val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
+
+        assertTrue(result.getOrThrow())
+        verify(activityService).upsertPreActivityMetadata(listOf(own.copy(tags = listOf("food", "rent"))))
+    }
 }

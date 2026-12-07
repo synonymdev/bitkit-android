@@ -49,6 +49,33 @@ class PreActivityMetadataRepo @Inject constructor(
     }
 
     /**
+     * Merges [stored], the tag metadata another device on the same wallet backed up, without replacing anything here:
+     * entries missing here are added, and an entry both hold gets the stored tags added to its own. Returns whether
+     * anything changed.
+     */
+    suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val local = coreService.activity.getAllPreActivityMetadata()
+            val byPaymentId = local.associateBy { it.walletId to it.paymentId }
+            // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
+            // next address, so a stored row for an address this device also holds adds its tags to the local row.
+            val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
+                .associateBy { it.walletId to it.address }
+            val changed = stored.mapNotNull { remote ->
+                val own = byPaymentId[remote.walletId to remote.paymentId]
+                    ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
+                    ?: return@mapNotNull remote
+                val tags = (own.tags + remote.tags).distinct()
+                if (tags.size == own.tags.size) null else own.copy(tags = tags)
+            }
+            if (changed.isEmpty()) return@runSuspendCatching false
+            coreService.activity.upsertPreActivityMetadata(changed)
+            notifyChanged()
+            true
+        }
+    }
+
+    /**
      * Fill in wallet ids missing from a backup envelope's `tagMetadata` slice, letting Core migrate its own
      * model JSON before the app decodes it.
      */
