@@ -195,9 +195,16 @@ class VssBackupClient @Inject constructor(
 
     private suspend fun readStored(key: String): StoredCopy? = try {
         vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
-    } catch (e: VssException.GetException) {
-        Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
-        vssListKeys(prefix = key).firstOrNull { it.key == key }?.let { StoredCopy(it.version, value = null) }
+    } catch (_: VssException.GetException) {
+        // The version to replace is listed before a second read, so a copy another device writes meanwhile is either
+        // read and merged or makes the conditional write conflict, never replaced unread.
+        val listed = vssListKeys(prefix = key).firstOrNull { it.key == key }?.version
+        try {
+            vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
+        } catch (e: VssException.GetException) {
+            Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
+            listed?.let { StoredCopy(it, value = null) }
+        }
     }
 
     private val seenDigests = ConcurrentHashMap<String, MutableSet<String>>()

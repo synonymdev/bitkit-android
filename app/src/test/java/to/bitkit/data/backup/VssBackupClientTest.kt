@@ -235,6 +235,30 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
+    fun `putMerged merges a copy another device wrote after a failed read instead of replacing it`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssGet(any()))
+                .thenThrow(VssException.GetException("undecryptable"))
+                .thenReturn(VssItem("ACTIVITY", "from-b".toByteArray(), 8L))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 7L)))
+            whenever(vssPutConditional(any())).thenAnswer { call ->
+                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
+                listOf(KeyVersion(item.key, item.expectedVersion + 1))
+            }
+            val merged = mutableListOf<String>()
+
+            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { merged += String(it) }) {
+                "own".toByteArray()
+            }
+
+            assertEquals(listOf("from-b"), merged)
+            assertEquals(9L, result.getOrNull())
+        }
+    }
+
+    @Test
     fun `putMerged retried after an unknown outcome does not merge back this device's own upload`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
