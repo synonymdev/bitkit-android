@@ -1389,9 +1389,9 @@
     <string name="hardware__device_busy">El teu Trezor està ocupat. Desbloqueja\'l al dispositiu i torna-ho a provar.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; trobat</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; trobat</string>
-    <string name="hardware__found_text">Vols vincular de forma segura aquest %1$s amb Bitkit?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ntrobat</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ntrobat</string>
+    <string name="hardware__found_text">Vols vincular aquest %1$s amb Bitkit?</string>
     <string name="hardware__found_title">Dispositiu trobat</string>
     <string name="hardware__intro_header">Afegeix la teva &lt;accent&gt;cartera de maquinari&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Connecta el teu dispositiu de maquinari per supervisar o gestionar els teus fons a llarg termini.</string>
@@ -1405,8 +1405,8 @@
     <string name="hardware__jade_psbt_too_large">Aquesta transacció és massa gran perquè Jade la signi. Prova d\'enviar un import més petit.</string>
     <string name="hardware__jade_uninitialized">Aquest Jade encara no s\'ha configurat. Crea o restaura una cartera al dispositiu i torna-ho a provar.</string>
     <string name="hardware__paired_finish">Finalitzar</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; vinculat</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; vinculat</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nvinculat</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nvinculat</string>
     <string name="hardware__paired_label">Etiquetar fons</string>
     <string name="hardware__paired_text">Bitkit ha trobat fons al teu dispositiu i els ha afegit al teu saldo.</string>
     <string name="hardware__paired_title">Dispositiu connectat</string>
