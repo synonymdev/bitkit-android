@@ -14,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -47,8 +48,8 @@ fun HwWalletVendor.illustrationRes(): Int = when (this) {
     HwWalletVendor.BLOCKSTREAM -> R.drawable.jade
 }
 
-/** Tilt of the device on the Found step, as each vendor's Found frame draws it (the Jade lies at -45°). */
-fun HwWalletVendor.foundIllustrationRotation(): Float = when (this) {
+/** Tilt of the device illustration; Figma's Jade illustration lies at -45° on every screen. */
+fun HwWalletVendor.illustrationRotation(): Float = when (this) {
     HwWalletVendor.TREZOR -> 0f
     HwWalletVendor.BLOCKSTREAM -> -45f
 }
@@ -130,6 +131,7 @@ internal fun BoxScope.HardwareTransferIllustration(
     modifier: Modifier = Modifier,
     @DrawableRes drawableRes: Int,
     topRatio: Float,
+    rotation: Float = 0f,
 ) {
     BoxWithConstraints(modifier = Modifier.matchParentSize()) {
         val visualSize = maxWidth * HW_ILLUSTRATION_SIZE_RATIO
@@ -143,6 +145,7 @@ internal fun BoxScope.HardwareTransferIllustration(
                 .align(Alignment.TopCenter)
                 .offset(y = topOffset)
                 .size(visualSize)
+                .rotate(rotation)
                 .then(modifier)
         )
     }

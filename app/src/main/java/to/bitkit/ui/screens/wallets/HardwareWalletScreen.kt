@@ -22,6 +22,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -52,6 +53,7 @@ import to.bitkit.ui.components.TertiaryButton
 import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityListGroupedItems
@@ -139,6 +141,7 @@ private fun HardwareWalletContent(
                     .align(Alignment.TopEnd)
                     .offset(x = wallet.vendor.detailIllustrationOffsetX(), y = 92.dp)
                     .size(256.dp)
+                    .rotate(wallet.vendor.illustrationRotation())
             )
         }
 

@@ -30,8 +30,8 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.foundHeaderRes
-import to.bitkit.ui.components.foundIllustrationRotation
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
@@ -121,7 +121,7 @@ private fun Content(
                 contentDescription = null,
                 modifier = Modifier
                     .size(256.dp)
-                    .rotate(vendor.foundIllustrationRotation())
+                    .rotate(vendor.illustrationRotation())
             )
         }
         Row(
