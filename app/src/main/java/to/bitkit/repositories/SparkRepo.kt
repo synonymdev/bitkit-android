@@ -1684,12 +1684,13 @@ class SparkRepo @Inject constructor(
                     }
                 }
                 val payment = sent.getOrElse { error ->
-                    findUsdtSend(journal)?.also {
-                        Logger.warn("Found USDT send '${it.id}' after its send call failed", error, context = TAG)
-                    } ?: run {
-                        if (error.isRefusedBeforeSend()) clearUsdtSendJournal(journal)
+                    if (error.isRefusedBeforeSend()) {
+                        clearUsdtSendJournal(journal)
                         throw error.toUsdtSpendingError()
                     }
+                    findUsdtSend(journal).getOrNull()?.also {
+                        Logger.warn("Found USDT send '${it.id}' after its send call failed", error, context = TAG)
+                    } ?: throw error.toUsdtSpendingError()
                 }
                 Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
                 recordActivity(payment)
@@ -1730,33 +1731,31 @@ class SparkRepo @Inject constructor(
 
     /**
      * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list after
-     * [UNLISTED_WITHDRAWAL_GRACE] never went out. Returns whether a journal is still open.
+     * [UNLISTED_WITHDRAWAL_GRACE], in a list read after a sync since the send started, never went out. Returns whether
+     * a journal is still open.
      */
     private suspend fun settleUsdtSendJournal(): Boolean {
         val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return false
-        val payment = findUsdtSend(journal)
+        val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
             if (!recordActivity(payment)) return true
             clearUsdtSendJournal(journal)
             return false
         }
         if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return true
+        if (!hasSyncedSince(journal.startedAt.toULong())) return true
         Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
         clearUsdtSendJournal(journal)
         return false
     }
 
-    private suspend fun findUsdtSend(journal: PendingUsdtSpendingSend): Payment? =
+    /** The send of [journal] in Spark's list, null when unlisted, or a failure when the list can't be read. */
+    private suspend fun findUsdtSend(journal: PendingUsdtSpendingSend): Result<Payment?> =
         runSuspendCatching { listPayments() }
             .onFailure {
-                Logger.warn(
-                    "Failed to list Spark payments for USDT send '${journal.quoteId}'",
-                    it,
-                    context = TAG
-                )
+                Logger.warn("Failed to list Spark payments for USDT send '${journal.quoteId}'", it, context = TAG)
             }
-            .getOrNull()
-            ?.firstOrNull { journal.matches(it) }
+            .map { payments -> payments.firstOrNull { journal.matches(it) } }
 
     private suspend fun clearUsdtSendJournal(journal: PendingUsdtSpendingSend) {
         bestEffort("close the USDT send journal") {

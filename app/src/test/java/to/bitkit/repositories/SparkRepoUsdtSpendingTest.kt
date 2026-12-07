@@ -6,6 +6,7 @@ import breez_sdk_spark.CrossChainAddressFamily
 import breez_sdk_spark.FeePolicy
 import breez_sdk_spark.GetInfoResponse
 import breez_sdk_spark.InputType
+import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SdkException
@@ -143,6 +144,8 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
 
         assertIs<UsdtSpendingError.InsufficientFunds>(result.exceptionOrNull())
         assertNull(cacheData.value.pendingUsdtSpendingSend)
+        // A refused send never looks for an earlier payment to the same recipient.
+        verify(sparkService, never()).listPayments()
     }
 
     @Test
@@ -155,9 +158,20 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
 
-        // Spark never listed it, so it never went out and the journal drops after its grace.
+        // Past its grace the journal stays while Spark's list can't be read or Spark hasn't synced since the send.
         now += 11.minutes
         whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(UsdtSpendingFixtures.payment())
+        var isListReadable = false
+        whenever { sparkService.listPayments() }.thenAnswer {
+            if (!isListReadable) throw IOException("offline")
+            emptyList<Payment>()
+        }
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        isListReadable = true
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+
+        // Synced since the send and still unlisted, it never went out, so the journal drops.
+        whenever { sparkService.getInfo() }.thenReturn(info().copy(lastSyncedAt = now.epochSeconds.toULong()))
         assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
     }
 

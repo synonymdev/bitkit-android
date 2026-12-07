@@ -158,14 +158,16 @@ class UsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the journal matches its send by quote id, or by recipient since it started`() {
+    fun `the journal matches its send by quote id, or by recipient since it started when spark has no quote id`() {
         val journal = PendingUsdtSpendingSend(QUOTE_ID, RECIPIENT.uppercase(), 1_503uL, startedAt = 1_800_000_000)
 
         assertTrue(journal.matches(UsdtSpendingFixtures.payment(timestamp = 1uL)))
-        assertTrue(journal.matches(UsdtSpendingFixtures.payment(UsdtSpendingFixtures.orchestra(quoteId = "other"))))
+        // Another quote to the same recipient is another send.
+        assertFalse(journal.matches(UsdtSpendingFixtures.payment(UsdtSpendingFixtures.orchestra(quoteId = "other"))))
+        assertTrue(journal.matches(UsdtSpendingFixtures.payment(UsdtSpendingFixtures.orchestra(quoteId = ""))))
         assertFalse(
             journal.matches(
-                UsdtSpendingFixtures.payment(UsdtSpendingFixtures.orchestra(quoteId = "other"), timestamp = 1uL)
+                UsdtSpendingFixtures.payment(UsdtSpendingFixtures.orchestra(quoteId = ""), timestamp = 1uL)
             )
         )
         assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null)))

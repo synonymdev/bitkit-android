@@ -183,10 +183,13 @@ data class PendingUsdtSpendingSend(
     /** Epoch seconds the send started. */
     val startedAt: Long,
 ) {
-    /** Whether [payment] is this send: by its quote id, or a send to [recipient] since [startedAt]. */
+    /**
+     * Whether [payment] is this send: by Orchestra's quote id when the payment has one, else a send to [recipient]
+     * since [startedAt].
+     */
     fun matches(payment: Payment): Boolean {
         val info = payment.orchestraInfo() ?: return false
-        if (info.quoteId == quoteId) return true
+        if (info.quoteId.isNotEmpty()) return info.quoteId == quoteId
         return info.recipientAddress.equals(recipient, ignoreCase = true) && payment.timestamp.toLong() >= startedAt
     }
 }
@@ -219,8 +222,11 @@ data class CrossChainTransferRecord(
 ) {
     /** The recipient as a USDT payment URI, as the activity's invoice. */
     val paymentUri: String
-        get() = assetContract?.let { "ethereum:$it@$chainId/transfer?address=$recipient" }
-            ?: "ethereum:$recipient@$chainId"
+        get() {
+            val chain = chainId?.let { "@$it" }.orEmpty()
+            return assetContract?.let { "ethereum:$it$chain/transfer?address=$recipient" }
+                ?: "ethereum:$recipient$chain"
+        }
 }
 
 enum class CrossChainTransferRecordStatus { PENDING, COMPLETED, FAILED, REFUND_NEEDED, REFUNDED }

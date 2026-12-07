@@ -1884,6 +1884,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     quickPayLedger = quickPayLedger?.copy(records = emptyList()),
     pendingLightningMessages = emptyMap(),
     pendingSparkWithdrawal = null,
+    pendingUsdtSpendingSend = null,
     sentSparkWithdrawals = emptyList(),
     sparkSentDeposits = emptyMap(),
     unfinishedPubkySwaps = emptyList(),
