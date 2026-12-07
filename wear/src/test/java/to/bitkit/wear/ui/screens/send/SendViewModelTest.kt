@@ -17,6 +17,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -889,7 +890,11 @@ class SendViewModelTest : BaseUnitTest() {
 
         sut.effects.test {
             assertEquals(SendStep.Done(SendResult.Pending, DisplayAmount("₿", "20 000")), sut.uiState.value.step)
-            verify(sendOutcomeRepo).awaitLive("key-0")
+            // Watched before the wait, so its outcome is found even when nothing noted the payment yet.
+            inOrder(sendOutcomeRepo) {
+                verify(sendOutcomeRepo).watch("key-0", reservation = null)
+                verify(sendOutcomeRepo).awaitLive("key-0")
+            }
             verify(paymentsRepo, never()).skipConfirmation(any(), any())
             verify(paymentsRepo, never()).send(any())
             testScheduler.advanceTimeBy(SendViewModel.PENDING_CLOSE_DELAY + 1.seconds)

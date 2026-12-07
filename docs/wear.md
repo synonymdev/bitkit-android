@@ -265,7 +265,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
     screen stays on and the flow cannot be swiped away or left with Back while the send runs.
   - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s. A payment that
     did not settle within 10 s, as on the phone, or one that was already under way, from the watch or the phone,
-    shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click; an
+    shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One
+    found already under way is watched for its outcome from then on (`SendOutcomeRepo.watch`), as nothing may have
+    noted it yet: the phone made it, or the process that sent it ended first. An
     outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
     arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
     or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in

@@ -467,11 +467,13 @@ class SendViewModel @Inject constructor(
 
     /**
      * Shows why nothing was sent. A payment of this request that Spark lists as under way is no failure: it shows as
-     * pending, with the amount of that payment when Spark lists it, also when it was found before the review. A
-     * wallet busy with another send is a failure, as nothing of this request went out.
+     * pending, with the amount of that payment when Spark lists it, also when it was found before the review. That
+     * payment is watched for its outcome, as it may not be yet: the phone may have made it, or the process that sent
+     * it ended before it noted it. A wallet busy with another send is a failure, as nothing of this request went out.
      */
     private suspend fun fail(error: Throwable?) {
         if (error is SendError.InFlight) {
+            error.paymentId?.let { sendOutcomeRepo.watch(it, reservation = null) }
             finish(SendResult.Pending, error.amountSats ?: prepared?.amountSats, error.paymentId)
             return
         }
