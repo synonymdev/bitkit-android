@@ -800,6 +800,7 @@ class ActivityService(
         ) -> List<PreActivityMetadata>,
     ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
         var applied = false
+        var moved = false
         val receivedIds by lazy {
             getActivities(
                 walletId = WalletScope.default,
@@ -826,6 +827,7 @@ class ActivityService(
                 ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
                 ?: row.address?.takeIf { row.isReceive && it.isNotEmpty() }?.let { receivedIds[row.walletId to it] }
                 ?: return false
+            if (row.tags.any { it.isNotBlank() }) moved = true
             val own = getTags(walletId = row.walletId, activityId = activityId)
             val added = row.tags.filter { it.isNotBlank() && it !in own }
             if (added.isEmpty()) return true
@@ -836,7 +838,7 @@ class ActivityService(
         }
         val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::applyToActivity)
         if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
-        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
+        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied, movedToActivity = moved)
     }
 
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
@@ -2574,5 +2576,13 @@ class OnchainService {
 
 // endregion
 
-/** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
-data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)
+/**
+ * What [ActivityService.mergePreActivityMetadata] did: whether local rows changed, whether new tags went onto
+ * activities, and whether a stored main-wallet row with tags went onto an activity here, whose tags then only the
+ * activity backup carries.
+ */
+data class PreActivityMetadataMerge(
+    val rowsChanged: Boolean,
+    val tagsApplied: Boolean,
+    val movedToActivity: Boolean = false,
+)

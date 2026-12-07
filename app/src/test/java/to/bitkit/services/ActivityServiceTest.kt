@@ -256,6 +256,33 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata merge reports moved tags only for a tagged default wallet row whose activity is here`() = test {
+        ServiceQueue.CORE.background {
+            val getMetadata = binding.getMethod("getAllPreActivityMetadata")
+            val getTags = binding.getMethod("getTags", String::class.java, String::class.java)
+            val wallet = WalletScope.default
+            val tagged = tagMetadata(wallet)
+            mockStatic(binding).use { native ->
+                native.`when`<Any?> { getActivityById.invoke(null, wallet, ACTIVITY_ID) }.thenReturn(activity())
+                native.`when`<Any?> { getMetadata.invoke(null) }.thenReturn(emptyList<PreActivityMetadata>())
+                // The tags are on the activity already, as after an activity upload that failed.
+                native.`when`<Any?> { getTags.invoke(null, wallet, ACTIVITY_ID) }.thenReturn(tagged.tags)
+                val moved: suspend (PreActivityMetadata) -> Boolean = { row ->
+                    sut.mergePreActivityMetadata { _, apply ->
+                        listOf(row).filter(apply)
+                        emptyList()
+                    }.movedToActivity
+                }
+
+                assertTrue(moved(tagged))
+                assertFalse(moved(tagged.copy(tags = listOf(" "))))
+                assertFalse(moved(tagged.copy(paymentId = "elsewhere", txId = null)))
+                assertFalse(moved(tagMetadata("hardware-wallet")))
+            }
+        }
+    }
+
+    @Test
     fun `failed hardware tag write retains saved tags for recovery`() = test {
         ServiceQueue.CORE.background {
             val getByTx = binding.getMethod("getActivityByTxId", String::class.java, String::class.java)

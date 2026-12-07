@@ -100,6 +100,7 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -2964,6 +2965,111 @@ class BackupRepoTest : BaseUnitTest() {
         }
         val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
         assertEquals(listOf(preActivityMetadata(), hardwareTagMetadata), payload.tagMetadata)
+    }
+
+    @Test
+    fun `metadata backup uploads the activity backup before dropping a row that went onto an activity`() = test {
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        whenever { preActivityMetadataRepo.migrateBackupPreActivityMetadataJson(any()) }.thenAnswer {
+            it.getArgument<String>(0)
+        }
+        whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(
+            Result.success(PreActivityMetadataMerge(rowsChanged = false, tagsApplied = true, movedToActivity = true))
+        )
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(metadataEnvelope().toByteArray())
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
+
+        inOrder(vssBackupClient) {
+            verify(vssBackupClient).putObject(eq(BackupCategory.ACTIVITY.name), any())
+            verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
+        }
+    }
+
+    @Test
+    fun `the startup merge uploads the activity backup when a stored row went onto an activity`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred<Unit>().apply { complete(Unit) }) {}
+        whenever { preActivityMetadataRepo.migrateBackupPreActivityMetadataJson(any()) }.thenAnswer {
+            it.getArgument<String>(0)
+        }
+        whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(
+            Result.success(PreActivityMetadataMerge(rowsChanged = false, tagsApplied = false, movedToActivity = true))
+        )
+        whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope().toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.ACTIVITY.name), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `the startup merge leaves metadata for later when the stored activities fail to merge`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred<Unit>().apply { complete(Unit) }) {}
+        whenever { vssBackupClient.getObject(BackupCategory.ACTIVITY.name) }
+            .thenReturn(Result.failure(BackupRepoTestError("activity read")))
+        whenever { vssBackupClient.getObject(BackupCategory.METADATA.name) }.thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope().toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(preActivityMetadataRepo, never()) { mergeStored(any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `metadata backup keeps the stored rows when the activity backup fails`() = test {
+        stubMetadataBackupReads()
+        whenever { activityRepo.getActivities() }.thenReturn(Result.failure(BackupRepoTestError("activities")))
+        whenever { preActivityMetadataRepo.migrateBackupPreActivityMetadataJson(any()) }.thenAnswer {
+            it.getArgument<String>(0)
+        }
+        whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(
+            Result.success(PreActivityMetadataMerge(rowsChanged = false, tagsApplied = true, movedToActivity = true))
+        )
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.METADATA.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(metadataEnvelope().toByteArray())
+                val build = it.getArgument<suspend () -> ByteArray>(3)
+                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+            }
+
+        assertTrue(sut.triggerBackup(BackupCategory.METADATA).isFailure)
+
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
     }
 
     @Test

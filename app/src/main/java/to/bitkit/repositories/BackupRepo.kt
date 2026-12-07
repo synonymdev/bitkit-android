@@ -984,10 +984,10 @@ class BackupRepo @Inject constructor(
     }
 
     private suspend fun mergeStoredCopies(): Boolean {
-        var merged = true
         val merges = listOf(
-            Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
+            // Activities first: a tag row then finds its activity here and uploads it before its row goes.
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+            Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
         )
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
@@ -1007,10 +1007,11 @@ class BackupRepo @Inject constructor(
                 }
             }.onFailure {
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
-                merged = false
+                // Metadata waits for its activities: a tag row merged without them would miss its upload.
+                return false
             }
         }
-        return merged
+        return true
     }
 
     private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
@@ -1022,6 +1023,10 @@ class BackupRepo @Inject constructor(
             .getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
+        // The next metadata write drops the stored rows that went onto activities here, and a merged copy is not merged
+        // again, so the activity backup must hold their tags first. A failed upload fails the merge, which keeps the
+        // stored rows until it runs again.
+        if (merged.movedToActivity) uploadActivityBackup(skipIfUnchanged = false).getOrThrow()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
