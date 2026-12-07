@@ -13,6 +13,7 @@ import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
+import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -50,20 +51,21 @@ class PreActivityMetadataRepo @Inject constructor(
 
     /**
      * Merges [stored], the tag metadata another device on the same wallet backed up, without replacing anything here:
-     * entries missing here are added, and an entry both hold gets the stored tags added to its own. Returns whether
-     * anything changed.
+     * entries missing here are added, an entry both hold gets the stored tags added to its own, and an entry whose
+     * payment already arrived here puts its tags onto that activity. Returns what changed.
      */
-    suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<Boolean> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            coreService.activity.mergePreActivityMetadata { local, isUsed -> mergedRows(local, stored, isUsed) }
-                .also { if (it) notifyChanged() }
+    suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<PreActivityMetadataMerge> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                coreService.activity.mergePreActivityMetadata { local, apply -> mergedRows(local, stored, apply) }
+                    .also { if (it.rowsChanged) notifyChanged() }
+            }
         }
-    }
 
     private fun mergedRows(
         local: List<PreActivityMetadata>,
         stored: List<PreActivityMetadata>,
-        isUsed: (PreActivityMetadata) -> Boolean,
+        applyToActivity: (PreActivityMetadata) -> Boolean,
     ): List<PreActivityMetadata> {
         val byPaymentId = local.associateBy { it.walletId to it.paymentId }
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
@@ -71,10 +73,13 @@ class PreActivityMetadataRepo @Inject constructor(
         val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
             .associateBy { it.walletId to it.address }
         val rows = stored.mapNotNull { remote ->
-            val own = byPaymentId[remote.walletId to remote.paymentId]
+            val byId = byPaymentId[remote.walletId to remote.paymentId]
+            // Core deletes a row once its tags move onto the activity, so a row whose activity is here goes onto it
+            // instead of coming back as a row, even when this device holds a row for the same address.
+            if (byId == null && applyToActivity(remote)) return@mapNotNull null
+            val own = byId
                 ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
-                // Core deletes a row once its tags move onto the activity, so a used row is not added back.
-                ?: return@mapNotNull remote.takeUnless(isUsed)
+                ?: return@mapNotNull remote
             val tags = (own.tags + remote.tags).distinct()
             if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }

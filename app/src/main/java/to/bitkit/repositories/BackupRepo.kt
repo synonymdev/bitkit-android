@@ -1018,7 +1018,9 @@ class BackupRepo @Inject constructor(
             String(dataBytes),
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
-        preActivityMetadataRepo.mergeStored(decodeBackup<MetadataBackupV1>(migration.json).tagMetadata).getOrThrow()
+        val merged = preActivityMetadataRepo.mergeStored(decodeBackup<MetadataBackupV1>(migration.json).tagMetadata)
+            .getOrThrow()
+        if (merged.tagsApplied) activityRepo.notifyTagsChanged()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {

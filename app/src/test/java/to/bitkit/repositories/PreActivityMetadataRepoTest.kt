@@ -14,6 +14,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.services.ActivityService
 import to.bitkit.services.CoreService
+import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
@@ -638,7 +639,7 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
 
         val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2")), other))
 
-        assertTrue(result.getOrThrow())
+        assertTrue(result.getOrThrow().rowsChanged)
         assertEquals(listOf(testMetadata.copy(tags = listOf("tag1", "tag2")), other), written.single())
     }
 
@@ -648,7 +649,7 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
 
         val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2"))))
 
-        assertEquals(false, result.getOrThrow())
+        assertEquals(false, result.getOrThrow().rowsChanged)
         assertEquals(listOf(emptyList()), written)
     }
 
@@ -664,7 +665,7 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
 
         val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
 
-        assertTrue(result.getOrThrow())
+        assertTrue(result.getOrThrow().rowsChanged)
         assertEquals(listOf(own.copy(tags = listOf("food", "rent"))), written.single())
     }
 
@@ -684,26 +685,39 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `mergeStored does not add back a row this device already moved onto its activity`() = test {
+    fun `mergeStored puts a row whose activity is here onto it instead of adding the row back`() = test {
         val used = testMetadata.copy(paymentId = "bcrt1qpaid", address = "bcrt1qpaid", isReceive = true, txId = null)
-        val written = stubMerge(emptyList(), isUsed = { it == used })
+        val written = stubMerge(emptyList(), applyToActivity = { it == used })
 
         val result = sut.mergeStored(listOf(used))
 
-        assertEquals(false, result.getOrThrow())
+        assertEquals(false, result.getOrThrow().rowsChanged)
+        assertEquals(listOf(emptyList()), written)
+    }
+
+    @Test
+    fun `mergeStored puts a row whose payment arrived onto it even when a local row holds its address`() = test {
+        val own = testMetadata.copy(paymentId = "my-invoice", address = "bcrt1qsame", isReceive = true)
+        val paid = own.copy(paymentId = "their-invoice", tags = listOf("rent"))
+        val written = stubMerge(listOf(own), applyToActivity = { it == paid })
+
+        val result = sut.mergeStored(listOf(paid))
+
+        assertEquals(false, result.getOrThrow().rowsChanged)
         assertEquals(listOf(emptyList()), written)
     }
 
     private suspend fun stubMerge(
         local: List<PreActivityMetadata>,
-        isUsed: (PreActivityMetadata) -> Boolean = { false },
+        applyToActivity: (PreActivityMetadata) -> Boolean = { false },
     ): List<List<PreActivityMetadata>> {
         val written = mutableListOf<List<PreActivityMetadata>>()
         whenever(activityService.mergePreActivityMetadata(any())).doSuspendableAnswer {
             val merge = it.getArgument<
                 (List<PreActivityMetadata>, (PreActivityMetadata) -> Boolean) -> List<PreActivityMetadata>
                 >(0)
-            merge(local, isUsed).also { rows -> written += rows }.isNotEmpty()
+            val rows = merge(local, applyToActivity).also { written += it }
+            PreActivityMetadataMerge(rowsChanged = rows.isNotEmpty(), tagsApplied = false)
         }
         return written
     }

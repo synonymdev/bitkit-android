@@ -788,18 +788,21 @@ class ActivityService(
     }
 
     /**
-     * Reads every pre-activity metadata row, writes the rows [merge] builds from them, and returns whether it wrote
-     * any, all in one Core-queue step, so a tag added here meanwhile is never written over from an older read.
+     * Reads every pre-activity metadata row, writes the rows [merge] builds from them, and returns what changed, all
+     * in one Core-queue step, so a tag added here meanwhile is never written over from an older read. [merge] gets
+     * `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core does when
+     * the payment arrives, and returns whether there was one.
      */
     suspend fun mergePreActivityMetadata(
         merge: (
             local: List<PreActivityMetadata>,
-            isUsed: (PreActivityMetadata) -> Boolean,
+            applyToActivity: (PreActivityMetadata) -> Boolean,
         ) -> List<PreActivityMetadata>,
-    ): Boolean = ServiceQueue.CORE.background {
-        val receivedAddresses by lazy {
+    ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
+        var applied = false
+        val receivedIds by lazy {
             getActivities(
-                walletId = null,
+                walletId = WalletScope.default,
                 filter = ActivityFilter.ONCHAIN,
                 txType = PaymentType.RECEIVED,
                 tags = null,
@@ -808,20 +811,28 @@ class ActivityService(
                 maxDate = null,
                 limit = null,
                 sortDirection = null,
-            ).mapNotNull { (it as? Activity.Onchain)?.v1?.let { tx -> tx.walletId to tx.address } }.toSet()
+            ).mapNotNull { (it as? Activity.Onchain)?.v1 }.associate { (it.walletId to it.address) to it.id }
         }
 
         // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
-        fun isUsed(row: PreActivityMetadata): Boolean {
+        fun applyToActivity(row: PreActivityMetadata): Boolean {
             if (row.walletId != WalletScope.default) return false
-            val ids = listOfNotNull(row.paymentId, row.paymentHash)
-            if (ids.any { getActivityById(row.walletId, it) != null }) return true
-            if (row.txId?.let { getActivityByTxId(row.walletId, it) } != null) return true
-            return row.isReceive && !row.address.isNullOrEmpty() && (row.walletId to row.address) in receivedAddresses
+            val activityId = listOfNotNull(row.paymentId, row.paymentHash)
+                .firstOrNull { getActivityById(row.walletId, it) != null }
+                ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
+                ?: row.address?.takeIf { row.isReceive && it.isNotEmpty() }?.let { receivedIds[row.walletId to it] }
+                ?: return false
+            val own = getTags(walletId = row.walletId, activityId = activityId)
+            val added = row.tags.filter { it.isNotBlank() && it !in own }
+            if (added.isEmpty()) return true
+            // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+            addTags(walletId = row.walletId, activityId = activityId, tags = added)
+            applied = true
+            return true
         }
-        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::isUsed)
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::applyToActivity)
         if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
-        changed.isNotEmpty()
+        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
     }
 
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
@@ -2558,3 +2569,6 @@ class OnchainService {
 }
 
 // endregion
+
+/** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
+data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)
