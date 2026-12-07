@@ -380,9 +380,6 @@ class ActivityRepo @Inject constructor(
 
     suspend fun notifyPaymentActivityChanged() = notifyActivitiesChanged()
 
-    /** Tells observers that tags were put onto activities outside this repo, as a backup merge does. */
-    fun notifyTagsChanged() = notifyActivitiesChanged(tagsChanged = true)
-
     suspend fun recordRbfBoost(
         original: OnchainActivity,
         replacementTxId: String,

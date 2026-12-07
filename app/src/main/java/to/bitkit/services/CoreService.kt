@@ -811,7 +811,11 @@ class ActivityService(
                 maxDate = null,
                 limit = null,
                 sortDirection = null,
-            ).mapNotNull { (it as? Activity.Onchain)?.v1 }.associate { (it.walletId to it.address) to it.id }
+            ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+                .filter { it.doesExist }
+                // Newest first, so a reused address maps to its latest payment.
+                .distinctBy { it.walletId to it.address }
+                .associate { (it.walletId to it.address) to it.id }
         }
 
         // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.

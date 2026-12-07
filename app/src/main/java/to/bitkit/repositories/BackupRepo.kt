@@ -1020,7 +1020,8 @@ class BackupRepo @Inject constructor(
         )
         val merged = preActivityMetadataRepo.mergeStored(decodeBackup<MetadataBackupV1>(migration.json).tagMetadata)
             .getOrThrow()
-        if (merged.tagsApplied) activityRepo.notifyTagsChanged()
+        // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
+        if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
