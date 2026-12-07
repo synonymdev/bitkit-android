@@ -2011,6 +2011,53 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a pending node start is awaited through a stop it queued behind`() = test {
+        startNodeForTesting()
+        withHeldStop { stopped ->
+            val stop = launch { sut.stop() }
+            runCurrent()
+            val wait = async { sut.awaitPendingNodeStart() }
+            val start = launch { sut.start() }
+            runCurrent()
+            assertFalse(wait.isCompleted, "The wait ended while the node was stopping")
+            stopped.complete(Unit)
+            stop.join()
+            start.join()
+            wait.await()
+
+            assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
+        }
+    }
+
+    @Test
+    fun `a pending node start is awaited while the node is still starting`() = test {
+        val starting = CompletableDeferred<Unit>()
+        whenever(lightningService.start(anyOrNull(), any())).doSuspendableAnswer { starting.await() }
+        val start = launch { sut.start() }
+        runCurrent()
+        assertTrue(sut.lightningState.value.nodeLifecycleState.isStarting())
+
+        val wait = async { sut.awaitPendingNodeStart() }
+        runCurrent()
+        assertFalse(wait.isCompleted, "The wait ended while the node was starting")
+        starting.complete(Unit)
+        start.join()
+        wait.await()
+
+        assertTrue(sut.lightningState.value.nodeLifecycleState.isRunning())
+    }
+
+    @Test
+    fun `a pending node start returns at once when the node is stopped with no start coming`() = test {
+        startNodeForTesting()
+        sut.stop()
+
+        sut.awaitPendingNodeStart()
+
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
     fun `a spark send held while the node stops fails once it is stopped with no start coming`() = test {
         startNodeForTesting()
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(ldkSendHashes = listOf("bolt11"))))
