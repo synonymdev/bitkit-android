@@ -43,6 +43,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
@@ -80,6 +81,9 @@ import to.bitkit.ui.utils.withAccent
 
 /** The empty state's Trezor box in the Figma frame: full width (343) by 311, the whole device fitted inside. */
 private const val EMPTY_ILLUSTRATION_ASPECT_RATIO = 343f / 311f
+
+// Figma's gap between the empty state illustration and the header.
+private val EMPTY_ILLUSTRATION_GAP = 64.dp
 
 @Composable
 fun HardwareWalletsSettingsScreen(
@@ -216,14 +220,16 @@ private fun EmptyState(modifier: Modifier = Modifier) {
                 .weight(1f, fill = false)
                 .align(Alignment.CenterHorizontally)
                 // With no height left (a short split-screen window) aspectRatio measures past its slot,
-                // and the art would draw over the top bar: leave it out when it does not fit.
+                // and the art would draw over the top bar: leave it out, with its gap, when it does not fit.
                 .layout { measurable, constraints ->
-                    val placeable = measurable.measure(constraints)
+                    val gap = EMPTY_ILLUSTRATION_GAP.roundToPx()
+                    val placeable = measurable.measure(constraints.offset(vertical = -gap))
                     // measuredWidth/Height: width and height are already clamped to the constraints.
                     val fits = placeable.measuredWidth <= constraints.maxWidth &&
-                        placeable.measuredHeight <= constraints.maxHeight
+                        placeable.measuredHeight > 0 &&
+                        placeable.measuredHeight + gap <= constraints.maxHeight
                     if (fits) {
-                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                        layout(placeable.width, placeable.height + gap) { placeable.place(0, 0) }
                     } else {
                         layout(0, 0) {}
                     }
@@ -231,7 +237,6 @@ private fun EmptyState(modifier: Modifier = Modifier) {
                 // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
                 .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
         )
-        VerticalSpacer(64.dp)
         Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
         VerticalSpacer(8.dp)
         BodyM(stringResource(R.string.hardware__intro_text), color = Colors.White64)
