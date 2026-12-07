@@ -5901,8 +5901,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertTrue(sut.sendUiState.value.isAmountInputValid)
 
+        // Back to Amount with the same quote keys: the held quote applies without a new request
         sut.onAmountShown()
-        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
         advanceUntilIdle()
         assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
         assertFalse(sut.sendUiState.value.isAmountInputValid)
