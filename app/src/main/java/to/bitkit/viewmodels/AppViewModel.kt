@@ -513,9 +513,6 @@ class AppViewModel @Inject constructor(
     /** The send session and amountless invoice whose amount Continue accepted; see [onAmountShown]. */
     private var acceptedAmountInvoice: Pair<Long, String>? = null
 
-    /** The last Max quote [acceptedAmountInvoice] held back; Amount's keys may not change to send it again. */
-    private var heldMaxQuote: SendEvent.EstimateMaxRoutingFee? = null
-
     /** Swipes and payments still running from the confirm screen, by [sendSession]; see [isSendSwipeRunning]. */
     private val sendSwipeRuns = mutableMapOf<Long, Int>()
     private val _isSendSwipeRunning = MutableStateFlow(false)
@@ -3769,10 +3766,9 @@ class AppViewModel @Inject constructor(
     /** Amount is current again, so its Max quotes can reprice the amount once more. */
     fun onAmountShown() {
         acceptedAmountInvoice = null
-        heldMaxQuote?.let {
-            heldMaxQuote = null
-            estimateMaxAmountRoutingFee(it)
-        }
+        // Quotes Amount sent while Confirm opened, or for a limit that changed meanwhile, were dropped: it asks again
+        // with the limit it shows now, even when its quote keys are unchanged after a quick Back
+        _sendUiState.update { it.copy(maxQuoteRequest = it.maxQuoteRequest + 1) }
     }
 
     /** Back from manual entry drops the request its Continue was preparing, so it cannot open Amount later. */
@@ -9522,10 +9518,7 @@ class AppViewModel @Inject constructor(
         val session = sendSession
         val current = _sendUiState.value
         if (current.payMethod != SendMethod.LIGHTNING || current.decodedInvoice?.bolt11 != quote.bolt11) return
-        if (acceptedAmountInvoice == (session to quote.bolt11)) {
-            heldMaxQuote = quote
-            return
-        }
+        if (acceptedAmountInvoice == (session to quote.bolt11)) return
         maxRoutingFeeJob?.cancel()
         // Any rail's late reserve can lower the limit, so Continue waits for the quote before it leaves Amount
         val pendingInvoice = quote.bolt11.takeIf { current.isAmountlessLightningInvoice }
@@ -11364,6 +11357,8 @@ data class SendUiState(
     val onchainFeeUi: OnchainFeeUi = OnchainFeeUi(),
     val lightningFeeSats: Long? = null,
     val estimatedRoutingFee: ULong = 0uL,
+    /** Bumped when Amount is current again, so it sends a new Max quote; see [AppViewModel.onAmountShown]. */
+    val maxQuoteRequest: Int = 0,
     val pendingSparkMaxInvoice: String? = null,
     val lastLightningFee: Long = 0L,
     val contactPaymentProfile: PubkyProfile? = null,

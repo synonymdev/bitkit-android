@@ -5901,8 +5901,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
         assertTrue(sut.sendUiState.value.isAmountInputValid)
 
-        // Back to Amount with the same quote keys: the held quote applies without a new request
+        // Back to Amount: it is asked for a new quote even with unchanged keys, and that quote applies
+        val request = sut.sendUiState.value.maxQuoteRequest
         sut.onAmountShown()
+        assertEquals(request + 1, sut.sendUiState.value.maxQuoteRequest)
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
         advanceUntilIdle()
         assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
         assertFalse(sut.sendUiState.value.isAmountInputValid)

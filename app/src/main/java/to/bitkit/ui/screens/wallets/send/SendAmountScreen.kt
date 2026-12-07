@@ -182,7 +182,7 @@ fun SendAmountScreen(
         }
     }
 
-    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod, balances.maxSendLightningSats) {
+    LaunchedEffect(uiState.decodedInvoice, uiState.payMethod, balances.maxSendLightningSats, uiState.maxQuoteRequest) {
         if (uiState.payMethod == SendMethod.LIGHTNING && uiState.decodedInvoice != null) {
             val quote = SendEvent.EstimateMaxRoutingFee(uiState.decodedInvoice.bolt11, balances.maxSendLightningSats)
             currentOnEvent(quote)
