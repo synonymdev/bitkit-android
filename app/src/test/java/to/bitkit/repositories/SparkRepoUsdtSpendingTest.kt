@@ -1,0 +1,242 @@
+package to.bitkit.repositories
+
+import breez_sdk_spark.ConversionStatus
+import breez_sdk_spark.CrossChainAddressDetails
+import breez_sdk_spark.CrossChainAddressFamily
+import breez_sdk_spark.FeePolicy
+import breez_sdk_spark.GetInfoResponse
+import breez_sdk_spark.InputType
+import breez_sdk_spark.PaymentStatus
+import breez_sdk_spark.SdkEvent
+import breez_sdk_spark.SdkException
+import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.UsdtDestination
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.update
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.data.SparkPayoutChain
+import to.bitkit.env.Env
+import to.bitkit.services.CoreService
+import to.bitkit.services.SparkService
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.UsdtSpendingFixtures
+import to.bitkit.test.UsdtSpendingFixtures.PAYMENT_ID
+import to.bitkit.test.UsdtSpendingFixtures.QUOTE_ID
+import to.bitkit.test.UsdtSpendingFixtures.RECIPIENT
+import java.io.IOException
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertSame
+import kotlin.time.Clock
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Instant
+
+class SparkRepoUsdtSpendingTest : BaseUnitTest() {
+    private val sparkService = mock<SparkService>()
+    private val activityRepo = mock<ActivityRepo>()
+    private val sparkEvents = MutableSharedFlow<SdkEvent>()
+    private val cacheData = MutableStateFlow(AppCacheData())
+    private val cacheStore = mock<CacheStore> { on { data } doReturn cacheData }
+    private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
+    private var now = Instant.fromEpochSeconds(1_800_000_000)
+    private val clock = object : Clock {
+        override fun now() = this@SparkRepoUsdtSpendingTest.now
+    }
+    private val quote = UsdtSpendingFixtures.prepared()
+        .toUsdtSpendingQuote(RECIPIENT, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
+
+    private fun createSut() = SparkRepo(
+        bgDispatcher = testDispatcher,
+        sparkService = sparkService,
+        activityRepo = { activityRepo },
+        cacheStore = cacheStore,
+        contactResolver = { mock() },
+        pendingPaymentRepo = PendingPaymentRepo(),
+        clock = clock,
+        coreService = { mock<CoreService>() },
+        settingsStore = settingsStore,
+        payoutChain = mock<SparkPayoutChain>(),
+    )
+
+    @Before
+    fun setUp() {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        whenever { sparkService.getInfo() }.thenReturn(info())
+        whenever { sparkService.listUnclaimedDeposits() }.thenReturn(emptyList())
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        whenever(sparkService.events).thenReturn(sparkEvents)
+        whenever { sparkService.connect(any(), any()) }.thenReturn(true)
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isCrossChainEnabled).thenReturn(true)
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(null))
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
+        whenever { cacheStore.update(any()) }.thenAnswer {
+            val transform = it.getArgument<(AppCacheData) -> AppCacheData>(0)
+            cacheData.update(transform)
+        }
+    }
+
+    @Test
+    fun `a send journals its quote before it sends, records the payment and closes the journal`() = test {
+        var journalAtSend: PendingUsdtSpendingSend? = null
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            journalAtSend = cacheData.value.pendingUsdtSpendingSend
+            UsdtSpendingFixtures.payment()
+        }
+
+        val result = createSut().sendUsdt(quote).getOrThrow()
+
+        assertEquals(QUOTE_ID, journalAtSend?.quoteId)
+        assertEquals(1_503uL, journalAtSend?.debitSats)
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        assertEquals(PAYMENT_ID, result.id)
+        assertEquals("pubkey", result.transfer?.sourcePubkey)
+        val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
+        assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
+        verify(sparkService).send(eq(quote.prepared), eq(null))
+    }
+
+    @Test
+    fun `a send whose call failed continues as submitted when spark lists it`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("connection reset") }
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment()))
+
+        val result = createSut().sendUsdt(quote)
+
+        assertEquals(PAYMENT_ID, result.getOrThrow().id)
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        verify(sparkService, times(1)).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a send spark refused before sending fails and closes its journal`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.InsufficientFunds(null) }
+
+        val result = createSut().sendUsdt(quote)
+
+        assertIs<UsdtSpendingError.InsufficientFunds>(result.exceptionOrNull())
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+    }
+
+    @Test
+    fun `a send whose outcome is unknown keeps its journal and refuses the next send`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
+        val sut = createSut()
+
+        assertIs<IOException>(sut.sendUsdt(quote).exceptionOrNull())
+        assertEquals(QUOTE_ID, cacheData.value.pendingUsdtSpendingSend?.quoteId)
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        verify(sparkService, times(1)).send(any(), anyOrNull())
+
+        // Spark never listed it, so it never went out and the journal drops after its grace.
+        now += 11.minutes
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(UsdtSpendingFixtures.payment())
+        assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
+    }
+
+    @Test
+    fun `a second send while one is sending sends nothing`() = test {
+        val release = CompletableDeferred<Unit>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            release.await()
+            UsdtSpendingFixtures.payment()
+        }
+        val sut = createSut()
+
+        val first = async { sut.sendUsdt(quote) }
+        val second = sut.sendUsdt(quote)
+        release.complete(Unit)
+
+        assertIs<UsdtSpendingError.Pending>(second.exceptionOrNull())
+        assertEquals(PAYMENT_ID, first.await().getOrThrow().id)
+        verify(sparkService, times(1)).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an expired quote is not sent`() = test {
+        now = Instant.fromEpochSeconds(quote.expiresAt!!.toLong())
+
+        assertIs<UsdtSpendingError.QuoteExpired>(createSut().sendUsdt(quote).exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+    }
+
+    @Test
+    fun `orchestra's later delivery lands on the activity and reaches the review`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val update = async { sut.usdtSpendingPayments.first() }
+        val delivered = UsdtSpendingFixtures.payment(
+            UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED, deliveredAmount = 979_500, txHash = "0xdead"),
+            status = PaymentStatus.COMPLETED,
+        )
+
+        sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(delivered))
+
+        val transfer = update.await().transfer
+        assertEquals("979500", transfer?.deliveredAmount)
+        assertEquals("0xdead", transfer?.txHash)
+        verify(activityRepo).upsertActivity(any())
+    }
+
+    @Test
+    fun `the route comes from spark's parse of the address and matches the network`() = test {
+        val details = CrossChainAddressDetails(RECIPIENT, CrossChainAddressFamily.EVM, null, null, null)
+        val route = UsdtSpendingFixtures.route()
+        whenever { sparkService.parse(RECIPIENT) }.thenReturn(InputType.CrossChainAddress(details))
+        whenever { sparkService.crossChainRoutes(details) }.thenReturn(listOf(route))
+        val sut = createSut()
+
+        assertSame(route, sut.usdtRoute(RECIPIENT, UsdtDestination.ARBITRUM).getOrThrow())
+        assertNull(sut.usdtRoute(RECIPIENT, UsdtDestination.POLYGON).getOrThrow())
+        whenever(sparkService.isCrossChainEnabled).thenReturn(false)
+        assertNull(sut.usdtRoute(RECIPIENT, UsdtDestination.ARBITRUM).getOrThrow())
+    }
+
+    @Test
+    fun `a maximum quote spends its amount with the fees included`() = test {
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared())
+
+        createSut().quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1uL, 10_000uL, true)
+            .getOrThrow()
+
+        verify(sparkService).prepareCrossChain(eq(RECIPIENT), any(), eq(10_000uL), eq(FeePolicy.FEES_INCLUDED))
+    }
+
+    private fun info() = GetInfoResponse(
+        identityPubkey = "pubkey",
+        balanceSats = 0uL,
+        tokenBalances = emptyMap(),
+        recoverableFundsSats = 0uL,
+        lastSyncError = null,
+        lastSyncedAt = 1uL,
+    )
+}

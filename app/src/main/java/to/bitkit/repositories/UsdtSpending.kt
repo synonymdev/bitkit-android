@@ -1,0 +1,282 @@
+package to.bitkit.repositories
+
+import breez_sdk_spark.ConversionInfo
+import breez_sdk_spark.ConversionStatus
+import breez_sdk_spark.CrossChainProvider
+import breez_sdk_spark.CrossChainProviderContext
+import breez_sdk_spark.CrossChainRoutePair
+import breez_sdk_spark.Payment
+import breez_sdk_spark.PaymentDetails
+import breez_sdk_spark.PaymentStatus
+import breez_sdk_spark.PrepareSendPaymentResponse
+import breez_sdk_spark.SdkException
+import breez_sdk_spark.SendPaymentMethod
+import breez_sdk_spark.SparkAsset
+import com.synonym.bitkitcore.LightningActivity
+import com.synonym.bitkitcore.PaymentState
+import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.UsdtDestination
+import kotlinx.serialization.Serializable
+import to.bitkit.ext.create
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitExchangeRate
+import to.bitkit.models.PaykitUsdt
+import to.bitkit.models.safe
+import to.bitkit.services.SparkError
+import to.bitkit.utils.AppError
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+import java.util.UUID
+import kotlin.time.Instant
+import breez_sdk_spark.PaymentType as SparkPaymentType
+
+/** The EVM chain id and USDT contract a cross-chain route to a USDT address must match. */
+internal data class UsdtToken(val chainId: String, val contract: String)
+
+/**
+ * The USDT token Spending pays on [UsdtDestination], with the contracts bitkit-core's USDT module lists; null where
+ * Spending pays none (Stable and Plasma until their chain ids are confirmed, and chains that aren't EVM).
+ */
+internal val UsdtDestination.usdtToken: UsdtToken?
+    get() = when (this) {
+        UsdtDestination.ARBITRUM -> UsdtToken(PaykitUsdt.CHAIN_ID, PaykitUsdt.TOKEN)
+        UsdtDestination.ETHEREUM -> UsdtToken("1", "0xdac17f958d2ee523a2206206994597c13d831ec7")
+        UsdtDestination.POLYGON -> UsdtToken("137", "0xc2132d05d31c914a87c6611c10748aeb04b58e8f")
+        UsdtDestination.BASE -> UsdtToken("8453", "0xfde4c96c8593536e31f229ea8f37b2ada2699bb2")
+        UsdtDestination.BSC -> UsdtToken("56", "0x55d398326f99059ff775485246999027b3197955")
+        UsdtDestination.STABLE, UsdtDestination.PLASMA, UsdtDestination.SOLANA, UsdtDestination.TRON -> null
+    }
+
+/**
+ * Orchestra's route that pays USDT on [destination] with Spark's bitcoin, matched by chain id and contract, never by
+ * chain name.
+ */
+internal fun List<CrossChainRoutePair>.usdtRoute(destination: UsdtDestination): CrossChainRoutePair? {
+    val token = destination.usdtToken ?: return null
+    return firstOrNull { route ->
+        route.provider == CrossChainProvider.ORCHESTRA &&
+            route.chainId == token.chainId &&
+            route.acceptedAssets.any { it.asset is SparkAsset.Bitcoin } &&
+            route.contractAddress.equals(token.contract, ignoreCase = true)
+    }
+}
+
+/** [usdtAmount], typed in USDT, in whole sats at [rate], rounded up. */
+internal fun usdtToSats(usdtAmount: String, rate: PaykitExchangeRate?, nowMillis: Long): ULong =
+    PaykitAmount.parseInput(PaykitAsset.USDT, usdtAmount).convertedTo(PaykitAsset.BTC, rate, nowMillis).atomic
+
+/** [sats] in USDT base units at [rate], rounded down, so the amount shown never asks for more than [sats]. */
+internal fun satsToUsdt(sats: ULong, rate: PaykitExchangeRate?, nowMillis: Long): ULong {
+    val price = rate?.value(nowMillis) ?: throw UsdtSpendingError.RateUnavailable()
+    return BigDecimal(sats.toString()).movePointLeft(PaykitAsset.BTC.decimals).multiply(price)
+        .movePointRight(PaykitAsset.USDT.decimals).setScale(0, RoundingMode.DOWN).toBigIntegerExact().toULongSafe()
+}
+
+/** [value] in [decimals] as USDT base units (6 decimals), rounded by [mode]. */
+internal fun toUsdtUnits(value: BigInteger, decimals: Int, mode: RoundingMode): ULong =
+    BigDecimal(value, decimals).setScale(PaykitAsset.USDT.decimals, mode).unscaledValue().toULongSafe()
+
+private fun BigInteger.toULongSafe(): ULong = when {
+    signum() < 0 -> 0uL
+    bitLength() > Long.SIZE_BITS -> ULong.MAX_VALUE
+    else -> toString().toULong()
+}
+
+/** A quote to pay a USDT address from Spending, through the cross-chain [route]. */
+data class UsdtSpendingQuote(
+    /** Orchestra's quote id, which Spark keeps on the payment. */
+    val id: String,
+    val recipient: String,
+    val destination: UsdtDestination,
+    /** What the user typed, in USDT base units. */
+    val usdtAmount: ULong,
+    /** What Spark sends to Orchestra. */
+    val amountInSats: ULong,
+    /** Spark's own fee for the transfer to Orchestra. */
+    val transferFeeSats: ULong,
+    /** What Orchestra estimates the recipient gets, in USDT base units. */
+    val recipientGets: ULong,
+    /** Orchestra's fee, in USDT base units. */
+    val fee: ULong,
+    /** When the quote expires, in epoch seconds; null when Orchestra's time can't be read. */
+    val expiresAt: ULong?,
+    /** Spends all of Spending, its fees included. */
+    val isMaximum: Boolean,
+    val prepared: PrepareSendPaymentResponse,
+) {
+    /** What leaves Spending: the amount Orchestra gets and Spark's transfer fee. */
+    val debitSats: ULong get() = amountInSats.safe() + transferFeeSats.safe()
+}
+
+/** Reads Spark's prepared cross-chain payment as a quote for the review. */
+internal fun PrepareSendPaymentResponse.toUsdtSpendingQuote(
+    recipient: String,
+    destination: UsdtDestination,
+    usdtAmount: ULong,
+    isMaximum: Boolean,
+): UsdtSpendingQuote {
+    val method = paymentMethod as? SendPaymentMethod.CrossChainAddress ?: throw UsdtSpendingError.Unavailable()
+    val decimals = method.route.decimals.toInt()
+    return UsdtSpendingQuote(
+        id = (method.providerContext as? CrossChainProviderContext.Orchestra)?.quoteId ?: UUID.randomUUID().toString(),
+        recipient = recipient,
+        destination = destination,
+        usdtAmount = usdtAmount,
+        amountInSats = method.amountIn.toULongSafe(),
+        transferFeeSats = method.sourceTransferFeeSats,
+        recipientGets = toUsdtUnits(method.estimatedOut, decimals, RoundingMode.DOWN),
+        fee = toUsdtUnits(method.feeAmount, decimals, RoundingMode.UP),
+        expiresAt = runCatching { Instant.parse(method.expiresAt).epochSeconds.toULong() }.getOrNull(),
+        isMaximum = isMaximum,
+        prepared = this,
+    )
+}
+
+/** Why Spending can't pay a USDT address. */
+sealed class UsdtSpendingError(message: String, cause: Throwable? = null) : AppError(message, cause) {
+    /** No route pays the address on its network, or cross-chain sends are off. */
+    class Unavailable(cause: Throwable? = null) : UsdtSpendingError("Spending can't pay this USDT address", cause)
+
+    /** The amount is outside the route's limits; [boundUsdCents] is the limit it crossed, where Orchestra gives it. */
+    class AmountOutOfRange(val isTooSmall: Boolean, val boundUsdCents: ULong?, cause: Throwable? = null) :
+        UsdtSpendingError("Amount is outside the route's limits", cause)
+
+    class RouteUnavailable(cause: Throwable? = null) : UsdtSpendingError("The route is unavailable", cause)
+
+    class InsufficientFunds(cause: Throwable? = null) :
+        UsdtSpendingError("Spending can't cover the amount and fees", cause)
+
+    class QuoteExpired : UsdtSpendingError("The quote expired")
+
+    class RateUnavailable : UsdtSpendingError("The bitcoin price is unavailable")
+
+    /** An earlier payment from Spending to a USDT address is not settled yet. */
+    class Pending : UsdtSpendingError("An earlier USDT payment from Spending is still pending")
+}
+
+/** Spark's error as the [UsdtSpendingError] the review shows, or itself. */
+internal fun Throwable.toUsdtSpendingError(): Throwable = when (this) {
+    is UsdtSpendingError -> this
+    is SdkException.CrossChainAmountOutOfRange -> UsdtSpendingError.AmountOutOfRange(tooSmall, boundUsdCents, this)
+    is SdkException.CrossChainRouteUnavailable -> UsdtSpendingError.RouteUnavailable(this)
+    is SdkException.CrossChainDisabled -> UsdtSpendingError.Unavailable(this)
+    is SdkException.InsufficientFunds -> UsdtSpendingError.InsufficientFunds(this)
+    else -> this
+}
+
+/** Whether Spark refused the send before anything left the wallet. */
+internal fun Throwable.isRefusedBeforeSend(): Boolean = this is SdkException.InsufficientFunds ||
+    this is SdkException.CrossChainAmountOutOfRange || this is SdkException.CrossChainRouteUnavailable ||
+    this is SdkException.CrossChainDisabled || this is SparkError.SendRefused || this is SparkError.NotConnected
+
+/**
+ * A payment from Spending to a USDT address that started, kept until Spark lists it, so the app never pays the same
+ * quote twice, also after it was killed during the send.
+ */
+@Serializable
+data class PendingUsdtSpendingSend(
+    val quoteId: String,
+    val recipient: String,
+    val debitSats: ULong,
+    /** Epoch seconds the send started. */
+    val startedAt: Long,
+) {
+    /** Whether [payment] is this send: by its quote id, or a send to [recipient] since [startedAt]. */
+    fun matches(payment: Payment): Boolean {
+        val info = payment.orchestraInfo() ?: return false
+        if (info.quoteId == quoteId) return true
+        return info.recipientAddress.equals(recipient, ignoreCase = true) && payment.timestamp.toLong() >= startedAt
+    }
+}
+
+/** Orchestra's details of this wallet's send to a USDT address, or null when it is none. */
+internal fun Payment.orchestraInfo(): ConversionInfo.Orchestra? =
+    ((details as? PaymentDetails.Spark)?.conversionInfo as? ConversionInfo.Orchestra)
+        ?.takeIf { paymentType == SparkPaymentType.SEND }
+
+/**
+ * Mirrors bitkit-core's `CrossChainTransfer`, a Lightning activity's delivery on another chain, until the app pins the
+ * release that has it. Amounts are decimal strings in the asset's base units ([assetDecimals]).
+ */
+data class CrossChainTransferRecord(
+    val provider: String,
+    val orderId: String,
+    val quoteId: String?,
+    /** The paying wallet's Spark identity public key, in hex. */
+    val sourcePubkey: String?,
+    val chain: String,
+    val chainId: String?,
+    val asset: String,
+    val assetDecimals: UInt,
+    val assetContract: String?,
+    val recipient: String,
+    val estimatedAmount: String,
+    val deliveredAmount: String?,
+    val txHash: String?,
+    val status: CrossChainTransferRecordStatus,
+) {
+    /** The recipient as a USDT payment URI, as the activity's invoice. */
+    val paymentUri: String
+        get() = assetContract?.let { "ethereum:$it@$chainId/transfer?address=$recipient" }
+            ?: "ethereum:$recipient@$chainId"
+}
+
+enum class CrossChainTransferRecordStatus { PENDING, COMPLETED, FAILED, REFUND_NEEDED, REFUNDED }
+
+/** Orchestra's order as the activity's cross-chain record, paid by the wallet with [sourcePubkey]. */
+internal fun ConversionInfo.Orchestra.toCrossChainTransfer(sourcePubkey: String?) = CrossChainTransferRecord(
+    provider = CrossChainProvider.ORCHESTRA.name.lowercase(),
+    orderId = orderId,
+    quoteId = quoteId,
+    sourcePubkey = sourcePubkey,
+    chain = chain,
+    chainId = chainId,
+    asset = asset,
+    assetDecimals = assetDecimals,
+    assetContract = assetContract,
+    recipient = recipientAddress,
+    estimatedAmount = estimatedOut.toString(),
+    deliveredAmount = deliveredAmount?.toString(),
+    txHash = externalTxHash,
+    status = when (status) {
+        ConversionStatus.PENDING -> CrossChainTransferRecordStatus.PENDING
+        ConversionStatus.COMPLETED -> CrossChainTransferRecordStatus.COMPLETED
+        ConversionStatus.FAILED -> CrossChainTransferRecordStatus.FAILED
+        ConversionStatus.REFUND_NEEDED -> CrossChainTransferRecordStatus.REFUND_NEEDED
+        ConversionStatus.REFUNDED -> CrossChainTransferRecordStatus.REFUNDED
+    },
+)
+
+/**
+ * The sent Lightning activity in Spending that records [payment] to a USDT address, with [transfer] as its delivery and
+ * the [existing] row's contact and seen time.
+ */
+internal fun usdtSpendingActivity(
+    payment: Payment,
+    transfer: CrossChainTransferRecord,
+    existing: LightningActivity?,
+): LightningActivity = LightningActivity.create(
+    id = payment.id,
+    txType = PaymentType.SENT,
+    status = when (payment.status) {
+        PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
+        PaymentStatus.PENDING -> PaymentState.PENDING
+        PaymentStatus.FAILED -> PaymentState.FAILED
+    },
+    value = payment.amount.toULongSafe(),
+    invoice = transfer.paymentUri,
+    timestamp = payment.timestamp,
+    fee = payment.fees.toULongSafe(),
+    contact = existing?.contact,
+    seenAt = existing?.seenAt,
+    // TODO(bitkit-core cross_chain): set crossChain from transfer once the bitkit-core pin has CrossChainTransfer.
+)
+
+/** Where a payment from Spending to a USDT address stands: Spark's payment, and Orchestra's delivery once known. */
+data class UsdtSpendingPayment(
+    val id: String,
+    val isFailed: Boolean,
+    val transfer: CrossChainTransferRecord?,
+)
