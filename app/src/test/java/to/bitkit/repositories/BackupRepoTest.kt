@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.paykit.PaykitException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
+import com.synonym.vssclient.VssMergeException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -72,6 +73,7 @@ import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
+import to.bitkit.data.backup.VssMergeConflict
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
@@ -224,6 +226,15 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
             val build = it.getArgument<suspend () -> ByteArray>(3)
             vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+        }
+        // The startup merge reads through getObject here, so tests stub a stored copy in one place.
+        whenever { vssBackupClient.mergeStored(any(), any(), any()) }.doSuspendableAnswer {
+            runCatching {
+                val stored = vssBackupClient.getObject(it.getArgument(0)).getOrThrow()
+                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runCatching null
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored.value)
+                stored.version
+            }
         }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
@@ -3519,6 +3530,11 @@ class BackupRepoTest : BaseUnitTest() {
     fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
         assertTrue(VssException.UnknownException("timeout").isTemporaryBackupFailure())
         assertFalse(VssException.GetException("undecryptable").isTemporaryBackupFailure())
+        assertTrue(VssMergeException.Unavailable("timeout").isTemporaryBackupFailure())
+        assertFalse(VssMergeException.Read("unauthorized").isTemporaryBackupFailure())
+        assertTrue(VssMergeException.OutcomeUnknown().isTemporaryBackupFailure())
+        assertTrue(VssMergeException.ClientNotInitialized().isTemporaryBackupFailure())
+        assertTrue(VssMergeConflict("ACTIVITY").isTemporaryBackupFailure())
     }
 
     @Test

@@ -1,13 +1,11 @@
 package to.bitkit.data.backup
 
-import com.synonym.vssclient.ConditionalKeyValue
-import com.synonym.vssclient.ConditionalWriteException
-import com.synonym.vssclient.KeyVersion
-import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
-import com.synonym.vssclient.vssGet
-import com.synonym.vssclient.vssListKeys
-import com.synonym.vssclient.vssPutConditional
+import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandler
+import com.synonym.vssclient.VssMergeHandlerException
+import com.synonym.vssclient.vssMergeStored
+import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.SerializationException
@@ -15,7 +13,6 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
-import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -23,8 +20,10 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class VssBackupClientTest : BaseUnitTest() {
@@ -119,177 +118,90 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `putMerged merges a copy another device stores meanwhile before writing over it`() = test {
+    fun `putMerged reports a copy merge cannot decode as undecodable`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            var stored = VssItem("ACTIVITY", "b1".toByteArray(), 1L)
-            whenever(vssGet(any())).thenAnswer { stored }
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                if (stored.version == 1L) stored = VssItem("ACTIVITY", "b2".toByteArray(), 2L)
-                if (item.expectedVersion != stored.version) throw ConditionalWriteException.Conflict()
-                stored = VssItem(item.key, item.value, item.expectedVersion + 1)
-                listOf(KeyVersion(item.key, stored.version))
-            }
-            val merged = mutableListOf<String>()
-
-            val result = sut.putMerged("ACTIVITY", seenVersion = 0, merge = { merged += String(it) }) {
-                "a+${merged.joinToString("+")}".toByteArray()
+            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(2)
+                assertFailsWith<VssMergeHandlerException.Undecodable> { handler.merge("old".toByteArray()) }
+                2L
             }
 
-            assertEquals(3L, result.getOrNull())
-            assertEquals(listOf("b1", "b2"), merged)
-            assertEquals("a+b1+b2", String(stored.value))
-        }
-    }
-
-    @Test
-    fun `putMerged does not merge the copy this device last wrote`() = test {
-        setUpClient()
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenReturn(VssItem("METADATA", "own".toByteArray(), 5L))
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                listOf(KeyVersion(item.key, item.expectedVersion + 1))
-            }
-
-            val result = sut.putMerged("METADATA", seenVersion = 5, merge = { error("merged own copy") }) {
+            val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = { throw SerializationException("x") }) {
                 "new".toByteArray()
             }
 
-            assertEquals(6L, result.getOrNull())
+            assertEquals(2L, result.getOrNull())
         }
     }
 
     @Test
-    fun `putMerged gives up when another device keeps writing`() = test {
+    fun `putMerged fails with the exception merge throws`() = test {
+        setUpClient()
+        val error = IllegalStateException("activity upload failed")
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(2)
+                val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.merge("old".toByteArray()) }
+                throw VssMergeException.Handler(failure.toString())
+            }
+
+            val result = sut.putMerged("METADATA", seenVersion = 1, merge = { throw error }) { "new".toByteArray() }
+
+            assertSame(error, result.exceptionOrNull())
+        }
+    }
+
+    @Test
+    fun `putMerged writes the value build returns and returns its version`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "other".toByteArray(), 1L))
-            whenever(vssPutConditional(any())).thenThrow(ConditionalWriteException.Conflict())
+            var written: String? = null
+            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
+                written = String(call.getArgument<VssMergeHandler>(2).build())
+                7L
+            }
+
+            val result = sut.putMerged("METADATA", seenVersion = 6, merge = {}) { "new".toByteArray() }
+
+            assertEquals(7L, result.getOrNull())
+            assertEquals("new", written)
+        }
+    }
+
+    @Test
+    fun `putMerged fails with VssMergeConflict when another device keeps writing`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssPutMerged(any(), any(), any())).thenThrow(VssMergeException.Conflict())
 
             val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = {}) { "own".toByteArray() }
 
-            assertTrue(result.exceptionOrNull() is VssMergeConflict)
+            assertIs<VssMergeConflict>(result.exceptionOrNull())
         }
     }
 
     @Test
-    fun `putMerged merges a copy at version one even when this device last saw it`() = test {
+    fun `mergeStored fails with the exception merge throws for a copy it cannot decode`() = test {
         setUpClient()
+        val error = SerializationException("x")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenReturn(VssItem("METADATA", "legacy".toByteArray(), 1L))
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                listOf(KeyVersion(item.key, item.expectedVersion + 1))
-            }
-            val merged = mutableListOf<String>()
-
-            sut.putMerged("METADATA", seenVersion = 1, merge = { merged += String(it) }) { "new".toByteArray() }
-
-            assertEquals(listOf("legacy"), merged)
-        }
-    }
-
-    @Test
-    fun `putMerged writes over a copy this build cannot decode`() = test {
-        setUpClient()
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "newer".toByteArray(), 4L))
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                listOf(KeyVersion(item.key, item.expectedVersion + 1))
-            }
-
-            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { throw SerializationException("x") }) {
-                "own".toByteArray()
-            }
-
-            assertEquals(5L, result.getOrNull())
-        }
-    }
-
-    @Test
-    fun `putMerged writes over a copy this build cannot read at its listed version`() = test {
-        setUpClient()
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenThrow(VssException.GetException("undecryptable"))
-            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 7L)))
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                listOf(KeyVersion(item.key, item.expectedVersion + 1))
-            }
-
-            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { error("merged unreadable copy") }) {
-                "own".toByteArray()
-            }
-
-            assertEquals(8L, result.getOrNull())
-        }
-    }
-
-    @Test
-    fun `putMerged merges a copy another device wrote after a failed read instead of replacing it`() = test {
-        setUpClient()
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any()))
-                .thenThrow(VssException.GetException("undecryptable"))
-                .thenReturn(VssItem("ACTIVITY", "from-b".toByteArray(), 8L))
-            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 7L)))
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                listOf(KeyVersion(item.key, item.expectedVersion + 1))
-            }
-            val merged = mutableListOf<String>()
-
-            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { merged += String(it) }) {
-                "own".toByteArray()
-            }
-
-            assertEquals(listOf("from-b"), merged)
-            assertEquals(9L, result.getOrNull())
-        }
-    }
-
-    @Test
-    fun `putMerged retried after an unknown outcome does not merge back this device's own upload`() = test {
-        setUpClient()
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
-            var stored = VssItem("METADATA", "tags:a,b".toByteArray(), 2L)
-            whenever(vssGet(any())).thenAnswer { stored }
-            var failNext = true
-            whenever(vssPutConditional(any())).thenAnswer { call ->
-                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
-                if (item.expectedVersion != stored.version) throw ConditionalWriteException.Conflict()
-                stored = VssItem(item.key, item.value, item.expectedVersion + 1)
-                if (failNext) {
-                    failNext = false
-                    throw ConditionalWriteException.OutcomeUnknown()
+            whenever(vssMergeStored(any(), any(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(2)
+                val failure = assertFailsWith<VssMergeHandlerException.Undecodable> {
+                    handler.merge("old".toByteArray())
                 }
-                listOf(KeyVersion(item.key, stored.version))
-            }
-            var localTags = "tags:a,b"
-            val merged = mutableListOf<String>()
-
-            val first = sut.putMerged("METADATA", seenVersion = 2, merge = { merged += String(it) }) {
-                localTags.toByteArray()
-            }
-            assertTrue(first.exceptionOrNull() is ConditionalWriteException.OutcomeUnknown)
-            localTags = "tags:a"
-            val second = sut.putMerged("METADATA", seenVersion = 2, merge = { merged += String(it) }) {
-                localTags.toByteArray()
+                throw VssMergeException.Handler(failure.toString())
             }
 
-            assertTrue(second.isSuccess)
-            assertEquals(emptyList(), merged)
+            val result = sut.mergeStored("ACTIVITY", seenVersion = 1) { throw error }
+
+            assertSame(error, result.exceptionOrNull())
         }
     }
 

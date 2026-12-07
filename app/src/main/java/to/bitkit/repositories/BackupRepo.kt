@@ -2,8 +2,8 @@ package to.bitkit.repositories
 
 import android.content.Context
 import com.synonym.bitkitcore.UsdtException
-import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssMergeException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1015,19 +1015,19 @@ class BackupRepo @Inject constructor(
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
-                    val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
                     val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-                    val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
-                    if (stored.version == seenVersion && !isLegacy) return@withLock
-                    if (!vssBackupClient.isSeen(category.name, stored.value)) {
-                        merge(stored.value)
-                        vssBackupClient.markSeen(category.name, stored.value)
-                    }
-                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
-                    Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
+                    val version = vssBackupClient.mergeStored(category.name, seenVersion) {
+                        if (shouldSkipBackup(category) || hasPendingWalletRestore()) throw MergeSkipped()
+                        merge(it)
+                    }.getOrThrow() ?: return@withLock
+                    // A copy this phone already holds skips the lambda, so its version waits for the same check.
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+                    Logger.info("Merged stored '$category' at version '$version'", context = TAG)
                 }
             }.onFailure {
+                if (it is MergeSkipped) return@onFailure
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
                 // Metadata waits for its activities, so its tag rows find them.
                 return false
@@ -1843,13 +1843,17 @@ private data class RestoredCoreBackup(
     val complete: Boolean = true,
 )
 
+private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
+
 internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarilyUnavailable() || when (this) {
     is VssException.ConnectionException,
     is VssException.NetworkException,
     is VssException.StoreException,
     is VssException.PutException,
     is VssException.UnknownException,
-    is ConditionalWriteException.OutcomeUnknown,
+    is VssMergeException.ClientNotInitialized,
+    is VssMergeException.Unavailable,
+    is VssMergeException.OutcomeUnknown,
     is VssMergeConflict,
     -> true
     else -> false
