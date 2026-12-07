@@ -195,6 +195,15 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `later syncs reuse the FCM registration`() = test {
+        sut.syncRegistration().getOrThrow()
+        sut.syncRegistration(force = true).getOrThrow()
+
+        verify(firebaseMessaging, times(1)).register()
+        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN), preparedTokens)
+    }
+
+    @Test
     fun `a wallet with a Pubky identity registers ln and pk`() = test {
         whenever(pubkyRepo.wakeIdentity()).thenReturn(Result.success(PK_IDENTITY))
 

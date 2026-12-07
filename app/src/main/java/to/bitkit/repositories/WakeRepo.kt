@@ -118,6 +118,12 @@ class WakeRepo @Inject constructor(
     @Volatile
     private var isRegistrationSyncing = false
 
+    @Volatile
+    private var isFcmRegistered = false
+
+    @Volatile
+    private var lastInstallationId: String? = null
+
     /**
      * Keeps the registration in step with the node, the opt-in and the Pubky identity from now on, checks again on
      * each later return whether it reached [REGISTRATION_MAX_AGE], and holds a presence lease until [onAppBackground],
@@ -144,9 +150,11 @@ class WakeRepo @Inject constructor(
 
     /**
      * Registers a new push token, the Firebase Installation ID, retrying as [syncUntilSettled] does until a newer one
-     * replaces it. The gateway keeps one device per install id, so the new id replaces the old one there.
+     * replaces it. The gateway keeps one device per install id, so the new id replaces the old one there. The id a sync
+     * just read is skipped: FCM reports it again after that sync's own `register()`.
      */
     fun onNewPushToken(pushToken: String) {
+        if (pushToken == lastInstallationId) return
         pushTokenJob.getAndSet(scope.launch { syncUntilSettled(pushToken) })?.cancel()
     }
 
@@ -218,8 +226,11 @@ class WakeRepo @Inject constructor(
     }
 
     private suspend fun registeredInstallationId(): String {
-        firebaseMessaging.register().await()
-        return firebaseInstallations.id.await()
+        if (!isFcmRegistered) {
+            firebaseMessaging.register().await()
+            isFcmRegistered = true
+        }
+        return firebaseInstallations.id.await().also { lastInstallationId = it }
     }
 
     private suspend fun register(registration: PendingRegistration): WakeRegistration {

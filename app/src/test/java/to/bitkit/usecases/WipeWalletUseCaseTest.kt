@@ -175,6 +175,8 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(privatePaykitRepo).closeAndClear()
         inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(firebaseMessaging).unregister()
+        inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
@@ -184,8 +186,6 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
         inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()
-        inOrder.verify(firebaseMessaging).unregister()
-        inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
         inOrder.verify(settingsStore).reset()
@@ -368,6 +368,22 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(keychain).wipe()
         verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `invoke should await the FCM unregister and finish the wipe when it fails`() = runTest {
+        val failedTask = mock<Task<Void>> {
+            on { isComplete } doReturn true
+            on { exception } doReturn RuntimeException("FCM unreachable")
+        }
+        whenever(firebaseMessaging.unregister()).thenReturn(failedTask)
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertTrue(result.isSuccess)
+        verify(failedTask).exception
+        verify(firebaseInstallations).delete()
+        verify(coreService).wipeData()
     }
 
     @Test

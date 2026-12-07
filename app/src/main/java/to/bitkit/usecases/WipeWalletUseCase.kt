@@ -1,9 +1,11 @@
 package to.bitkit.usecases
 
+import com.google.android.gms.tasks.Task
 import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -33,6 +35,7 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
@@ -106,6 +109,16 @@ class WipeWalletUseCase @Inject constructor(
         step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
         step("unregister wake device") { wakeRepo.unregister() }
+        step("unregister from FCM") { firebaseMessaging.unregister().awaitWithinTimeout() }
+        step("delete Firebase installation") { firebaseInstallations.delete().awaitWithinTimeout() }
+    }
+
+    private suspend fun Task<Void>.awaitWithinTimeout() {
+        val finished = withTimeoutOrNull(FIREBASE_TIMEOUT) {
+            await()
+            true
+        }
+        checkNotNull(finished) { "Timed out waiting for Firebase" }
     }
 
     private suspend fun wipeLocal(walletIndex: Int, resetWalletState: () -> Unit): Result<Unit> {
@@ -118,8 +131,6 @@ class WipeWalletUseCase @Inject constructor(
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
         step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
-        step("unregister from FCM") { firebaseMessaging.unregister().await() }
-        step("delete Firebase installation") { firebaseInstallations.delete().await() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }
         step("reset settings") { settingsStore.reset() }
@@ -142,6 +153,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** How long the wipe waits for each Firebase call before it moves on. */
+        private val FIREBASE_TIMEOUT = 10.seconds
     }
 }
 
