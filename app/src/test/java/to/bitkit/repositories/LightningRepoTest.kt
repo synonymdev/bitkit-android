@@ -3255,6 +3255,16 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal callback needs no node but still waits for the wallet restore`() = test {
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+
+        val result = sut.requestLnurlWithdraw("k1", "https://lnurl.test/withdraw", "lnbcrt1")
+
+        assertIs<WalletBackupRestorePendingError>(result.exceptionOrNull())
+        verify(lnurlService, never()).requestLnurlWithdraw(any())
+    }
+
+    @Test
     fun `spark invoice is made after a failed node start`() = test {
         whenever(sparkRepo.canReceive()).thenReturn(true)
         whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))
