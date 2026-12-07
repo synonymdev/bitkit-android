@@ -4667,6 +4667,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `back from the contact picker cancels the contact payment it started`() = test {
+        val input = "lnbcrt1contactpickerback"
+        sut.setIsAuthenticated(true)
+        stubLightningScan(bolt11 = input, amountSats = 600u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            false
+        }
+        sut.showSheet(Sheet.Send())
+        runCurrent()
+        val scan = sut.openContactPayment(input, testPublicKey, fromSendVisit = true)
+        runCurrent()
+        assertTrue(entered.isCompleted)
+
+        sut.onContactPickerBack()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(scan?.isCancelled == true)
+        verify(coreService, never()).decode(input)
+        assertTrue(sut.currentSheet.value is Sheet.Send)
+    }
+
+    @Test
     fun `closing send cancels a contact payment picked in it`() = test {
         val input = "lnbcrt1contactpickedinsend"
         sut.setIsAuthenticated(true)

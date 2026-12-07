@@ -534,12 +534,14 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.ContactSelect> {
+                    val back = {
+                        appViewModel.onContactPickerBack()
+                        navController.popBackStack()
+                    }
+                    BackHandler(onBack = { back() })
                     SendContactSelectScreen(
                         viewModel = hiltViewModel<SendContactSelectViewModel>(),
-                        onBack = {
-                            appViewModel.clearActiveContactPaymentContext()
-                            navController.popBackStack()
-                        },
+                        onBack = { back() },
                         onOpenPayment = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
                             appViewModel.openContactPayment(
                                 paymentRequest,

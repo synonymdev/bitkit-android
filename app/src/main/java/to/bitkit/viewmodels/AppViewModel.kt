@@ -3771,6 +3771,12 @@ class AppViewModel @Inject constructor(
         _sendUiState.update { it.copy(maxQuoteRequest = it.maxQuoteRequest + 1) }
     }
 
+    /** Back from the contact picker drops the contact payment it started, so it cannot reach QuickPay later. */
+    fun onContactPickerBack() {
+        clearActiveContactPaymentContext()
+        cancelSendVisitScan()
+    }
+
     /** Back from manual entry drops the request its Continue was preparing, so it cannot open Amount later. */
     fun onAddressBack() {
         cancelAddressValidation()
