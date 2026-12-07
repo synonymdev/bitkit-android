@@ -68,8 +68,8 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val directory by lazyDirectory
-    private val startMs = System.currentTimeMillis()
-    private val file by lazy { File(directory, "bitkit_${localTime(startMs).format(FILE_TIME)}.log") }
+    private val start = Instant.now()
+    private val file by lazy { File(directory, "bitkit_${localTime(start).format(FILE_TIME)}.log") }
 
     init {
         executor.execute {
@@ -82,10 +82,9 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
     }
 
     fun save(level: String, line: String) {
-        val atMs = System.currentTimeMillis()
-        executor.execute { runCatching { file.appendText("${localTime(atMs).format(LINE_TIME)} $level $line\n") } }
+        val at = Instant.now()
+        executor.execute { runCatching { file.appendText("${localTime(at).format(LINE_TIME)} $level $line\n") } }
     }
 
-    private fun localTime(epochMs: Long): LocalDateTime =
-        LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault())
+    private fun localTime(instant: Instant): LocalDateTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
 }
