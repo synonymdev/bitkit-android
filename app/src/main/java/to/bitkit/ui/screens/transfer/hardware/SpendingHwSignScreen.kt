@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -52,6 +53,7 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.currencyViewModel
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.scaffold.AppTopBar
@@ -205,6 +207,7 @@ private fun Content(
                     .offset(y = ILLUSTRATION_OVERFLOW)
                     .offset { IntOffset(0, (contentBottom - viewportBottom).coerceAtLeast(0f).roundToInt()) }
                     .requiredSize(ILLUSTRATION_SIZE)
+                    .rotate(vendor.illustrationRotation())
             )
             Box(
                 modifier = Modifier
