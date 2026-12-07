@@ -2,6 +2,7 @@ package to.bitkit.models
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeFalse
@@ -70,11 +71,12 @@ class WatchBackupContractTest {
         // The watch runs on fewer networks than the phone.
         assumeTrue(network != null)
 
-        val expected = checkNotNull(network).mapValues { it.value.jsonPrimitive.content }
+        val expected = checkNotNull(network).mapValues { it.value.jsonPrimitive.contentOrNull }
         val actual = mapOf(
             "storeIdPrefix" to Env.vssStoreIdPrefix,
             "vssServerUrl" to Env.vssServerUrl,
             "lnurlAuthServerUrl" to Env.lnurlAuthServerUrl,
+            "lnurlAuthKeyDomain" to Env.lnurlAuthKeyDomain,
         )
         assertEquals(expected, actual)
     }
