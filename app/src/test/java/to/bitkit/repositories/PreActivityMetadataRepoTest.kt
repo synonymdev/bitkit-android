@@ -683,11 +683,27 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
         assertEquals(listOf(first.copy(tags = listOf("a", "b"))), written.single())
     }
 
-    private suspend fun stubMerge(local: List<PreActivityMetadata>): List<List<PreActivityMetadata>> {
+    @Test
+    fun `mergeStored does not add back a row this device already moved onto its activity`() = test {
+        val used = testMetadata.copy(paymentId = "bcrt1qpaid", address = "bcrt1qpaid", isReceive = true, txId = null)
+        val written = stubMerge(emptyList(), isUsed = { it == used })
+
+        val result = sut.mergeStored(listOf(used))
+
+        assertEquals(false, result.getOrThrow())
+        assertEquals(listOf(emptyList()), written)
+    }
+
+    private suspend fun stubMerge(
+        local: List<PreActivityMetadata>,
+        isUsed: (PreActivityMetadata) -> Boolean = { false },
+    ): List<List<PreActivityMetadata>> {
         val written = mutableListOf<List<PreActivityMetadata>>()
         whenever(activityService.mergePreActivityMetadata(any())).doSuspendableAnswer {
-            val merge = it.getArgument<(List<PreActivityMetadata>) -> List<PreActivityMetadata>>(0)
-            merge(local).also { rows -> written += rows }.isNotEmpty()
+            val merge = it.getArgument<
+                (List<PreActivityMetadata>, (PreActivityMetadata) -> Boolean) -> List<PreActivityMetadata>
+                >(0)
+            merge(local, isUsed).also { rows -> written += rows }.isNotEmpty()
         }
         return written
     }

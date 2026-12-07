@@ -792,9 +792,30 @@ class ActivityService(
      * any, all in one Core-queue step, so a tag added here meanwhile is never written over from an older read.
      */
     suspend fun mergePreActivityMetadata(
-        merge: (List<PreActivityMetadata>) -> List<PreActivityMetadata>,
+        merge: (
+            local: List<PreActivityMetadata>,
+            isUsed: (PreActivityMetadata) -> Boolean
+        ) -> List<PreActivityMetadata>,
     ): Boolean = ServiceQueue.CORE.background {
-        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata())
+        val receivedAddresses by lazy {
+            getActivities(
+                walletId = null,
+                filter = ActivityFilter.ONCHAIN,
+                txType = PaymentType.RECEIVED,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ).mapNotNull { (it as? Activity.Onchain)?.v1?.let { tx -> tx.walletId to tx.address } }.toSet()
+        }
+        val isUsed = { row: PreActivityMetadata ->
+            listOfNotNull(row.paymentId, row.paymentHash).any { getActivityById(row.walletId, it) != null } ||
+                row.txId?.let { getActivityByTxId(row.walletId, it) } != null ||
+                (row.isReceive && !row.address.isNullOrEmpty() && (row.walletId to row.address) in receivedAddresses)
+        }
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), isUsed)
         if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
         changed.isNotEmpty()
     }

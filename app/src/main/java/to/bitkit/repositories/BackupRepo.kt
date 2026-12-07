@@ -998,7 +998,10 @@ class BackupRepo @Inject constructor(
                     val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
                     val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
                     if (stored.version == seenVersion && !isLegacy) return@withLock
-                    merge(stored.value)
+                    if (!vssBackupClient.isSeen(category.name, stored.value)) {
+                        merge(stored.value)
+                        vssBackupClient.markSeen(category.name, stored.value)
+                    }
                     cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
                     Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
                 }
@@ -1669,7 +1672,10 @@ class BackupRepo @Inject constructor(
                     Logger.warn("Restore null for: '$category'", context = TAG)
                 } else {
                     createdAtTimestamp = restoreAction(item.value)
-                    if (failedCategories?.contains(category) != true) restoredVersion = item.version
+                    if (failedCategories?.contains(category) != true) {
+                        restoredVersion = item.version
+                        vssBackupClient.markSeen(category.name, item.value)
+                    }
                     Logger.info("Restore success for: '$category'", context = TAG)
                 }
             }
@@ -1809,6 +1815,7 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
     is VssException.NetworkException,
     is VssException.StoreException,
     is VssException.PutException,
+    is VssException.UnknownException,
     is ConditionalWriteException.OutcomeUnknown,
     is VssMergeConflict,
     -> true

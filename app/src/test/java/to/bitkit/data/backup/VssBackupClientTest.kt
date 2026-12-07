@@ -234,6 +234,41 @@ class VssBackupClientTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `putMerged retried after an unknown outcome does not merge back this device's own upload`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            var stored = VssItem("METADATA", "tags:a,b".toByteArray(), 2L)
+            whenever(vssGet(any())).thenAnswer { stored }
+            var failNext = true
+            whenever(vssPutConditional(any())).thenAnswer { call ->
+                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
+                if (item.expectedVersion != stored.version) throw ConditionalWriteException.Conflict()
+                stored = VssItem(item.key, item.value, item.expectedVersion + 1)
+                if (failNext) {
+                    failNext = false
+                    throw ConditionalWriteException.OutcomeUnknown()
+                }
+                listOf(KeyVersion(item.key, stored.version))
+            }
+            var localTags = "tags:a,b"
+            val merged = mutableListOf<String>()
+
+            val first = sut.putMerged("METADATA", seenVersion = 2, merge = { merged += String(it) }) {
+                localTags.toByteArray()
+            }
+            assertTrue(first.exceptionOrNull() is ConditionalWriteException.OutcomeUnknown)
+            localTags = "tags:a"
+            val second = sut.putMerged("METADATA", seenVersion = 2, merge = { merged += String(it) }) {
+                localTags.toByteArray()
+            }
+
+            assertTrue(second.isSuccess)
+            assertEquals(emptyList(), merged)
+        }
+    }
+
     private suspend fun setUpClient() {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
         whenever(vssStoreIdProvider.getVssStoreId(any())).thenReturn("test-store-id")

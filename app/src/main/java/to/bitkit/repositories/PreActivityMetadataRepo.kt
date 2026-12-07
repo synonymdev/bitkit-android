@@ -55,7 +55,7 @@ class PreActivityMetadataRepo @Inject constructor(
      */
     suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            coreService.activity.mergePreActivityMetadata { local -> mergedRows(local, stored) }
+            coreService.activity.mergePreActivityMetadata { local, isUsed -> mergedRows(local, stored, isUsed) }
                 .also { if (it) notifyChanged() }
         }
     }
@@ -63,6 +63,7 @@ class PreActivityMetadataRepo @Inject constructor(
     private fun mergedRows(
         local: List<PreActivityMetadata>,
         stored: List<PreActivityMetadata>,
+        isUsed: (PreActivityMetadata) -> Boolean,
     ): List<PreActivityMetadata> {
         val byPaymentId = local.associateBy { it.walletId to it.paymentId }
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
@@ -72,7 +73,8 @@ class PreActivityMetadataRepo @Inject constructor(
         val rows = stored.mapNotNull { remote ->
             val own = byPaymentId[remote.walletId to remote.paymentId]
                 ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
-                ?: return@mapNotNull remote
+                // Core deletes a row once its tags move onto the activity, so a used row is not added back.
+                ?: return@mapNotNull remote.takeUnless(isUsed)
             val tags = (own.tags + remote.tags).distinct()
             if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }

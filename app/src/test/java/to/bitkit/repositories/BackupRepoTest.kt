@@ -4,6 +4,7 @@ import android.content.Context
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.paykit.PaykitException
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -3283,6 +3284,12 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
+    }
+
+    @Test
+    fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
+        assertTrue(VssException.UnknownException("timeout").isTemporaryBackupFailure())
+        assertFalse(VssException.GetException("undecryptable").isTemporaryBackupFailure())
     }
 
     @Test

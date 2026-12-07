@@ -18,14 +18,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.SerializationException
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
@@ -124,6 +126,7 @@ class VssBackupClient @Inject constructor(
             isSetup = CompletableDeferred()
         }
         vssStoreIdProvider.clearCache()
+        seenDigests.clear()
         Logger.debug("VSS client reset", context = TAG)
     }
 
@@ -163,13 +166,16 @@ class VssBackupClient @Inject constructor(
             repeat(MERGE_ATTEMPTS) { attempt ->
                 val stored = readStored(key)
                 val value = stored?.value
-                if (value != null && (stored.version != seenVersion || stored.version == LEGACY_VERSION)) {
-                    runSuspendCatching { merge(value) }.onFailure {
-                        if (it !is SerializationException) throw it
+                val isOwnCopy = value != null && isSeen(key, value)
+                val isNew = stored != null && (stored.version != seenVersion || stored.version == LEGACY_VERSION)
+                if (value != null && !isOwnCopy && isNew) {
+                    runSuspendCatching { merge(value).also { markSeen(key, value) } }.onFailure {
+                        if (it !is IllegalArgumentException) throw it
                         Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
                     }
                 }
                 val item = ConditionalKeyValue(key = key, value = build(), expectedVersion = stored?.version ?: 0)
+                markSeen(key, item.value)
                 try {
                     val version = vssPutConditional(listOf(item)).single().version
                     Logger.verbose("VSS 'putMerged' success for '$key' at version: '$version'", context = TAG)
@@ -193,6 +199,18 @@ class VssBackupClient @Inject constructor(
         Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
         vssListKeys(prefix = key).firstOrNull { it.key == key }?.let { StoredCopy(it.version, value = null) }
     }
+
+    private val seenDigests = ConcurrentHashMap<String, MutableSet<String>>()
+
+    /** Whether [value] is a copy of [key] this device wrote, merged or restored since setup, so merging it again
+     * would only undo what changed here since. */
+    fun isSeen(key: String, value: ByteArray) = seenDigests[key]?.contains(digest(value)) == true
+
+    fun markSeen(key: String, value: ByteArray) {
+        seenDigests.computeIfAbsent(key) { ConcurrentHashMap.newKeySet() }.add(digest(value))
+    }
+
+    private fun digest(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value).toHex()
 
     private class StoredCopy(val version: Long, val value: ByteArray?)
 
