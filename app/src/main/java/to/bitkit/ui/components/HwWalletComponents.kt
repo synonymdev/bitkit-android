@@ -44,7 +44,7 @@ private const val HW_DEVICE_STAGGER_RATIO = 12f / 375f
 /** The device illustration shown for a vendor across the hardware wallet flow. */
 @DrawableRes
 fun HwWalletVendor.illustrationRes(): Int = when (this) {
-    HwWalletVendor.TREZOR -> R.drawable.trezor
+    HwWalletVendor.TREZOR -> R.drawable.trezor_angled
     HwWalletVendor.BLOCKSTREAM -> R.drawable.jade
 }
 

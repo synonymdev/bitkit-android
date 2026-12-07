@@ -199,7 +199,7 @@ private fun Content(
         )
         Box(modifier = Modifier.fillMaxSize()) {
             Image(
-                painter = painterResource(id = vendor.signIllustrationRes()),
+                painter = painterResource(id = vendor.illustrationRes()),
                 contentDescription = null,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
@@ -319,11 +319,6 @@ private val FOOTER_FADE = 87.dp
 private fun HwWalletVendor.transferSignButtonRes(): Int = when (this) {
     HwWalletVendor.TREZOR -> R.string.lightning__transfer_hw__open_connect
     HwWalletVendor.BLOCKSTREAM -> R.string.hardware__send_open_connect_jade
-}
-
-private fun HwWalletVendor.signIllustrationRes(): Int = when (this) {
-    HwWalletVendor.TREZOR -> R.drawable.trezor_angled
-    HwWalletVendor.BLOCKSTREAM -> illustrationRes()
 }
 
 private val previewQuote = Quote(

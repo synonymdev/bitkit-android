@@ -252,7 +252,7 @@ private fun RemoveHardwareWalletButton(
 }
 
 private fun HwWalletVendor.detailIllustrationOffsetX(): Dp = when (this) {
-    HwWalletVendor.TREZOR -> 119.dp
+    HwWalletVendor.TREZOR -> 117.dp
     HwWalletVendor.BLOCKSTREAM -> 117.dp
 }
 
