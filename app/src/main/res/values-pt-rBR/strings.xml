@@ -1395,9 +1395,9 @@
     <string name="hardware__device_busy">Seu Trezor está ocupado. Desbloqueie-o no dispositivo e tente novamente.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; encontrado</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; encontrado</string>
-    <string name="hardware__found_text">Deseja parear este %1$s com a Bitkit de forma segura?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nencontrado</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nencontrado</string>
+    <string name="hardware__found_text">Deseja parear este %1$s com a Bitkit?</string>
     <string name="hardware__found_title">Dispositivo Encontrado</string>
     <string name="hardware__intro_header">Adicione sua &lt;accent&gt;carteira de hardware&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Conecte seu dispositivo de hardware para acompanhar ou gerenciar seus fundos de longo prazo.</string>
@@ -1411,8 +1411,8 @@
     <string name="hardware__jade_psbt_too_large">Esta transação é grande demais para o Jade assinar. Tente enviar um valor menor.</string>
     <string name="hardware__jade_uninitialized">Este Jade ainda não foi configurado. Crie ou restaure uma carteira no dispositivo e tente novamente.</string>
     <string name="hardware__paired_finish">Concluir</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; pareado</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; pareado</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\npareado</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\npareado</string>
     <string name="hardware__paired_label">Rotular Fundos</string>
     <string name="hardware__paired_text">A Bitkit encontrou fundos no seu dispositivo e os adicionou ao seu saldo.</string>
     <string name="hardware__paired_title">Dispositivo Conectado</string>

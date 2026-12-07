@@ -278,7 +278,7 @@ private fun Content(
                         if (isRetry) {
                             R.string.common__retry
                         } else {
-                            R.string.lightning__transfer_hw__open_connect
+                            vendor.transferSignButtonRes()
                         }
                     ),
                     onClick = onOpenConnect,
@@ -312,6 +312,11 @@ private val ILLUSTRATION_OVERFLOW = ILLUSTRATION_SIZE - ILLUSTRATION_PEEK - FOOT
 
 /** Height over which the frame's footer fades from transparent to the background, from the button's top. */
 private val FOOTER_FADE = 87.dp
+
+private fun HwWalletVendor.transferSignButtonRes(): Int = when (this) {
+    HwWalletVendor.TREZOR -> R.string.lightning__transfer_hw__open_connect
+    HwWalletVendor.BLOCKSTREAM -> R.string.hardware__send_open_connect_jade
+}
 
 private fun HwWalletVendor.signIllustrationRes(): Int = when (this) {
     HwWalletVendor.TREZOR -> R.drawable.trezor_angled
@@ -356,5 +361,13 @@ private fun PreviewSigning() {
 private fun PreviewPendingBroadcast() {
     AppThemeSurface {
         Content(state = UiState(quote = previewQuote, hwWalletId = "trezor"), hasPendingBroadcast = true)
+    }
+}
+
+@Preview(showSystemUi = true, name = "Jade")
+@Composable
+private fun PreviewJade() {
+    AppThemeSurface {
+        Content(state = UiState(quote = previewQuote, hwWalletId = "jade"), vendor = HwWalletVendor.BLOCKSTREAM)
     }
 }

@@ -1386,9 +1386,9 @@
     <string name="hardware__device_busy">Uw Trezor is bezet. Ontgrendel hem op het apparaat en probeer het opnieuw.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; gevonden</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; gevonden</string>
-    <string name="hardware__found_text">Wilt u deze %1$s veilig koppelen met Bitkit?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ngevonden</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ngevonden</string>
+    <string name="hardware__found_text">Wilt u deze %1$s koppelen met Bitkit?</string>
     <string name="hardware__found_title">Apparaat gevonden</string>
     <string name="hardware__intro_header">Voeg uw &lt;accent&gt;hardware wallet&lt;/accent&gt; toe</string>
     <string name="hardware__intro_text">Verbind uw hardwareapparaat om uw geld voor de lange termijn te volgen of te beheren.</string>
@@ -1402,8 +1402,8 @@
     <string name="hardware__jade_psbt_too_large">Deze transactie is te groot voor Jade om te ondertekenen. Probeer een kleiner bedrag te versturen.</string>
     <string name="hardware__jade_uninitialized">Deze Jade is nog niet ingesteld. Maak een wallet aan of herstel er een op het apparaat en probeer het opnieuw.</string>
     <string name="hardware__paired_finish">Voltooien</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; gekoppeld</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; gekoppeld</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ngekoppeld</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ngekoppeld</string>
     <string name="hardware__paired_label">Geld labelen</string>
     <string name="hardware__paired_text">Bitkit heeft geld op uw apparaat gevonden en dit aan uw saldo toegevoegd.</string>
     <string name="hardware__paired_title">Apparaat verbonden</string>
