@@ -301,7 +301,7 @@ class ActivityDetailViewModel @Inject constructor(
                 val orderId = transferRepo.findLspOrderIdByFundingTxId(txId).getOrNull()
                 if (orderId != null) {
                     orders.find { it.id == orderId }?.let { return@withContext it }
-                    blocktankRepo.getOrder(orderId, refresh = false).getOrNull()?.let {
+                    blocktankRepo.getOrder(orderId).getOrNull()?.let {
                         return@withContext it
                     }
                 }

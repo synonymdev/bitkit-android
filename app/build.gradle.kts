@@ -359,7 +359,6 @@ androidComponents {
             "E2E_VSS_SERVER_URL",
             "E2E_LNURL_AUTH_SERVER_URL",
             "E2E_BLOCKTANK_API_URL",
-            "BLOCKTANK_REGTEST_AUTH",
             // A local wake gateway to test wakes against; see Env.wakeGatewayUrl.
             "WAKE_GATEWAY_URL",
         )

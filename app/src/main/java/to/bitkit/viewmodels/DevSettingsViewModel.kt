@@ -24,7 +24,6 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LogsRepo
@@ -54,7 +53,6 @@ class DevSettingsViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val logsRepo: LogsRepo,
     private val cacheStore: CacheStore,
-    private val blocktankRepo: BlocktankRepo,
     private val appDb: AppDb,
     private val wakeRepo: WakeRepo,
 ) : ViewModel() {
@@ -215,10 +213,6 @@ class DevSettingsViewModel @Inject constructor(
 
     fun resetDatabase() = viewModelScope.launch {
         appDb.clearAllTables()
-    }
-
-    fun resetBlocktankState() = viewModelScope.launch {
-        blocktankRepo.resetState()
     }
 
     fun wipeLogs() = Logger.reset()
