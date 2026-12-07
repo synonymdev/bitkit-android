@@ -1199,12 +1199,8 @@ class ActivityRepo @Inject constructor(
                 it.scopedId() !in local && it.scopedId() !in localIdByStoredId &&
                     !cache.isActivityDeleted(it.rawId(), it.walletId())
             }
-            val notes = stored.activities.mapNotNull { remote ->
-                val note = (remote as? Activity.Lightning)?.v1?.message?.takeIf { it.isNotEmpty() }
-                val own = local[remote.scopedId()] as? Activity.Lightning
-                if (note == null || own == null || own.v1.message.isNotEmpty()) return@mapNotNull null
-                Activity.Lightning(own.v1.copy(message = note))
-            }
+            val notes = stored.activities.filterIsInstance<Activity.Lightning>()
+                .filter { it.v1.message.isNotEmpty() && local[it.scopedId()] is Activity.Lightning }
             val localTags = getAllActivitiesTags().getOrThrow()
                 .flatMap { entry -> entry.tags.map { Triple(entry.walletId, entry.activityId, it) } }
                 .toSet()
@@ -1222,14 +1218,8 @@ class ActivityRepo @Inject constructor(
                 restoreFromBackup(stored.copy(activities = missing, activityTags = tags, closedChannels = channels))
                     .getOrThrow()
             }
-            val noted = notes.filter { note ->
-                val current = coreService.activity.getActivity(note.rawId(), note.walletId()) as? Activity.Lightning
-                if (current == null || current.v1.message.isNotEmpty()) return@filter false
-                coreService.activity.update(
-                    note.rawId(),
-                    Activity.Lightning(current.v1.copy(message = note.v1.message))
-                )
-                true
+            val noted = notes.filter {
+                coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
             }
             if (noted.isNotEmpty()) notifyActivitiesChanged()
             missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty()

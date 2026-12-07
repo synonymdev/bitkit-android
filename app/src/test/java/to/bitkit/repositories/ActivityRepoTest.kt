@@ -1476,6 +1476,28 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup hands the other device's note to the core queue`() = test {
+        val storedV1 = mock<LightningActivity> {
+            on { id } doReturn "activity1"
+            on { walletId } doReturn "wallet0"
+            on { message } doReturn "lunch"
+        }
+        stubActivities(listOf(testActivity))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredNoteIfEmpty("activity1", "wallet0", "lunch")).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(mock<Activity.Lightning> { on { v1 } doReturn storedV1 }),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredNoteIfEmpty("activity1", "wallet0", "lunch")
+    }
+
+    @Test
     fun `restoreFromBackup applies every slice and signals tag changes`() = test {
         val tagsBefore = sut.activityTagsChanged.value
 

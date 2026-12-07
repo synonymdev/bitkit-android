@@ -166,6 +166,9 @@ class BackupRepo @Inject constructor(
     private val walletBackupMutex = Mutex()
     private val usdtBackupMutex = Mutex()
     private val activityBackupMutex = Mutex()
+
+    @Volatile
+    private var mergeJob: Job? = null
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -225,7 +228,10 @@ class BackupRepo @Inject constructor(
     }
 
     fun setWiping(isWiping: Boolean) {
-        if (isWiping) hasBackedUpSparkConnection = false
+        if (isWiping) {
+            hasBackedUpSparkConnection = false
+            cancelMerge()
+        }
         _isWiping.update { isWiping }
     }
 
@@ -294,7 +300,7 @@ class BackupRepo @Inject constructor(
                 }
             }.onSuccess {
                 scope.launch { vssBackupClientLdk.setup() }
-                mergeStoredCopies()
+                mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
             }
         }
 
@@ -322,6 +328,7 @@ class BackupRepo @Inject constructor(
         if (!isObserving) return
 
         isObserving = false
+        cancelMerge()
 
         // Cancel all backup jobs
         backupJobs.values.forEach { it.cancel() }
@@ -960,13 +967,26 @@ class BackupRepo @Inject constructor(
         cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
     }
 
-    private suspend fun mergeStoredCopies() {
+    private fun cancelMerge() {
+        mergeJob?.cancel()
+        mergeJob = null
+    }
+
+    private suspend fun mergeStoredCopiesWithRetry() {
+        repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(STARTUP_MERGE_RETRY_DELAY * (1 shl (attempt - 1)))
+            if (mergeStoredCopies()) return
+        }
+    }
+
+    private suspend fun mergeStoredCopies(): Boolean {
+        var merged = true
         val merges = listOf(
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
         )
         for ((category, mutex, merge) in merges) {
-            if (shouldSkipBackup(category) || hasPendingWalletRestore()) return
+            if (shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
                     val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
@@ -977,8 +997,12 @@ class BackupRepo @Inject constructor(
                     cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
                     Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
                 }
-            }.onFailure { Logger.warn("Failed to merge stored '$category'", it, context = TAG) }
+            }.onFailure {
+                Logger.warn("Failed to merge stored '$category'", it, context = TAG)
+                merged = false
+            }
         }
+        return merged
     }
 
     private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
@@ -1682,6 +1706,15 @@ class BackupRepo @Inject constructor(
 
         private const val MINUTE_IN_MS = 60_000
         private const val BACKUP_DEBOUNCE = 5000L // 5 seconds
+
+        /**
+         * How many times observing tries to merge the other device's stored copies before waiting for the next
+         * start.
+         */
+        private const val STARTUP_MERGE_ATTEMPTS = 4
+
+        /** The first wait before a failed startup merge is retried; each later wait doubles it. */
+        private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
 
         /**
          * The remote key of exit data Spark can never import, shared with bitkit-ios. A later, different copy goes

@@ -55,23 +55,26 @@ class PreActivityMetadataRepo @Inject constructor(
      */
     suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<Boolean> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val local = coreService.activity.getAllPreActivityMetadata()
-            val byPaymentId = local.associateBy { it.walletId to it.paymentId }
-            // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
-            // next address, so a stored row for an address this device also holds adds its tags to the local row.
-            val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
-                .associateBy { it.walletId to it.address }
-            val changed = stored.mapNotNull { remote ->
-                val own = byPaymentId[remote.walletId to remote.paymentId]
-                    ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
-                    ?: return@mapNotNull remote
-                val tags = (own.tags + remote.tags).distinct()
-                if (tags.size == own.tags.size) null else own.copy(tags = tags)
-            }
-            if (changed.isEmpty()) return@runSuspendCatching false
-            coreService.activity.upsertPreActivityMetadata(changed)
-            notifyChanged()
-            true
+            coreService.activity.mergePreActivityMetadata { local -> mergedRows(local, stored) }
+                .also { if (it) notifyChanged() }
+        }
+    }
+
+    private fun mergedRows(
+        local: List<PreActivityMetadata>,
+        stored: List<PreActivityMetadata>,
+    ): List<PreActivityMetadata> {
+        val byPaymentId = local.associateBy { it.walletId to it.paymentId }
+        // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
+        // next address, so a stored row for an address this device also holds adds its tags to the local row.
+        val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
+            .associateBy { it.walletId to it.address }
+        return stored.mapNotNull { remote ->
+            val own = byPaymentId[remote.walletId to remote.paymentId]
+                ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
+                ?: return@mapNotNull remote
+            val tags = (own.tags + remote.tags).distinct()
+            if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }
     }
 

@@ -760,6 +760,18 @@ class ActivityService(
         com.synonym.bitkitcore.upsertPreActivityMetadata(list)
     }
 
+    /**
+     * Reads every pre-activity metadata row, writes the rows [merge] builds from them, and returns whether it wrote
+     * any, all in one Core-queue step, so a tag added here meanwhile is never written over from an older read.
+     */
+    suspend fun mergePreActivityMetadata(
+        merge: (List<PreActivityMetadata>) -> List<PreActivityMetadata>,
+    ): Boolean = ServiceQueue.CORE.background {
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata())
+        if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
+        changed.isNotEmpty()
+    }
+
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.addPreActivityMetadata(preActivityMetadata = preActivityMetadata)
     }
@@ -1001,6 +1013,25 @@ class ActivityService(
         }
         cacheStore.removePendingLightningMessage(paymentHash)
     }
+
+    /**
+     * Stores [note], a payment note another device on the same wallet backed up, on the Lightning activity
+     * [activityId] unless it already holds a note. As in [setLightningMessageIfEmpty], the row is read and written
+     * in one Core-queue step, and a description hash LDK put in the message does not count as a note. Returns
+     * whether the note was stored.
+     */
+    suspend fun setStoredNoteIfEmpty(activityId: String, walletId: String, note: String): Boolean =
+        ServiceQueue.CORE.background {
+            val description = lightningService.listPayments()
+                ?.firstOrNull { it.id == activityId }
+                ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
+            val existing = getActivityById(walletId = walletId, activityId = activityId)
+                as? Activity.Lightning ?: return@background false
+            val updated = existing.v1.withPendingMessage(pendingMessage = note, description = description)
+            if (updated == existing.v1) return@background false
+            update(activityId, Activity.Lightning(updated))
+            true
+        }
 
     /**
      * Check pre-activity metadata for addresses in the transaction

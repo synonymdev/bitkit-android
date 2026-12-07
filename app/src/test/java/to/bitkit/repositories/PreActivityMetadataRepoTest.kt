@@ -7,9 +7,9 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.services.ActivityService
@@ -634,24 +634,22 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
     @Test
     fun `mergeStored adds missing entries and the other device's tags without dropping local ones`() = test {
         val other = testMetadata.copy(paymentId = "payment-456", tags = listOf("rent"))
-        whenever(activityService.getAllPreActivityMetadata())
-            .thenReturn(listOf(testMetadata.copy(tags = listOf("tag1"))))
+        val written = stubMerge(listOf(testMetadata.copy(tags = listOf("tag1"))))
 
         val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2")), other))
 
         assertTrue(result.getOrThrow())
-        val merged = testMetadata.copy(tags = listOf("tag1", "tag2"))
-        verify(activityService).upsertPreActivityMetadata(listOf(merged, other))
+        assertEquals(listOf(testMetadata.copy(tags = listOf("tag1", "tag2")), other), written.single())
     }
 
     @Test
     fun `mergeStored changes nothing when the stored tags are already here`() = test {
-        whenever(activityService.getAllPreActivityMetadata()).thenReturn(listOf(testMetadata))
+        val written = stubMerge(listOf(testMetadata))
 
         val result = sut.mergeStored(listOf(testMetadata.copy(tags = listOf("tag2"))))
 
         assertEquals(false, result.getOrThrow())
-        verify(activityService, never()).upsertPreActivityMetadata(any())
+        assertEquals(listOf(emptyList()), written)
     }
 
     @Test
@@ -662,11 +660,20 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
             isReceive = true,
             tags = listOf("food")
         )
-        whenever(activityService.getAllPreActivityMetadata()).thenReturn(listOf(own))
+        val written = stubMerge(listOf(own))
 
         val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
 
         assertTrue(result.getOrThrow())
-        verify(activityService).upsertPreActivityMetadata(listOf(own.copy(tags = listOf("food", "rent"))))
+        assertEquals(listOf(own.copy(tags = listOf("food", "rent"))), written.single())
+    }
+
+    private suspend fun stubMerge(local: List<PreActivityMetadata>): List<List<PreActivityMetadata>> {
+        val written = mutableListOf<List<PreActivityMetadata>>()
+        whenever(activityService.mergePreActivityMetadata(any())).doSuspendableAnswer {
+            val merge = it.getArgument<(List<PreActivityMetadata>) -> List<PreActivityMetadata>>(0)
+            merge(local).also { rows -> written += rows }.isNotEmpty()
+        }
+        return written
     }
 }
