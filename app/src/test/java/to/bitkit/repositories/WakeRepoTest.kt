@@ -54,6 +54,7 @@ class WakeRepoTest : BaseUnitTest() {
         private const val GATEWAY_URL = "http://127.0.0.1:9020"
         private const val AUDIENCE = "wake.localhost"
         private const val PUSH_TOKEN = "cKz0-9_aBcDeFgHiJkLmNo"
+        private const val NEW_INSTALLATION_ID = "dQw4-9_aBcDeFgHiJkLmNo"
         private const val NODE_ID = "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"
         private const val PUBKY_KEY = "47cz1q7hnqtedgwnxt5k5pz5in1ji5oyx7r9fwr3fsc5ojppftry"
         private const val NOW_SECS = 1_790_000_000L
@@ -195,12 +196,23 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `later syncs reuse the FCM registration`() = test {
+    fun `FCM reporting the installation id a sync just read starts no second sync`() = test {
         sut.syncRegistration().getOrThrow()
-        sut.syncRegistration(force = true).getOrThrow()
 
-        verify(firebaseMessaging, times(1)).register()
-        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN), preparedTokens)
+        sut.onNewPushToken(PUSH_TOKEN)
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
+    }
+
+    @Test
+    fun `a new installation id from FCM syncs with it`() = test {
+        sut.syncRegistration().getOrThrow()
+
+        sut.onNewPushToken(NEW_INSTALLATION_ID)
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN, NEW_INSTALLATION_ID), preparedTokens)
     }
 
     @Test

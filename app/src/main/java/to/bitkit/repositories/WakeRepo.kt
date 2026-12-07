@@ -119,9 +119,6 @@ class WakeRepo @Inject constructor(
     private var isRegistrationSyncing = false
 
     @Volatile
-    private var isFcmRegistered = false
-
-    @Volatile
     private var lastInstallationId: String? = null
 
     /**
@@ -226,11 +223,10 @@ class WakeRepo @Inject constructor(
     }
 
     private suspend fun registeredInstallationId(): String {
-        if (!isFcmRegistered) {
-            firebaseMessaging.register().await()
-            isFcmRegistered = true
-        }
-        return firebaseInstallations.id.await().also { lastInstallationId = it }
+        val installationId = firebaseInstallations.id.await()
+        lastInstallationId = installationId
+        firebaseMessaging.register().await()
+        return installationId
     }
 
     private suspend fun register(registration: PendingRegistration): WakeRegistration {

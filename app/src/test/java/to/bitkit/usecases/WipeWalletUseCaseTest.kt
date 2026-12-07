@@ -387,6 +387,17 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `invoke should move on when the FCM unregister never answers`() = runTest {
+        whenever(firebaseMessaging.unregister()).thenReturn(mock<Task<Void>>())
+
+        val result = sut.invoke(resetWalletState = {}, onSuccess = {})
+
+        assertTrue(result.isSuccess)
+        verify(firebaseInstallations).delete()
+        verify(coreService).wipeData()
+    }
+
+    @Test
     fun `invoke should fail before wiping local state when LDK storage wipe fails`() = runTest {
         val error = RuntimeException("Lightning wipe failed")
         whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(error))
