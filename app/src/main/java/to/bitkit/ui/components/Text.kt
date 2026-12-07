@@ -1,21 +1,35 @@
 
 package to.bitkit.ui.components
 
+import androidx.compose.foundation.text.TextAutoSize
+import androidx.compose.foundation.text.modifiers.TextAutoSizeLayoutScope
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.toUpperCase
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.Colors
+import kotlin.math.floor
+
+/** Minimum font size for auto-sized [Display] titles so they remain distinct from body text. */
+internal val DISPLAY_AUTO_SIZE_MIN_FONT_SIZE = 20.sp
+
+/** Font-size step used when shrinking [Display] text to fit without unexpected line wraps. */
+internal val DISPLAY_AUTO_SIZE_STEP_SIZE = 1.sp
 
 @Composable
 fun Display(
@@ -27,17 +41,21 @@ fun Display(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = if (maxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip,
     textAlign: TextAlign? = null,
+    autoSize: Boolean = true,
+    minFontSize: TextUnit = DISPLAY_AUTO_SIZE_MIN_FONT_SIZE,
 ) {
-    Text(
-        text = text.uppercase(),
-        style = AppTextStyles.Display.merge(
-            fontWeight = fontWeight,
-            fontSize = fontSize,
-            color = color,
-        ),
+    DisplayText(
+        text = AnnotatedString(text.uppercase()),
+        fontWeight = fontWeight,
+        fontSize = fontSize,
+        fixedLineHeight = AppTextStyles.Display.lineHeight,
+        color = color,
+        letterSpacing = AppTextStyles.Display.letterSpacing,
         maxLines = maxLines,
         overflow = overflow,
         textAlign = textAlign,
+        autoSize = autoSize,
+        minFontSize = minFontSize,
         modifier = modifier
     )
 }
@@ -49,17 +67,160 @@ fun Display(
     fontSize: TextUnit = 44.sp,
     color: Color = MaterialTheme.colorScheme.primary,
     letterSpacing: TextUnit = (-1).sp,
+    maxLines: Int = Int.MAX_VALUE,
+    overflow: TextOverflow = if (maxLines == 1) TextOverflow.Ellipsis else TextOverflow.Clip,
+    textAlign: TextAlign? = null,
+    autoSize: Boolean = true,
+    minFontSize: TextUnit = DISPLAY_AUTO_SIZE_MIN_FONT_SIZE,
 ) {
-    Text(
+    DisplayText(
         text = text.toUpperCase(),
-        style = AppTextStyles.Display.merge(
-            fontSize = fontSize,
-            lineHeight = fontSize,
-            letterSpacing = letterSpacing,
-            color = color,
-        ),
+        fontWeight = AppTextStyles.Display.fontWeight ?: FontWeight.Black,
+        fontSize = fontSize,
+        fixedLineHeight = fontSize,
+        color = color,
+        letterSpacing = letterSpacing,
+        maxLines = maxLines,
+        overflow = overflow,
+        textAlign = textAlign,
+        autoSize = autoSize,
+        minFontSize = minFontSize,
         modifier = modifier
     )
+}
+
+@Composable
+private fun DisplayText(
+    text: AnnotatedString,
+    fontWeight: FontWeight,
+    fontSize: TextUnit,
+    fixedLineHeight: TextUnit,
+    color: Color,
+    letterSpacing: TextUnit,
+    maxLines: Int,
+    overflow: TextOverflow,
+    textAlign: TextAlign?,
+    autoSize: Boolean,
+    minFontSize: TextUnit,
+    modifier: Modifier = Modifier,
+) {
+    val canAutoSize = autoSize && fontSize.isSp && minFontSize.isSp && minFontSize.value < fontSize.value
+    val textAutoSize = remember(canAutoSize, minFontSize, fontSize, maxLines) {
+        if (canAutoSize) {
+            DisplayAutoSize(
+                minFontSize = minFontSize,
+                maxFontSize = fontSize,
+                maxLines = maxLines,
+            )
+        } else {
+            null
+        }
+    }
+    val resolvedLineHeight = if (canAutoSize) 1.em else fixedLineHeight
+    val resolvedLetterSpacing = if (canAutoSize && letterSpacing.isSp && fontSize.value > 0f) {
+        (letterSpacing.value / fontSize.value).em
+    } else {
+        letterSpacing
+    }
+
+    Text(
+        text = text,
+        style = AppTextStyles.Display.merge(
+            fontWeight = fontWeight,
+            fontSize = fontSize,
+            lineHeight = resolvedLineHeight,
+            letterSpacing = resolvedLetterSpacing,
+            color = color,
+        ),
+        autoSize = textAutoSize,
+        maxLines = maxLines,
+        overflow = overflow,
+        textAlign = textAlign,
+        modifier = modifier
+    )
+}
+
+@Immutable
+internal data class DisplayAutoSize(
+    private val minFontSize: TextUnit,
+    private val maxFontSize: TextUnit,
+    private val stepSize: TextUnit = DISPLAY_AUTO_SIZE_STEP_SIZE,
+    private val maxLines: Int = Int.MAX_VALUE,
+) : TextAutoSize {
+    override fun TextAutoSizeLayoutScope.getFontSize(
+        constraints: Constraints,
+        text: AnnotatedString,
+    ): TextUnit {
+        val targetMaxLines = resolveTargetMaxLines(text.text, maxLines)
+        val useSp = minFontSize.isSp && maxFontSize.isSp && stepSize.isSp
+        val minValue = if (useSp) minFontSize.value else minFontSize.toPx()
+        val maxValue = if (useSp) maxFontSize.value else maxFontSize.toPx()
+        val stepValue = if (useSp) stepSize.value else stepSize.toPx()
+        val best = findDisplayFontSize(
+            minValue = minValue,
+            maxValue = maxValue,
+            stepValue = stepValue,
+        ) { candidate ->
+            val fontSize = if (useSp) candidate.sp else candidate.toSp()
+            doesDisplayLayoutFit(text.text, performLayout(constraints, text, fontSize), targetMaxLines)
+        }
+        return if (useSp) best.sp else best.toSp()
+    }
+}
+
+internal fun findDisplayFontSize(
+    minValue: Float,
+    maxValue: Float,
+    stepValue: Float,
+    fits: (Float) -> Boolean,
+): Float {
+    if (stepValue <= 0f || minValue >= maxValue) return maxValue
+    if (fits(maxValue)) return maxValue
+
+    val maxSteps = floor((maxValue - minValue) / stepValue).toInt()
+    if (maxSteps <= 0) return minValue
+
+    var low = 0
+    var high = if (minValue + maxSteps * stepValue >= maxValue) maxSteps - 1 else maxSteps
+    var best = 0
+    while (low <= high) {
+        val mid = (low + high) ushr 1
+        if (fits(minValue + mid * stepValue)) {
+            best = mid
+            low = mid + 1
+        } else {
+            high = mid - 1
+        }
+    }
+    return minValue + best * stepValue
+}
+
+internal fun resolveTargetMaxLines(text: String, maxLines: Int): Int {
+    val explicitLines = text.count { it == '\n' } + 1
+    return if (explicitLines > 1) minOf(maxLines, explicitLines) else maxLines
+}
+
+internal fun doesDisplayLayoutFit(
+    text: String,
+    layoutResult: TextLayoutResult,
+    targetMaxLines: Int,
+): Boolean {
+    if (layoutResult.hasVisualOverflow) return false
+    val lineCount = layoutResult.lineCount
+    if (lineCount > 0 && layoutResult.isLineEllipsized(lineCount - 1)) return false
+    if (lineCount > targetMaxLines) return false
+    return !hasMidWordWrap(text, layoutResult)
+}
+
+internal fun hasMidWordWrap(text: String, layoutResult: TextLayoutResult): Boolean {
+    for (lineIndex in 1 until layoutResult.lineCount) {
+        val start = layoutResult.getLineStart(lineIndex)
+        if (start <= 0 || start >= text.length) continue
+        if (text[start - 1].isLetterOrDigit() && text[start].isLetterOrDigit()) {
+            return true
+        }
+    }
+    return false
 }
 
 @Composable
