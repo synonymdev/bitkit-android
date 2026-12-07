@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -214,6 +215,19 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             modifier = Modifier
                 .weight(1f, fill = false)
                 .align(Alignment.CenterHorizontally)
+                // With no height left (a short split-screen window) aspectRatio measures past its slot,
+                // and the art would draw over the top bar: leave it out when it does not fit.
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    // measuredWidth/Height: width and height are already clamped to the constraints.
+                    val fits = placeable.measuredWidth <= constraints.maxWidth &&
+                        placeable.measuredHeight <= constraints.maxHeight
+                    if (fits) {
+                        layout(placeable.width, placeable.height) { placeable.place(0, 0) }
+                    } else {
+                        layout(0, 0) {}
+                    }
+                }
                 // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
                 .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
         )
