@@ -323,7 +323,8 @@ fun ReceiveQrScreen(
             request = invoicesByTab[selectedTab],
             hasInvoiceError = walletState.hasReceiveInvoiceError,
             isUpdating = walletState.isReceiveInvoiceUpdating,
-        )
+        ),
+        isUpdating = walletState.isReceiveInvoiceUpdating && selectedTab.usesLightningInvoice(),
     )
 
     if (selectedTab == ReceiveTab.USDT) {
