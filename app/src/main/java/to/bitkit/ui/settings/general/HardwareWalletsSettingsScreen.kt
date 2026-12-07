@@ -213,7 +213,8 @@ private fun EmptyState(modifier: Modifier = Modifier) {
             contentDescription = null,
             modifier = Modifier
                 .weight(1f, fill = false)
-                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
+                // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
                 .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
         )
         VerticalSpacer(64.dp)
