@@ -393,7 +393,7 @@ private fun CrossChainRoutePair.describe(): String {
     val limits = btcLimits()?.let {
         " min=${it.minAmount} sat ($${cents(it.minUsdCents)}) max=${it.maxAmount ?: "-"} sat ($${cents(it.maxUsdCents)})"
     } ?: " (no BTC source)"
-    return "$provider $chain/$asset chainId=$chainId contract=$contractAddress$limits"
+    return "$provider $chain/$asset chainId=$chainId contract=$contractAddress exactOut=$exactOutEligible delivery=$deliveryMethods$limits"
 }
 
 private fun cents(value: ULong?): String = value?.let { BigDecimal(it.toLong()).movePointLeft(2).toPlainString() } ?: "?"
