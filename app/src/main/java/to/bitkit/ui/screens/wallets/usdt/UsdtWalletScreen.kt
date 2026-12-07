@@ -48,6 +48,7 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtTransfer
 import com.synonym.bitkitcore.UsdtTransferStatus
 import com.synonym.bitkitcore.usdtFormatAmount
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.models.NewTransactionSheetDetails
@@ -72,6 +73,7 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityGroupTitleResource
 import to.bitkit.ui.screens.wallets.receive.ReceiveTab
+import to.bitkit.ui.screens.wallets.send.SendFundingSourceButton
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.UiConstants
 import to.bitkit.ui.shared.modifiers.clickableAlpha
@@ -79,6 +81,10 @@ import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.blockPointerInputPassthrough
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import to.bitkit.viewmodels.SendFundingOption
+import to.bitkit.viewmodels.SendFundingSource
+import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendUiState
 import kotlin.time.Duration.Companion.seconds
 
 @Composable
@@ -116,6 +122,7 @@ fun UsdtWalletScreen(
     initialTransferId: String? = null,
     initialRecipient: String = "",
     initialAmount: String = "",
+    onActivityDetail: (String) -> Unit = {},
     viewModel: UsdtViewModel = hiltViewModel()
 ) {
     val app = appViewModel
@@ -138,6 +145,7 @@ fun UsdtWalletScreen(
     val isAmountFixed = fixedAmountRecipient != null
     var maximumAmount by rememberSaveable { mutableStateOf<String?>(null) }
     val destinations by viewModel.destinations.collectAsStateWithLifecycle()
+    val sparkSendableSats by viewModel.spendingSendableSats.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf(UsdtDestination.ARBITRUM) }
     InitialUsdtQuoteEffect(
         payment = InitialUsdtPayment(page, recipient, amount, destination, hasQuote = state.quote != null),
@@ -309,8 +317,13 @@ fun UsdtWalletScreen(
                         amountEditable = !isAmountFixed,
                         isScannedAmount = isAmountFixed,
                         onDetails = {
+                            // A Spending payment has no USDT quote, so only its activity opens.
                             selectedTransferId = state.quote?.id
                             dismiss()
+                            state.spendingPayment?.id?.let(onActivityDetail)
+                        },
+                        fundingSource = usdtPaySourceSlot(state, sparkSendableSats) {
+                            viewModel.selectSource(it, recipient, amount, destination)
                         },
                     )
                 }
@@ -444,6 +457,49 @@ internal fun UsdtCoinIllustration(modifier: Modifier = Modifier) {
         painterResource(R.drawable.tether_coin),
         contentDescription = null,
         modifier = modifier.size(256.dp).offset(y = 32.dp)
+    )
+}
+
+/** The review's funding source slot: the USDT/Spending picker while Spending can pay, else none. */
+private fun usdtPaySourceSlot(
+    state: UsdtSendState,
+    spendingSats: ULong,
+    onSelect: (UsdtPaySource) -> Unit,
+): (@Composable () -> Unit)? {
+    if (!state.canPayFromSpending && state.source != UsdtPaySource.SPENDING) return null
+    return {
+        UsdtPaySourceButton(
+            source = state.source,
+            spendingSats = spendingSats,
+            enabled = !state.busy && !state.submitted,
+            onSelect = onSelect,
+        )
+    }
+}
+
+/** Pays a USDT address from USDT or from Spending, in the existing funding source picker. */
+@Composable
+private fun UsdtPaySourceButton(
+    source: UsdtPaySource,
+    spendingSats: ULong,
+    enabled: Boolean,
+    onSelect: (UsdtPaySource) -> Unit,
+) {
+    val uiState = remember(source, spendingSats) {
+        SendUiState(
+            canSwitchFundingSource = true,
+            fundingOptions = persistentListOf(
+                SendFundingOption(SendFundingSource.Usdt, enabled = true),
+                SendFundingOption(SendFundingSource.Spending, balance = spendingSats, enabled = true),
+            ),
+            paykitUsesUsdt = source == UsdtPaySource.USDT,
+            payMethod = SendMethod.LIGHTNING,
+        )
+    }
+    SendFundingSourceButton(
+        uiState = uiState,
+        onClick = { onSelect(if (it == SendFundingSource.Spending) UsdtPaySource.SPENDING else UsdtPaySource.USDT) },
+        interactionsEnabled = enabled,
     )
 }
 

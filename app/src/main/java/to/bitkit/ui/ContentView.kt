@@ -1397,12 +1397,17 @@ private fun NavGraphBuilder.home(
         UsdtDepositsScreen(onBack = { navController.popBackStack() })
     }
     composableWithDefaultTransitions<Routes.UsdtActivity> { entry ->
-        UsdtWalletScreen(onBack = {
-            navController.popBackStack()
-        }, initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId)
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     deepLinkableComposable<Routes.UsdtWallet> {
-        UsdtWalletScreen(onBack = { navController.popBackStack() })
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     composableWithDefaultTransitions<Routes.UsdtPayment> { entry ->
         val payment = entry.toRoute<Routes.UsdtPayment>()
@@ -1410,6 +1415,7 @@ private fun NavGraphBuilder.home(
             onBack = { navController.popBackStack() },
             initialRecipient = payment.recipient,
             initialAmount = payment.amount,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
         )
     }
     deepLinkableComposable<Routes.Savings> {

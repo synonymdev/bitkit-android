@@ -4,6 +4,7 @@ import androidx.annotation.StringRes
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import breez_sdk_spark.CrossChainRoutePair
 import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.bitkitcore.UsdtPaymentRequest
@@ -15,12 +16,17 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -29,24 +35,47 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.env.Env
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAmountError
+import to.bitkit.models.PaykitAsset
 import to.bitkit.models.USat
+import to.bitkit.models.safe
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.PaykitPaymentRequestError
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.UsdtSelfSendError
+import to.bitkit.repositories.UsdtSpendingError
+import to.bitkit.repositories.UsdtSpendingPayment
+import to.bitkit.repositories.UsdtSpendingQuote
 import to.bitkit.repositories.parseUsdtPaymentRequest
+import to.bitkit.repositories.paykitRate
+import to.bitkit.repositories.satsToUsdt
+import to.bitkit.repositories.usdtToSats
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.SanityWarning
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
 class UsdtViewModel @Inject constructor(
     private val repo: UsdtRepo,
     private val settingsStore: SettingsStore,
+    private val sparkRepo: SparkRepo,
+    private val currencyRepo: CurrencyRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "UsdtViewModel"
+
+        /** How often a submitted payment from Spending is read again while Orchestra delivers it. */
+        private val SPENDING_POLL_INTERVAL = 10.seconds
+
+        /** A quote with less time left than this, in seconds, is quoted again rather than reused. */
+        private const val QUOTE_REUSE_MARGIN_SECS = 5u
     }
 
     val destinations = flow {
@@ -60,6 +89,13 @@ class UsdtViewModel @Inject constructor(
     )
 
     val wallet = repo.state
+
+    /** What Spending can send now, which the source picker shows as its balance. */
+    val spendingSendableSats = sparkRepo.state.map { it.sendableSats }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        sparkRepo.state.value.sendableSats,
+    )
     fun consumeReceipt(id: String) = repo.consumeReceipt(id)
     val settings = settingsStore.data.catch {
         if (it is CancellationException) throw it
@@ -80,6 +116,12 @@ class UsdtViewModel @Inject constructor(
     private var maximumQuote: UsdtQuote? = null
     private var preparedQuote: PreparedQuote? = null
     private var submissionFailureGeneration: Long? = null
+    private var maximumSpendingQuote: UsdtSpendingQuote? = null
+    private var preparedSpendingQuote: UsdtSpendingQuote? = null
+    private var spendingRoute: SpendingRoute? = null
+    private var isSendingFromSpending = false
+    private var spendingTracking: Job? = null
+    private var refundRequested = false
     val state = _state.asStateFlow()
 
     var isSendPresented: Boolean
@@ -143,7 +185,27 @@ class UsdtViewModel @Inject constructor(
 
     fun quote(recipient: String, amount: String, destination: UsdtDestination) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
-        _state.update { UsdtSendState(busy = true, refreshError = it.refreshError) }
+        _state.update { it.reset(busy = true) }
+        // Paying from USDT doesn't wait for the route lookup, which only decides whether the review offers Spending.
+        val spendingOption = async { canPayFromSpending(recipient, destination) }
+        if (_state.value.source == UsdtPaySource.SPENDING) {
+            val canPayFromSpending = spendingOption.await()
+            _state.update {
+                it.copy(
+                    canPayFromSpending = canPayFromSpending,
+                    source = if (canPayFromSpending) UsdtPaySource.SPENDING else UsdtPaySource.USDT,
+                )
+            }
+            if (canPayFromSpending) {
+                quoteSpending(recipient, amount, destination)
+                return@launch
+            }
+        } else {
+            launch {
+                val canPayFromSpending = spendingOption.await()
+                _state.update { it.copy(canPayFromSpending = canPayFromSpending) }
+            }
+        }
         val maximum = maximumQuote?.takeIf {
             it.recipient == recipient && it.destination == destination && usdtFormatAmount(it.amount) == amount
         }
@@ -178,8 +240,18 @@ class UsdtViewModel @Inject constructor(
         onAmount: (String) -> Unit,
     ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
-        _state.update { UsdtSendState(busy = true, preparingMaximum = true, refreshError = it.refreshError) }
+        _state.update { it.reset(busy = true, preparingMaximum = true) }
         preparedQuote = null
+        if (_state.value.source == UsdtPaySource.SPENDING) {
+            quoteSpendingMaximum(recipient, destination)
+                .onSuccess { quote ->
+                    maximumSpendingQuote = quote
+                    onAmount(usdtFormatAmount(quote.usdtAmount))
+                    _state.update { it.copy(busy = false, preparingMaximum = false) }
+                }
+                .onFailure { error -> _state.update { it.failedQuote(error, preparingMaximum = false) } }
+            return@launch
+        }
         repo.quoteMaximum(recipient, destination)
             .onSuccess { quote ->
                 maximumQuote = quote
@@ -215,6 +287,10 @@ class UsdtViewModel @Inject constructor(
     fun confirm() = viewModelScope.launch {
         if (_state.value.busy || _state.value.submitted) return@launch
         if (_state.value.warning != null || _state.value.authenticationRequired) return@launch
+        _state.value.spendingQuote?.let {
+            confirmSpending(it)
+            return@launch
+        }
         val quote = _state.value.quote ?: return@launch
         _state.update { it.copy(busy = true) }
         var paymentSettings: SettingsData? = null
@@ -251,13 +327,35 @@ class UsdtViewModel @Inject constructor(
 
     fun authenticationVerified() {
         if (_state.value.authenticationRequired) {
+            _state.value.spendingQuote?.let {
+                _state.update { state -> state.copy(authenticationRequired = false) }
+                sendSpending(it)
+                return
+            }
             val quote = _state.value.quote ?: return
             _state.update { it.copy(authenticationRequired = false) }
             send(quote)
         }
     }
     fun cancelAuthentication() = _state.update { it.copy(authenticationRequired = false) }
-    fun edit() = _state.update { UsdtSendState(refreshError = it.refreshError) }
+    fun edit() {
+        spendingTracking?.cancel()
+        _state.update { it.reset() }
+    }
+
+    /**
+     * Pays from [source] instead, dropping the quote and quoting again. Spending is offered only where
+     * [UsdtSendState.canPayFromSpending].
+     */
+    fun selectSource(source: UsdtPaySource, recipient: String, amount: String, destination: UsdtDestination) {
+        val state = _state.value
+        if (state.source == source || !state.canQuote) return
+        if (source == UsdtPaySource.SPENDING && !state.canPayFromSpending) return
+        maximumQuote = null
+        maximumSpendingQuote = null
+        _state.update { it.copy(source = source) }
+        quote(recipient, amount, destination)
+    }
 
     /** Keeps the reviewed quote when a warning is declined; the warning shows again on the next swipe. */
     fun dismissWarning() = _state.update { it.copy(warning = null) }
@@ -301,6 +399,186 @@ class UsdtViewModel @Inject constructor(
 
     private data class PreparedQuote(val quote: UsdtQuote, val amount: String, val sender: String)
 
+    private data class SpendingRoute(
+        val recipient: String,
+        val destination: UsdtDestination,
+        val route: CrossChainRoutePair?,
+    )
+
+    /**
+     * Whether Spending can pay [recipient] on [destination]: never for a Paykit payment, which settles with a proof an
+     * Orchestra delivery can't give, and only while Spark can send and a route pays that network.
+     */
+    private suspend fun canPayFromSpending(recipient: String, destination: UsdtDestination): Boolean {
+        if (requiresPaymentContext || !sparkRepo.canPayUsdt()) return false
+        return spendingRoute(recipient, destination) != null
+    }
+
+    private suspend fun spendingRoute(recipient: String, destination: UsdtDestination): CrossChainRoutePair? {
+        spendingRoute?.takeIf { it.recipient == recipient && it.destination == destination }?.let { return it.route }
+        val route = sparkRepo.usdtRoute(recipient, destination)
+            .onFailure { Logger.warn("Failed to load the USDT route from Spending", it, context = TAG) }
+            .getOrNull()
+        // A failed read is asked again on the next quote.
+        if (route != null) spendingRoute = SpendingRoute(recipient, destination, route)
+        return route
+    }
+
+    private suspend fun quoteSpending(recipient: String, amount: String, destination: UsdtDestination) {
+        val now = nowTimestamp().epochSecond.toULong() + QUOTE_REUSE_MARGIN_SECS
+        val maximum = maximumSpendingQuote?.takeIf {
+            it.recipient == recipient && it.destination == destination && usdtFormatAmount(it.usdtAmount) == amount
+        }
+        val reusable = preparedSpendingQuote?.takeIf {
+            it.recipient == recipient && it.destination == destination && usdtFormatAmount(it.usdtAmount) == amount &&
+                (it.expiresAt ?: 0uL) > now
+        }
+        preparedSpendingQuote = null
+        val result = when {
+            maximum == null -> {
+                maximumSpendingQuote = null
+                reusable?.let { Result.success(it) } ?: runSuspendCatching {
+                    val route = spendingRoute(recipient, destination) ?: throw UsdtSpendingError.Unavailable()
+                    val usdtAmount = PaykitAmount.parseInput(PaykitAsset.USDT, amount).atomic
+                    val sats = usdtToSats(amount, currencyRepo.currencyState.value.paykitRate, nowMillis())
+                    sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount, sats).getOrThrow()
+                }
+            }
+            (maximum.expiresAt ?: 0uL) > now -> Result.success(maximum)
+            else -> quoteSpendingMaximum(recipient, destination).onSuccess { maximumSpendingQuote = it }
+        }
+        result.onSuccess { quote ->
+            if (!quote.isMaximum) preparedSpendingQuote = quote
+            _state.update { it.copy(spendingQuote = quote, busy = false) }
+        }.onFailure { error ->
+            Logger.warn("Failed to quote USDT from Spending with '${error.javaClass.simpleName}'", context = TAG)
+            _state.update { it.failedQuote(error) }
+        }
+    }
+
+    /** Quotes all of Spending, its fees included, for the USDT it is worth now, rounded down. */
+    private suspend fun quoteSpendingMaximum(
+        recipient: String,
+        destination: UsdtDestination,
+    ): Result<UsdtSpendingQuote> = runSuspendCatching {
+        val route = spendingRoute(recipient, destination) ?: throw UsdtSpendingError.Unavailable()
+        val sats = sparkRepo.state.value.sendableSats
+        val usdtAmount = satsToUsdt(sats, currencyRepo.currencyState.value.paykitRate, nowMillis())
+        sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount, sats, isMaximum = true).getOrThrow()
+    }
+
+    private suspend fun confirmSpending(quote: UsdtSpendingQuote) {
+        _state.update { it.copy(busy = true) }
+        var paymentSettings: SettingsData? = null
+        try {
+            readPaymentSettings { paymentSettings = it }
+        } finally {
+            _state.update { if (it.spendingQuote?.id == quote.id) it.copy(busy = false) else it }
+        }
+        val settings = paymentSettings ?: return
+        if (_state.value.spendingQuote?.id != quote.id) return
+        val transferFee = runCatching {
+            satsToUsdt(quote.transferFeeSats, currencyRepo.currencyState.value.paykitRate, nowMillis())
+        }.getOrDefault(0uL)
+        val warnings = quote.warnings(sparkRepo.state.value.sendableSats, settings.enableSendAmountWarning, transferFee)
+        val warning = warnings.firstOrNull { it !in _state.value.confirmedWarnings }
+        if (warning != null) {
+            _state.update { it.copy(warning = warning) }
+            return
+        }
+        if (settings.requiresPaymentAuth) {
+            _state.update { it.copy(authenticationRequired = true) }
+        } else {
+            sendSpending(quote)
+        }
+    }
+
+    /** Sends [quote] once: a second swipe, or a send racing this one, sends nothing. */
+    private fun sendSpending(quote: UsdtSpendingQuote) = viewModelScope.launch {
+        val state = _state.value
+        if (state.spendingQuote?.id != quote.id || state.busy || state.submitted || isSendingFromSpending) {
+            return@launch
+        }
+        isSendingFromSpending = true
+        maximumSpendingQuote = null
+        preparedSpendingQuote = null
+        _state.update { it.copy(busy = true, error = null) }
+        try {
+            sparkRepo.sendUsdt(quote)
+                .onSuccess { payment ->
+                    requotedExpiredSubmission = false
+                    _state.update { it.copy(busy = false, submitted = true, spendingPayment = payment) }
+                    trackSpending(payment.id)
+                }
+                .onFailure { error ->
+                    Logger.warn("Failed to send USDT from Spending with '${error.javaClass.simpleName}'", context = TAG)
+                    if (error is UsdtSpendingError.QuoteExpired && !requotedExpiredSubmission) {
+                        requotedExpiredSubmission = true
+                        _state.update { it.copy(busy = false, spendingQuote = null) }
+                        requoteSpending(quote)
+                        return@onFailure
+                    }
+                    _state.update { it.failedQuote(error) }
+                }
+        } finally {
+            isSendingFromSpending = false
+        }
+    }
+
+    /** Replaces the expired [expired] and keeps the review, telling the user to check the new fee and swipe again. */
+    private suspend fun requoteSpending(expired: UsdtSpendingQuote) {
+        _state.update { it.copy(busy = true) }
+        val result = if (expired.isMaximum) {
+            quoteSpendingMaximum(expired.recipient, expired.destination)
+        } else {
+            runSuspendCatching {
+                val route = spendingRoute(expired.recipient, expired.destination)
+                    ?: throw UsdtSpendingError.Unavailable()
+                val sats = usdtToSats(
+                    usdtFormatAmount(expired.usdtAmount),
+                    currencyRepo.currencyState.value.paykitRate,
+                    nowMillis(),
+                )
+                sparkRepo.quoteUsdt(expired.recipient, expired.destination, route, expired.usdtAmount, sats)
+                    .getOrThrow()
+            }
+        }
+        result.onSuccess { quote ->
+            _state.update {
+                it.copy(spendingQuote = quote, busy = false, error = R.string.usdt__error_quote_refreshed)
+            }
+        }.onFailure { error -> _state.update { it.failedQuote(error) } }
+    }
+
+    /** Follows payment [id] as Spark reports it, and reads it again while Orchestra delivers it. */
+    private fun trackSpending(id: String) {
+        spendingTracking?.cancel()
+        refundRequested = false
+        spendingTracking = viewModelScope.launch {
+            val updates = launch {
+                sparkRepo.usdtSpendingPayments.filter { it.id == id }.collect { onSpendingPayment(it) }
+            }
+            while (_state.value.spendingPayment?.isSettled != true) {
+                delay(SPENDING_POLL_INTERVAL)
+                sparkRepo.usdtSpendingPayment(id)
+                    .onSuccess { onSpendingPayment(it) }
+                    .onFailure { Logger.warn("Failed to read USDT payment '$id' from Spending", it, context = TAG) }
+            }
+            updates.cancel()
+        }
+    }
+
+    private suspend fun onSpendingPayment(payment: UsdtSpendingPayment) {
+        _state.update {
+            if (it.spendingPayment?.id != payment.id) return@update it
+            // An update without Orchestra's details keeps the ones already read.
+            it.copy(spendingPayment = payment.copy(transfer = payment.transfer ?: it.spendingPayment.transfer))
+        }
+        if (payment.transfer?.status != CrossChainTransferRecordStatus.REFUND_NEEDED || refundRequested) return
+        refundRequested = true
+        sparkRepo.refundPendingConversions()
+    }
+
     private fun send(quote: UsdtQuote) = viewModelScope.launch {
         if (_state.value.quote?.id != quote.id) return@launch
         if (_state.value.busy) return@launch
@@ -336,10 +614,18 @@ class UsdtViewModel @Inject constructor(
     }
 }
 
+/** Where a USDT payment is paid from: the USDT wallet, or Spending's bitcoin through Orchestra. */
+enum class UsdtPaySource { USDT, SPENDING }
+
 @Stable
 data class UsdtSendState(
     val preparingMaximum: Boolean = false,
     val quote: UsdtQuote? = null,
+    val source: UsdtPaySource = UsdtPaySource.USDT,
+    /** Spending can pay this address on its network, so the review offers it. */
+    val canPayFromSpending: Boolean = false,
+    val spendingQuote: UsdtSpendingQuote? = null,
+    val spendingPayment: UsdtSpendingPayment? = null,
     val busy: Boolean = false,
     val submitted: Boolean = false,
     val retryingRecovery: Boolean = false,
@@ -355,6 +641,23 @@ data class UsdtSendState(
 ) {
     val canQuote: Boolean
         get() = !busy && !submitted && !authenticationRequired && warning == null
+
+    /** A fresh state for the next quote, which keeps the source picked and whether Spending can pay. */
+    fun reset(busy: Boolean = false, preparingMaximum: Boolean = false) = UsdtSendState(
+        busy = busy,
+        preparingMaximum = preparingMaximum,
+        refreshError = refreshError,
+        source = source,
+        canPayFromSpending = canPayFromSpending,
+    )
+
+    fun failedQuote(error: Throwable, preparingMaximum: Boolean = this.preparingMaximum) = copy(
+        error = error.messageResource(),
+        errorAmount = error.bridgeLimit(),
+        busy = false,
+        preparingMaximum = preparingMaximum,
+        spendingQuote = null,
+    )
 
     fun submissionError(status: UsdtTransferStatus?): Int? {
         if (status == null || status == UsdtTransferStatus.CONFIRMED) return null
@@ -372,8 +675,34 @@ private fun UsdtQuote.warnings(balance: ULong?, warnOver100: Boolean): List<Sani
     if (totalCost > amount / 2u) add(SanityWarning.FEE_OVER_HALF_VALUE)
 }
 
+/**
+ * The send warnings of a payment from Spending, as a regular Spending send checks them, in USDT base units:
+ * [transferFee] is Spark's transfer fee at the current price.
+ */
+internal fun UsdtSpendingQuote.warnings(
+    sendableSats: ULong,
+    warnOver100: Boolean,
+    transferFee: ULong,
+): List<SanityWarning> = buildList {
+    if (debitSats > sendableSats / 2u) add(SanityWarning.OVER_HALF_BALANCE)
+    if (warnOver100 && usdtAmount > 100_000_000u) add(SanityWarning.VALUE_OVER_100_USD)
+    val totalFee = fee.safe() + transferFee.safe()
+    if (totalFee > usdtAmount / 2u) add(SanityWarning.FEE_OVER_HALF_VALUE)
+    if (totalFee > 10_000_000u) add(SanityWarning.FEE_OVER_10_USD)
+}
+
+/** Whether Orchestra's delivery of this payment ended, as delivered, failed or refunded. */
+internal val UsdtSpendingPayment.isSettled: Boolean
+    get() = isFailed || transfer?.status in setOf(
+        CrossChainTransferRecordStatus.COMPLETED,
+        CrossChainTransferRecordStatus.FAILED,
+        CrossChainTransferRecordStatus.REFUNDED,
+    )
+
 @StringRes
 internal fun Throwable.messageResource(): Int = when (this) {
+    is UsdtSpendingError -> messageResource()
+    is PaykitAmountError -> messageResource()
     is PaykitPaymentRequestError.RequestExpired -> R.string.wallet__payment_request_expired
     is PaykitPaymentRequestError -> R.string.wallet__payment_request_unavailable
     is UsdtSelfSendError -> R.string.usdt__error_self_send
@@ -416,7 +745,30 @@ internal fun Throwable.messageResource(): Int = when (this) {
     else -> R.string.usdt__error_network
 }
 
+@StringRes
+private fun PaykitAmountError.messageResource(): Int = when (this) {
+    PaykitAmountError.InvalidAmount -> R.string.usdt__error_amount
+    PaykitAmountError.RateUnavailable -> R.string.wallet__payment_request_rate_unavailable
+}
+
+@StringRes
+private fun UsdtSpendingError.messageResource(): Int = when (this) {
+    is UsdtSpendingError.Unavailable -> R.string.usdt__error_route
+    is UsdtSpendingError.AmountOutOfRange -> when {
+        boundUsdCents != null && isTooSmall -> R.string.usdt__deposit_minimum
+        boundUsdCents != null -> R.string.usdt__deposit_maximum
+        isTooSmall -> R.string.usdt__error_bridge_minimum
+        else -> R.string.usdt__error_bridge_maximum
+    }
+    is UsdtSpendingError.RouteUnavailable -> R.string.usdt__error_bridge_liquidity
+    is UsdtSpendingError.InsufficientFunds -> R.string.usdt__error_balance_spending
+    is UsdtSpendingError.QuoteExpired -> R.string.usdt__error_expired
+    is UsdtSpendingError.Pending -> R.string.usdt__error_pending
+    is UsdtSpendingError.RateUnavailable -> R.string.wallet__payment_request_rate_unavailable
+}
+
 private fun Throwable.bridgeLimit(): String? = when (this) {
+    is UsdtSpendingError.AmountOutOfRange -> boundUsdCents?.toString()?.usdCents()
     is UsdtException.BridgeAmountBelowMinimum -> minUsdCents?.usdCents()
     is UsdtException.BridgeAmountAboveMaximum -> maxUsdCents?.usdCents()
     else -> null

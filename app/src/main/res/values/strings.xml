@@ -1432,6 +1432,7 @@
     <string name="usdt__bridge_provider">Bridge</string>
     <string name="usdt__bridge_reference">Bridge reference</string>
     <string name="usdt__bridge_refunded_description">USDT was returned to your wallet. See details for the refunded amount.</string>
+    <string name="usdt__bridge_refunded_description_spending">The payment was returned to Spending.</string>
     <string name="usdt__bridge_submitted_description">Your payment is pending. You can track confirmation and cross-network delivery in Activity.</string>
     <string name="usdt__camera_permission_description">Allow camera access to scan USDT payment QR codes.</string>
     <string name="usdt__confirmed">Confirmed</string>
@@ -1478,6 +1479,7 @@
     <string name="usdt__error_amount">Enter a valid amount with up to 6 decimal places.</string>
     <string name="usdt__error_backup">Unable to back up this payment. The same signed payment will retry automatically when backup is available. Closing this screen does not cancel it.</string>
     <string name="usdt__error_balance">Not enough USDT to cover the amount and fees.</string>
+    <string name="usdt__error_balance_spending">Not enough in Spending to cover the amount and fees.</string>
     <string name="usdt__error_bridge_amount">Amount too small to cover bridge costs. Try a larger amount.</string>
     <string name="usdt__error_bridge_liquidity">This route cannot complete the transfer right now. Try another network or try again later.</string>
     <string name="usdt__error_bridge_maximum">Amount is above this route’s maximum. Try a smaller amount.</string>
@@ -1536,6 +1538,7 @@
     <string name="usdt__sent">Sent</string>
     <string name="usdt__sent_title">Sent USDT</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
+    <string name="usdt__spending_debit">Spending debit</string>
     <string name="usdt__submitted">Payment submitted</string>
     <string name="usdt__submitted_description">Your payment is being processed. You can track its status in Activity.</string>
     <string name="usdt__to_address">To address</string>
