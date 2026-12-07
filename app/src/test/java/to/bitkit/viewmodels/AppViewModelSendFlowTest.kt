@@ -10569,17 +10569,17 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
         whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
         whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
-        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(activityRepo.syncLdkNodePayments()).thenReturn(Result.success(Unit))
         whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.LIGHTNING_WALLET, syncedBlockHeight = 100u))
         advanceUntilIdle()
-        verify(lightningRepo, never()).getPayments()
+        verify(activityRepo, never()).syncLdkNodePayments()
 
         emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
         advanceUntilIdle()
-        verify(lightningRepo, atLeastOnce()).getPayments()
+        verify(activityRepo, atLeastOnce()).syncLdkNodePayments()
     }
 
     @Test
