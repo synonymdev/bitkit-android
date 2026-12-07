@@ -85,7 +85,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
-import to.bitkit.models.BlocktankBackupV1
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -3469,54 +3468,6 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
-    }
-
-    @Test
-    fun `starting to observe merges the stored blocktank copy`() = test {
-        stubBackupObservers()
-        stubBackupStatuses(MutableStateFlow(emptyMap()), CompletableDeferred<Unit>().apply { complete(Unit) }) {}
-        val stored = BlocktankBackupV1(createdAt = 1L, orders = emptyList(), cjitEntries = emptyList())
-        whenever { blocktankRepo.mergeStored(any()) }.thenReturn(Result.success(Unit))
-        whenever { vssBackupClient.getObject(BackupCategory.BLOCKTANK.name) }.thenReturn(
-            Result.success(
-                VssItem(
-                    key = BackupCategory.BLOCKTANK.name,
-                    value = json.encodeToString(stored).toByteArray(),
-                    version = 2,
-                )
-            )
-        )
-
-        try {
-            sut.startObservingBackups()
-            runCurrent()
-
-            verifyBlocking(blocktankRepo) { mergeStored(stored) }
-        } finally {
-            sut.stopObservingBackups()
-        }
-    }
-
-    @Test
-    fun `blocktank backup merges the stored copy before uploading its own`() = test {
-        val stored = BlocktankBackupV1(createdAt = 1L, orders = emptyList(), cjitEntries = emptyList())
-        val own = BlocktankBackupV1(createdAt = 2L, orders = emptyList(), cjitEntries = emptyList())
-        whenever { blocktankRepo.mergeStored(any()) }.thenReturn(Result.success(Unit))
-        whenever { blocktankRepo.backupPayload(any()) }.thenReturn(Result.success(own))
-        whenever { vssBackupClient.putMerged(eq(BackupCategory.BLOCKTANK.name), any(), any(), any()) }
-            .doSuspendableAnswer {
-                it.getArgument<suspend (ByteArray) -> Unit>(2)(json.encodeToString(stored).toByteArray())
-                val build = it.getArgument<suspend () -> ByteArray>(3)
-                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
-            }
-        val dataCaptor = argumentCaptor<ByteArray>()
-
-        val result = sut.triggerBackup(BackupCategory.BLOCKTANK)
-
-        assertTrue(result.isSuccess)
-        verifyBlocking(blocktankRepo) { mergeStored(stored) }
-        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.BLOCKTANK.name), dataCaptor.capture()) }
-        assertEquals(own, json.decodeFromString<BlocktankBackupV1>(dataCaptor.firstValue.decodeToString()))
     }
 
     @Test

@@ -169,8 +169,6 @@ class BackupRepo @Inject constructor(
     private val usdtBackupMutex = Mutex()
     private val activityBackupMutex = Mutex()
 
-    private val blocktankBackupMutex = Mutex()
-
     @Volatile
     private var mergeJob: Job? = null
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
@@ -691,12 +689,6 @@ class BackupRepo @Inject constructor(
                     putMetadataBackup()
                     true
                 }
-                BackupCategory.BLOCKTANK -> runSuspendCatching {
-                    blocktankBackupMutex.withLock {
-                        putMerged(category, ::mergeStoredBlocktank) { getBackupDataBytes(category) }
-                    }
-                    true
-                }
                 else -> runSuspendCatching {
                     vssBackupClient.putObject(key = category.name, data = getBackupDataBytes(category)).getOrThrow()
                     true
@@ -919,7 +911,15 @@ class BackupRepo @Inject constructor(
         BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
         BackupCategory.BLOCKTANK -> {
-            val payload = blocktankRepo.backupPayload(createdAt = currentTimeMillis()).getOrThrow()
+            val blocktankState = blocktankRepo.blocktankState.first()
+
+            val payload = BlocktankBackupV1(
+                createdAt = currentTimeMillis(),
+                orders = blocktankState.orders,
+                cjitEntries = blocktankState.cjitEntries,
+                info = blocktankState.info,
+            )
+
             json.encodeToString(payload).toByteArray()
         }
 
@@ -1017,7 +1017,6 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
-            Triple(BackupCategory.BLOCKTANK, blocktankBackupMutex, ::mergeStoredBlocktank),
         )
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
@@ -1062,10 +1061,6 @@ class BackupRepo @Inject constructor(
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
             it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
         }
-    }
-
-    private suspend fun mergeStoredBlocktank(dataBytes: ByteArray) {
-        blocktankRepo.mergeStored(decodeBackup<BlocktankBackupV1>(String(dataBytes))).getOrThrow()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
