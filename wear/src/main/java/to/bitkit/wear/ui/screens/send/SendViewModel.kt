@@ -22,6 +22,7 @@ import to.bitkit.wear.R
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.data.ElapsedClock
 import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BitcoinDisplayUnit
@@ -50,9 +51,10 @@ import kotlin.time.Duration.Companion.seconds
  * and the request is dropped, not kept for when the network returns.
  *
  * QuickPay is asked only for a send the wearer is there for: one priced within [QUICKPAY_WINDOW] of its link, with
- * the app on screen, out of ambient mode and the watch unlocked all the while. The screen's own pause
- * ([onScreenPause]) counts at once: the app's foreground state stops only about 700 ms after the activity, too late
- * for a send that is priced in between, and a leave shorter than that never stops it. A link that waited longer for the
+ * the app on screen, out of ambient mode and the watch unlocked all the while. "On screen" is read from the
+ * activity itself ([ScreenMonitor]): no pause since the link arrived, counted from [Routes.SEND_PAUSES], and resumed
+ * now. The app's foreground state stops only about 700 ms after the activity, too late for a send priced in between,
+ * and never for a shorter leave. A link that waited longer for the
  * wallet, as while it connects, or across a lock, a pause or ambient mode, always ends on the review and the hold,
  * so nothing is ever paid long after the wearer looked away. A wallet that turns offline during that wait ends the
  * flow as above, with no QuickPay and no review. Only the first flow of a link asks: one that Android
@@ -67,6 +69,7 @@ class SendViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val settingsStore: SettingsStore,
     private val foregroundMonitor: ForegroundMonitor,
+    private val screenMonitor: ScreenMonitor,
     private val ambientMonitor: AmbientMonitor,
     private val clock: ElapsedClock,
 ) : ViewModel() {
@@ -99,6 +102,9 @@ class SendViewModel @Inject constructor(
     }
 
     private val input: String = savedStateHandle.get<String>(Routes.SEND_INPUT).orEmpty()
+
+    /** The activity's pauses when the link arrived; any pause after it means the wearer may have left. */
+    private val pausesAtArrival: Long = savedStateHandle.get<Long>(Routes.SEND_PAUSES) ?: 0L
 
     private val _uiState = MutableStateFlow(SendUiState())
     val uiState: StateFlow<SendUiState> = _uiState.asStateFlow()
@@ -177,14 +183,6 @@ class SendViewModel @Inject constructor(
         send(prepared)
     }
 
-    /**
-     * The send screen paused: the wearer may have left, so from now on this link ends on the review and the hold,
-     * also once the screen is back.
-     */
-    fun onScreenPause() {
-        wasAway = true
-    }
-
     /** Closes the flow from a failure's one action. */
     fun onCloseClick() {
         _effects.trySend(SendEffect.Close)
@@ -260,14 +258,18 @@ class SendViewModel @Inject constructor(
         _uiState.value.step !is SendStep.Offline
 
     /**
-     * Whether the wearer was there since the link arrived and still is: the app on screen, not in ambient mode, the
-     * watch never locked, and the wallet never paused after it ran.
+     * Whether the wearer was there since the link arrived and still is: the app on screen, its activity never paused
+     * since the link and resumed now, not in ambient mode, the watch never locked, and the wallet never paused after
+     * it ran.
      */
-    private fun isAttended(): Boolean = !wasAway && isThere(
-        walletRepo.walletState.value.status,
-        foregroundMonitor.isForeground.value,
-        ambientMonitor.isAmbient.value,
-    )
+    private fun isAttended(): Boolean = !wasAway &&
+        screenMonitor.pauses.value == pausesAtArrival &&
+        screenMonitor.isResumed.value &&
+        isThere(
+            walletRepo.walletState.value.status,
+            foregroundMonitor.isForeground.value,
+            ambientMonitor.isAmbient.value,
+        )
 
     private fun isThere(status: WalletStatus, isForeground: Boolean, isAmbient: Boolean): Boolean =
         isForeground && !isAmbient && status != WalletStatus.Locked
