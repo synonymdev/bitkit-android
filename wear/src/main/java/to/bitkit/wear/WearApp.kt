@@ -2,13 +2,21 @@ package to.bitkit.wear
 
 import android.app.Application
 import android.os.StrictMode
+import android.text.format.DateFormat
+import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
 import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.ScreenMonitor
+import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.env.Env
 import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.tile.TileUpdates
 import to.bitkit.wear.utils.Logger
+import java.util.Locale
+import java.util.TimeZone
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -22,20 +30,41 @@ class WearApp : Application() {
     lateinit var screenMonitor: ScreenMonitor
 
     @Inject
-    lateinit var tileUpdates: TileUpdates
+    lateinit var tileUpdates: Lazy<TileUpdates>
 
     /**
-     * Injected here so the link to the phone is attached to its carrier for the whole process: the Data Layer's
+     * Created here so the link to the phone is attached to its carrier for the whole process: the Data Layer's
      * listener service would create it on demand, a carrier that listens by itself would not.
      */
     @Inject
-    lateinit var phoneLinkRepo: PhoneLinkRepo
+    lateinit var phoneLinkRepo: Lazy<PhoneLinkRepo>
+
+    @Inject
+    @IoDispatcher
+    lateinit var ioDispatcher: CoroutineDispatcher
 
     override fun onCreate() {
         if (Env.isDebug) logMainThreadBlocking()
         super.onCreate()
+        // Off the main thread, which a cold start needs for the first frame: building the wallet's singletons for
+        // these two took about 100 ms there, and so did the clock's first time zone and pattern lookups.
+        CoroutineScope(ioDispatcher).launch {
+            warmUpClock()
+            phoneLinkRepo.get()
+            tileUpdates.get().start()
+        }
         if (Env.isDebug) Logger.init { filesDir }
-        tileUpdates.start()
+    }
+
+    /**
+     * Loads the ICU data that the clock at the top of the screen reads on the first frame, so the main thread finds
+     * it cached: the time zone and the hour and minute pattern, in either hour cycle.
+     */
+    private fun warmUpClock() {
+        TimeZone.getDefault()
+        val locale = Locale.getDefault()
+        DateFormat.getBestDateTimePattern(locale, "hm")
+        DateFormat.getBestDateTimePattern(locale, "Hm")
     }
 
     /**

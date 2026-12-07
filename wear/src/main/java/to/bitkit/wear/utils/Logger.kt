@@ -2,7 +2,9 @@ package to.bitkit.wear.utils
 
 import android.util.Log
 import java.io.File
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -51,6 +53,10 @@ object Logger {
         if (hasMessage) ": ${e::class.simpleName}: ${e.message}" else ": ${e::class.simpleName}"
 }
 
+/**
+ * Writes the log on its own thread, where it also reads the clock's time zone and formats each line: the first time
+ * zone lookup loads ICU data, which on a cold start held the main thread about 100 ms.
+ */
 private class LogFileSaver(lazyDirectory: Lazy<File>) {
     companion object {
         /** How many log files are kept, this process's included. */
@@ -62,8 +68,8 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val directory by lazyDirectory
-    private val fileName = "bitkit_${LocalDateTime.now().format(FILE_TIME)}.log"
-    private val file by lazy { File(directory, fileName) }
+    private val startMs = System.currentTimeMillis()
+    private val file by lazy { File(directory, "bitkit_${localTime(startMs).format(FILE_TIME)}.log") }
 
     init {
         executor.execute {
@@ -76,7 +82,10 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
     }
 
     fun save(level: String, line: String) {
-        val text = "${LocalDateTime.now().format(LINE_TIME)} $level $line\n"
-        executor.execute { runCatching { file.appendText(text) } }
+        val atMs = System.currentTimeMillis()
+        executor.execute { runCatching { file.appendText("${localTime(atMs).format(LINE_TIME)} $level $line\n") } }
     }
+
+    private fun localTime(epochMs: Long): LocalDateTime =
+        LocalDateTime.ofInstant(Instant.ofEpochMilli(epochMs), ZoneId.systemDefault())
 }
