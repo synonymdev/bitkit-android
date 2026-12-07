@@ -34,7 +34,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
@@ -78,7 +77,7 @@ import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccent
 
-/** The empty state's Trezor box in the Figma frame: full width (343) by 311, the device's base cropped. */
+/** The empty state's Trezor box in the Figma frame: full width (343) by 311, the whole device fitted inside. */
 private const val EMPTY_ILLUSTRATION_ASPECT_RATIO = 343f / 311f
 
 @Composable
@@ -212,8 +211,6 @@ private fun EmptyState(modifier: Modifier = Modifier) {
         Image(
             painter = painterResource(R.drawable.trezor_angled),
             contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.TopCenter,
             modifier = Modifier
                 .weight(1f, fill = false)
                 .fillMaxWidth()
