@@ -160,7 +160,7 @@ class AppStatusViewModelTest : BaseUnitTest() {
     @Test
     fun `backup subtitle ignores a stale BLOCKTANK sync time`() = test {
         val backupStatuses = mapOf(
-            BackupCategory.BLOCKTANK to BackupItemStatus(synced = System.currentTimeMillis(), required = 1),
+            BackupCategory.BLOCKTANK to BackupItemStatus(synced = 1_700_000_000_000L, required = 1),
         )
         whenever(healthRepo.healthState).thenReturn(MutableStateFlow(AppHealthState(backups = HealthState.READY)))
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))

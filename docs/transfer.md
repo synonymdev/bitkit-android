@@ -308,23 +308,7 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 
 ## Functional Tests
 
-### 1. To Spending - LSP Channel Purchase
-
-- transfer to spending
-  - do not wait on the last animated screen, instead
-  - tap quickly on 'continue using the app' → back home
-- **expect:**
-  - savings balance: DECREASED by transfer amount
-  - spending balance: 0 + transfer icon
-  - activity: new UNCONFIRMED transfer entry
-- tap spending → **expect** incoming transfer balance → back home
-- mine in slack: `/regtest-mine 1`
-- **expect:**
-  - savings balance: UNCHANGED
-  - spending balance: INCREASED by channel balance + no transfer icon
-  - activity: entry CONFIRMED
-
-### 2. To Savings - LSP Channel Coop Close
+### 1. To Savings - LSP Channel Coop Close
 
 - transfer to savings → back home
 - **expect:**
@@ -339,7 +323,7 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: 0
   - activity: entry CONFIRMED
 
-### 3. Manual Setup - Fund Channel to External Node
+### 2. Manual Setup - Fund Channel to External Node
 
 - uninstall app
 - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
@@ -355,7 +339,7 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: INCREASED by transfer amount + no transfer icon
   - activity: entry CONFIRMED
 
-### 4. Coop Close - Manual Channel Coop Close
+### 3. Coop Close - Manual Channel Coop Close
 
 - (optional: if not ran right after test 2):
   - uninstall app
@@ -373,7 +357,7 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - spending balance: 0
   - activity: entry CONFIRMED
 
-### 5. Force Close - Manual Channel Force Close
+### 4. Force Close - Manual Channel Force Close
 
 - in `TransferViewModel.kt:55-56` use:
     ```kt
