@@ -103,7 +103,7 @@ private fun Content(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             BodyM(stringResource(R.string.hardware__pairing_text), color = Colors.White64)
             FillHeight()

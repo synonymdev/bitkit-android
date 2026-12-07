@@ -98,7 +98,7 @@ internal fun HwPairedContent(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             Display(header)
             VerticalSpacer(8.dp)
@@ -148,7 +148,7 @@ internal fun HwPairedContent(
                 onFinish = onFinish,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(horizontal = 32.dp, vertical = 16.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             )
         }
     }
