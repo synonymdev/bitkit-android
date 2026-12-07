@@ -82,7 +82,7 @@ private fun Content(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             Display(stringResource(vendor.foundHeaderRes()).withAccent(accentColor = Colors.Blue))
             VerticalSpacer(8.dp)
@@ -124,7 +124,7 @@ private fun Content(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             SecondaryButton(
                 text = stringResource(R.string.common__cancel),

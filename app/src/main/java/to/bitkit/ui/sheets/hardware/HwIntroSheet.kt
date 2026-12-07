@@ -71,7 +71,7 @@ private fun Content(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
             VerticalSpacer(8.dp)
