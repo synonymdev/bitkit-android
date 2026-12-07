@@ -169,6 +169,8 @@ class BackupRepo @Inject constructor(
     private val usdtBackupMutex = Mutex()
     private val activityBackupMutex = Mutex()
 
+    private val blocktankBackupMutex = Mutex()
+
     @Volatile
     private var mergeJob: Job? = null
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
@@ -424,10 +426,10 @@ class BackupRepo @Inject constructor(
         }
         dataListenerJobs.add(watchOnlyAccountsJob)
 
-        // METADATA - Observe entire CacheStore excluding backup statuses
+        // METADATA - Observe the CacheStore fields the backup carries
         val cacheMetadataJob = scope.launch {
             cacheStore.data
-                .map { it.copy(backupStatuses = mapOf()) }
+                .map { it.withoutDeviceOnlyFields() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -689,6 +691,12 @@ class BackupRepo @Inject constructor(
                     putMetadataBackup()
                     true
                 }
+                BackupCategory.BLOCKTANK -> runSuspendCatching {
+                    blocktankBackupMutex.withLock {
+                        putMerged(category, ::mergeStoredBlocktank) { getBackupDataBytes(category) }
+                    }
+                    true
+                }
                 else -> runSuspendCatching {
                     vssBackupClient.putObject(key = category.name, data = getBackupDataBytes(category)).getOrThrow()
                     true
@@ -911,15 +919,7 @@ class BackupRepo @Inject constructor(
         BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
         BackupCategory.BLOCKTANK -> {
-            val blocktankState = blocktankRepo.blocktankState.first()
-
-            val payload = BlocktankBackupV1(
-                createdAt = currentTimeMillis(),
-                orders = blocktankState.orders,
-                cjitEntries = blocktankState.cjitEntries,
-                info = blocktankState.info,
-            )
-
+            val payload = blocktankRepo.backupPayload(createdAt = currentTimeMillis()).getOrThrow()
             json.encodeToString(payload).toByteArray()
         }
 
@@ -1017,6 +1017,7 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+            Triple(BackupCategory.BLOCKTANK, blocktankBackupMutex, ::mergeStoredBlocktank),
         )
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
@@ -1063,6 +1064,10 @@ class BackupRepo @Inject constructor(
         }
     }
 
+    private suspend fun mergeStoredBlocktank(dataBytes: ByteArray) {
+        blocktankRepo.mergeStored(decodeBackup<BlocktankBackupV1>(String(dataBytes))).getOrThrow()
+    }
+
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
         val migration = migrateCoreOwnedBackupFields(
             String(dataBytes),
@@ -1107,7 +1112,7 @@ class BackupRepo @Inject constructor(
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
-            cache = cacheData,
+            cache = cacheData.withoutDeviceOnlyFields(),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
@@ -1442,7 +1447,7 @@ class BackupRepo @Inject constructor(
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
         val parsed = decodeBackup<MetadataBackupV1>(migration.json)
-        val cleanCache = parsed.cache.resetBip21() // Force address rotation
+        val cleanCache = parsed.cache.resetBip21().withoutDeviceOnlyFields() // Force address rotation
         val restoredIndexKeys = cleanCache.sparkExitNextFundingIndexes.keys
         // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
         val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds

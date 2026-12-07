@@ -520,6 +520,28 @@ data class AppCacheData(
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
 
+    /**
+     * The cache without what only means something on this phone, which the backup leaves out and whose changes
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
+     * Spark withdrawal in flight and the deposits this install sent. The receive address stays, since a restore keeps
+     * it out of reuse.
+     */
+    fun withoutDeviceOnlyFields() = copy(
+        cachedRates = listOf(),
+        bolt11 = "",
+        bolt11PaymentHash = "",
+        bip21 = "",
+        balance = null,
+        usdtDisplayBalance = null,
+        backupStatuses = mapOf(),
+        backgroundReceive = null,
+        pendingSparkWithdrawal = null,
+        sparkSentDeposits = mapOf(),
+        sparkHistoryUnseededSince = null,
+        ldkHistoryUnseededSince = null,
+        sparkRestoredAt = null,
+    )
+
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")
 
     fun invalidateReceiveLightningInvoice() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "")

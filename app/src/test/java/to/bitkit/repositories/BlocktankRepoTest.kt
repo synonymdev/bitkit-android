@@ -368,6 +368,56 @@ class BlocktankRepoTest : BaseUnitTest() {
         assertEquals(entry, sut.getCjitEntry(channelDetails))
     }
 
+    @Test
+    fun `mergeStored adds the orders and CJIT entries Core lacked to the state`() = test {
+        sut = createSut()
+        val known = mock<IcJitEntry> { on { id } doReturn "cjit1" }
+        val stored = mock<IcJitEntry> { on { id } doReturn "cjit2" }
+        val storedOrder = mock<IBtOrder> { on { id } doReturn "order2" }
+        sut.restoreFromBackup(
+            BlocktankBackupV1(createdAt = 0L, orders = listOf(testOrder1), cjitEntries = listOf(known)),
+        )
+        val payload = BlocktankBackupV1(
+            createdAt = 0L,
+            orders = listOf(testOrder1, storedOrder),
+            cjitEntries = listOf(known, stored),
+        )
+        whenever { blocktankService.insertMissing(payload.orders, payload.cjitEntries) }
+            .thenReturn(listOf(storedOrder) to listOf(stored))
+
+        assertTrue(sut.mergeStored(payload).isSuccess)
+
+        assertEquals(listOf("order1", "order2"), sut.blocktankState.value.orders.map { it.id })
+        assertEquals(listOf("cjit1", "cjit2"), sut.blocktankState.value.cjitEntries.map { it.id })
+    }
+
+    @Test
+    fun `mergeStored leaves the state as is when Core held everything`() = test {
+        sut = createSut()
+        sut.restoreFromBackup(BlocktankBackupV1(createdAt = 0L, orders = listOf(testOrder1), cjitEntries = emptyList()))
+        val payload = BlocktankBackupV1(createdAt = 0L, orders = listOf(testOrder1), cjitEntries = emptyList())
+        whenever { blocktankService.insertMissing(payload.orders, payload.cjitEntries) }
+            .thenReturn(emptyList<IBtOrder>() to emptyList())
+
+        assertTrue(sut.mergeStored(payload).isSuccess)
+
+        assertEquals(listOf("order1"), sut.blocktankState.value.orders.map { it.id })
+    }
+
+    @Test
+    fun `backupPayload reads the orders and CJIT entries Core holds`() = test {
+        sut = createSut()
+        val entry = mock<IcJitEntry> { on { id } doReturn "cjit1" }
+        whenever { blocktankService.orders(refresh = false) }.thenReturn(listOf(testOrder1))
+        whenever { blocktankService.cjitEntries(refresh = false) }.thenReturn(listOf(entry))
+
+        val payload = sut.backupPayload(createdAt = 5L).getOrThrow()
+
+        assertEquals(listOf(testOrder1), payload.orders)
+        assertEquals(listOf(entry), payload.cjitEntries)
+        assertEquals(5L, payload.createdAt)
+    }
+
     private fun pendingCjitEntry(): IcJitEntry = mock<IcJitEntry>().apply {
         whenever(channel).thenReturn(null)
         whenever(state).thenReturn(CJitStateEnum.CREATED)

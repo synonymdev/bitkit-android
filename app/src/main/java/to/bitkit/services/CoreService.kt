@@ -2407,6 +2407,20 @@ class BlocktankService(
         upsertInfo(info)
     }
 
+    /** Inserts the [orders] and [cjitEntries] Core lacks in one step on the Core queue, returning those inserted. */
+    suspend fun insertMissing(
+        orders: List<IBtOrder>,
+        cjitEntries: List<IcJitEntry>,
+    ): Pair<List<IBtOrder>, List<IcJitEntry>> = ServiceQueue.CORE.background {
+        val orderIds = getOrders(orderIds = null, filter = null, refresh = false).map { it.id }.toSet()
+        val cjitIds = getCjitEntries(entryIds = null, filter = null, refresh = false).map { it.id }.toSet()
+        val missingOrders = orders.filterNot { it.id in orderIds }
+        val missingCjitEntries = cjitEntries.filterNot { it.id in cjitIds }
+        if (missingOrders.isNotEmpty()) upsertOrders(missingOrders)
+        if (missingCjitEntries.isNotEmpty()) upsertCjitEntries(missingCjitEntries)
+        missingOrders to missingCjitEntries
+    }
+
     suspend fun upsertOrderList(orders: List<IBtOrder>) = ServiceQueue.CORE.background {
         upsertOrders(orders)
     }

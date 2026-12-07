@@ -208,6 +208,36 @@ class BlocktankRepo @Inject constructor(
         Logger.debug("Blocktank state reset", context = TAG)
     }
 
+    /**
+     * The backup of the orders and CJIT entries Core holds, read from Core because a server refresh replaces
+     * [blocktankState] with what it fetched.
+     */
+    suspend fun backupPayload(createdAt: Long): Result<BlocktankBackupV1> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            BlocktankBackupV1(
+                createdAt = createdAt,
+                orders = coreService.blocktank.orders(refresh = false),
+                cjitEntries = coreService.blocktank.cjitEntries(refresh = false),
+                info = _blocktankState.value.info,
+            )
+        }
+    }
+
+    /** Adds the stored orders and CJIT entries Core doesn't hold, as another device may have bought them. */
+    suspend fun mergeStored(payload: BlocktankBackupV1): Result<Unit> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val (orders, cjitEntries) = coreService.blocktank.insertMissing(payload.orders, payload.cjitEntries)
+            if (orders.isEmpty() && cjitEntries.isEmpty()) return@runSuspendCatching
+            _blocktankState.update { current ->
+                current.copy(
+                    orders = (current.orders + orders).distinctBy { it.id }.toImmutableList(),
+                    cjitEntries = (current.cjitEntries + cjitEntries).distinctBy { it.id }.toImmutableList(),
+                )
+            }
+            Logger.info("Merged '${orders.size}' stored orders and '${cjitEntries.size}' CJITs", context = TAG)
+        }
+    }
+
     suspend fun restoreFromBackup(payload: BlocktankBackupV1): Result<Unit> = withContext(bgDispatcher) {
         return@withContext runCatching {
             coreService.blocktank.upsertOrderList(payload.orders)
