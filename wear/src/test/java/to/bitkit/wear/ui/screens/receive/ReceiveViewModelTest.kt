@@ -255,6 +255,28 @@ class ReceiveViewModelTest : BaseUnitTest() {
         assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
     }
 
+    @Test
+    fun `a wallet that fails to start shows the error, and the retry starts it again`() = test {
+        walletState.update { WalletState(WalletStatus.Connecting) }
+        whenever(paymentsRepo.createInvoice()).thenReturn(Result.success(invoice()))
+        whenever(paymentsRepo.awaitPaid(any())).doSuspendableAnswer { awaitCancellation() }
+        val sut = createSut()
+
+        walletState.update { it.copy(status = WalletStatus.Error) }
+
+        assertTrue(sut.uiState.value.isError)
+        verify(paymentsRepo, never()).createInvoice()
+
+        whenever(walletRepo.start()).doSuspendableAnswer {
+            walletState.update { it.copy(status = WalletStatus.Ready) }
+            Result.success(Unit)
+        }
+        sut.onRefreshClick()
+
+        verify(walletRepo).start()
+        assertEquals(BOLT11.uppercase(), sut.uiState.value.qrContent)
+    }
+
     private fun invoice(bolt11: String = BOLT11, lifetime: Long = LIFETIME, hash: String = PAYMENT_HASH) =
         ReceiveInvoice(bolt11, hash, (NOW + lifetime).toULong())
 

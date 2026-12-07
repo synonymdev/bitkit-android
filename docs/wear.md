@@ -169,7 +169,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   again, so a forgotten QR does not hold the screen at full brightness; a tap anywhere on that screen, or waking the watch from
   ambient mode, shows it for another 2 min. The invoice is made once the
   wallet is ready, under the loading ring; a failure shows one line and a retry (`WatchReceiveError`,
-  `WatchReceiveRetry`). An invoice is replaced by a new one a minute before it expires, and it stays on screen until
+  `WatchReceiveRetry`). A wallet that could not start (`WalletStatus.Error`) shows that error at once, and its retry
+  starts the wallet again before it makes the invoice. An invoice is replaced by a new one a minute before it expires, and it stays on screen until
   the new one exists; a replacement that fails is tried again every 5 s meanwhile, and when none exists by then, the
   loading ring, or the error, takes its place as it expires. A replaced invoice is still watched until it expires, so
   a payer who scanned the earlier QR gets the check too. An
@@ -218,7 +219,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     button, "Hold to pay" (`WatchSendHold`).
   - Hold to pay: holding the button fills a ring around the bezel (`HoldToPayRing`, the geometry of `BezelLoading`)
     over 1.2 s, with a light tick (`SegmentTick`) at each quarter and the confirm haptic at the end, and only then
-    the payment goes out. Releasing early empties the ring; a tap never pays. While the wallet connects, locks or
+    the payment goes out. Releasing early empties the ring; a tap never pays. The 1.2 s is
+    timed apart from the ring, so turning animations off on the watch does not shorten the hold. While the wallet connects, locks or
     pauses, the button is disabled under the loading ring.
   - Offline: the app pays only online. A wallet that is offline (`WalletStatus.Offline`) while a request is open and
     its send has not started (on arrival, while it is read or priced, on the amount entry or on review before the
@@ -226,7 +228,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     offline" (`WatchSendOfflineError`), the reject haptic and OK (`WatchSendClose`), which closes the flow. The
     request is dropped, never kept to pay when the network returns, so nothing (QuickPay included) pays it later.
     Once the hold completed and the send started, going offline changes nothing: the send keeps its pending or
-    unknown outcome.
+    unknown outcome. A wallet that could not start (`WalletStatus.Error`) ends the flow the same way, since nothing
+    retries a failed start by itself and the flow would otherwise wait for Ready forever.
     `PaymentsRepo.skipConfirmation` is asked once the send is priced, for a send the wearer is there for: under
     the phone's QuickPay the review and the hold are skipped and the send goes out at once (see QuickPay).
   - Screen readers: a screen reader's wearer cannot hold, and the button's click pays nothing, so the button
@@ -251,7 +254,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
   It is read when Spark connects and after every payment or sync, and the last list stays while Spark is
   disconnected, with its times counted again every minute; a list just read counts from its own time. A tap opens the detail: the amount, the fee of a send, the
   date and time and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`); Spark's list carries no payee or description. With no
-  payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A detail whose payment the list does not
+  payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A wallet that could not start before the
+  first list was read shows "Couldn't load wallet" and a retry that starts it again (`WatchActivityError`,
+  `WatchActivityRetry`). A detail whose payment the list does not
   hold, while it loads or after newer payments pushed it out, shows the dimmed icon (`WatchActivityDetailMissing`).
   Ambient mode hides the amounts.
 - **Settings.** A short list of icon rows: About, Phone settings and Remove wallet. The watch has no settings of

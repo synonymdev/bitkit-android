@@ -21,6 +21,7 @@ import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.env.Env
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BitcoinDisplayUnit
+import to.bitkit.wear.models.ReceiveError
 import to.bitkit.wear.models.ReceiveInvoice
 import to.bitkit.wear.models.WatchPayment
 import to.bitkit.wear.repositories.PaymentsRepo
@@ -77,13 +78,17 @@ class ReceiveViewModel internal constructor(
         refresh()
     }
 
-    /** Makes a new invoice: after an error, and after the last one was paid. */
-    fun onRefreshClick() = refresh()
+    /**
+     * Makes a new invoice: after an error, and after the last one was paid. A wallet whose start failed is started
+     * again first, since nothing else retries it.
+     */
+    fun onRefreshClick() = refresh(isStartNeeded = walletRepo.walletState.value.status == WalletStatus.Error)
 
-    private fun refresh() {
+    private fun refresh(isStartNeeded: Boolean = false) {
         job?.cancel()
         job = viewModelScope.launch {
             _uiState.update { ReceiveUiState(isLoading = true) }
+            if (isStartNeeded) walletRepo.start()
             val paid = CompletableDeferred<WatchPayment>()
             val watcherScope = this
             val rotation = launch { rotate(watcherScope, paid) }
@@ -141,9 +146,10 @@ class ReceiveViewModel internal constructor(
         created
     }
 
-    /** Makes an invoice once the wallet is ready. */
+    /** Makes an invoice once the wallet is ready, or fails at once when the wallet could not start. */
     private suspend fun create(): Result<ReceiveInvoice> {
-        walletRepo.walletState.first { it.status == WalletStatus.Ready }
+        val wallet = walletRepo.walletState.first { it.status == WalletStatus.Ready || it.status == WalletStatus.Error }
+        if (wallet.status == WalletStatus.Error) return Result.failure(ReceiveError.NotReady())
         return paymentsRepo.createInvoice()
     }
 }

@@ -2821,7 +2821,7 @@ class BackupRepoTest : BaseUnitTest() {
         }
         whenever { lightningService.reconcileWatchOnlyAccounts() }.thenAnswer {
             assertTrue(accountsWereRestored)
-            Unit
+            true
         }
 
         val result = sut.performFullRestoreFromLatestBackup()

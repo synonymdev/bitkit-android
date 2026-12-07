@@ -28,12 +28,16 @@ import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import to.bitkit.wear.R
 import to.bitkit.wear.data.SettingsStore
+import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.repositories.WalletRepo
+import to.bitkit.wear.security.DeviceLock
 import to.bitkit.wear.ui.LaunchRequest
 import to.bitkit.wear.ui.MainActivity
 import to.bitkit.wear.ui.screens.home.DisplayAmount
@@ -75,11 +79,22 @@ class BalanceTileService : TileService() {
     @Inject
     lateinit var settingsStore: SettingsStore
 
+    @Inject
+    lateinit var deviceLock: DeviceLock
+
+    @Inject
+    @IoDispatcher
+    lateinit var ioDispatcher: CoroutineDispatcher
+
     override fun onTileRequest(requestParams: RequestBuilders.TileRequest): ListenableFuture<TileBuilders.Tile> =
         SuspendToFutureAdapter.launchFuture {
+            val isLocked = withContext(ioDispatcher) {
+                deviceLock.refresh()
+                deviceLock.isLocked.value
+            }
             val unit = runSuspendCatching { settingsStore.data.first().displayUnit }
                 .getOrDefault(BitcoinDisplayUnit.MODERN)
-            val state = tileState(walletRepo.hasWallet(), walletRepo.walletState.value, unit)
+            val state = tileState(walletRepo.hasWallet(), walletRepo.walletState.value, isLocked, unit)
             TileBuilders.Tile.Builder()
                 .setResourcesVersion(RESOURCES_VERSION)
                 .setFreshnessIntervalMillis(FRESHNESS.inWholeMilliseconds)
