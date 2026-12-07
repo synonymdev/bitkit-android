@@ -1747,6 +1747,21 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `cache hydration marks a cached invoice spark made`() = test {
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE, bolt11PaymentHash = "hash"))
+        )
+        whenever(sparkRepo.madeInvoice(INVOICE, "hash")).thenReturn(true)
+        sut = createSut()
+
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertTrue(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
     fun `setBolt11 leaves a node invoice unmarked`() = test {
         sut.setBolt11(INVOICE)
 

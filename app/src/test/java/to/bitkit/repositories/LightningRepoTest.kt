@@ -3236,7 +3236,10 @@ class LightningRepoTest : BaseUnitTest() {
 
     @Test
     fun `spark takes the invoice while the node is down despite channels left in the state`() = test {
+        startNodeForTesting()
         readyChannelWithInbound(1_000_000uL)
+        sut.setInitNodeLifecycleState()
+        assertTrue(sut.lightningState.value.channels.isNotEmpty())
         whenever(sparkRepo.canReceive()).thenReturn(true)
         whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
 
