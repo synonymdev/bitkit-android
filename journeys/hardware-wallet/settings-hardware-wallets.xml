@@ -27,7 +27,7 @@
       Verify the paired device is listed with its name, a bitcoin balance prefixed with the ₿ symbol, and a green connection indicator on the left
     </action>
     <action>
-      Verify by screenshot that the angled Trezor illustration (blank black screen) sits about 64dp below the device rows, spans the content width with a 16dp inset on each side, and is part of the list, not pinned
+      Verify by screenshot that the angled Trezor illustration (blank black screen) is centred horizontally below the device rows and is part of the list, not pinned (the art has transparent margins, so the visible device is narrower than the screen content)
     </action>
     <action>
       Tap the paired device name on the Hardware Wallets screen
