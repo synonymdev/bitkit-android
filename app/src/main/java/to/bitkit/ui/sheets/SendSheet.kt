@@ -293,6 +293,12 @@ fun SendSheet(
     // Until navigation settles the entry is null, and the sheet shows its start destination
     val isRecipientStep = entry?.destination?.isRecipientStep() ?: isRecipientStep(startDestination)
     val isAmountStep = entry?.destination?.hasRoute<SendRoute.Amount>() ?: (startDestination == SendRoute.Amount)
+    // On the destination, not Amount's composition: Back during Confirm's transition keeps Amount composed. Recorded
+    // before the NavHost, so it runs before Amount's own effects and its first Max quote on return is applied.
+    DisposableEffect(isAmountStep) {
+        if (isAmountStep) appViewModel.onAmountShown()
+        onDispose {}
+    }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
     val shouldShowSyncOverlay = run {
@@ -572,11 +578,6 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.Amount> {
-                    // Before the screen's own effects, so its first Max quote on return is applied
-                    DisposableEffect(Unit) {
-                        appViewModel.onAmountShown()
-                        onDispose {}
-                    }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     SendAmountScreen(
