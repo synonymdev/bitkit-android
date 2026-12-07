@@ -1165,12 +1165,20 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `wallet backup cannot treat unreadable identity as absent`() = test {
+    fun `wallet backup retries an unreadable identity until it reads again`() = test {
+        var readable = false
         whenever(pubkyRepo.hasIdentityForBackup()).doSuspendableAnswer {
-            throw IllegalStateException("keychain unavailable")
+            check(readable) { "keychain unavailable" }
+            false
         }
-        assertTrue(sut.triggerBackup(BackupCategory.WALLET).isFailure)
+        assertIs<BackupIdentityUnavailable>(sut.triggerBackup(BackupCategory.WALLET).exceptionOrNull())
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
+
+        readable = true
+        advanceTimeBy(15_000)
+        runCurrent()
+
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
     }
 
     @Test
@@ -3452,16 +3460,6 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
-    }
-
-    @Test
-    fun `wallet backup treats an unreadable identity record as temporary`() = test {
-        whenever { pubkyRepo.hasIdentityForBackup() }.thenAnswer { throw AppError("keychain unavailable") }
-
-        val failure = sut.triggerBackup(BackupCategory.WALLET).exceptionOrNull()
-
-        assertIs<BackupIdentityUnavailable>(failure)
-        verify(vssBackupClient, never()).putObject(eq(BackupCategory.WALLET.name), any())
     }
 
     @Test
