@@ -3285,6 +3285,8 @@ class BackupRepoTest : BaseUnitTest() {
             bip21 = "bitcoin:bcrt1qaddress",
             sparkRestoredAt = 1L,
             deletedActivities = listOf("activity"),
+            pendingSparkWithdrawal = PendingSparkWithdrawal(address = "bcrt1qcontact", amountSats = 1u, contact = null),
+            sparkSentDeposits = mapOf("txid" to SparkSentDeposit(amountSats = 1u, sentAt = 1L)),
         )
         val dataCaptor = argumentCaptor<ByteArray>()
 
@@ -3299,6 +3301,8 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals("", cache.bolt11)
         assertEquals("", cache.bip21)
         assertNull(cache.sparkRestoredAt)
+        assertEquals("bcrt1qcontact", cache.pendingSparkWithdrawal?.address)
+        assertTrue(cache.sparkSentDeposits.isEmpty())
     }
 
     @Test

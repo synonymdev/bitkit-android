@@ -522,9 +522,9 @@ data class AppCacheData(
 
     /**
      * The cache without what only means something on this phone, which the backup leaves out and whose changes
-     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers, the
-     * Spark withdrawal in flight and the deposits this install sent. The receive address stays, since a restore keeps
-     * it out of reuse.
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
+     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
+     * Spark withdrawal in flight, which a restored install needs to record and settle it.
      */
     fun withoutDeviceOnlyFields() = copy(
         cachedRates = listOf(),
@@ -535,7 +535,6 @@ data class AppCacheData(
         usdtDisplayBalance = null,
         backupStatuses = mapOf(),
         backgroundReceive = null,
-        pendingSparkWithdrawal = null,
         sparkSentDeposits = mapOf(),
         sparkHistoryUnseededSince = null,
         ldkHistoryUnseededSince = null,
