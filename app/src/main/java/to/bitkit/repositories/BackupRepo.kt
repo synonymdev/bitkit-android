@@ -1700,11 +1700,11 @@ class BackupRepo @Inject constructor(
 
         /**
          * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
-         * out: reading its timestamp downloads data that can reach several MB.
+         * out: reading its timestamp downloads data that can reach several MB. [BackupCategory.BLOCKTANK] stays in, no
+         * longer uploaded: a wallet whose newest backup holds its old orders still restores from VSS.
          */
         internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
-            it.isUploaded &&
-                it != BackupCategory.LIGHTNING_CONNECTIONS &&
+            it != BackupCategory.LIGHTNING_CONNECTIONS &&
                 it != BackupCategory.USDT_RECOVERY &&
                 it != BackupCategory.SPARK_EXIT
         }

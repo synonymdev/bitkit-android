@@ -264,9 +264,9 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the latest backup time skips the blocktank orders, which are no longer uploaded`() {
+    fun `the latest backup time still reads the old blocktank orders`() {
         assertFalse(BackupCategory.BLOCKTANK.isUploaded)
-        assertFalse(BackupCategory.BLOCKTANK in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
+        assertTrue(BackupCategory.BLOCKTANK in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
     }
 
     @Test
