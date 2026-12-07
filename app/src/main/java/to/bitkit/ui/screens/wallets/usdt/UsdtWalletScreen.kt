@@ -165,7 +165,7 @@ fun UsdtWalletScreen(
             state.busy -> Unit
             state.authenticationRequired -> viewModel.cancelAuthentication()
             state.submitted -> dismiss()
-            state.quote != null -> {
+            state.hasQuote -> {
                 viewModel.edit()
                 // Amount cannot change a fixed amount, so Back leaves it as well.
                 if (isAmountFixed) page = UsdtPage.MANUAL
@@ -318,9 +318,10 @@ fun UsdtWalletScreen(
                         isScannedAmount = isAmountFixed,
                         onDetails = {
                             // A Spending payment has no USDT quote, so only its activity opens.
+                            val spendingPaymentId = state.spendingPayment?.id
                             selectedTransferId = state.quote?.id
                             dismiss()
-                            state.spendingPayment?.id?.let(onActivityDetail)
+                            spendingPaymentId?.let(onActivityDetail)
                         },
                         fundingSource = usdtPaySourceSlot(state, sparkSendableSats) {
                             viewModel.selectSource(it, recipient, amount, destination)

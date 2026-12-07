@@ -946,6 +946,23 @@ class UsdtViewModelTest : BaseUnitTest() {
         assertEquals(R.string.usdt__deposit_minimum, viewModel.state.value.error)
         assertEquals("$0.80", viewModel.state.value.errorAmount)
         assertNull(viewModel.state.value.spendingQuote)
+        // The amount page has no picker, so a failed quote from Spending pays from USDT again.
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `leaving the review pays from usdt again`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+        assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+
+        viewModel.edit()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
     }
 
     @Test
@@ -1003,6 +1020,31 @@ class UsdtViewModelTest : BaseUnitTest() {
 
         verify(sparkRepo, times(1)).refundPendingConversions()
         assertEquals(CrossChainTransferRecordStatus.REFUNDED, viewModel.state.value.spendingPayment?.transfer?.status)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a failed refund request is asked again`() = test {
+        offerSpending()
+        whenever(sparkRepo.sendUsdt(any()))
+            .thenReturn(Result.success(spendingPayment(CrossChainTransferRecordStatus.PENDING)))
+        whenever(sparkRepo.usdtSpendingPayment(any()))
+            .thenReturn(
+                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
+                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
+                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUNDED)),
+            )
+        whenever(sparkRepo.refundPendingConversions())
+            .thenReturn(Result.failure(IllegalStateException("offline")), Result.success(Unit))
+        val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        viewModel.confirm().join()
+        advanceUntilIdle()
+
+        verify(sparkRepo, times(2)).refundPendingConversions()
     }
 
     @Test

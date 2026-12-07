@@ -122,6 +122,7 @@ class UsdtViewModel @Inject constructor(
     private var isSendingFromSpending = false
     private var spendingTracking: Job? = null
     private var refundRequested = false
+    private var quoteGeneration = 0L
     val state = _state.asStateFlow()
 
     var isSendPresented: Boolean
@@ -186,6 +187,7 @@ class UsdtViewModel @Inject constructor(
     fun quote(recipient: String, amount: String, destination: UsdtDestination) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true) }
+        val generation = ++quoteGeneration
         // Paying from USDT doesn't wait for the route lookup, which only decides whether the review offers Spending.
         val spendingOption = async { canPayFromSpending(recipient, destination) }
         if (_state.value.source == UsdtPaySource.SPENDING) {
@@ -203,7 +205,8 @@ class UsdtViewModel @Inject constructor(
         } else {
             launch {
                 val canPayFromSpending = spendingOption.await()
-                _state.update { it.copy(canPayFromSpending = canPayFromSpending) }
+                // A lookup for an earlier recipient or network never decides a later quote's review.
+                if (generation == quoteGeneration) _state.update { it.copy(canPayFromSpending = canPayFromSpending) }
             }
         }
         val maximum = maximumQuote?.takeIf {
@@ -241,7 +244,11 @@ class UsdtViewModel @Inject constructor(
     ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true, preparingMaximum = true) }
+        quoteGeneration++
         preparedQuote = null
+        if (_state.value.source == UsdtPaySource.SPENDING && !canPayFromSpending(recipient, destination)) {
+            _state.update { it.copy(source = UsdtPaySource.USDT, canPayFromSpending = false) }
+        }
         if (_state.value.source == UsdtPaySource.SPENDING) {
             quoteSpendingMaximum(recipient, destination)
                 .onSuccess { quote ->
@@ -249,7 +256,7 @@ class UsdtViewModel @Inject constructor(
                     onAmount(usdtFormatAmount(quote.usdtAmount))
                     _state.update { it.copy(busy = false, preparingMaximum = false) }
                 }
-                .onFailure { error -> _state.update { it.failedQuote(error, preparingMaximum = false) } }
+                .onFailure { error -> _state.update { it.failedSpendingQuote(error, preparingMaximum = false) } }
             return@launch
         }
         repo.quoteMaximum(recipient, destination)
@@ -340,7 +347,9 @@ class UsdtViewModel @Inject constructor(
     fun cancelAuthentication() = _state.update { it.copy(authenticationRequired = false) }
     fun edit() {
         spendingTracking?.cancel()
-        _state.update { it.reset() }
+        requotedExpiredSubmission = false
+        // Leaving the review or the send pays from USDT again; the review offers Spending once more.
+        _state.update { it.reset().copy(source = UsdtPaySource.USDT) }
     }
 
     /**
@@ -452,7 +461,7 @@ class UsdtViewModel @Inject constructor(
             _state.update { it.copy(spendingQuote = quote, busy = false) }
         }.onFailure { error ->
             Logger.warn("Failed to quote USDT from Spending with '${error.javaClass.simpleName}'", context = TAG)
-            _state.update { it.failedQuote(error) }
+            _state.update { it.failedSpendingQuote(error) }
         }
     }
 
@@ -547,7 +556,7 @@ class UsdtViewModel @Inject constructor(
             _state.update {
                 it.copy(spendingQuote = quote, busy = false, error = R.string.usdt__error_quote_refreshed)
             }
-        }.onFailure { error -> _state.update { it.failedQuote(error) } }
+        }.onFailure { error -> _state.update { it.failedSpendingQuote(error) } }
     }
 
     /** Follows payment [id] as Spark reports it, and reads it again while Orchestra delivers it. */
@@ -575,8 +584,8 @@ class UsdtViewModel @Inject constructor(
             it.copy(spendingPayment = payment.copy(transfer = payment.transfer ?: it.spendingPayment.transfer))
         }
         if (payment.transfer?.status != CrossChainTransferRecordStatus.REFUND_NEEDED || refundRequested) return
-        refundRequested = true
-        sparkRepo.refundPendingConversions()
+        // A failed request is made again on the next update or poll.
+        sparkRepo.refundPendingConversions().onSuccess { refundRequested = true }
     }
 
     private fun send(quote: UsdtQuote) = viewModelScope.launch {
@@ -642,6 +651,10 @@ data class UsdtSendState(
     val canQuote: Boolean
         get() = !busy && !submitted && !authenticationRequired && warning == null
 
+    /** A quote is under review, from USDT or from Spending. */
+    val hasQuote: Boolean
+        get() = quote != null || spendingQuote != null
+
     /** A fresh state for the next quote, which keeps the source picked and whether Spending can pay. */
     fun reset(busy: Boolean = false, preparingMaximum: Boolean = false) = UsdtSendState(
         busy = busy,
@@ -658,6 +671,10 @@ data class UsdtSendState(
         preparingMaximum = preparingMaximum,
         spendingQuote = null,
     )
+
+    /** A failed quote from Spending, which pays from USDT again so the amount page never stays on Spending. */
+    fun failedSpendingQuote(error: Throwable, preparingMaximum: Boolean = this.preparingMaximum) =
+        failedQuote(error, preparingMaximum).copy(source = UsdtPaySource.USDT)
 
     fun submissionError(status: UsdtTransferStatus?): Int? {
         if (status == null || status == UsdtTransferStatus.CONFIRMED) return null
