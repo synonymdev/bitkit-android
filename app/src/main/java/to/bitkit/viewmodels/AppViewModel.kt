@@ -5923,6 +5923,7 @@ class AppViewModel @Inject constructor(
         selectedTags: ImmutableList<String> = persistentListOf(),
         endpoints: List<Endpoint> = emptyList(),
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        fromSendVisit: Boolean = false,
     ): Job? {
         val context = ContactPaymentContext(
             publicKey = publicKey,
@@ -5938,7 +5939,11 @@ class AppViewModel @Inject constructor(
             contactPaymentContext = context,
             allowPubkyAuth = false,
             walletGeneration = walletGeneration,
-        )
+        ).also { job ->
+            // A contact picked in Send belongs to that visit: closing Send cancels it, so it cannot reach QuickPay
+            // in a later visit without the contact's confirmation
+            if (fromSendVisit) job?.let { sendVisitScanJob = it }
+        }
     }
 
     fun preserveContactPaymentContext(paymentHash: String) {

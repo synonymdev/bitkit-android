@@ -545,7 +545,8 @@ fun SendSheet(
                                 paymentRequest,
                                 publicKey,
                                 privatePaymentContext,
-                                endpoints = endpoints
+                                endpoints = endpoints,
+                                fromSendVisit = true,
                             )
                         },
                     )
