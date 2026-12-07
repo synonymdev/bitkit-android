@@ -211,6 +211,10 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.backupSnapshot() }.thenReturn(emptyMap())
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
+        // The listed version follows whatever copy a test stores, so the startup merge reads it as before.
+        whenever { vssBackupClient.getVersion(any()) }.doSuspendableAnswer {
+            vssBackupClient.getObject(it.getArgument(0)).map { item -> item?.version }
+        }
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
         // Uploads that merge another device's copy end in putObject here, so tests check every upload in one place.

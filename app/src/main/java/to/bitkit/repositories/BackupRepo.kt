@@ -993,11 +993,12 @@ class BackupRepo @Inject constructor(
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
+                    val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
+                    // Listing the version first skips downloading a copy this device already holds.
+                    val listed = vssBackupClient.getVersion(category.name).getOrThrow() ?: return@withLock
+                    if (!VssBackupClient.isNewVersion(listed, seenVersion)) return@withLock
                     val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
-                    val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-                    val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
-                    if (stored.version == seenVersion && !isLegacy) return@withLock
                     if (!vssBackupClient.isSeen(category.name, stored.value)) {
                         merge(stored.value)
                         vssBackupClient.markSeen(category.name, stored.value)

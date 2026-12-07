@@ -125,6 +125,7 @@ class VssBackupClientTest : BaseUnitTest() {
             assertTrue(sut.setup().isSuccess)
             var stored = VssItem("ACTIVITY", "b1".toByteArray(), 1L)
             whenever(vssGet(any())).thenAnswer { stored }
+            whenever(vssListKeys(anyOrNull())).thenAnswer { listOf(KeyVersion(stored.key, stored.version)) }
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
                 if (stored.version == 1L) stored = VssItem("ACTIVITY", "b2".toByteArray(), 2L)
@@ -145,11 +146,12 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `putMerged does not merge the copy this device last wrote`() = test {
+    fun `putMerged does not download the copy this device last wrote`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any())).thenReturn(VssItem("METADATA", "own".toByteArray(), 5L))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("METADATA", 5L)))
+            whenever(vssGet(any())).thenThrow(IllegalStateException("downloaded own copy"))
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
                 listOf(KeyVersion(item.key, item.expectedVersion + 1))
@@ -169,6 +171,7 @@ class VssBackupClientTest : BaseUnitTest() {
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
             whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "other".toByteArray(), 1L))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 1L)))
             whenever(vssPutConditional(any())).thenThrow(ConditionalWriteException.Conflict())
 
             val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = {}) { "own".toByteArray() }
@@ -183,6 +186,7 @@ class VssBackupClientTest : BaseUnitTest() {
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
             whenever(vssGet(any())).thenReturn(VssItem("METADATA", "legacy".toByteArray(), 1L))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("METADATA", 1L)))
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
                 listOf(KeyVersion(item.key, item.expectedVersion + 1))
@@ -201,6 +205,7 @@ class VssBackupClientTest : BaseUnitTest() {
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
             whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "newer".toByteArray(), 4L))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 4L)))
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
                 listOf(KeyVersion(item.key, item.expectedVersion + 1))
@@ -235,13 +240,11 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `putMerged merges a copy another device wrote after a failed read instead of replacing it`() = test {
+    fun `putMerged merges a copy another device wrote after the version was listed`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssGet(any()))
-                .thenThrow(VssException.GetException("undecryptable"))
-                .thenReturn(VssItem("ACTIVITY", "from-b".toByteArray(), 8L))
+            whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "from-b".toByteArray(), 8L))
             whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 7L)))
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
@@ -265,6 +268,7 @@ class VssBackupClientTest : BaseUnitTest() {
             assertTrue(sut.setup().isSuccess)
             var stored = VssItem("METADATA", "tags:a,b".toByteArray(), 2L)
             whenever(vssGet(any())).thenAnswer { stored }
+            whenever(vssListKeys(anyOrNull())).thenAnswer { listOf(KeyVersion(stored.key, stored.version)) }
             var failNext = true
             whenever(vssPutConditional(any())).thenAnswer { call ->
                 val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
@@ -290,6 +294,20 @@ class VssBackupClientTest : BaseUnitTest() {
 
             assertTrue(second.isSuccess)
             assertEquals(emptyList(), merged)
+        }
+    }
+
+    @Test
+    fun `getVersion returns the version of the exact key only`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(
+                vssListKeys(anyOrNull())
+            ).thenReturn(listOf(KeyVersion("METADATA_OLD", 9L), KeyVersion("METADATA", 4L)))
+
+            assertEquals(4L, sut.getVersion("METADATA").getOrNull())
+            assertEquals(null, sut.getVersion("ACTIVITY").getOrThrow())
         }
     }
 

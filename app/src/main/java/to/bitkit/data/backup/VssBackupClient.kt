@@ -149,11 +149,12 @@ class VssBackupClient @Inject constructor(
     }
 
     /**
-     * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
-     * the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at [seenVersion]
-     * (the version this device last wrote or merged), hands it to [merge] to fold into local state first; then it
-     * stores what [build] returns over that copy's version. A copy stored in between starts the next try. A copy this
-     * build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+     * Uploads [key] only over the stored copy it has just checked, so a copy another device on the same wallet stored
+     * in the meantime is never replaced unseen. Each try lists the stored version and, unless it is still at
+     * [seenVersion] (the version this device last wrote or merged), downloads the copy and hands it to [merge] to fold
+     * into local state first; then it stores what [build] returns over that version. A copy stored in between starts
+     * the next try. A copy this build cannot read or decode is written over, so it never blocks the upload. Returns the
+     * version stored.
      */
     suspend fun putMerged(
         key: String,
@@ -164,11 +165,12 @@ class VssBackupClient @Inject constructor(
         isSetup.await()
         runSuspendCatching {
             repeat(MERGE_ATTEMPTS) { attempt ->
-                val stored = readStored(key)
+                val listed = vssListKeys(prefix = key).firstOrNull { it.key == key }?.version
+                val isNew = listed != null && isNewVersion(listed, seenVersion)
+                val stored = if (isNew) readStored(key, listed) else listed?.let { StoredCopy(it, value = null) }
                 val value = stored?.value
                 val isOwnCopy = value != null && isSeen(key, value)
-                val isNew = stored != null && (stored.version != seenVersion || stored.version == LEGACY_VERSION)
-                if (value != null && !isOwnCopy && isNew) {
+                if (value != null && !isOwnCopy) {
                     runSuspendCatching { merge(value).also { markSeen(key, value) } }.onFailure {
                         if (it !is IllegalArgumentException) throw it
                         Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
@@ -193,18 +195,21 @@ class VssBackupClient @Inject constructor(
         }
     }
 
-    private suspend fun readStored(key: String): StoredCopy? = try {
+    // The version to replace was listed before this read, so a copy another device writes meanwhile is either read
+    // and merged or makes the conditional write conflict, never replaced unread.
+    private suspend fun readStored(key: String, listed: Long): StoredCopy? = try {
         vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
-    } catch (_: VssException.GetException) {
-        // The version to replace is listed before a second read, so a copy another device writes meanwhile is either
-        // read and merged or makes the conditional write conflict, never replaced unread.
-        val listed = vssListKeys(prefix = key).firstOrNull { it.key == key }?.version
-        try {
-            vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
-        } catch (e: VssException.GetException) {
-            Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
-            listed?.let { StoredCopy(it, value = null) }
-        }
+    } catch (e: VssException.GetException) {
+        Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
+        StoredCopy(listed, value = null)
+    }
+
+    /**
+     * Returns the version stored for [key], or null when nothing is stored, without downloading the value.
+     */
+    suspend fun getVersion(key: String): Result<Long?> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching { vssListKeys(prefix = key).firstOrNull { it.key == key }?.version }
     }
 
     private val seenDigests = ConcurrentHashMap<String, MutableSet<String>>()
@@ -294,5 +299,8 @@ class VssBackupClient @Inject constructor(
          * that way, so a copy at this version may hold another device's data even when this device last saw it.
          */
         internal const val LEGACY_VERSION = 1L
+
+        /** Whether a copy stored at [stored] may hold changes this device has not seen at [seen]. */
+        fun isNewVersion(stored: Long, seen: Long) = stored != seen || stored == LEGACY_VERSION
     }
 }
