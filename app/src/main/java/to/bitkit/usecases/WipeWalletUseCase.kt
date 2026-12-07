@@ -1,7 +1,9 @@
 package to.bitkit.usecases
 
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.tasks.await
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -51,6 +53,7 @@ class WipeWalletUseCase @Inject constructor(
     private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val firebaseMessaging: FirebaseMessaging,
+    private val firebaseInstallations: FirebaseInstallations,
     private val migrationService: MigrationService,
     private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
@@ -115,7 +118,8 @@ class WipeWalletUseCase @Inject constructor(
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
         step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
-        step("unregister from FCM") { firebaseMessaging.unregister() }
+        step("unregister from FCM") { firebaseMessaging.unregister().await() }
+        step("delete Firebase installation") { firebaseInstallations.delete().await() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }
         step("reset settings") { settingsStore.reset() }
