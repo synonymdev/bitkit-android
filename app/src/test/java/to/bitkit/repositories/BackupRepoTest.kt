@@ -1182,6 +1182,19 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet backup with sdk state skips the identity read`() = test {
+        whenever(privatePaykitRepo.backupSnapshot()).thenReturn(
+            Result.success(PrivatePaykitBackupSnapshot("sdk-state", 0)),
+        )
+        whenever(pubkyRepo.hasIdentityForBackup()).doSuspendableAnswer { error("keychain unavailable") }
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verify(pubkyRepo, never()).hasIdentityForBackup()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), any())
+    }
+
+    @Test
     fun `the latest backup time skips the spark exit data`() {
         assertFalse(BackupCategory.SPARK_EXIT in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
         assertTrue(BackupCategory.WALLET in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)

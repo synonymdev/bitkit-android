@@ -1436,9 +1436,11 @@ class BackupRepo @Inject constructor(
         val privateRepo = privatePaykitRepo.get()
         val privateVersion = privateRepo.backupStateVersion.value
         val paykitSdkBackupState = privateRepo.backupSnapshot().getOrThrow()
-        val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentityForBackup() }
-            .getOrElse { throw BackupIdentityUnavailable(it) }
-        if (paykitSdkBackupState.state == null && hasIdentity) throw BackupIdentityUnavailable()
+        if (paykitSdkBackupState.state == null) {
+            val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentityForBackup() }
+                .getOrElse { throw BackupIdentityUnavailable(it) }
+            if (hasIdentity) throw BackupIdentityUnavailable()
+        }
         val reservationRepo = privatePaykitAddressReservationRepo.get()
         val reservationVersion = reservationRepo.backupStateVersion.value
         val privateReservations = reservationRepo.backupSnapshot().getOrThrow()
