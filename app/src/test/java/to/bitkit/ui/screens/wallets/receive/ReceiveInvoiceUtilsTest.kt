@@ -47,7 +47,7 @@ class ReceiveInvoiceUtilsTest {
                     tab = tab,
                     bip21 = "bitcoin:address?lightning=old-invoice",
                     bolt11 = "old-invoice",
-                    isNodeRunning = true,
+                    canShowBolt11 = true,
                     onchainAddress = "address",
                     isReceiveInvoiceUpdating = true,
                 ),
@@ -61,7 +61,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:software?lightning=lnbc1software",
             bolt11 = "lnbc1software",
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
         )
@@ -75,7 +75,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:software",
             bolt11 = "",
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
             hardwareAmountSats = 12_345uL,
@@ -91,7 +91,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:bc1qsoftware",
             bolt11 = "",
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
             hardwareAmountSats = 0uL,
@@ -111,7 +111,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21WithAmount,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -126,7 +126,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -141,7 +141,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -154,7 +154,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = "",
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -169,7 +169,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21OnlyLightning,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -177,14 +177,14 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab AUTO returns full BIP21 when node running and has lightning`() {
+    fun `getInvoiceForTab AUTO returns full BIP21 when the bolt11 can be paid`() {
         val bip21 = "bitcoin:$testAddress?amount=0.001&lightning=$testBolt11"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -192,14 +192,14 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab AUTO returns onchain BIP21 when has lightning but node not running`() {
+    fun `getInvoiceForTab AUTO returns onchain BIP21 when the bolt11 cannot be paid yet`() {
         val bip21 = "bitcoin:$testAddress?amount=0.001&lightning=$testBolt11"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = false,
+            canShowBolt11 = false,
             onchainAddress = testAddress
         )
 
@@ -214,7 +214,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -222,14 +222,14 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab AUTO returns onchain BIP21 when no lightning and node not running`() {
+    fun `getInvoiceForTab AUTO returns onchain BIP21 when no lightning and the bolt11 cannot be paid yet`() {
         val bip21WithoutLightning = "bitcoin:$testAddress?amount=0.001&message=Test"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.AUTO,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            isNodeRunning = false,
+            canShowBolt11 = false,
             onchainAddress = testAddress
         )
 
@@ -244,7 +244,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             canCreateLightningInvoice = false,
             onchainAddress = testAddress
         )
@@ -260,7 +260,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21LightningFirst,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -275,7 +275,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             onchainAddress = testAddress
         )
 
@@ -290,7 +290,7 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = true,
+            canShowBolt11 = true,
             canCreateLightningInvoice = false,
             onchainAddress = testAddress
         )
@@ -299,14 +299,14 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab SPENDING returns empty when node not running`() {
+    fun `getInvoiceForTab SPENDING returns empty when the bolt11 cannot be paid yet`() {
         val bip21 = "bitcoin:$testAddress?lightning=$testBolt11"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            isNodeRunning = false,
+            canShowBolt11 = false,
             onchainAddress = testAddress
         )
 

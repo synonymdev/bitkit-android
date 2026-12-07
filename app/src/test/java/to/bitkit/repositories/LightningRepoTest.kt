@@ -41,6 +41,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
@@ -3209,6 +3210,48 @@ class LightningRepoTest : BaseUnitTest() {
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
+    @Test
+    fun `spark invoice is made at once while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).receive(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `spark withdrawal invoice is made at once while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(222uL, "withdraw", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoiceMsats(222_000uL, "withdraw").getOrThrow())
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).receiveMsats(any(), any(), any())
+    }
+
+    @Test
+    fun `spark invoice is made after a failed node start`() = test {
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
+    }
+
+    @Test
+    fun `spark invoice before the node runs still needs the wallet restore complete`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+
+        assertIs<WalletBackupRestorePendingError>(sut.createInvoice(description = "test").exceptionOrNull())
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
     private fun readyChannelWithInbound(sats: ULong) {
         val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
@@ -3334,6 +3377,26 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.getPayments()
         assertTrue(result.isSuccess)
         assertEquals(testPayments, result.getOrNull())
+    }
+
+    @Test
+    fun `a hint-less payee is routable through spark while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).hasPublicChannels(any())
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel once the node runs`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertFalse(sut.canRouteWithoutHints("payee"))
     }
 
     @Test
@@ -3542,6 +3605,14 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `canReceive should return false when node is not running`() = test {
         assertFalse(sut.canReceive())
+    }
+
+    @Test
+    fun `canReceive should return true through spark while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertTrue(sut.canReceive())
     }
 
     @Test

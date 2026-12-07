@@ -166,12 +166,15 @@ fun ReceiveQrScreen(
         initialTab?.takeIf { it in visibleTabs } ?: visibleTabs.defaultReceiveTab()
     }
 
+    // A cached node invoice waits for the node, while one Spark made can be paid without it
+    val canShowBolt11 = lightningState.nodeLifecycleState.isRunning() ||
+        canReceiveWithSpark && walletState.isBolt11OnSpark
     val invoicesByTab = remember(
         visibleTabs,
         walletState.bip21,
         walletState.bolt11,
         walletState.onchainAddress,
-        lightningState.nodeLifecycleState,
+        canShowBolt11,
         hardwareReceiveState.address,
         walletState.bip21AmountSats,
         walletState.bip21Description,
@@ -182,7 +185,7 @@ fun ReceiveQrScreen(
                 tab = tab,
                 bip21 = walletState.bip21,
                 bolt11 = walletState.bolt11,
-                isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                canShowBolt11 = canShowBolt11,
                 canCreateLightningInvoice = canCreateLightningInvoice,
                 onchainAddress = walletState.onchainAddress,
                 hardwareAddress = hardwareReceiveState.address?.address.orEmpty(),
@@ -451,7 +454,7 @@ fun ReceiveQrScreen(
                                 ReceiveDetailsView(
                                     tab = tab,
                                     walletState = walletState,
-                                    isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+                                    canShowBolt11 = canShowBolt11,
                                     onClickEditInvoice = { onClickEditInvoice(tab) },
                                     onClickHardwareEditInvoice = onClickHardwareEditInvoice,
                                     hardwareAddress = hardwareReceiveState.address?.address,
@@ -714,7 +717,7 @@ private fun TapToPayLabel(modifier: Modifier = Modifier) {
 private fun ReceiveDetailsView(
     tab: ReceiveTab,
     walletState: WalletState,
-    isNodeRunning: Boolean,
+    canShowBolt11: Boolean,
     onClickEditInvoice: () -> Unit,
     modifier: Modifier = Modifier,
     onClickHardwareEditInvoice: () -> Unit = onClickEditInvoice,
@@ -774,7 +777,7 @@ private fun ReceiveDetailsView(
                 }
 
                 ReceiveTab.SPENDING -> {
-                    val lightningInvoice = walletState.bolt11.takeIf { isNodeRunning }
+                    val lightningInvoice = walletState.bolt11.takeIf { canShowBolt11 }
                     if (!lightningInvoice.isNullOrEmpty()) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
@@ -1192,7 +1195,7 @@ private fun PreviewDetailsMode() {
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                isNodeRunning = true,
+                canShowBolt11 = true,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)
             )
@@ -1211,14 +1214,14 @@ private fun PreviewDetailsModeSpendingLoading() {
                 .fillMaxSize()
                 .padding(16.dp)
         ) {
-            // Cached bolt11 with a node that is not running: the stale invoice is withheld in favor of loading
+            // Cached node bolt11 with a node that is not running: the stale invoice is withheld in favor of loading
             ReceiveDetailsView(
                 tab = ReceiveTab.SPENDING,
                 walletState = WalletState(
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                isNodeRunning = false,
+                canShowBolt11 = false,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)
             )
