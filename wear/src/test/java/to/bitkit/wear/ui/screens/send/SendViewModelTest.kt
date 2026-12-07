@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui.screens.send
 
+import android.nfc.NfcAdapter
 import androidx.lifecycle.SavedStateHandle
 import app.cash.turbine.test
 import breez_sdk_spark.PrepareSendPaymentResponse
@@ -30,6 +31,8 @@ import to.bitkit.wear.models.PreparedSend
 import to.bitkit.wear.models.SendError
 import to.bitkit.wear.models.SendRequest
 import to.bitkit.wear.models.WatchPayment
+import to.bitkit.wear.nfc.NdefCodec
+import to.bitkit.wear.nfc.nfcPaymentUri
 import to.bitkit.wear.repositories.CurrencyRepo
 import to.bitkit.wear.repositories.PaymentsRepo
 import to.bitkit.wear.repositories.WalletRepo
@@ -38,6 +41,7 @@ import to.bitkit.wear.repositories.WalletStatus
 import to.bitkit.wear.security.FakeForegroundMonitor
 import to.bitkit.wear.security.FakeScreenMonitor
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wear.ui.LaunchRequest
 import to.bitkit.wear.ui.Routes
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -316,6 +320,45 @@ class SendViewModelTest : BaseUnitTest() {
         val sut = createSut()
 
         assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a flow whose screen left while quickpay was decided sends nothing`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        val decision = CompletableDeferred<Unit>()
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).doSuspendableAnswer {
+            decision.await()
+            it.getArgument<() -> Boolean>(1)()
+        }
+        val sut = createSut()
+
+        // Another request took this flow off the back stack: its entry stops before its view model is cleared.
+        sut.onShownChange(false)
+        decision.complete(Unit)
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a flow whose screen is not shown asks no quickpay`() = test {
+        val parsed = CompletableDeferred<Unit>()
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.prepare(any(), anyOrNull())).doSuspendableAnswer {
+            parsed.await()
+            Result.success(prepared)
+        }
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        val sut = createSut()
+
+        sut.onShownChange(false)
+        parsed.complete(Unit)
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
         verify(paymentsRepo, never()).send(any())
     }
 
@@ -684,6 +727,108 @@ class SendViewModelTest : BaseUnitTest() {
         sut.onAmountChange("500")
         assertFalse(assertIs<SendStep.Amount>(sut.uiState.value.step).isOutOfRange)
     }
+
+    // region nfc tap
+
+    @Test
+    fun `a tapped tag opens the review of its request, and nothing is sent before the hold`() = test {
+        stubInvoice(prepared(amountSats = 21_000uL))
+
+        val sut = createSut(tapped())
+
+        val step = assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertEquals(DisplayAmount("₿", "21 000"), step.amount)
+        verify(paymentsRepo).parse(INPUT)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a tap counts as attended, so quickpay pays it without the hold`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).thenReturn(true)
+        whenever(paymentsRepo.send(prepared)).doSuspendableAnswer { awaitCancellation() }
+
+        val sut = createSut(tapped())
+
+        assertIs<SendStep.Sending>(sut.uiState.value.step)
+        verify(paymentsRepo, times(1)).send(prepared)
+    }
+
+    @Test
+    fun `a tap that brought the app back from the background is attended once the wallet runs again`() = test {
+        walletState.update { it.copy(status = WalletStatus.Paused) }
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).thenReturn(true)
+        whenever(paymentsRepo.send(prepared)).doSuspendableAnswer { awaitCancellation() }
+
+        val sut = createSut(tapped())
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        elapsedMs += 5_000
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        assertIs<SendStep.Sending>(sut.uiState.value.step)
+    }
+
+    @Test
+    fun `a tap on a locked watch, or one the wearer left, is reviewed and held`() = test {
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+
+        walletState.update { it.copy(status = WalletStatus.Locked) }
+        val locked = createSut(tapped())
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+        assertIs<SendStep.Review>(locked.uiState.value.step)
+
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        val left = createSut(tapped())
+        foregroundMonitor.isForeground.value = false
+        foregroundMonitor.isForeground.value = true
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+        assertIs<SendStep.Review>(left.uiState.value.step)
+
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a tap while offline ends on the offline error`() = test {
+        walletState.update { it.copy(status = WalletStatus.Offline) }
+
+        val sut = createSut(tapped())
+
+        assertEquals(SendStep.Offline, sut.uiState.value.step)
+        verify(paymentsRepo, never()).parse(any())
+    }
+
+    @Test
+    fun `a tap on a tag with the watch's own invoice ends on the own invoice error`() = test {
+        whenever(paymentsRepo.parse(INPUT)).thenReturn(Result.failure(SendError.OwnInvoice()))
+
+        val sut = createSut(tapped())
+
+        assertEquals(SendStep.Failed(SendFailure.OwnInvoice), sut.uiState.value.step)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    /**
+     * The saved state of the send flow a tapped tag opens: the tag another Bitkit offers for [BOLT11], read from its
+     * record, taken as a launch request and passed on as the route's input, as `WearNavHost` does.
+     */
+    private fun tapped(): SavedStateHandle {
+        val uri = nfcPaymentUri(BOLT11)!!
+        val request = LaunchRequest.from(
+            NfcAdapter.ACTION_NDEF_DISCOVERED,
+            data = uri,
+            open = null,
+            tagTexts = NdefCodec.decodeTexts(NdefCodec.encodeUriMessage(uri)),
+        )
+        return SavedStateHandle(mapOf(Routes.SEND_INPUT to assertIs<LaunchRequest.Send>(request).input))
+    }
+
+    // endregion
 
     private suspend fun stubInvoice(prepared: PreparedSend) {
         whenever(paymentsRepo.parse(INPUT)).thenReturn(Result.success(INVOICE))

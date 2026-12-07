@@ -29,6 +29,9 @@ object Routes {
     const val SEND_PAUSES = "pauses"
     const val SEND = "send?$SEND_INPUT={$SEND_INPUT}&$SEND_PAUSES={$SEND_PAUSES}"
 
+    /** The one-line refusal of a tapped NFC tag without a payment request the watch takes. */
+    const val TAG_REFUSED = "tag_refused"
+
     /** One payment of the activity list, by its id in [ACTIVITY_PAYMENT_ID]. */
     const val ACTIVITY_PAYMENT_ID = "id"
     const val ACTIVITY_DETAIL = "activity/{$ACTIVITY_PAYMENT_ID}"

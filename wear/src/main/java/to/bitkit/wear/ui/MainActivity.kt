@@ -1,6 +1,8 @@
 package to.bitkit.wear.ui
 
 import android.content.Intent
+import android.nfc.NfcAdapter
+import android.nfc.Tag
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.core.content.IntentCompat
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.foundation.LocalAmbientModeManager
@@ -21,6 +24,7 @@ import androidx.wear.compose.material3.AppScaffold
 import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.data.ScreenMonitor
+import to.bitkit.wear.nfc.NfcRepeatGuard
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.start.StartErrorScreen
@@ -39,6 +43,10 @@ class MainActivity : ComponentActivity() {
     @Inject
     lateinit var ambientMonitor: AmbientMonitor
 
+    /** Decides what a link or a tap may open; one for the process, so it never depends on this instance. */
+    @Inject
+    lateinit var launchGate: LaunchGate
+
     @Inject
     lateinit var screenMonitor: ScreenMonitor
 
@@ -47,11 +55,15 @@ class MainActivity : ComponentActivity() {
     /** What the intent that opened the app asks for, until the navigation shows it. */
     private var launchRequest by mutableStateOf<LaunchRequest?>(null)
 
+    /** Whether a tag opened or reached the app, so the next resume holds the reader against its repeats. */
+    private var guardNfcOnResume = false
+    private var nfcTagToGuard: Tag? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
         // A recreated activity has shown its intent's request already, and so has one opened again from Recents.
-        if (savedInstanceState == null && !isReplayedLaunch(intent.flags)) launchRequest = arrived(intent)
+        if (savedInstanceState == null && !isReplayedLaunch(intent.flags)) handleLaunch(intent)
         val splashStart = TimeSource.Monotonic.markNow()
         splashScreen.setKeepOnScreenCondition {
             startViewModel.uiState.value.isStarting && splashStart.elapsedNow() < SPLASH_LIMIT
@@ -72,6 +84,7 @@ class MainActivity : ComponentActivity() {
                                 startRoute = it,
                                 launchRequest = launchRequest,
                                 onLaunchRequestHandle = { launchRequest = null },
+                                isSendUnderWay = { launchGate.isSending },
                             )
                         }
                         if (uiState.isStarting) BezelLoading()
@@ -87,13 +100,42 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    /** Where a link or a tap reaches the running app: `singleTask` keeps one activity in one task. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        arrived(intent)?.let { launchRequest = it }
+        if (isReplayedLaunch(intent.flags)) return
+        handleLaunch(intent)
     }
 
-    /** The intent's request, with a payment link stamped with the screen's pauses so far: see [ScreenMonitor]. */
-    private fun arrived(intent: Intent): LaunchRequest? = when (val request = LaunchRequest.from(intent)) {
+    override fun onDestroy() {
+        NfcRepeatGuard.disengage(this)
+        super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!guardNfcOnResume) return
+        guardNfcOnResume = false
+        NfcRepeatGuard.engage(this, nfcTagToGuard)
+        nfcTagToGuard = null
+    }
+
+    /**
+     * Takes what [intent] asks for, as far as [LaunchGate] lets it through. A tapped tag's intent also arms the
+     * repeat guard for the next resume, as on the phone. A payment is stamped with the screen's pauses so far: see
+     * [ScreenMonitor].
+     */
+    private fun handleLaunch(intent: Intent) {
+        val isTap = intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED
+        if (isTap) {
+            guardNfcOnResume = true
+            nfcTagToGuard = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
+        }
+        launchGate.admit(LaunchRequest.from(intent), isTap = isTap, tapData = intent.dataString)
+            ?.let { launchRequest = arrived(it) }
+    }
+
+    private fun arrived(request: LaunchRequest): LaunchRequest = when (request) {
         is LaunchRequest.Send -> request.copy(pausesAtArrival = screenMonitor.pauses.value)
         else -> request
     }

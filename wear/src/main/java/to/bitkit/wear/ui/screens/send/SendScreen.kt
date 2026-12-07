@@ -38,6 +38,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
@@ -91,6 +92,11 @@ fun SendScreen(
             }
         }
     }
+    // A flow that left the back stack, as for a new link or tap, is stopped at once and pays nothing under QuickPay.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onShownChange(true)
+        onStopOrDispose { viewModel.onShownChange(false) }
+    }
     LaunchedEffect(uiState.isBusy) { currentOnBusyChange(uiState.isBusy) }
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
@@ -111,6 +117,26 @@ fun SendScreen(
         onAmountConfirm = viewModel::onAmountConfirm,
         onHoldComplete = viewModel::onHoldComplete,
         onCloseClick = viewModel::onCloseClick,
+        modifier = modifier
+    )
+}
+
+/**
+ * What a tapped NFC tag without a payment request the watch takes ends on: one line and its close, as the send
+ * flow's own refusals, since Android already brought the app to the front for the tag.
+ */
+@Composable
+fun TagRefusedScreen(
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.Reject) }
+    Refusal(
+        icon = R.drawable.ic_close,
+        text = stringResource(R.string.send__error_unsupported),
+        textTag = "WatchTagRefused",
+        onCloseClick = onClose,
         modifier = modifier
     )
 }
@@ -590,6 +616,14 @@ private fun PreviewFailed() {
             onHoldComplete = {},
             onCloseClick = {},
         )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewTagRefused() {
+    WearPreview {
+        TagRefusedScreen(onClose = {})
     }
 }
 

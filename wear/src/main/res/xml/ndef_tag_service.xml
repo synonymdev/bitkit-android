@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The phone's app/src/main/res/xml/ndef_tag_service.xml; keep both in sync. -->
+<host-apdu-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/nfc__service_description"
+    android:requireDeviceUnlock="true">
+    <!-- The NDEF tag AID is registered at runtime, only while the receive QR is shown (NfcTagEffect). -->
+</host-apdu-service>

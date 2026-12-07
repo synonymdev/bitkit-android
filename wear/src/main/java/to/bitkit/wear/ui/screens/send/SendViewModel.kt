@@ -56,10 +56,11 @@ import kotlin.time.Duration.Companion.seconds
  * now. The app's foreground state stops only about 700 ms after the activity, too late for a send priced in between,
  * and never for a shorter leave. A link that waited longer for the
  * wallet, as while it connects, or across a lock, a pause or ambient mode, always ends on the review and the hold,
- * so nothing is ever paid long after the wearer looked away. A wallet that turns offline during that wait ends the
- * flow as above, with no QuickPay and no review. Only the first flow of a link asks: one that Android
- * builds again for the same link, as after the process was killed and the back stack restored, finds its mark in the
- * saved state and ends on the review.
+ * so nothing is ever paid long after the wearer looked away. Nor is a flow whose screen is no longer shown, as
+ * one that a new link, tap or tile request just took off the back stack: it never pays unseen. A wallet that turns
+ * offline during that wait ends the flow as above, with no QuickPay and no review. Only the first flow of a link
+ * asks: one that Android builds again for the same link, as after the process was killed and the back stack
+ * restored, finds its mark in the saved state and ends on the review.
  */
 @HiltViewModel
 class SendViewModel @Inject constructor(
@@ -129,6 +130,13 @@ class SendViewModel @Inject constructor(
     @Volatile
     private var wasAway = savedStateHandle.get<Boolean>(KEY_STARTED) == true
 
+    /**
+     * Whether this flow's screen is shown: its back stack entry is started. A view model is made as its screen
+     * shows, and lives a moment longer than an entry that was popped: see [onShownChange].
+     */
+    @Volatile
+    private var isShown = true
+
     /** Whether the wallet was seen out of [WalletStatus.Paused], which it may be in only while the app returns. */
     private var hasLeftPause = false
 
@@ -154,6 +162,14 @@ class SendViewModel @Inject constructor(
                 if (wallet.status == WalletStatus.Offline || wallet.status == WalletStatus.Error) dropOffline()
             }
         }
+    }
+
+    /**
+     * The screen's back stack entry started or stopped. A stopped one asks no QuickPay, so a flow that another
+     * request replaced cannot pay in the moment before its view model is cleared.
+     */
+    fun onShownChange(isShown: Boolean) {
+        this.isShown = isShown
     }
 
     fun onAmountChange(text: String) {
@@ -250,10 +266,10 @@ class SendViewModel @Inject constructor(
         canQuickPay() && clock.nowMs() - arrivedAtMs in 0..QUICKPAY_WINDOW.inWholeMilliseconds
 
     /**
-     * Whether the wearer is there and the wallet is not offline, by its status now and by a request already
-     * dropped for it, which nothing pays later.
+     * Whether this flow is shown, the wearer is there and the wallet is not offline, by its status now and by a
+     * request already dropped for it, which nothing pays later.
      */
-    private fun canQuickPay(): Boolean = isAttended() &&
+    private fun canQuickPay(): Boolean = isShown && isAttended() &&
         walletRepo.walletState.value.status != WalletStatus.Offline &&
         _uiState.value.step !is SendStep.Offline
 
