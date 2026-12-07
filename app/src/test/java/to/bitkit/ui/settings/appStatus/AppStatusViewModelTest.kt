@@ -158,6 +158,22 @@ class AppStatusViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `backup subtitle ignores a stale BLOCKTANK sync time`() = test {
+        val backupStatuses = mapOf(
+            BackupCategory.BLOCKTANK to BackupItemStatus(synced = System.currentTimeMillis(), required = 1),
+        )
+        whenever(healthRepo.healthState).thenReturn(MutableStateFlow(AppHealthState(backups = HealthState.READY)))
+        whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))
+
+        sut = createSut()
+
+        sut.uiState.test {
+            assertEquals(readyBackupSubtitle, awaitItem().backupSubtitle)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `node subtitle shows synced when the node is healthy`() = test {
         val lightningState = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
 

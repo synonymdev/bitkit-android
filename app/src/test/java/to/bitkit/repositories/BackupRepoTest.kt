@@ -274,6 +274,7 @@ class BackupRepoTest : BaseUnitTest() {
         assertTrue(sut.triggerBackup(BackupCategory.BLOCKTANK).isFailure)
 
         verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+        verify(cacheStore, never()).updateBackupStatus(eq(BackupCategory.BLOCKTANK), any())
     }
 
     @Test

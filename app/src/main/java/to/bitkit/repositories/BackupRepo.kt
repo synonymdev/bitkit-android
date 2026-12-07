@@ -658,6 +658,9 @@ class BackupRepo @Inject constructor(
         category: BackupCategory,
         skipUnchangedActivity: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
+        if (!category.isUploaded) {
+            return@withContext Result.failure(IllegalArgumentException("'$category' is no longer backed up"))
+        }
         if (category == BackupCategory.WALLET || category == BackupCategory.METADATA) {
             walletBackupMutex.withLock { performBackup(category, skipUnchangedActivity) }
         } else {
