@@ -66,6 +66,7 @@ import to.bitkit.models.FeeRate.Companion.getFeeShortDescription
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.ui.Routes
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.blocktankViewModel
@@ -84,6 +85,7 @@ import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.ActivityAddTagSheet
 import to.bitkit.ui.screens.wallets.activity.components.ActivityIcon
+import to.bitkit.ui.screens.wallets.usdt.CrossChainTransferDetails
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.UiConstants
 import to.bitkit.ui.shared.animations.BalanceAnimations
@@ -192,6 +194,8 @@ fun ActivityDetailScreen(
                 var showAddTagSheet by remember { mutableStateOf(false) }
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
+                var crossChain by remember { mutableStateOf<CrossChainTransferRecord?>(null) }
+                LaunchedEffect(item) { crossChain = detailViewModel.crossChainTransfer(item) }
                 var boostTxDoesExist by remember { mutableStateOf<ImmutableMap<String, Boolean>>(persistentMapOf()) }
 
                 LaunchedEffect(item) {
@@ -256,6 +260,7 @@ fun ActivityDetailScreen(
                         isCpfpChild = isCpfpChild,
                         isHardware = uiState.isHardwareActivity,
                         isSparkWithdrawal = isSparkWithdrawal,
+                        crossChain = crossChain,
                         showContactActions = isPaykitEnabled &&
                             (!uiState.isHardwareActivity || assignedContact != null),
                         boostTxDoesExist = boostTxDoesExist,
@@ -350,6 +355,7 @@ private fun ActivityDetailContent(
     isCpfpChild: Boolean = false,
     isHardware: Boolean = false,
     isSparkWithdrawal: Boolean = false,
+    crossChain: CrossChainTransferRecord? = null,
     showContactActions: Boolean = true,
     boostTxDoesExist: ImmutableMap<String, Boolean> = persistentMapOf(),
     onCopy: (String) -> Unit,
@@ -567,6 +573,8 @@ private fun ActivityDetailContent(
                 }
             }
         }
+
+        crossChain?.let { CrossChainTransferDetails(it, hideBalance) }
 
         ContactTagsSection(
             contact = assignedContact,

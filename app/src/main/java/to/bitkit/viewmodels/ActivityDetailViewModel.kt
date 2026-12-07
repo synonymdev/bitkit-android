@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.IBtOrder
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -32,6 +33,7 @@ import to.bitkit.ext.walletId
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
+import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.repositories.SparkRepo
@@ -277,6 +279,15 @@ class ActivityDetailViewModel @Inject constructor(
         activityRepo.getBoostTxDoesExist(boostTxIds, currentWalletId).toImmutableMap()
 
     suspend fun isSparkWithdrawal(txId: String, isSent: Boolean): Boolean = sparkRepo.isWithdrawal(txId, isSent)
+
+    /** The USDT delivery of a payment from Spending to a USDT address, or null for any other activity. */
+    suspend fun crossChainTransfer(activity: Activity): CrossChainTransferRecord? {
+        val lightning = (activity as? Activity.Lightning)?.v1 ?: return null
+        if (lightning.txType != PaymentType.SENT || !lightning.invoice.startsWith("ethereum:")) return null
+        return sparkRepo.crossChainTransfer(lightning.id)
+            .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
+            .getOrNull()
+    }
 
     suspend fun isCpfpChildTransaction(txId: String): Boolean {
         return activityRepo.isCpfpChildTransaction(txId, currentWalletId)

@@ -47,6 +47,10 @@ import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.uiDateStyleFor
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.CrossChainTransferRecord
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.toUsdtUnits
+import to.bitkit.repositories.usdtToken
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyMSB
@@ -70,6 +74,7 @@ import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.copyToClipboard
 import to.bitkit.ui.utils.uiDateText
+import java.math.RoundingMode
 
 @Composable
 internal fun UsdtActivityRow(transfer: UsdtTransfer, hideBalance: Boolean, onClick: () -> Unit) {
@@ -510,4 +515,62 @@ private fun UsdtTransactionDetails(transfer: UsdtTransfer) {
             modifier = Modifier.testTag("UsdtActivityExplorer")
         )
     }
+}
+
+/** The USDT delivery of a payment from Spending: recipient, network, what they got, the delivery and its status. */
+@Composable
+internal fun CrossChainTransferDetails(transfer: CrossChainTransferRecord, hideBalance: Boolean) {
+    val uri = LocalUriHandler.current
+    val destination = UsdtDestination.entries.firstOrNull { it.usdtToken?.chainId == transfer.chainId }
+    Column {
+        UsdtDetailField(caption = stringResource(R.string.usdt__to_address)) {
+            SelectionContainer { BodyS(transfer.recipient) }
+        }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__network),
+            destination?.label ?: transfer.chain,
+            R.drawable.usdt_network,
+        )
+        val received = (transfer.deliveredAmount ?: transfer.estimatedAmount).toBigIntegerOrNull()
+            ?.let { toUsdtUnits(it, transfer.assetDecimals.toInt(), RoundingMode.DOWN) }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__recipient_gets),
+            when {
+                hideBalance -> UiConstants.HIDE_BALANCE_SHORT
+                received == null -> "—"
+                transfer.deliveredAmount == null -> "±" + usdtOverviewAmount(received)
+                else -> usdtOverviewAmount(received)
+            },
+            R.drawable.ic_arrow_down_right,
+            modifier = Modifier.testTag("CrossChainRecipientAmount")
+        )
+        transfer.txHash?.let { hash ->
+            UsdtDetailField(caption = stringResource(R.string.usdt__destination_tx)) {
+                SelectionContainer {
+                    BodyS(
+                        hash,
+                        modifier = if (destination == UsdtDestination.ARBITRUM) {
+                            Modifier.clickableAlpha { uri.openUri("https://arbiscan.io/tx/$hash") }
+                        } else {
+                            Modifier
+                        }
+                    )
+                }
+            }
+        }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__deposit_provider_status),
+            stringResource(transfer.status.labelResource),
+            R.drawable.ic_transfer,
+            modifier = Modifier.testTag("CrossChainStatus")
+        )
+    }
+}
+
+private val CrossChainTransferRecordStatus.labelResource: Int get() = when (this) {
+    CrossChainTransferRecordStatus.PENDING -> R.string.usdt__delivering
+    CrossChainTransferRecordStatus.COMPLETED -> R.string.usdt__confirmed
+    CrossChainTransferRecordStatus.FAILED -> R.string.usdt__failed
+    CrossChainTransferRecordStatus.REFUND_NEEDED -> R.string.usdt__bridge_attention
+    CrossChainTransferRecordStatus.REFUNDED -> R.string.usdt__deposit_refunded
 }
