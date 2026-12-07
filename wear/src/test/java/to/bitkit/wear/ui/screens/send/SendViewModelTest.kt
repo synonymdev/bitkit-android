@@ -502,6 +502,31 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a flow restored after the process ended starts the wallet it waits for`() = test {
+        walletState.update { WalletState() }
+        whenever(walletRepo.start()).doSuspendableAnswer {
+            walletState.update { it.copy(status = WalletStatus.Ready) }
+            Result.success(Unit)
+        }
+        stubInvoice(prepared())
+
+        val sut = createSut()
+
+        verify(walletRepo).start()
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+    }
+
+    @Test
+    fun `a flow that finds the wallet already starting does not start it again`() = test {
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        stubInvoice(prepared())
+
+        createSut()
+
+        verify(walletRepo, never()).start()
+    }
+
+    @Test
     fun `a wallet that fails to start ends the flow instead of loading forever`() = test {
         walletState.update { WalletState(WalletStatus.Connecting) }
         stubInvoice(prepared())

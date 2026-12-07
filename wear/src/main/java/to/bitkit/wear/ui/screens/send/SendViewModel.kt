@@ -279,6 +279,9 @@ class SendViewModel @Inject constructor(
     }
 
     private suspend fun start() {
+        // A flow rebuilt after the process ended finds the wallet never started: the home screen, which starts it,
+        // is not shown under a restored flow.
+        if (walletRepo.walletState.value.status == WalletStatus.Idle) viewModelScope.launch { walletRepo.start() }
         // The wait for the outcomes can outlast the wallet, as when the watch is turned away meanwhile: nothing is
         // read or priced until both hold at once.
         while (true) {
