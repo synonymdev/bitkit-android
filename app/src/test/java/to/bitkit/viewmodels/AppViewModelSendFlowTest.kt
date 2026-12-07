@@ -12183,6 +12183,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a below minimum bitcoin uri is refused on its amount without waiting for savings`() = test {
+        val input = stubOnchainAmountScan(amountSats = 100u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Minimum: {amount}")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toasts.capture())
+        assertEquals(listOf("AmountTooLowToast"), toasts.allValues.map { it.testTag })
+        verify(walletRepo, never()).syncNodeAndWallet()
+    }
+
+    @Test
     fun `manual validation cancelled during its savings refresh publishes nothing`() = test {
         val input = stubOnchainAmountScan(amountSats = 30_000u)
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)

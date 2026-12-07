@@ -510,7 +510,6 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
-
     /** Swipes and payments still running from the confirm screen, by [sendSession]; see [isSendSwipeRunning]. */
     private val sendSwipeRuns = mutableMapOf<Long, Int>()
     private val _isSendSwipeRunning = MutableStateFlow(false)
@@ -6396,7 +6395,9 @@ class AppViewModel @Inject constructor(
         // Before the send state changes, so a request left during this wait leaves the current review as it was.
         // A request below the on-chain minimum is refused on its amount alone, without that wait.
         val isBelowRequestMinimum = incomingPaymentRequest != null && amount <= Defaults.dustLimit.toULong()
-        if (lnInvoice == null && !isBelowRequestMinimum) {
+        val isBelowUriMinimum = incomingPaymentRequest == null && lnInvoice == null &&
+            amount in 1uL..Defaults.dustLimit.toULong()
+        if (lnInvoice == null && !isBelowRequestMinimum && !isBelowUriMinimum) {
             maxSendOnchain = liveMaxSendOnchain(
                 cachedMax = maxSendOnchain,
                 amountSats = invoice.amountSatoshis,
@@ -6513,6 +6514,9 @@ class AppViewModel @Inject constructor(
             estimateLightningRoutingFeesIfNeeded(walletGeneration)
             return
         }
+
+        // Refused on its amount alone, before Savings it skipped the wait for
+        if (isBelowUriMinimum && routeOnchainInvoiceAmount(amount, fromMainScanner, walletGeneration)) return
 
         // Check on-chain balance before proceeding to amount screen
         if (maxSendOnchain == 0uL && _sendUiState.value.payMethod == SendMethod.ONCHAIN) {
