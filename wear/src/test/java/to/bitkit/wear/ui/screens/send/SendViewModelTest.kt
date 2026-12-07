@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.yield
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -662,6 +663,27 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an outcome that arrives after the activity paused is left to the overlay, before the app reports it`() =
+        test {
+            val prepared = prepared()
+            stubInvoice(prepared)
+            whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Pending)))
+            val sut = createSut()
+
+            sut.effects.test {
+                sut.onHoldComplete()
+                // The process still reads as foreground, as it does for about 700 ms after the activity stops.
+                screenMonitor.pause(isBack = false)
+
+                outcome.complete(SendOutcome("send", 21_000uL, isSent = true))
+
+                assertEquals(SendEffect.Close, awaitItem())
+            }
+            verify(sendOutcomeRepo).enqueue(SendOutcome("send", 21_000uL, isSent = true))
+            verify(sendOutcomeRepo, never()).consume(any())
+        }
+
+    @Test
     fun `an outcome that arrives in ambient mode is left to the overlay and the flow closes`() = test {
         val prepared = prepared()
         stubInvoice(prepared)
@@ -966,6 +988,30 @@ class SendViewModelTest : BaseUnitTest() {
         assertEquals(SendStep.Offline, sut.uiState.value.step)
         assertFalse(sut.uiState.value.isHoldEnabled)
     }
+
+    @Test
+    fun `a hold that finds the wallet not ready ends on the offline error when it went offline during the send`() =
+        test {
+            for (status in listOf(WalletStatus.Offline, WalletStatus.Error)) {
+                walletState.update { it.copy(status = WalletStatus.Ready) }
+                val prepared = prepared()
+                stubInvoice(prepared)
+                // Offline while Sending, which the flow ignores then; the start leaves it as it was, emitting nothing.
+                whenever(paymentsRepo.send(prepared)).doSuspendableAnswer {
+                    walletState.update { it.copy(status = status) }
+                    // The flow sees the status while it still shows Sending, and ignores it there.
+                    yield()
+                    Result.failure(SendError.NotReady())
+                }
+                whenever(walletRepo.start()).thenReturn(Result.failure(SendError.NotReady()))
+                val sut = createSut()
+
+                sut.onHoldComplete()
+
+                assertEquals(SendStep.Offline, sut.uiState.value.step, "$status")
+                assertFalse(sut.uiState.value.isHoldEnabled, "$status")
+            }
+        }
 
     @Test
     fun `a failed send shows its reason`() = test {

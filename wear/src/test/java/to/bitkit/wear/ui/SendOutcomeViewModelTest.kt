@@ -20,6 +20,7 @@ import to.bitkit.wear.repositories.SendOutcome
 import to.bitkit.wear.repositories.SendOutcomeRepo
 import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeForegroundMonitor
+import to.bitkit.wear.security.FakeScreenMonitor
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -39,6 +40,7 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val outcomes = MutableStateFlow<List<SendOutcome>>(emptyList())
     private val foregroundMonitor = FakeForegroundMonitor()
+    private val screenMonitor = FakeScreenMonitor()
     private val ambientMonitor = AmbientMonitor()
     private val deviceLock = FakeDeviceLock()
     private val sendMonitor = SendMonitor()
@@ -56,6 +58,7 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
         sendOutcomeRepo,
         settingsStore,
         foregroundMonitor,
+        screenMonitor,
         ambientMonitor,
         deviceLock,
         sendMonitor,
@@ -89,6 +92,27 @@ class SendOutcomeViewModelTest : BaseUnitTest() {
         testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR + 1.seconds)
         assertNull(sut.uiState.value.outcome)
     }
+
+    @Test
+    fun `an outcome cut short by leaving the app is kept, before the app reports the background, and shows again`() =
+        test {
+            val sut = createSut()
+            outcomes.update { listOf(SENT) }
+            assertEquals(SHOWN_SENT, sut.uiState.value.outcome)
+
+            // The activity pauses 1.5 s in; the process still reads as foreground past the 2 s.
+            testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR - 0.5.seconds)
+            screenMonitor.pause(isBack = false)
+            testScheduler.advanceTimeBy(1.seconds)
+
+            assertNull(sut.uiState.value.outcome)
+            verify(sendOutcomeRepo, never()).consume(any())
+
+            screenMonitor.isResumed.value = true
+            assertEquals(SHOWN_SENT, sut.uiState.value.outcome)
+            testScheduler.advanceTimeBy(SendOutcomeViewModel.SHOWN_FOR + 1.seconds)
+            verify(sendOutcomeRepo).consume("key-0")
+        }
 
     @Test
     fun `an outcome waits in ambient mode and shows in full once the watch wakes`() = test {

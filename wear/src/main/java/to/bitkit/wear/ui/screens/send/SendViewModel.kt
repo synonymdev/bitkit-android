@@ -419,7 +419,14 @@ class SendViewModel @Inject constructor(
         val review = review(prepared, request)
         _uiState.update { if (it.step is SendStep.Offline) it else it.copy(step = review, isWalletReady = false) }
         walletRepo.start()
-        _uiState.update { it.copy(isWalletReady = walletRepo.walletState.value.status == WalletStatus.Ready) }
+        // Read once the start returns: a status that was already offline while the send ran, or that went back to
+        // it unchanged, emits nothing new for the collector, which ignored it during the send.
+        val status = walletRepo.walletState.value.status
+        if (status == WalletStatus.Offline || status == WalletStatus.Error) {
+            dropOffline()
+            return
+        }
+        _uiState.update { it.copy(isWalletReady = status == WalletStatus.Ready) }
     }
 
     /**
@@ -439,7 +446,8 @@ class SendViewModel @Inject constructor(
         val outcome = withTimeoutOrNull(PENDING_CLOSE_DELAY) {
             if (paymentId == null) awaitCancellation() else sendOutcomeRepo.awaitLive(paymentId)
         }
-        val isRead = isShown && foregroundMonitor.isForeground.value && !ambientMonitor.isAmbient.value &&
+        val isRead = isShown && foregroundMonitor.isForeground.value && screenMonitor.isResumed.value &&
+            !ambientMonitor.isAmbient.value &&
             !deviceLock.isLocked.value
         when {
             outcome == null -> Unit

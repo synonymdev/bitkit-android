@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.ext.runSuspendCatching
@@ -30,7 +31,9 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Shows, one at a time and for [SHOWN_FOR] each, how the payments ended that the watch reported as pending or
  * unknown ([SendOutcomeRepo.outcomes]). An outcome shows only to a wearer who can see it: with the app on screen,
- * out of ambient mode and with the watch unlocked, as the lock screen covers the app without stopping it. It never
+ * its activity resumed ([ScreenMonitor], which follows a leave at once, where the app's foreground state stops about
+ * 700 ms later), out of ambient mode and with the watch unlocked, as the lock screen covers the app without stopping
+ * it. It never
  * shows over a send that is under way, nor over a screen it must not cover ([SendMonitor.isOutcomeHeld]): a send
  * flow past its start, or the receive QR. Until then it waits, and one that was cut short shows again in full.
  * Only an outcome that showed for its whole time is forgotten.
@@ -40,6 +43,7 @@ class SendOutcomeViewModel @Inject constructor(
     private val sendOutcomeRepo: SendOutcomeRepo,
     private val settingsStore: SettingsStore,
     foregroundMonitor: ForegroundMonitor,
+    screenMonitor: ScreenMonitor,
     ambientMonitor: AmbientMonitor,
     deviceLock: DeviceLock,
     sendMonitor: SendMonitor,
@@ -56,9 +60,10 @@ class SendOutcomeViewModel @Inject constructor(
         viewModelScope.launch {
             val isSeen = combine(
                 foregroundMonitor.isForeground,
+                screenMonitor.isResumed,
                 ambientMonitor.isAmbient,
                 deviceLock.isLocked,
-            ) { isForeground, isAmbient, isLocked -> isForeground && !isAmbient && !isLocked }
+            ) { isForeground, isResumed, isAmbient, isLocked -> isForeground && isResumed && !isAmbient && !isLocked }
             combine(
                 sendOutcomeRepo.outcomes,
                 isSeen,

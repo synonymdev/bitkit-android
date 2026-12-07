@@ -271,7 +271,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
     arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
     or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
-    ambient mode, with the app off screen, with the watch locked or with the flow's screen gone, the outcome is
+    ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
+    gone, the outcome is
     left to the outcome overlay, as a later one is (see Pending payments). The result and failure line is one
     element that is a polite live region, and the switch changes its text, so it is designed to be said by a screen
     reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is
@@ -369,8 +370,9 @@ in any other state.
     or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
     (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
     the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
-    on screen, out of ambient mode and with the watch unlocked (the lock screen covers the app without stopping
-    it): until then it waits, and one that was cut short shows again in full. Only an
+    on screen, its activity resumed (`ScreenMonitor`, which follows a leave at once, where the app's foreground
+    state stops about 0.7 s later), out of ambient mode and with the watch unlocked (the lock screen covers the app
+    without stopping it): until then it waits, and one that was cut short shows again in full. Only an
     outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
     takes the outcome in place of the overlay while it is on screen. There is no system notification and nothing
     runs in the background, so an outcome that arrives while the app is closed is told at the next open.
