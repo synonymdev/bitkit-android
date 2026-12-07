@@ -85,6 +85,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.FxRate
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -2283,6 +2284,28 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+    }
+
+    @Test
+    fun `a metadata restore keeps the rates this install already fetched`() = test {
+        val rate = FxRate(
+            symbol = "BTCUSD", lastPrice = "100000", base = "BTC", baseName = "Bitcoin", quote = "USD",
+            quoteName = "US Dollar", currencySymbol = "$", currencyFlag = "", lastUpdatedAt = 1L,
+        )
+        cacheData.value = cacheData.value.copy(cachedRates = listOf(rate))
+        val publicAddress = "bcrt1qpublic"
+        stubPublicAddressRestore(publicAddress)
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                cache = AppCacheData(onchainAddress = publicAddress),
+            ),
+        )
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
+        assertEquals(listOf(rate), cacheData.value.cachedRates)
     }
 
     @Test

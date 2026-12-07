@@ -1452,6 +1452,8 @@ class BackupRepo @Inject constructor(
                 .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
             cleanCache.copy(
                 backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
+                // The rates this install already fetched, so fiat shows until the next poll.
+                cachedRates = it.cachedRates,
                 sparkHistoryUnseededSince = restoredAt,
                 ldkHistoryUnseededSince = restoredAt,
                 sparkRestoredAt = restoredAt,
