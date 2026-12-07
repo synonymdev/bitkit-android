@@ -26,7 +26,7 @@
       Tap the "Hardware" suggestion card
     </action>
     <action>
-      Verify a bottom sheet opens titled "Hardware Wallet" (testTag "HardwareWalletIntroScreen") showing hardware device illustrations, and verify by screenshot that the left illustration is a Trezor Safe 7 bleeding off the left edge
+      Verify a bottom sheet opens titled "Hardware Wallet" (testTag "HardwareWalletIntroScreen") showing hardware device illustrations, and verify by screenshot that the illustration is a fan of four devices (a Passport and a Ledger blurred behind, a Jade tilted 45 degrees counter-clockwise, a Trezor in front) centred above the header, with none cut off
     </action>
     <action>
       Verify the headline reads "Add your hardware wallet" with the words "hardware wallet" in blue
