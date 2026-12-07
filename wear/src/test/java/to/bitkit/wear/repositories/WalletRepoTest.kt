@@ -1083,6 +1083,23 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a network lost while a kept pause waited leaves the wallet offline, not ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+            networkMonitor.isOnline.update { false }
+            sendMonitor.holdSettling()
+            !it.getArgument<() -> Boolean>(0)()
+        }
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
     fun `a send that starts to settle while the disconnect waits keeps spark connected, and the grace starts over`() =
         test {
             whenever(seedStore.load()).thenReturn(Result.success(seed))

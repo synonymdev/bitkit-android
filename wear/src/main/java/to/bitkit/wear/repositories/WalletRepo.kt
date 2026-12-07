@@ -370,6 +370,8 @@ class WalletRepo @Inject constructor(
             _walletState.update {
                 if (it.status == WalletStatus.Connecting) it.copy(status = previous.status) else it
             }
+            // A network lost while the disconnect waited found nothing ready to mark offline.
+            if (!networkMonitor.isOnline.value) onNetworkLoss()
             Logger.info("Kept wallet connected for a send that is still running or settling", context = TAG)
             return false
         }
