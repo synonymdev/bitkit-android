@@ -572,6 +572,11 @@ fun SendSheet(
                     )
                 }
                 composableWithDefaultTransitions<SendRoute.Amount> {
+                    // Before the screen's own effects, so its first Max quote on return is applied
+                    DisposableEffect(Unit) {
+                        appViewModel.onAmountShown()
+                        onDispose {}
+                    }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     SendAmountScreen(

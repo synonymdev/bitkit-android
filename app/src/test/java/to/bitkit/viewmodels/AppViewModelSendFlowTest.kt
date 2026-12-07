@@ -5849,6 +5849,35 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
+        val bolt11 = "lnbcrt1maxaccepted"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+        sut.setSendEvent(SendEvent.AmountChange(194_999u))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        sut.onAmountShown()
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `max quote holds Continue with the node running too`() = test {
         val bolt11 = "lnbcrt1maxrunning"
         whenever(lightningRepo.lightningState)

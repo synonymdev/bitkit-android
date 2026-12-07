@@ -510,6 +510,9 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
+    /** The send session and amountless invoice whose amount Continue accepted; see [onAmountShown]. */
+    private var acceptedAmountInvoice: Pair<Long, String>? = null
+
     /** Swipes and payments still running from the confirm screen, by [sendSession]; see [isSendSwipeRunning]. */
     private val sendSwipeRuns = mutableMapOf<Long, Int>()
     private val _isSendSwipeRunning = MutableStateFlow(false)
@@ -3719,6 +3722,11 @@ class AppViewModel @Inject constructor(
         setSendEffect(SendEffect.NavigateToAddress)
     }
 
+    /** Amount is current again, so its Max quotes can reprice the amount once more. */
+    fun onAmountShown() {
+        acceptedAmountInvoice = null
+    }
+
     /** Back from manual entry drops the request its Continue was preparing, so it cannot open Amount later. */
     fun onAddressBack() {
         cancelAddressValidation()
@@ -5311,7 +5319,13 @@ class AppViewModel @Inject constructor(
         }
         updateCanSwitchWallet()
 
-        setSendEffect(SendEffect.NavigateToConfirm) { isAmountlessInvoiceWithinLimit() }
+        setSendEffect(SendEffect.NavigateToConfirm) {
+            isAmountlessInvoiceWithinLimit().also { isAccepted ->
+                // Amount stays composed until Confirm replaces it: its quotes meanwhile must not reprice the amount
+                val bolt11 = _sendUiState.value.decodedInvoice?.bolt11
+                if (isAccepted && bolt11 != null) acceptedAmountInvoice = sendSession to bolt11
+            }
+        }
     }
 
     private suspend fun isAmountlessInvoiceWithinLimit(): Boolean {
@@ -9448,6 +9462,7 @@ class AppViewModel @Inject constructor(
         val session = sendSession
         val current = _sendUiState.value
         if (current.payMethod != SendMethod.LIGHTNING || current.decodedInvoice?.bolt11 != quote.bolt11) return
+        if (acceptedAmountInvoice == (session to quote.bolt11)) return
         maxRoutingFeeJob?.cancel()
         // Any rail's late reserve can lower the limit, so Continue waits for the quote before it leaves Amount
         val pendingInvoice = quote.bolt11.takeIf { current.isAmountlessLightningInvoice }
