@@ -324,6 +324,18 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `stored note fills an empty message or replaces a description hash`() {
+        assertEquals("lunch", failedSend(message = "").withStoredNote("lunch").message)
+        assertEquals("lunch", failedSend(message = "a".repeat(64)).withStoredNote("lunch").message)
+    }
+
+    @Test
+    fun `stored note keeps an invoice description and skips a description hash`() {
+        assertEquals("tea", failedSend(message = "tea").withStoredNote("lunch").message)
+        assertEquals("", failedSend(message = "").withStoredNote("b".repeat(64)).message)
+    }
+
+    @Test
     fun `missing pending message keeps the stored message`() {
         val descriptionHash = "a".repeat(64)
         val created = failedSend(message = descriptionHash)

@@ -1141,10 +1141,18 @@ class ActivityRepo @Inject constructor(
      * A restored on-chain activity whose transaction the node sync already stored under another id (bitkit-ios keys
      * sends by txid) replaces that row, which is deleted only after the restored one is saved and takes its tags.
      */
-    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = restore(payload, onlyMissing = false)
+
+    private suspend fun restore(payload: ActivityBackupV1, onlyMissing: Boolean): Result<Unit> = withContext(
+        bgDispatcher
+    ) {
         val activities = runSuspendCatching {
             val syncedDuplicates = findSyncedOnchainDuplicates(payload.activities)
-            coreService.activity.upsertList(payload.activities)
+            if (onlyMissing) {
+                coreService.activity.insertMissing(payload.activities)
+            } else {
+                coreService.activity.upsertList(payload.activities)
+            }
             syncedDuplicates
         }
         val activityTags = runSuspendCatching { coreService.activity.upsertTags(payload.activityTags) }
@@ -1200,7 +1208,10 @@ class ActivityRepo @Inject constructor(
                     !cache.isActivityDeleted(it.rawId(), it.walletId())
             }
             val notes = stored.activities.filterIsInstance<Activity.Lightning>()
-                .filter { it.v1.message.isNotEmpty() && local[it.scopedId()] is Activity.Lightning }
+                .filter { remote ->
+                    val own = local[remote.scopedId()] as? Activity.Lightning
+                    remote.v1.message.isNotEmpty() && own != null && own.v1.message != remote.v1.message
+                }
             val localTags = getAllActivitiesTags().getOrThrow()
                 .flatMap { entry -> entry.tags.map { Triple(entry.walletId, entry.activityId, it) } }
                 .toSet()
@@ -1215,10 +1226,14 @@ class ActivityRepo @Inject constructor(
             val localChannels = getClosedChannels().getOrThrow().map { it.channelId }.toSet()
             val channels = stored.closedChannels.filter { it.channelId !in localChannels }
             if (missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty()) {
-                restoreFromBackup(stored.copy(activities = missing, activityTags = tags, closedChannels = channels))
-                    .getOrThrow()
+                restore(
+                    stored.copy(activities = missing, activityTags = tags, closedChannels = channels),
+                    onlyMissing = true,
+                ).getOrThrow()
             }
-            val noted = notes.filter {
+            // A payment sync can store a missing activity first, so its stored note is offered too.
+            val missingNotes = missing.filterIsInstance<Activity.Lightning>().filter { it.v1.message.isNotEmpty() }
+            val noted = (notes + missingNotes).filter {
                 coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
             }
             if (noted.isNotEmpty()) notifyActivitiesChanged()

@@ -69,13 +69,19 @@ class PreActivityMetadataRepo @Inject constructor(
         // next address, so a stored row for an address this device also holds adds its tags to the local row.
         val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
             .associateBy { it.walletId to it.address }
-        return stored.mapNotNull { remote ->
+        val rows = stored.mapNotNull { remote ->
             val own = byPaymentId[remote.walletId to remote.paymentId]
                 ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
                 ?: return@mapNotNull remote
             val tags = (own.tags + remote.tags).distinct()
             if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }
+        // Rows for one receive address would replace each other in Core, so they go in as one row with every tag.
+        return rows.groupBy {
+            val isReceiveRow = it.isReceive && !it.address.isNullOrEmpty()
+            if (isReceiveRow) "${it.walletId}:address:${it.address}" else "${it.walletId}:${it.paymentId}"
+        }
+            .map { (_, group) -> group.first().copy(tags = group.flatMap { it.tags }.distinct()) }
     }
 
     /**

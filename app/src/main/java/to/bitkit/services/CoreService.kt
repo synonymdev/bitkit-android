@@ -352,6 +352,22 @@ internal fun LightningActivity.withPendingMessage(
 }
 
 /**
+ * Applies [note], a payment note another device on the same wallet backed up, as the stored Lightning activity message.
+ *
+ * The note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+ * message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+ */
+internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
+    if (note.isBlank() || note.isDescriptionHash()) return this
+    if (message.isNotEmpty() && !message.isDescriptionHash()) return this
+    return copy(message = note)
+}
+
+private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
+
+private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
+
+/**
  * Applies an on-chain confirmation state to the stored activity.
  *
  * A block time earlier than the first-seen [OnchainActivity.timestamp] moves the timestamp down to it,
@@ -442,6 +458,17 @@ class ActivityService(
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         upsertActivities(activities)
+    }
+
+    /**
+     * Inserts the [activities] this database does not hold yet, reading and writing in one Core-queue step, so a row a
+     * payment sync stores meanwhile is never written over with an older copy.
+     */
+    suspend fun insertMissing(activities: List<Activity>) = ServiceQueue.CORE.background {
+        val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
+        if (missing.isEmpty()) return@background
+        invalidatePaykitContactBackfill()
+        upsertActivities(missing)
     }
 
     /**
@@ -1016,18 +1043,14 @@ class ActivityService(
 
     /**
      * Stores [note], a payment note another device on the same wallet backed up, on the Lightning activity
-     * [activityId] unless it already holds a note. As in [setLightningMessageIfEmpty], the row is read and written
-     * in one Core-queue step, and a description hash LDK put in the message does not count as a note. Returns
-     * whether the note was stored.
+     * [activityId] as [withStoredNote] allows. As in [setLightningMessageIfEmpty], the row is read and written in one
+     * Core-queue step, so no payment sync writes it from an older read. Returns whether the note was stored.
      */
     suspend fun setStoredNoteIfEmpty(activityId: String, walletId: String, note: String): Boolean =
         ServiceQueue.CORE.background {
-            val description = lightningService.listPayments()
-                ?.firstOrNull { it.id == activityId }
-                ?.let { (it.kind as? PaymentKind.Bolt11)?.description }
             val existing = getActivityById(walletId = walletId, activityId = activityId)
                 as? Activity.Lightning ?: return@background false
-            val updated = existing.v1.withPendingMessage(pendingMessage = note, description = description)
+            val updated = existing.v1.withStoredNote(note)
             if (updated == existing.v1) return@background false
             update(activityId, Activity.Lightning(updated))
             true

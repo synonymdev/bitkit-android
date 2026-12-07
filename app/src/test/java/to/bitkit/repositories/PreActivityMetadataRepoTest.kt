@@ -668,6 +668,21 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
         assertEquals(listOf(own.copy(tags = listOf("food", "rent"))), written.single())
     }
 
+    @Test
+    fun `mergeStored writes stored rows for one receive address as one row with every tag`() = test {
+        val first = testMetadata.copy(
+            paymentId = "hw-1",
+            address = "bcrt1qreused",
+            isReceive = true,
+            tags = listOf("a")
+        )
+        val written = stubMerge(emptyList())
+
+        sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
+
+        assertEquals(listOf(first.copy(tags = listOf("a", "b"))), written.single())
+    }
+
     private suspend fun stubMerge(local: List<PreActivityMetadata>): List<List<PreActivityMetadata>> {
         val written = mutableListOf<List<PreActivityMetadata>>()
         whenever(activityService.mergePreActivityMetadata(any())).doSuspendableAnswer {

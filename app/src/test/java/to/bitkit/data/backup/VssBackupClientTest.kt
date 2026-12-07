@@ -3,15 +3,19 @@ package to.bitkit.data.backup
 import com.synonym.vssclient.ConditionalKeyValue
 import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.KeyVersion
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.vssGet
+import com.synonym.vssclient.vssListKeys
 import com.synonym.vssclient.vssPutConditional
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.SerializationException
 import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -170,6 +174,63 @@ class VssBackupClientTest : BaseUnitTest() {
             val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = {}) { "own".toByteArray() }
 
             assertTrue(result.exceptionOrNull() is VssMergeConflict)
+        }
+    }
+
+    @Test
+    fun `putMerged merges a copy at version one even when this device last saw it`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssGet(any())).thenReturn(VssItem("METADATA", "legacy".toByteArray(), 1L))
+            whenever(vssPutConditional(any())).thenAnswer { call ->
+                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
+                listOf(KeyVersion(item.key, item.expectedVersion + 1))
+            }
+            val merged = mutableListOf<String>()
+
+            sut.putMerged("METADATA", seenVersion = 1, merge = { merged += String(it) }) { "new".toByteArray() }
+
+            assertEquals(listOf("legacy"), merged)
+        }
+    }
+
+    @Test
+    fun `putMerged writes over a copy this build cannot decode`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssGet(any())).thenReturn(VssItem("ACTIVITY", "newer".toByteArray(), 4L))
+            whenever(vssPutConditional(any())).thenAnswer { call ->
+                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
+                listOf(KeyVersion(item.key, item.expectedVersion + 1))
+            }
+
+            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { throw SerializationException("x") }) {
+                "own".toByteArray()
+            }
+
+            assertEquals(5L, result.getOrNull())
+        }
+    }
+
+    @Test
+    fun `putMerged writes over a copy this build cannot read at its listed version`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssGet(any())).thenThrow(VssException.GetException("undecryptable"))
+            whenever(vssListKeys(anyOrNull())).thenReturn(listOf(KeyVersion("ACTIVITY", 7L)))
+            whenever(vssPutConditional(any())).thenAnswer { call ->
+                val item = call.getArgument<List<ConditionalKeyValue>>(0).single()
+                listOf(KeyVersion(item.key, item.expectedVersion + 1))
+            }
+
+            val result = sut.putMerged("ACTIVITY", seenVersion = 2, merge = { error("merged unreadable copy") }) {
+                "own".toByteArray()
+            }
+
+            assertEquals(8L, result.getOrNull())
         }
     }
 

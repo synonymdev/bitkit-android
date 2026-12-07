@@ -182,6 +182,7 @@ class BackupRepo @Inject constructor(
     private val temporaryFailureRetries = ConcurrentHashMap<BackupCategory, Int>()
     private val temporaryFailureSince = ConcurrentHashMap<BackupCategory, Long>()
 
+    @Volatile
     private var isObserving = false
     private var lastNotificationTime = 0L
 
@@ -228,11 +229,11 @@ class BackupRepo @Inject constructor(
     }
 
     fun setWiping(isWiping: Boolean) {
+        _isWiping.update { isWiping }
         if (isWiping) {
             hasBackedUpSparkConnection = false
             cancelMerge()
         }
-        _isWiping.update { isWiping }
     }
 
     /**
@@ -300,7 +301,10 @@ class BackupRepo @Inject constructor(
                 }
             }.onSuccess {
                 scope.launch { vssBackupClientLdk.setup() }
-                mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
+                if (isObserving && !_isWiping.value) {
+                    mergeJob?.cancel()
+                    mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
+                }
             }
         }
 
@@ -929,9 +933,9 @@ class BackupRepo @Inject constructor(
 
     private suspend fun getActivityBackupPayload(): ActivityBackupV1 = ActivityBackupV1(
         createdAt = currentTimeMillis(),
-        activities = activityRepo.getActivities().getOrDefault(emptyList()),
-        activityTags = activityRepo.getAllActivitiesTags().getOrDefault(emptyList()),
-        closedChannels = activityRepo.getClosedChannels().getOrDefault(emptyList()),
+        activities = activityRepo.getActivities().getOrThrow(),
+        activityTags = activityRepo.getAllActivitiesTags().getOrThrow(),
+        closedChannels = activityRepo.getClosedChannels().getOrThrow(),
     )
 
     private suspend fun uploadActivityBackup(skipIfUnchanged: Boolean): Result<Boolean> = runSuspendCatching {
@@ -986,13 +990,14 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
         )
         for ((category, mutex, merge) in merges) {
-            if (shouldSkipBackup(category) || hasPendingWalletRestore()) return true
+            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
                     val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
                     val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-                    if (stored.version == seenVersion) return@withLock
+                    val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
+                    if (stored.version == seenVersion && !isLegacy) return@withLock
                     merge(stored.value)
                     cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
                     Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
@@ -1804,7 +1809,6 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
     is VssException.NetworkException,
     is VssException.StoreException,
     is VssException.PutException,
-    is VssException.GetException,
     is ConditionalWriteException.OutcomeUnknown,
     is VssMergeConflict,
     -> true

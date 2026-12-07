@@ -3286,6 +3286,17 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `activity backup fails without uploading when a closed channel read fails`() = test {
+        stubActivityBackupReads()
+        whenever(activityRepo.getClosedChannels()).thenReturn(Result.failure(BackupRepoTestError("db")))
+
+        assertTrue(sut.triggerBackup(BackupCategory.ACTIVITY).isFailure)
+
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.ACTIVITY.name), any())
+        verify(vssBackupClient, never()).putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any())
+    }
+
+    @Test
     fun `explicit activity backup uploads an unchanged payload`() = test {
         stubActivityBackupReads()
 

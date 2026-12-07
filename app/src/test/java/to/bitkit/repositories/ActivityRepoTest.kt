@@ -1418,7 +1418,7 @@ class ActivityRepoTest : BaseUnitTest() {
         val result = sut.mergeStoredBackup(stored)
 
         assertTrue(result.getOrThrow())
-        verify(coreService.activity).upsertList(listOf(missing))
+        verify(coreService.activity).insertMissing(listOf(missing))
         verify(coreService.activity).upsertTags(listOf(storedTags))
     }
 
@@ -1471,7 +1471,7 @@ class ActivityRepoTest : BaseUnitTest() {
         )
 
         assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
-        verify(coreService.activity).upsertList(emptyList())
+        verify(coreService.activity).insertMissing(emptyList())
         verify(coreService.activity).upsertTags(listOf(ActivityTags(own.v1.walletId, "payment-id", listOf("rent"))))
     }
 
