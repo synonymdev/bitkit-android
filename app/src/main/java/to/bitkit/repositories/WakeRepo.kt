@@ -118,9 +118,6 @@ class WakeRepo @Inject constructor(
     @Volatile
     private var isRegistrationSyncing = false
 
-    @Volatile
-    private var lastInstallationId: String? = null
-
     /**
      * Keeps the registration in step with the node, the opt-in and the Pubky identity from now on, checks again on
      * each later return whether it reached [REGISTRATION_MAX_AGE], and holds a presence lease until [onAppBackground],
@@ -146,23 +143,29 @@ class WakeRepo @Inject constructor(
     }
 
     /**
-     * Registers a new push token, the Firebase Installation ID, retrying as [syncUntilSettled] does until a newer one
-     * replaces it. The gateway keeps one device per install id, so the new id replaces the old one there. The id a sync
-     * just read is skipped: FCM reports it again after that sync's own `register()`.
+     * Syncs after FCM registered this install by its push token, the Firebase Installation ID, retrying as
+     * [syncUntilSettled] does. FCM has registered it, so these syncs skip `register()`, whose success FCM reports here
+     * again. Each attempt reads the current id, so a retry never sends one FCM has since replaced. The gateway keeps
+     * one device per install id, so a new id replaces the old one there; an id the gateway already has ends at the
+     * unchanged-registration check. Skipped while the registration observer syncs: each of its attempts registers and
+     * sends the current id, and waits as long as the gateway asked.
      */
-    fun onNewPushToken(pushToken: String) {
-        if (pushToken == lastInstallationId) return
-        pushTokenJob.getAndSet(scope.launch { syncUntilSettled(pushToken) })?.cancel()
+    fun onFcmRegistered() {
+        if (isRegistrationSyncing) return
+        pushTokenJob.getAndSet(scope.launch { syncUntilSettled(registerWithFcm = false) })?.cancel()
     }
 
     /**
      * Registers this install, updates its registration or, after an opt-out, unregisters it. Skips the gateway when
      * nothing changed since the registration it last accepted, unless [force] is set.
      */
-    suspend fun syncRegistration(pushToken: String? = null, force: Boolean = false): Result<WakeSync> =
+    suspend fun syncRegistration(force: Boolean = false): Result<WakeSync> =
+        syncRegistration(force = force, registerWithFcm = true)
+
+    private suspend fun syncRegistration(force: Boolean, registerWithFcm: Boolean): Result<WakeSync> =
         withContext(ioDispatcher) {
             registrationMutex.withLock {
-                runSuspendCatching { sync(pushToken, force) }
+                runSuspendCatching { sync(force, registerWithFcm) }
                     .onSuccess { Logger.debug("Synced wake registration '$it'", context = TAG) }
                     .onFailure { Logger.warn("Failed to sync wake registration", it, context = TAG) }
             }
@@ -195,7 +198,7 @@ class WakeRepo @Inject constructor(
         }
     }
 
-    private suspend fun sync(pushToken: String?, force: Boolean): WakeSync {
+    private suspend fun sync(force: Boolean, registerWithFcm: Boolean): WakeSync {
         val gatewayUrl = wakeConfig.gatewayUrl
         if (gatewayUrl == null || !wakeConfig.isRegistrationEnabled) return WakeSync.Off
         if (!wakeConfig.isOptedIn()) return optOut(gatewayUrl)
@@ -206,7 +209,7 @@ class WakeRepo @Inject constructor(
         }
         val registration = PendingRegistration(
             gatewayUrl = gatewayUrl,
-            pushToken = pushToken ?: registeredInstallationId(),
+            pushToken = installationId(registerWithFcm),
             credentials = credentialStore.loadOrCreate(),
             lightningIdentity = lightningWakeIdentity(nodeId),
             pubkyIdentity = pubkyIdentity,
@@ -222,11 +225,9 @@ class WakeRepo @Inject constructor(
         return WakeSync.Registered(deviceId = accepted.deviceId, unknownTopics = accepted.unknownTopics)
     }
 
-    private suspend fun registeredInstallationId(): String {
-        val installationId = firebaseInstallations.id.await()
-        lastInstallationId = installationId
-        firebaseMessaging.register().await()
-        return installationId
+    private suspend fun installationId(registerWithFcm: Boolean): String {
+        if (registerWithFcm) firebaseMessaging.register().await()
+        return firebaseInstallations.id.await()
     }
 
     private suspend fun register(registration: PendingRegistration): WakeRegistration {
@@ -314,13 +315,13 @@ class WakeRepo @Inject constructor(
     /**
      * Syncs, and after a transient failure syncs again, waiting [SYNC_RETRY_FIRST] and then twice as long each time up
      * to [SYNC_RETRY_MAX], or longer when the gateway asks for it, up to [SYNC_RETRY_AFTER_MAX]. A failure that would
-     * repeat is left to the next change. The observer cancels it when the inputs change, and [onNewPushToken] when the
-     * token does.
+     * repeat is left to the next change. The observer cancels it when the inputs change, and [onFcmRegistered] when FCM
+     * registers again. [registerWithFcm] is passed to each attempt.
      */
-    internal suspend fun syncUntilSettled(pushToken: String? = null) {
+    internal suspend fun syncUntilSettled(registerWithFcm: Boolean = true) {
         var wait = SYNC_RETRY_FIRST
         while (true) {
-            val failure = syncRegistration(pushToken).exceptionOrNull() ?: return
+            val failure = syncRegistration(force = false, registerWithFcm = registerWithFcm).exceptionOrNull() ?: return
             if (!failure.isTransientWakeFailure()) return
             val retryAfter = failure.wakeRejection()?.retryAfterSecs?.toLong()?.seconds ?: Duration.ZERO
             delay(maxOf(wait, minOf(retryAfter, SYNC_RETRY_AFTER_MAX)))

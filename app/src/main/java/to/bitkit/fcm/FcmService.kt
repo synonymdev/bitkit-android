@@ -52,7 +52,7 @@ class FcmService : FirebaseMessagingService() {
     override fun onRegistered(installationId: String) {
         Logger.debug("Registered with FCM by installation id", context = TAG)
         if (Env.wakeGatewayUrl == null) return
-        wakeRepo.get().onNewPushToken(installationId)
+        wakeRepo.get().onFcmRegistered()
     }
 
     override fun onUnregistered(installationId: String) {
