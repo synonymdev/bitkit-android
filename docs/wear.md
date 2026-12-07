@@ -210,7 +210,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     button, "Hold to pay" (`WatchSendHold`).
   - Hold to pay: holding the button fills a ring around the bezel (`HoldToPayRing`, the geometry of `BezelLoading`)
     over 1.2 s, with a light tick (`SegmentTick`) at each quarter and the confirm haptic at the end, and only then
-    the payment goes out. Releasing early empties the ring; a tap never pays. While the wallet connects, locks or
+    the payment goes out. Releasing early empties the ring; a tap never pays. The 1.2 s is
+    timed apart from the ring, so turning animations off on the watch does not shorten the hold. While the wallet connects, locks or
     pauses, the button is disabled under the loading ring.
   - Offline: the app pays only online. A wallet that is offline (`WalletStatus.Offline`) while a request is open and
     its send has not started (on arrival, while it is read or priced, on the amount entry or on review before the
