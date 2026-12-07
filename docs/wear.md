@@ -391,8 +391,8 @@ The two differences from the phone:
     app stayed on screen and out of ambient mode, the watch was never locked, and the wallet was not paused again
     once it ran. A link that waited longer for the wallet, as one opened on a wallet that takes minutes to
     connect, always ends on the review and the hold. The 30 s cover a wallet that connects and syncs as
-    the link opens the app. The wait never runs across `WalletStatus.Offline`: an offline wallet ends the flow on
-    the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
+    the link opens the app. The wait never runs across `WalletStatus.Offline` or `WalletStatus.Error`: an offline
+    wallet, or one that could not start, ends the flow on the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
     network returns.
   - It is the link's first send flow. Android keeps the Send route and its link in the saved back stack, and
     builds the flow again when it restores the app, as after the process was killed in the background. The first

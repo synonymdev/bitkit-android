@@ -170,18 +170,16 @@ class SendViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a link that waited long for the wallet is reviewed and held, never paid under quickpay`() = test {
-        for (status in listOf(WalletStatus.Error, WalletStatus.Connecting)) {
-            walletState.update { it.copy(status = status) }
-            stubInvoice(prepared())
-            whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
 
-            val sut = createSut()
-            elapsedMs += SendViewModel.QUICKPAY_WINDOW.inWholeMilliseconds + 1
-            walletState.update { it.copy(status = WalletStatus.Ready) }
+        val sut = createSut()
+        elapsedMs += SendViewModel.QUICKPAY_WINDOW.inWholeMilliseconds + 1
+        walletState.update { it.copy(status = WalletStatus.Ready) }
 
-            assertIs<SendStep.Review>(sut.uiState.value.step, "$status")
-            assertTrue(sut.uiState.value.isHoldEnabled)
-        }
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertTrue(sut.uiState.value.isHoldEnabled)
         verify(paymentsRepo, never()).skipConfirmation(any(), any())
         verify(paymentsRepo, never()).send(any())
     }
