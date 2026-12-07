@@ -19,6 +19,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.services.PaykitSdkOperationLock.Priority
+import to.bitkit.services.isWalletWipeInProgress
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -251,7 +252,7 @@ class ContactPaymentSettingsRepo @Inject constructor(
     ) {
         runSuspendCatching {
             restorePublicSettings(previous, canRestore)
-            if (!canRestore()) return@runSuspendCatching
+            if (!canRestore() || wipePending.get()) return@runSuspendCatching
             if (previous.sharesPublicPaykitEndpoints) {
                 publicPaykitRepo.syncCurrentPublishedEndpoints(canPublish = canRestore).getOrThrow()
             } else {
@@ -373,15 +374,18 @@ class ContactPaymentSettingsRepo @Inject constructor(
                 }
             }
         }.onFailure(error::addSuppressed)
+        if (wipePending.get()) return markPublicPaykitRetry(error, canSync)
         if (!previous.sharesPrivatePaykitEndpoints) {
             privatePaykitRepo.disableSharingAndPruneUnsavedContactState(contacts, canSync)
                 .onFailure(error::addSuppressed)
+            if (wipePending.get()) return markPublicPaykitRetry(error, canSync)
         }
         publicPaykitRepo.syncPaykitApp(priority = Priority.Interactive, canSync = { canSync() })
             .onFailure {
                 error.addSuppressed(it)
                 markPublicPaykitRetry(error, canSync)
             }
+        if (wipePending.get()) return
         if (previous.sharesPrivatePaykitEndpoints) {
             prepareCurrentSavedContacts(canSync).onFailure(error::addSuppressed)
         }
@@ -411,6 +415,10 @@ class ContactPaymentSettingsRepo @Inject constructor(
         var privateCleanupError: Throwable? = null
         privatePaykitRepo.disableSharingAndPruneUnsavedContactState(contacts, canSync)
             .onFailure { privateCleanupError = it }
+        privateCleanupError?.takeIf { it.isWalletWipeInProgress() }?.let {
+            markPublicPaykitRetry(it, canSync)
+            return Result.failure(it)
+        }
 
         publicPaykitRepo.syncPaykitApp(priority = Priority.Interactive, canSync = { canSync() })
             .onFailure { publicCleanupError = it }

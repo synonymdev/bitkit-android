@@ -27,6 +27,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PublicEndpointSync
+import to.bitkit.services.isWalletWipeInProgress
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.NetworkValidationHelper
@@ -445,6 +446,7 @@ class PublicPaykitRepo @Inject constructor(
             removed = applyPublishedEndpoints(emptyList(), canPublish = canWithdraw)
             if (removed) clearPublicBolt11Metadata(canClear = ownsSettings)
         }.exceptionOrNull()
+        if (endpointError?.isWalletWipeInProgress() == true) throw endpointError
         val appResult = runSuspendCatching {
             if (!canWithdraw()) return@runSuspendCatching false
             if (isStillCurrent == null) {

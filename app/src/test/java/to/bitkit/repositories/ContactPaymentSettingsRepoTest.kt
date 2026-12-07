@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.synonym.paykit.PaykitException
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -808,6 +809,36 @@ class ContactPaymentSettingsRepoTest : BaseUnitTest() {
         assertTrue(enable.await().isSuccess)
         assertFalse(settingsFlow.value.sharesPublicPaykitEndpoints)
         assertTrue(settingsFlow.value.sharesPrivatePaykitEndpoints)
+    }
+
+    @Test
+    fun `wipe refused enable makes no rollback sdk calls before the wipe drains sharing`() = test {
+        val publication = CompletableDeferred<Unit>()
+        whenever(publicPaykitRepo.syncPaykitApp(isNull(), eq(Priority.Background), any())).doSuspendableAnswer {
+            publication.await()
+            Result.failure(
+                AppError(
+                    PaykitException.Storage("wallet_wipe_in_progress", "Paykit operation interrupted by wallet wipe"),
+                ),
+            )
+        }
+        val sut = createSut()
+        val enabling = async { sut.setEnabled(true) }
+        runCurrent()
+        var wipeEntered = false
+        val wiping = async { sut.withWalletWipe<Unit>({ it() }) { wipeEntered = true } }
+        runCurrent()
+        assertFalse(wipeEntered)
+
+        publication.complete(Unit)
+        runCurrent()
+
+        assertTrue(enabling.await().isFailure)
+        wiping.await()
+        assertTrue(wipeEntered)
+        assertFalse(settingsFlow.value.sharesPrivatePaykitEndpoints)
+        verify(privatePaykitRepo, never()).disableSharingAndPruneUnsavedContactState(any(), anyOrNull())
+        verify(publicPaykitRepo, never()).syncPaykitApp(isNull(), eq(Priority.Interactive), any())
     }
 
     private fun createSut(dispatcher: CoroutineDispatcher = testDispatcher) = ContactPaymentSettingsRepo(
