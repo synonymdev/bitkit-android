@@ -112,6 +112,7 @@ class SendSheetSyncOverlayTest {
         assertTrue(sparkTakesWithdraw(variable, funded, isNodeRunning = false))
         assertTrue(sparkTakesWithdraw(fixedWholeSat, funded, isNodeRunning = false))
         assertFalse(sparkTakesWithdraw(fixedSubSat, funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(withdraw(0uL, 500uL), funded, isNodeRunning = false))
         assertFalse(sparkTakesWithdraw(variable, funded.copy(isReady = false), isNodeRunning = false))
         assertFalse(sparkTakesWithdraw(null, funded, isNodeRunning = false))
         // A running node's channels may take it, so the sheet keeps its usual wait

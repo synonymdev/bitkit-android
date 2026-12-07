@@ -147,12 +147,14 @@ internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, hasUsableC
 }
 
 /**
- * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount, so only a
- * fixed amount with a sub-sat part waits for the node's channels. A running node's channels may take it instead.
+ * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount of at least a
+ * sat, so a withdrawal under a sat, or a fixed amount with a sub-sat part, waits for the node's channels. A running
+ * node's channels may take it instead.
  */
 internal fun sparkTakesWithdraw(lnurl: LnurlParams?, sparkState: SparkState, isNodeRunning: Boolean): Boolean {
     val withdraw = (lnurl as? LnurlParams.LnurlWithdraw)?.data ?: return false
-    val isWholeSat = !withdraw.isFixedAmount() || withdraw.maxWithdrawable % MSat.PER_SAT == 0uL
+    val isWholeSat = withdraw.maxWithdrawable >= MSat.PER_SAT &&
+        (!withdraw.isFixedAmount() || withdraw.maxWithdrawable % MSat.PER_SAT == 0uL)
     return !isNodeRunning && sparkState.isUsable && isWholeSat
 }
 
