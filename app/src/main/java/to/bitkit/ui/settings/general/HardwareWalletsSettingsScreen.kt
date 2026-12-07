@@ -82,7 +82,7 @@ import to.bitkit.ui.utils.withAccent
 /** The empty state's Trezor box in the Figma frame: full width (343) by 311, the whole device fitted inside. */
 private const val EMPTY_ILLUSTRATION_ASPECT_RATIO = 343f / 311f
 
-// Figma's gap between the empty state illustration and the header.
+/** Figma's gap between the empty state illustration and the header, left out with the illustration. */
 private val EMPTY_ILLUSTRATION_GAP = 64.dp
 
 @Composable
