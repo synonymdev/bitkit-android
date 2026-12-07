@@ -4,6 +4,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import org.junit.Test
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
+import java.util.Locale
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -19,13 +20,23 @@ class DisplayAutoSizeTest {
     }
 
     @Test
-    fun `hasMidWordWrap detects letter splits but ignores spaces newlines and punctuation`() {
-        assertFalse(hasMidWordWrap("FOUND\nPROFILE", layoutResult(lineStarts = listOf(0, 6))))
-        assertFalse(hasMidWordWrap("ADD YOUR HARDWARE", layoutResult(lineStarts = listOf(0, 9))))
-        assertFalse(hasMidWordWrap("BITCOIN-WALLET", layoutResult(lineStarts = listOf(0, 8))))
-        assertFalse(hasMidWordWrap("BTC/USD", layoutResult(lineStarts = listOf(0, 4))))
-        assertFalse(hasMidWordWrap("SHORT", layoutResult(lineStarts = listOf(0))))
-        assertTrue(hasMidWordWrap("WIEDERHERSTELLUNG", layoutResult(lineStarts = listOf(0, 14))))
+    fun `hasMidWordWrap detects letter splits but allows Unicode line-break boundaries`() {
+        assertFalse(hasMidWordWrap("FOUND\nPROFILE", layoutResult(lineStarts = listOf(0, 6)), Locale.US))
+        assertFalse(hasMidWordWrap("ADD YOUR HARDWARE", layoutResult(lineStarts = listOf(0, 9)), Locale.US))
+        assertFalse(hasMidWordWrap("BITCOIN-WALLET", layoutResult(lineStarts = listOf(0, 8)), Locale.US))
+        assertFalse(hasMidWordWrap("BTC/USD", layoutResult(lineStarts = listOf(0, 4)), Locale.US))
+        assertFalse(hasMidWordWrap("中文个人资料名称", layoutResult(lineStarts = listOf(0, 4)), Locale.SIMPLIFIED_CHINESE))
+        assertFalse(hasMidWordWrap("山田太郎プロフィール", layoutResult(lineStarts = listOf(0, 4)), Locale.JAPANESE))
+        assertFalse(hasMidWordWrap("あいうえおかきく", layoutResult(lineStarts = listOf(0, 4)), Locale.JAPANESE))
+        assertFalse(hasMidWordWrap("SHORT", layoutResult(lineStarts = listOf(0)), Locale.US))
+        assertTrue(hasMidWordWrap("WIEDERHERSTELLUNG", layoutResult(lineStarts = listOf(0, 14)), Locale.GERMAN))
+        assertTrue(
+            hasMidWordWrap(
+                text = "ВОССТАНОВЛЕНИЕ",
+                layoutResult = layoutResult(lineStarts = listOf(0, 7)),
+                locale = Locale.forLanguageTag("ru"),
+            )
+        )
     }
 
     @Test

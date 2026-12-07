@@ -10,6 +10,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
@@ -23,6 +24,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.Colors
+import java.text.BreakIterator
+import java.util.Locale
 import kotlin.math.floor
 
 /** Minimum font size for auto-sized [Display] titles so they remain distinct from body text. */
@@ -105,12 +108,14 @@ private fun DisplayText(
     modifier: Modifier = Modifier,
 ) {
     val canAutoSize = autoSize && fontSize.isSp && minFontSize.isSp && minFontSize.value < fontSize.value
-    val textAutoSize = remember(canAutoSize, minFontSize, fontSize, maxLines) {
+    val locale = LocalLocale.current.platformLocale
+    val textAutoSize = remember(canAutoSize, minFontSize, fontSize, maxLines, locale) {
         if (canAutoSize) {
             DisplayAutoSize(
                 minFontSize = minFontSize,
                 maxFontSize = fontSize,
                 maxLines = maxLines,
+                locale = locale,
             )
         } else {
             null
@@ -146,12 +151,16 @@ internal data class DisplayAutoSize(
     private val maxFontSize: TextUnit,
     private val stepSize: TextUnit = DISPLAY_AUTO_SIZE_STEP_SIZE,
     private val maxLines: Int = Int.MAX_VALUE,
+    private val locale: Locale = Locale.getDefault(),
 ) : TextAutoSize {
     override fun TextAutoSizeLayoutScope.getFontSize(
         constraints: Constraints,
         text: AnnotatedString,
     ): TextUnit {
         val targetMaxLines = resolveTargetMaxLines(text.text, maxLines)
+        val lineBreaker = lazy(LazyThreadSafetyMode.NONE) {
+            BreakIterator.getLineInstance(locale).apply { setText(text.text) }
+        }
         val useSp = minFontSize.isSp && maxFontSize.isSp && stepSize.isSp
         val minValue = if (useSp) minFontSize.value else minFontSize.toPx()
         val maxValue = if (useSp) maxFontSize.value else maxFontSize.toPx()
@@ -162,7 +171,13 @@ internal data class DisplayAutoSize(
             stepValue = stepValue,
         ) { candidate ->
             val fontSize = if (useSp) candidate.sp else candidate.toSp()
-            doesDisplayLayoutFit(text.text, performLayout(constraints, text, fontSize), targetMaxLines)
+            doesDisplayLayoutFit(
+                text = text.text,
+                layoutResult = performLayout(constraints, text, fontSize),
+                targetMaxLines = targetMaxLines,
+                locale = locale,
+                lineBreaker = lineBreaker,
+            )
         }
         return if (useSp) best.sp else best.toSp()
     }
@@ -204,20 +219,33 @@ internal fun doesDisplayLayoutFit(
     text: String,
     layoutResult: TextLayoutResult,
     targetMaxLines: Int,
+    locale: Locale = Locale.getDefault(),
+    lineBreaker: Lazy<BreakIterator>? = null,
 ): Boolean {
     if (layoutResult.hasVisualOverflow) return false
     val lineCount = layoutResult.lineCount
     if (lineCount > 0 && layoutResult.isLineEllipsized(lineCount - 1)) return false
     if (lineCount > targetMaxLines) return false
-    return !hasMidWordWrap(text, layoutResult)
+    return !hasMidWordWrap(text, layoutResult, locale, lineBreaker)
 }
 
-internal fun hasMidWordWrap(text: String, layoutResult: TextLayoutResult): Boolean {
+internal fun hasMidWordWrap(
+    text: String,
+    layoutResult: TextLayoutResult,
+    locale: Locale = Locale.getDefault(),
+    lineBreaker: Lazy<BreakIterator>? = null,
+): Boolean {
+    if (layoutResult.lineCount <= 1 || text.isEmpty()) return false
+    var localBreaker: BreakIterator? = null
     for (lineIndex in 1 until layoutResult.lineCount) {
         val start = layoutResult.getLineStart(lineIndex)
-        if (start <= 0 || start >= text.length) continue
-        if (text[start - 1].isLetterOrDigit() && text[start].isLetterOrDigit()) {
-            return true
+        if (start in 1 until text.length && text[start - 1].isLetterOrDigit() && text[start].isLetterOrDigit()) {
+            val breaker = lineBreaker?.value
+                ?: localBreaker
+                ?: BreakIterator.getLineInstance(locale).apply { setText(text) }.also { localBreaker = it }
+            if (!breaker.isBoundary(start)) {
+                return true
+            }
         }
     }
     return false

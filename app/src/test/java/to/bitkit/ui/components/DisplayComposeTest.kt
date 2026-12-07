@@ -259,6 +259,43 @@ class DisplayComposeTest {
     }
 
     @Test
+    fun `cjk profile name keeps full 44sp when wrapping cleanly across allowed lines`() {
+        val text = "山田太郎比特币资料"
+        composeRule.setContent {
+            AppThemeSurface {
+                Column {
+                    Box(modifier = Modifier.width(240.dp)) {
+                        Display(
+                            text = text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("AutoSized")
+                        )
+                    }
+                    Box(modifier = Modifier.width(240.dp)) {
+                        Display(
+                            text = text,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            autoSize = false,
+                            modifier = Modifier.testTag("FixedSize")
+                        )
+                    }
+                }
+            }
+        }
+
+        val autoLayout = composeRule.onNodeWithTag("AutoSized").textLayoutResult()
+        val fixedLayout = composeRule.onNodeWithTag("FixedSize").textLayoutResult()
+
+        assertEquals(2, fixedLayout.lineCount)
+        assertFalse(fixedLayout.isLineEllipsized(fixedLayout.lineCount - 1))
+        assertEquals(2, autoLayout.lineCount)
+        assertEquals(fixedLayout.firstLineHeight(), autoLayout.firstLineHeight())
+        assertFalse(hasMidWordWrap(autoLayout.layoutInput.text.text, autoLayout))
+    }
+
+    @Test
     fun `large system font scale still preserves explicit newline count`() {
         val text = "About your\n<accent>spending balance</accent>".withAccent()
         composeRule.setContent {
