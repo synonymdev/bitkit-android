@@ -1447,6 +1447,11 @@ class LightningRepo @Inject constructor(
 
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()
 
+    /** Whether the node tracks wallets besides the primary one, which sync in their own pass. */
+    suspend fun hasAdditionalWallets(): Result<Boolean> = runSuspendCatching {
+        lightningService.listOnchainWalletAccounts().size > 1
+    }
+
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
         if (isChangingAddressType.get()) return@withContext Result.success(Unit)
 
