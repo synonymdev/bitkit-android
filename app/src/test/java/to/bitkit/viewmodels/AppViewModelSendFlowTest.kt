@@ -16851,6 +16851,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `router gets the Spark capacity Amount accepted above a stale spending limit`() = test {
+        // 20,000 sats cached, 40,000 live on Spark with the node stopped, 30,000 entered.
+        val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1amountless")
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(bolt11, lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        // The LNURL pays through the node, whose limit is below the amount, so only the invoice is offered.
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(listOf(bolt11)), eq(30_000uL), eq(0uL), eq(false))
+    }
+
+    @Test
     fun `router none with a short balance says the balance is short`() = test {
         routerNone(maxSendLightningSats = 500u)
 

@@ -5527,16 +5527,20 @@ class AppViewModel @Inject constructor(
         val generation = sendStateGeneration
         val contact = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
         val fromSpending = state.payMethod == SendMethod.LIGHTNING
-        val lightningSpendable = if (fromSpending) maxSendableLightningSats() else 0uL
+        // The same capacity Amount accepted the amount against, Spark's live balance included.
+        val lightningSpendable = if (fromSpending) spendingCapacitySats(state.amount) else 0uL
         val onchainSpendable = if (fromSpending) 0uL else walletRepo.balanceState.value.maxSendOnchainSats
         _sendUiState.update { it.copy(isLoading = true) }
         // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
+        // An LNURL pays through the node, so Spark's balance above the node's limit never pays one.
+        val lnurlOverNodeLimit = fromSpending && state.amount > maxSendableLightningSats()
         val result = paykitRouteRepo.route(
             amountSats = state.amount,
             endpoints = when {
                 !fromSpending -> route.endpoints.filter { it.isOnchain() }
-                refusingLnurl != null -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
+                refusingLnurl != null || lnurlOverNodeLimit ->
+                    route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
                 else -> route.endpoints
             },
             lightningSpendableSats = lightningSpendable,
@@ -5813,9 +5817,7 @@ class AppViewModel @Inject constructor(
                     return lightningRepo.canSendWithSpark(sparkDebit)
                 }
                 when (val lnurl = _sendUiState.value.lnurl) {
-                    // The cached limit is re-derived only once the node runs, so it can trail Spark's balance
-                    null -> (amount <= maxSendable || lightningRepo.canSendWithSpark(sparkDebit)) &&
-                        lightningRepo.canSend(amount)
+                    null -> amount <= spendingCapacitySats(amount, routingFee) && lightningRepo.canSend(amount)
                     is LnurlParams.LnurlWithdraw -> amount <= lnurl.data.maxWithdrawableSat()
                     is LnurlParams.LnurlPay -> {
                         val maxSat = lnurl.data.maxSendableSat()
@@ -5880,6 +5882,16 @@ class AppViewModel @Inject constructor(
     private fun maxSendableLightningSats(fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val max = walletRepo.balanceState.value.maxSendLightningSats
         return max.safe() - fee.safe()
+    }
+
+    /**
+     * What Spending can pay [amount] from, for Amount and the Paykit router alike: the cached limit, which is re-derived
+     * only once the node runs and so can trail Spark's balance, or the amount itself when Spark's live balance covers it
+     * with the routing fee, which Spark keeps on top.
+     */
+    private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
+        val cached = maxSendableLightningSats(fee)
+        return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
     }
 
     private fun onPasteClick() {
