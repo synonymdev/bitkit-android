@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -29,6 +30,7 @@ import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.foundHeaderRes
+import to.bitkit.ui.components.foundIllustrationRotation
 import to.bitkit.ui.components.illustrationRes
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -117,7 +119,9 @@ private fun Content(
             Image(
                 painter = painterResource(vendor.illustrationRes()),
                 contentDescription = null,
-                modifier = Modifier.size(256.dp)
+                modifier = Modifier
+                    .size(256.dp)
+                    .rotate(vendor.foundIllustrationRotation())
             )
         }
         Row(

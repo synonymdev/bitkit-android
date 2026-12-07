@@ -47,6 +47,12 @@ fun HwWalletVendor.illustrationRes(): Int = when (this) {
     HwWalletVendor.BLOCKSTREAM -> R.drawable.jade
 }
 
+/** Tilt of the device on the Found step, as each vendor's Found frame draws it (the Jade lies at -45°). */
+fun HwWalletVendor.foundIllustrationRotation(): Float = when (this) {
+    HwWalletVendor.TREZOR -> 0f
+    HwWalletVendor.BLOCKSTREAM -> -45f
+}
+
 @StringRes
 fun HwWalletVendor.modelNameRes(): Int = when (this) {
     HwWalletVendor.TREZOR -> R.string.hardware__device_model_trezor
