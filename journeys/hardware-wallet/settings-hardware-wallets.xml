@@ -71,6 +71,9 @@
       On Android, set the display to a short window (adb shell wm size 984x788 at density 420, about 300 x 375 dp once the portrait-locked app rotates), reopen the empty Hardware Wallets screen and verify the Trezor never draws over the top bar title (it may be hidden), then restore the display with wm size reset
     </action>
     <action>
+      On Android, set the display to about 375 x 420 dp (adb shell wm density 420, adb shell wm size 984x1100), reopen the empty Hardware Wallets screen at normal font size and verify the Trezor is left out without leaving a gap, and both lines of the body text sit fully above the Add Hardware Wallet button, then restore the display with wm size reset and wm density reset
+    </action>
+    <action>
       Navigate back to Settings and verify the "Hardware Wallets" row value decreased (or the row shows 0)
     </action>
     <action>
