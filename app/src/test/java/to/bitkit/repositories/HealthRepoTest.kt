@@ -138,6 +138,27 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `backup status excludes BLOCKTANK category`() = test {
+        val now = fixedTime.toEpochMilliseconds()
+        val backupStatuses = mapOf(
+            BackupCategory.WALLET to BackupItemStatus(synced = now, required = now - 1000),
+            BackupCategory.BLOCKTANK to BackupItemStatus(
+                synced = now - 10.minutes.inWholeMilliseconds,
+                required = now - 6.minutes.inWholeMilliseconds,
+            )
+        )
+        whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.READY, state.backups)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `backup status handles missing backup status as ready`() = test {
         val backupStatuses = emptyMap<BackupCategory, BackupItemStatus>()
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))
