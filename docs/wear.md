@@ -458,7 +458,9 @@ from VSS and never writes there.
 - **Access.** `VssPhoneBackupReader` sets vss-client up exactly as the phone's `VssBackupClient` and
   `VssStoreIdProvider` do: the server (`Env.vssServerUrl`), the store id derived from the recovery phrase and
   passphrase with the prefix `bitkit_v1_` plus the network name, and the LNURL-auth sign-in
-  (`Env.lnurlAuthServerUrl`) whose key the library derives from the same seed. The library decrypts the object with
+  (`Env.lnurlAuthServerUrl`) whose key the library derives from the same seed, for the domain
+  `Env.lnurlAuthKeyDomain` names when it differs from the server's (mainnet signs in at `api.bitkit.to` with the
+  key of `bitkit.to`, as the phone does). The library decrypts the object with
   a key from the seed too. Dev and tnet builds use Blocktank's staging servers, as the phone does; the phone's
   `E2E_VSS_SERVER_URL` override for local backup tests has no counterpart on the watch.
 - **Kept equal to the phone.** `wear/src/test/resources/phone-backup-contract.json` holds what the watch relies on:
