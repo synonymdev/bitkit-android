@@ -352,6 +352,22 @@ internal fun LightningActivity.withPendingMessage(
 }
 
 /**
+ * Applies [note], a payment note another device on the same wallet backed up, as the stored Lightning activity message.
+ *
+ * The note replaces only an empty message or the description hash LDK reports as a description-hash invoice's
+ * message, so an invoice's own description is kept, and a stored note that is itself such a hash is no note.
+ */
+internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
+    if (note.isBlank() || note.isDescriptionHash()) return this
+    if (message.isNotEmpty() && !message.isDescriptionHash()) return this
+    return copy(message = note)
+}
+
+private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
+
+private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
+
+/**
  * Applies an on-chain confirmation state to the stored activity.
  *
  * A block time earlier than the first-seen [OnchainActivity.timestamp] moves the timestamp down to it,
@@ -442,6 +458,17 @@ class ActivityService(
     suspend fun upsertList(activities: List<Activity>) = ServiceQueue.CORE.background {
         invalidatePaykitContactBackfill()
         upsertActivities(activities)
+    }
+
+    /**
+     * Inserts the [activities] this database does not hold yet, reading and writing in one Core-queue step, so a row a
+     * payment sync stores meanwhile is never written over with an older copy.
+     */
+    suspend fun insertMissing(activities: List<Activity>) = ServiceQueue.CORE.background {
+        val missing = activities.filter { getActivityById(walletId = it.walletId(), activityId = it.rawId()) == null }
+        if (missing.isEmpty()) return@background
+        invalidatePaykitContactBackfill()
+        upsertActivities(missing)
     }
 
     /**
@@ -760,6 +787,58 @@ class ActivityService(
         com.synonym.bitkitcore.upsertPreActivityMetadata(list)
     }
 
+    /**
+     * Reads every pre-activity metadata row, writes the rows [merge] builds from them, and returns what changed, all
+     * in one Core-queue step, so a tag added here meanwhile is never written over from an older read. [merge] gets
+     * `applyToActivity`, which puts a row's tags onto the activity that already holds its payment, as Core does when
+     * the payment arrives, and returns whether there was one.
+     */
+    suspend fun mergePreActivityMetadata(
+        merge: (
+            local: List<PreActivityMetadata>,
+            applyToActivity: (PreActivityMetadata) -> Boolean,
+        ) -> List<PreActivityMetadata>,
+    ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
+        var applied = false
+        val receivedIds by lazy {
+            getActivities(
+                walletId = WalletScope.default,
+                filter = ActivityFilter.ONCHAIN,
+                txType = PaymentType.RECEIVED,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ).mapNotNull { (it as? Activity.Onchain)?.v1 }
+                .filter { it.doesExist }
+                // Newest first, so a reused address maps to its latest payment.
+                .distinctBy { it.walletId to it.address }
+                .associate { (it.walletId to it.address) to it.id }
+        }
+
+        // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
+        fun applyToActivity(row: PreActivityMetadata): Boolean {
+            if (row.walletId != WalletScope.default) return false
+            val activityId = listOfNotNull(row.paymentId, row.paymentHash)
+                .firstOrNull { getActivityById(row.walletId, it) != null }
+                ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
+                ?: row.address?.takeIf { row.isReceive && it.isNotEmpty() }?.let { receivedIds[row.walletId to it] }
+                ?: return false
+            val own = getTags(walletId = row.walletId, activityId = activityId)
+            val added = row.tags.filter { it.isNotBlank() && it !in own }
+            if (added.isEmpty()) return true
+            // A failed write throws and fails the whole merge, so the stored copy is merged again later.
+            addTags(walletId = row.walletId, activityId = activityId, tags = added)
+            applied = true
+            return true
+        }
+        val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::applyToActivity)
+        if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
+        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
+    }
+
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.addPreActivityMetadata(preActivityMetadata = preActivityMetadata)
     }
@@ -1001,6 +1080,21 @@ class ActivityService(
         }
         cacheStore.removePendingLightningMessage(paymentHash)
     }
+
+    /**
+     * Stores [note], a payment note another device on the same wallet backed up, on the Lightning activity
+     * [activityId] as [withStoredNote] allows. As in [setLightningMessageIfEmpty], the row is read and written in one
+     * Core-queue step, so no payment sync writes it from an older read. Returns whether the note was stored.
+     */
+    suspend fun setStoredNoteIfEmpty(activityId: String, walletId: String, note: String): Boolean =
+        ServiceQueue.CORE.background {
+            val existing = getActivityById(walletId = walletId, activityId = activityId)
+                as? Activity.Lightning ?: return@background false
+            val updated = existing.v1.withStoredNote(note)
+            if (updated == existing.v1) return@background false
+            update(activityId, Activity.Lightning(updated))
+            true
+        }
 
     /**
      * Check pre-activity metadata for addresses in the transaction
@@ -2479,3 +2573,6 @@ class OnchainService {
 }
 
 // endregion
+
+/** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
+data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)

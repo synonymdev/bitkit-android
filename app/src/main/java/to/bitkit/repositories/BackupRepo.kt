@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import android.content.Context
 import com.synonym.bitkitcore.UsdtException
+import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.VssException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
@@ -54,6 +55,7 @@ import to.bitkit.data.WidgetsStore
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
+import to.bitkit.data.backup.VssMergeConflict
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.hwWalletNames
@@ -164,6 +166,9 @@ class BackupRepo @Inject constructor(
     private val walletBackupMutex = Mutex()
     private val usdtBackupMutex = Mutex()
     private val activityBackupMutex = Mutex()
+
+    @Volatile
+    private var mergeJob: Job? = null
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -177,6 +182,7 @@ class BackupRepo @Inject constructor(
     private val temporaryFailureRetries = ConcurrentHashMap<BackupCategory, Int>()
     private val temporaryFailureSince = ConcurrentHashMap<BackupCategory, Long>()
 
+    @Volatile
     private var isObserving = false
     private var lastNotificationTime = 0L
 
@@ -223,8 +229,11 @@ class BackupRepo @Inject constructor(
     }
 
     fun setWiping(isWiping: Boolean) {
-        if (isWiping) hasBackedUpSparkConnection = false
         _isWiping.update { isWiping }
+        if (isWiping) {
+            hasBackedUpSparkConnection = false
+            cancelMerge()
+        }
     }
 
     /**
@@ -292,6 +301,10 @@ class BackupRepo @Inject constructor(
                 }
             }.onSuccess {
                 scope.launch { vssBackupClientLdk.setup() }
+                if (isObserving && !_isWiping.value) {
+                    mergeJob?.cancel()
+                    mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
+                }
             }
         }
 
@@ -319,6 +332,7 @@ class BackupRepo @Inject constructor(
         if (!isObserving) return
 
         isObserving = false
+        cancelMerge()
 
         // Cancel all backup jobs
         backupJobs.values.forEach { it.cancel() }
@@ -669,6 +683,10 @@ class BackupRepo @Inject constructor(
                 BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup().map { true }
                 BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
                 BackupCategory.ACTIVITY -> uploadActivityBackup(skipUnchangedActivity)
+                BackupCategory.METADATA -> runSuspendCatching {
+                    putMerged(category, ::mergeStoredMetadata) { getBackupDataBytes(category) }
+                    true
+                }
                 else -> runSuspendCatching {
                     vssBackupClient.putObject(key = category.name, data = getBackupDataBytes(category)).getOrThrow()
                     true
@@ -915,9 +933,9 @@ class BackupRepo @Inject constructor(
 
     private suspend fun getActivityBackupPayload(): ActivityBackupV1 = ActivityBackupV1(
         createdAt = currentTimeMillis(),
-        activities = activityRepo.getActivities().getOrDefault(emptyList()),
-        activityTags = activityRepo.getAllActivitiesTags().getOrDefault(emptyList()),
-        closedChannels = activityRepo.getClosedChannels().getOrDefault(emptyList()),
+        activities = activityRepo.getActivities().getOrThrow(),
+        activityTags = activityRepo.getAllActivitiesTags().getOrThrow(),
+        closedChannels = activityRepo.getClosedChannels().getOrThrow(),
     )
 
     private suspend fun uploadActivityBackup(skipIfUnchanged: Boolean): Result<Boolean> = runSuspendCatching {
@@ -932,12 +950,89 @@ class BackupRepo @Inject constructor(
 
         val epoch = activityDigestEpoch.get()
         uploadedActivityDigest.set(null)
-        vssBackupClient.putObject(
-            key = BackupCategory.ACTIVITY.name,
-            data = json.encodeToString(payload).toByteArray(),
-        ).getOrThrow()
-        if (activityDigestEpoch.get() == epoch) uploadedActivityDigest.set(digest)
+        var uploaded = payload
+        putMerged(BackupCategory.ACTIVITY, ::mergeStoredActivity) {
+            uploaded = getActivityBackupPayload()
+            json.encodeToString(uploaded).toByteArray()
+        }
+        val uploadedDigest = MessageDigest.getInstance("SHA-256")
+            .digest(json.encodeToString(uploaded.copy(createdAt = 0)).toByteArray())
+        if (activityDigestEpoch.get() == epoch) uploadedActivityDigest.set(uploadedDigest)
         return true
+    }
+
+    private suspend fun putMerged(
+        category: BackupCategory,
+        merge: suspend (ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ) {
+        val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
+        val version = vssBackupClient.putMerged(category.name, seenVersion, merge, build).getOrThrow()
+        cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+    }
+
+    private fun cancelMerge() {
+        mergeJob?.cancel()
+        mergeJob = null
+    }
+
+    private suspend fun mergeStoredCopiesWithRetry() {
+        repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(STARTUP_MERGE_RETRY_DELAY * (1 shl (attempt - 1)))
+            if (mergeStoredCopies()) return
+        }
+    }
+
+    private suspend fun mergeStoredCopies(): Boolean {
+        var merged = true
+        val merges = listOf(
+            Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
+            Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+        )
+        for ((category, mutex, merge) in merges) {
+            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
+            runSuspendCatching {
+                mutex.withLock {
+                    val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
+                    val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
+                    if (stored.version == seenVersion && !isLegacy) return@withLock
+                    if (!vssBackupClient.isSeen(category.name, stored.value)) {
+                        merge(stored.value)
+                        vssBackupClient.markSeen(category.name, stored.value)
+                    }
+                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
+                    Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
+                }
+            }.onFailure {
+                Logger.warn("Failed to merge stored '$category'", it, context = TAG)
+                merged = false
+            }
+        }
+        return merged
+    }
+
+    private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
+        val migration = migrateCoreOwnedBackupFields(
+            String(dataBytes),
+            mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
+        )
+        val merged = preActivityMetadataRepo.mergeStored(decodeBackup<MetadataBackupV1>(migration.json).tagMetadata)
+            .getOrThrow()
+        // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
+        if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
+    }
+
+    private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
+        val migration = migrateCoreOwnedBackupFields(
+            String(dataBytes),
+            mapOf(
+                "activities" to activityRepo::migrateBackupActivitiesJson,
+                "activityTags" to activityRepo::migrateBackupActivityTagsJson,
+            ),
+        )
+        activityRepo.mergeStoredBackup(decodeBackup<ActivityBackupV1>(migration.json)).getOrThrow()
     }
 
     private fun clearUploadedActivityDigest() {
@@ -961,7 +1056,8 @@ class BackupRepo @Inject constructor(
         // device watcher, so Core re-attaches them once the watcher recreates the rows.
         val hardwareTagMetadata = activityRepo.getHardwareTagsAsPreActivityMetadata().getOrThrow()
         val tagMetadata = (preActivityMetadata + hardwareTagMetadata)
-            .distinctBy { it.walletId to it.paymentId }
+            .groupBy { it.walletId to it.paymentId }
+            .map { (_, entries) -> entries.first().copy(tags = entries.flatMap { it.tags }.distinct()) }
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
@@ -1571,13 +1667,18 @@ class BackupRepo @Inject constructor(
         restoreAction: suspend (dataBytes: ByteArray) -> Long,
     ): Result<Unit> = runSuspendCatching {
         var createdAtTimestamp = currentTimeMillis()
+        var restoredVersion: Long? = null
 
-        vssBackupClient.getObject(category.name).map { it?.value }
-            .onSuccess { dataBytes ->
-                if (dataBytes == null) {
+        vssBackupClient.getObject(category.name)
+            .onSuccess { item ->
+                if (item == null) {
                     Logger.warn("Restore null for: '$category'", context = TAG)
                 } else {
-                    createdAtTimestamp = restoreAction(dataBytes)
+                    createdAtTimestamp = restoreAction(item.value)
+                    if (failedCategories?.contains(category) != true) {
+                        restoredVersion = item.version
+                        vssBackupClient.markSeen(category.name, item.value)
+                    }
                     Logger.info("Restore success for: '$category'", context = TAG)
                 }
             }
@@ -1586,19 +1687,20 @@ class BackupRepo @Inject constructor(
             }
             .getOrThrow()
 
-        updateRestoredBackupStatus(category, createdAtTimestamp)
+        updateRestoredBackupStatus(category, createdAtTimestamp, restoredVersion)
     }.onFailure {
         // Full restore continues after optional category failures, so record them here.
         Logger.warn("Failed to restore: '$category'", it, context = TAG)
         failedCategories?.add(category)
     }
 
-    private suspend fun updateRestoredBackupStatus(category: BackupCategory, createdAt: Long) {
-        cacheStore.updateBackupStatus(category) {
-            if ((category == BackupCategory.WALLET || category == BackupCategory.METADATA) && it.isRequired) {
-                it.copy(running = false)
+    private suspend fun updateRestoredBackupStatus(category: BackupCategory, createdAt: Long, version: Long? = null) {
+        cacheStore.updateBackupStatus(category) { status ->
+            val restored = status.copy(mergedVersion = version ?: status.mergedVersion)
+            if ((category == BackupCategory.WALLET || category == BackupCategory.METADATA) && status.isRequired) {
+                restored.copy(running = false)
             } else {
-                it.copy(running = false, synced = createdAt, required = createdAt)
+                restored.copy(running = false, synced = createdAt, required = createdAt)
             }
         }
     }
@@ -1618,6 +1720,15 @@ class BackupRepo @Inject constructor(
 
         private const val MINUTE_IN_MS = 60_000
         private const val BACKUP_DEBOUNCE = 5000L // 5 seconds
+
+        /**
+         * How many times observing tries to merge the other device's stored copies before waiting for the next
+         * start.
+         */
+        private const val STARTUP_MERGE_ATTEMPTS = 4
+
+        /** The first wait before a failed startup merge is retried; each later wait doubles it. */
+        private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
 
         /**
          * The remote key of exit data Spark can never import, shared with bitkit-ios. A later, different copy goes
@@ -1707,6 +1818,9 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
     is VssException.NetworkException,
     is VssException.StoreException,
     is VssException.PutException,
+    is VssException.UnknownException,
+    is ConditionalWriteException.OutcomeUnknown,
+    is VssMergeConflict,
     -> true
     else -> false
 }

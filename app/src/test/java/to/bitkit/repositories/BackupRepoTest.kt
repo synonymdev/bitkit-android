@@ -4,6 +4,7 @@ import android.content.Context
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.paykit.PaykitException
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -212,6 +213,11 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
             .thenReturn(Result.success(VssItem(key = BackupCategory.SETTINGS.name, value = byteArrayOf(), version = 1)))
+        // Uploads that merge another device's copy end in putObject here, so tests check every upload in one place.
+        whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
+            val build = it.getArgument<suspend () -> ByteArray>(3)
+            vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+        }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClientLdk.setup() }.thenReturn(Result.success(Unit))
@@ -3278,6 +3284,23 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.stopObservingBackups()
         }
+    }
+
+    @Test
+    fun `a VSS transport error is a temporary backup failure and an unreadable copy is not`() {
+        assertTrue(VssException.UnknownException("timeout").isTemporaryBackupFailure())
+        assertFalse(VssException.GetException("undecryptable").isTemporaryBackupFailure())
+    }
+
+    @Test
+    fun `activity backup fails without uploading when a closed channel read fails`() = test {
+        stubActivityBackupReads()
+        whenever(activityRepo.getClosedChannels()).thenReturn(Result.failure(BackupRepoTestError("db")))
+
+        assertTrue(sut.triggerBackup(BackupCategory.ACTIVITY).isFailure)
+
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.ACTIVITY.name), any())
+        verify(vssBackupClient, never()).putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any())
     }
 
     @Test

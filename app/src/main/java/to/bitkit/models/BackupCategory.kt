@@ -61,12 +61,15 @@ enum class BackupCategory(
  * @property running Backup is currently in progress
  * @property synced Timestamp in millis of last time this backup succeeded
  * @property required Timestamp in millis of last time the data changed
+ * @property mergedVersion VSS version of the stored copy this device last wrote or merged, for the categories that
+ * merge copies another device on the same wallet stored
  */
 @Serializable
 data class BackupItemStatus(
     val running: Boolean = false,
     val synced: Long = 0,
     val required: Long = 0,
+    val mergedVersion: Long = 0,
 ) {
     val isRequired: Boolean get() = synced < required
 }
