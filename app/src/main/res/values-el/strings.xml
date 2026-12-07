@@ -1323,6 +1323,7 @@
     <string name="contacts__delete_confirm_text">Είσαι σίγουρος ότι θέλεις να διαγράψεις τον/την %1$s από τις επαφές σου;</string>
     <string name="contacts__delete_confirm_title">Διαγραφή %1$s;</string>
     <string name="contacts__delete_contact">Διαγραφή επαφής</string>
+    <string name="contacts__delete_error">Αποτυχία διαγραφής επαφής</string>
     <string name="contacts__delete_success">Η επαφή διαγράφηκε</string>
     <string name="contacts__detail_empty_state">Δεν ήταν δυνατή η φόρτωση της επαφής.</string>
     <string name="contacts__edit_bio_placeholder">Σύντομη σημείωση για αυτή την επαφή.</string>

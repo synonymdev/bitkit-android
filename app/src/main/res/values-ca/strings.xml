@@ -1343,6 +1343,7 @@
     <string name="contacts__delete_confirm_text">Segur que vols eliminar %1$s dels teus contactes?</string>
     <string name="contacts__delete_confirm_title">Eliminar %1$s?</string>
     <string name="contacts__delete_contact">Eliminar contacte</string>
+    <string name="contacts__delete_error">No s\'ha pogut eliminar el contacte</string>
     <string name="contacts__delete_success">Contacte eliminat</string>
     <string name="contacts__detail_empty_state">No s\'ha pogut carregar el contacte.</string>
     <string name="contacts__edit_bio_placeholder">Nota breu sobre aquest contacte.</string>

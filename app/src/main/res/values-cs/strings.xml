@@ -1350,6 +1350,7 @@
     <string name="contacts__delete_confirm_text">Opravdu chcete smazat %1$s ze svých kontaktů?</string>
     <string name="contacts__delete_confirm_title">Smazat %1$s?</string>
     <string name="contacts__delete_contact">Smazat kontakt</string>
+    <string name="contacts__delete_error">Kontakt se nepodařilo smazat</string>
     <string name="contacts__delete_success">Kontakt smazán</string>
     <string name="contacts__detail_empty_state">Kontakt nelze načíst.</string>
     <string name="contacts__edit_bio_placeholder">Krátká poznámka o tomto kontaktu.</string>

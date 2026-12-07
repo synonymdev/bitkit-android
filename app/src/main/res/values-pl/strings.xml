@@ -1350,6 +1350,7 @@
     <string name="contacts__delete_confirm_text">Czy na pewno chcesz usunąć %1$s ze swoich kontaktów?</string>
     <string name="contacts__delete_confirm_title">Usunąć %1$s?</string>
     <string name="contacts__delete_contact">Usuń kontakt</string>
+    <string name="contacts__delete_error">Nie udało się usunąć kontaktu</string>
     <string name="contacts__delete_success">Kontakt usunięty</string>
     <string name="contacts__detail_empty_state">Nie można wczytać kontaktu.</string>
     <string name="contacts__edit_bio_placeholder">Krótka notatka o tym kontakcie.</string>

@@ -1352,6 +1352,7 @@
     <string name="contacts__delete_confirm_text">Tem certeza de que deseja excluir %1$s dos seus contatos?</string>
     <string name="contacts__delete_confirm_title">Excluir %1$s?</string>
     <string name="contacts__delete_contact">Excluir Contato</string>
+    <string name="contacts__delete_error">Falha ao excluir contato</string>
     <string name="contacts__delete_success">Contato excluído</string>
     <string name="contacts__detail_empty_state">Não foi possível carregar o contato.</string>
     <string name="contacts__edit_bio_placeholder">Nota curta sobre este contato.</string>

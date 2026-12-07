@@ -1345,6 +1345,7 @@
     <string name="contacts__delete_confirm_text">Êtes-vous sûr de vouloir supprimer %1$s de vos contacts ?</string>
     <string name="contacts__delete_confirm_title">Supprimer %1$s ?</string>
     <string name="contacts__delete_contact">Supprimer le contact</string>
+    <string name="contacts__delete_error">Échec de la suppression du contact</string>
     <string name="contacts__delete_success">Contact supprimé</string>
     <string name="contacts__detail_empty_state">Impossible de charger le contact.</string>
     <string name="contacts__detail_title">Contact</string>
