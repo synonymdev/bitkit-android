@@ -171,7 +171,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
   disconnected, the app keeps hold of it so the next lock, pause or wipe tries again: each of them disconnects
   whatever the wallet's status says, as does a start that finds the watch locked. One thing puts the pause off: a
   payment sent from this watch that is still settling keeps Spark connected for up to 3 minutes after the send, and
-  the 10 s count from when it settled or that time ran out (see Pending payments). A lock never waits for it.
+  the 10 s count from when it settled or that time ran out (see Pending payments). A send still in Spark's call
+  when that count ends is waited for, up to 10 s as the disconnect would, since it can come back pending and start
+  to settle; the count then runs again. A lock never waits for it.
   Ambient mode is not the
   background: the app stays on screen and connected. `AmbientMonitor` carries it from the activity to what runs
   outside the screens: in ambient mode the phone's settings are not imported and no send goes out under QuickPay.
@@ -364,8 +366,12 @@ in any other state.
     that invoice the watch tells it as sent. That is true of the invoice the wearer tried to pay.
   - A retry tells once. A send that goes out again under the id of a watched payment, as a retry of one whose
     outcome was unknown, and ends sent or failed within its own 10 s shows that on its own result. The watched
-    payment is then forgotten untold, and QuickPay keeps one count for the one payment: the earlier attempt's,
-    with the retry's taken out, or none when it failed.
+    payment is resolved with that outcome (`SendOutcomeRepo.settle`), which the send screen takes out once its
+    wearer read it (the result shown, the activity resumed, not ambient, unlocked); a wearer who left during the
+    retry is told by the overlay on return. QuickPay keeps one count for the one payment when both attempts were
+    counted on the same day: the earlier attempt's, with the retry's taken out, or none when it failed. A retry on
+    a later day keeps its own count, as that day's cap is the one that applies, and so does a pending one, whose
+    watched entry then follows the later day.
   - Told once. The outcome shows for 2 s, with a haptic: a check in Brand orange for sent (`WatchOutcomeSent`)
     or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
     (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning

@@ -37,6 +37,7 @@ import to.bitkit.wear.data.OwnInvoiceStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.data.UncertainSendStore
+import to.bitkit.wear.data.WatchedOutcome
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.PaymentState
@@ -515,17 +516,22 @@ class PaymentsRepo @Inject constructor(
             }
         }.onFailure {
             Logger.error("Failed to send a payment", it, context = TAG)
-        }.also { followUp(it, quickPayReservations.remove(prepared.transferKey)) }
+        }.also { followUp(it, prepared.amountSats, quickPayReservations.remove(prepared.transferKey)) }
 
     /**
      * What follows a send that ended in [result], with what QuickPay counted for it ([reservation]). As on the
      * phone, a QuickPay payment that did not go out or failed is not counted. One whose outcome is unknown may have
      * been paid, so it stays counted, and so does one that failed in a way not foreseen. A payment the wearer is
      * told is pending or unknown is watched, so its outcome is told too, and its count goes along. One that Spark
-     * shows sent or failed is told by the caller, so a payment watched under the same id, as an earlier attempt of
-     * unknown outcome, is forgotten untold, and the count that attempt kept stands for the payment.
+     * shows sent or failed settles a payment watched under the same id, as an earlier attempt of unknown outcome
+     * ([SendOutcomeRepo.settle]): its outcome is kept until shown, and when that attempt was counted on the same
+     * day, its count stands for the payment.
      */
-    private suspend fun followUp(result: Result<WatchPayment>, reservation: QuickPayReservation?) {
+    private suspend fun followUp(
+        result: Result<WatchPayment>,
+        preparedSats: ULong,
+        reservation: QuickPayReservation?,
+    ) {
         val payment = result.getOrNull()
         val error = result.exceptionOrNull()
         val unsettled = payment?.takeIf { it.state == PaymentState.Pending }?.id
@@ -535,9 +541,12 @@ class PaymentsRepo @Inject constructor(
             return
         }
         val settled = payment?.id ?: (error as? SendError.Failed)?.paymentId
-        val wasCounted = settled != null && sendOutcomeRepo.forget(settled, isSent = payment != null)
+        val countedOn = settled?.let {
+            sendOutcomeRepo.settle(it, WatchedOutcome(isSent = payment != null, payment?.amountSats ?: preparedSats))
+        }
         val isRefused = error is SendError && error !is SendError.Unknown
-        if (reservation != null && (isRefused || wasCounted)) quickPayRepo.release(reservation)
+        val isCountedTwice = reservation != null && countedOn == reservation.dayKey
+        if (reservation != null && (isRefused || isCountedTwice)) quickPayRepo.release(reservation)
     }
 
     private suspend fun sendKey(prepared: PreparedSend): String {

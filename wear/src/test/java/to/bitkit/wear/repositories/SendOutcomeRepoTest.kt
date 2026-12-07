@@ -28,6 +28,7 @@ import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
@@ -231,49 +232,65 @@ class SendOutcomeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a watched payment whose retry ended sent is forgotten untold, and keeps its count`() = test {
+    fun `a watched payment whose retry ended sent is kept until shown, once, and keeps its count`() = test {
         sut.watch(ID, RESERVATION)
 
-        assertTrue(sut.forget(ID, isSent = true))
+        assertEquals(RESERVATION.dayKey, sut.settle(ID, WatchedOutcome(isSent = true, 1_000uL)))
         events.emit(SdkEvent.PaymentSucceeded(payment(ID, PaymentStatus.COMPLETED)))
 
+        // Told by the overlay when the send screen did not show it; the event after it adds nothing.
+        assertEquals(listOf(SENT), sut.outcomes.value)
+        assertEquals(WatchedOutcome(isSent = true, 1_000uL), store.watchedSends[ID]?.outcome)
+        verify(quickPayRepo, never()).release(any())
+
+        sut.consume(ID)
         assertTrue(sut.outcomes.value.isEmpty())
         assertTrue(store.watchedSends.isEmpty())
-        verify(quickPayRepo, never()).release(any())
     }
 
     @Test
-    fun `a watched payment whose retry ended failed is forgotten untold, and its count is taken out once`() = test {
+    fun `a watched payment whose retry ended failed is kept until shown, and its count is taken out once`() = test {
         sut.watch(ID, RESERVATION)
         sut.holdConnection(ID)
 
-        assertTrue(sut.forget(ID, isSent = false))
+        assertEquals(RESERVATION.dayKey, sut.settle(ID, WatchedOutcome(isSent = false, 1_000uL)))
         events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
 
-        assertTrue(sut.outcomes.value.isEmpty())
+        assertEquals(listOf(FAILED), sut.outcomes.value)
         assertFalse(sendMonitor.isSettling.value)
         verify(quickPayRepo, times(1)).release(RESERVATION)
     }
 
     @Test
-    fun `a retry that ends after the event already resolved the payment takes its outcome back`() = test {
+    fun `a retry that ends after the event already resolved the payment leaves its outcome as it is`() = test {
         sut.watch(ID, RESERVATION)
         events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
         assertEquals(listOf(FAILED), sut.outcomes.value)
 
-        assertTrue(sut.forget(ID, isSent = false))
+        assertEquals(RESERVATION.dayKey, sut.settle(ID, WatchedOutcome(isSent = false, 1_000uL)))
 
-        assertTrue(sut.outcomes.value.isEmpty())
-        assertTrue(store.watchedSends.isEmpty())
+        assertEquals(listOf(FAILED), sut.outcomes.value)
         verify(quickPayRepo, times(1)).release(RESERVATION)
     }
 
     @Test
-    fun `forgetting a payment that is not watched, or was not counted, tells so`() = test {
+    fun `a retry's outcome goes to the screen that waits for it`() = test {
+        sut.watch(ID, reservation = null)
+        val live = async { sut.awaitLive(ID) }
+        testScheduler.runCurrent()
+
+        sut.settle(ID, WatchedOutcome(isSent = true, 1_000uL))
+
+        assertEquals(SENT, live.await())
+        assertTrue(sut.outcomes.value.isEmpty())
+    }
+
+    @Test
+    fun `settling a payment that is not watched, or was not counted, names no day`() = test {
         sut.watch(ID, reservation = null)
 
-        assertFalse(sut.forget("other", isSent = true))
-        assertFalse(sut.forget(ID, isSent = false))
+        assertNull(sut.settle("other", WatchedOutcome(isSent = true, 1_000uL)))
+        assertNull(sut.settle(ID, WatchedOutcome(isSent = false, 1_000uL)))
 
         verify(quickPayRepo, never()).release(any())
     }
@@ -396,17 +413,30 @@ class SendOutcomeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment counted once keeps that count when it is watched again`() = test {
-        val second = QuickPayReservation("2026-11-29", cents = 50)
+    fun `a payment counted once keeps that count when it is watched again on the same day`() = test {
+        val again = QuickPayReservation("2026-11-28", cents = 50)
         sut.watch(ID, RESERVATION)
         assertEquals(WatchedSend(ID, "2026-11-28", 50), store.watchedSends[ID])
 
         sut.watch(ID, reservation = null)
-        sut.watch(ID, second)
+        sut.watch(ID, again)
 
         assertEquals(WatchedSend(ID, "2026-11-28", 50), store.watchedSends[ID])
-        verify(quickPayRepo).release(second)
-        verify(quickPayRepo, never()).release(RESERVATION)
+        verify(quickPayRepo).release(again)
+    }
+
+    @Test
+    fun `a payment watched again on a later day is counted on that day, which its outcome then follows`() = test {
+        val nextDay = QuickPayReservation("2026-11-29", cents = 50)
+        sut.watch(ID, RESERVATION)
+
+        sut.watch(ID, nextDay)
+
+        assertEquals(WatchedSend(ID, "2026-11-29", 50), store.watchedSends[ID])
+        verify(quickPayRepo, never()).release(any())
+
+        events.emit(SdkEvent.PaymentFailed(payment(ID, PaymentStatus.FAILED)))
+        verify(quickPayRepo).release(nextDay)
     }
 
     @Test

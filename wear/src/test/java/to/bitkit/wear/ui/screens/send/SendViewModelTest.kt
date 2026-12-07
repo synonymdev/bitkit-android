@@ -863,6 +863,36 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sent result the wearer read is not told again, one shown to nobody is left to the overlay`() = test {
+        for (isLeft in listOf(true, false)) {
+            screenMonitor.isResumed.value = true
+            val prepared = prepared()
+            stubInvoice(prepared)
+            whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Completed)))
+            val sut = createSut()
+
+            sut.onHoldComplete()
+            if (isLeft) screenMonitor.pause(isBack = false)
+            testScheduler.advanceTimeBy(SendViewModel.SENT_CLOSE_DELAY + 1.seconds)
+
+            if (isLeft) verify(sendOutcomeRepo, never()).consume(any()) else verify(sendOutcomeRepo).consume("send")
+        }
+    }
+
+    @Test
+    fun `a failure the wearer reads is not told again`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.failure(SendError.Failed(paymentId = "key-0")))
+        val sut = createSut()
+
+        sut.onHoldComplete()
+
+        assertEquals(SendStep.Failed(SendFailure.Failed), sut.uiState.value.step)
+        verify(sendOutcomeRepo).consume("key-0")
+    }
+
+    @Test
     fun `a sent payment shows the amount spark paid`() = test {
         val prepared = prepared(amountSats = 5_000uL)
         stubInvoice(prepared)

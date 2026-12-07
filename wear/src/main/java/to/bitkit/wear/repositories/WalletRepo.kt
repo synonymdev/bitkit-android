@@ -340,10 +340,16 @@ class WalletRepo @Inject constructor(
         graceJob = scope.launch {
             // A payment sent from this watch that is still settling keeps Spark connected, for as long as its hold
             // lasts, so its outcome is learned. A lock does not wait for it.
-            do {
-                sendMonitor.isSettling.first { !it }
-                delay(BACKGROUND_GRACE)
-            } while (sendMonitor.isSettling.value)
+            while (true) {
+                do {
+                    sendMonitor.isSettling.first { !it }
+                    delay(BACKGROUND_GRACE)
+                } while (sendMonitor.isSettling.value)
+                // A send still in Spark's call can come back pending and start to settle: waited for as long as the
+                // disconnect would wait, so the hold it then takes is seen before anything disconnects.
+                withTimeoutOrNull(WatchSparkService.SEND_GRACE) { sendMonitor.isSending.first { !it } }
+                if (!sendMonitor.isSettling.value) break
+            }
             // Returning to the app cancels only the wait above, never a pause that began.
             withContext(NonCancellable) { pause() }
         }

@@ -439,19 +439,19 @@ class SendViewModel @Inject constructor(
     private suspend fun finish(result: SendResult, amountSats: ULong?, paymentId: String? = null) {
         showDone(result, amountSats)
         if (result == SendResult.Sent) {
+            val wasRead = isRead()
             delay(SENT_CLOSE_DELAY)
+            // A retry tells how an earlier attempt watched under this id ended: read here, it is not told again.
+            if (paymentId != null && wasRead && isRead()) sendOutcomeRepo.consume(paymentId)
             _effects.send(SendEffect.Close)
             return
         }
         val outcome = withTimeoutOrNull(PENDING_CLOSE_DELAY) {
             if (paymentId == null) awaitCancellation() else sendOutcomeRepo.awaitLive(paymentId)
         }
-        val isRead = isShown && foregroundMonitor.isForeground.value && screenMonitor.isResumed.value &&
-            !ambientMonitor.isAmbient.value &&
-            !deviceLock.isLocked.value
         when {
             outcome == null -> Unit
-            !isRead -> sendOutcomeRepo.enqueue(outcome)
+            !isRead() -> sendOutcomeRepo.enqueue(outcome)
             outcome.isSent -> {
                 Logger.info("Switched a pending send to sent", context = TAG)
                 showDone(SendResult.Sent, outcome.amountSats)
@@ -467,6 +467,9 @@ class SendViewModel @Inject constructor(
         }
         _effects.send(SendEffect.Close)
     }
+
+    private fun isRead(): Boolean = isShown && foregroundMonitor.isForeground.value &&
+        screenMonitor.isResumed.value && !ambientMonitor.isAmbient.value && !deviceLock.isLocked.value
 
     private fun showDone(result: SendResult, amountSats: ULong?) {
         val amount = amountSats?.let { bitcoinAmount(it.toLong(), unit) }
@@ -486,6 +489,9 @@ class SendViewModel @Inject constructor(
             return
         }
         show(SendStep.Failed(SendFailure.of(error)))
+        // A retry tells how an earlier attempt watched under this id ended: read here, it is not told again.
+        val failedId = (error as? SendError.Failed)?.paymentId
+        if (failedId != null && isRead()) sendOutcomeRepo.consume(failedId)
     }
 
     private fun amountStep(request: SendRequest): SendStep.Amount = when (request) {

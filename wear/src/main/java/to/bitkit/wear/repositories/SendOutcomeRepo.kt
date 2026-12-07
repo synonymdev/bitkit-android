@@ -116,7 +116,10 @@ class SendOutcomeRepo @Inject constructor(
             mutex.withLock {
                 val known = store.watched().firstOrNull { it.id == id }
                 if (known?.outcome != null) return@withLock
-                if (known?.quickPayDay != null) {
+                val day = known?.quickPayDay
+                // A second count on the same day is the same payment counted twice. One on a later day stays, as
+                // that day's cap is the one that applies now, and the entry follows it.
+                if (day != null && (reservation == null || reservation.dayKey == day)) {
                     reservation?.let { quickPayRepo.release(it) }
                     return@withLock
                 }
@@ -128,27 +131,29 @@ class SendOutcomeRepo @Inject constructor(
     }
 
     /**
-     * Forgets the payment [id] untold, since the send that just ended told the wearer itself how it ended: sent
-     * ([isSent]) or failed. A retry under the id of a watched payment ends like this. What QuickPay counted for the
-     * watched payment is taken out when it failed. Returns whether the payment was watched with a QuickPay count,
-     * which then stands for the payment, so the caller takes the retry's own count out.
+     * Notes how the payment [id] ended ([outcome]), as the send that just ended learned it: an earlier attempt watched
+     * under the same id, of unknown outcome, is resolved with it. Its outcome is then told by whoever shows it first:
+     * the send screen, which [consume]s it once its wearer read it, or else the overlay, as when the wearer left
+     * during the retry. What QuickPay counted for the attempt is taken out when it failed. Returns the day QuickPay
+     * counted the watched attempt on, if it did, so the caller takes out a second count on that same day.
      */
-    suspend fun forget(id: String, isSent: Boolean): Boolean = withContext(ioDispatcher) {
+    suspend fun settle(id: String, outcome: WatchedOutcome): String? = withContext(ioDispatcher) {
         runSuspendCatching {
             mutex.withLock {
-                val watched = store.watched().firstOrNull { it.id == id } ?: return@withLock false
-                if (!store.unwatch(id)) return@withLock false
-                _outcomes.update { queue -> queue.filter { it.id != id } }
-                releaseConnection(id)
+                if (sparkService.isWiping) return@withLock null
+                val watched = store.watched().firstOrNull { it.id == id } ?: return@withLock null
                 val day = watched.quickPayDay
-                // A payment whose outcome was already found had its count taken out then.
-                if (!isSent && day != null && watched.outcome == null) {
+                // An outcome found already had its count handled then, and is told from the queue.
+                if (watched.outcome != null || !store.resolve(id, outcome)) return@withLock day
+                releaseConnection(id)
+                if (!outcome.isSent && day != null) {
                     quickPayRepo.release(QuickPayReservation(day, watched.quickPayCents))
                 }
-                Logger.info("Forgot watched payment '$id' that its send told", context = TAG)
-                day != null
+                Logger.info("Resolved watched payment '$id' from its retry", context = TAG)
+                deliver(SendOutcome(id, outcome.amountSats, outcome.isSent))
+                day
             }
-        }.onFailure { Logger.warn("Failed to forget the payment '$id'", it, context = TAG) }.getOrDefault(false)
+        }.onFailure { Logger.warn("Failed to settle the payment '$id'", it, context = TAG) }.getOrNull()
     }
 
     /**

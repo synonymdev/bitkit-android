@@ -1057,6 +1057,29 @@ class WalletRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a send that comes back pending after the grace period keeps spark connected while it settles`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.begin()
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+        // Spark returns the send as pending while the pause waits for it: the hold comes before the send ends.
+        sendMonitor.holdSettling()
+        sendMonitor.end()
+        testScheduler.advanceTimeBy(WatchSparkService.SEND_GRACE)
+        verify(sparkService, never()).disconnect()
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+
+        sendMonitor.releaseSettling()
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        verify(sparkService).disconnect()
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+    }
+
+    @Test
     fun `a payment that starts to settle during the grace period keeps spark connected`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
