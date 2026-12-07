@@ -317,6 +317,41 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen paused while quickpay was decided is asked to hold, before the app reports the background`() =
+        test {
+            walletState.update { it.copy(status = WalletStatus.Connecting) }
+            val prepared = prepared()
+            stubInvoice(prepared)
+            lateinit var sut: SendViewModel
+            whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).doSuspendableAnswer {
+                // The activity paused; the process still reads as foreground, as it does for about 700 ms.
+                sut.onScreenPause()
+                it.getArgument<() -> Boolean>(1)()
+            }
+
+            sut = createSut()
+            walletState.update { it.copy(status = WalletStatus.Ready) }
+
+            assertIs<SendStep.Review>(sut.uiState.value.step)
+            verify(paymentsRepo, never()).send(any())
+        }
+
+    @Test
+    fun `a screen that paused and came back before pricing is reviewed and held`() = test {
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+
+        val sut = createSut()
+        sut.onScreenPause()
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
     fun `a quickpay send that fails shows the failure like any other`() = test {
         val prepared = prepared()
         stubInvoice(prepared)

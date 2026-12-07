@@ -389,7 +389,10 @@ The two differences from the phone:
   off across its lock, since whoever unlocks did not confirm it. The watch has the same case in more shapes, so:
   - The send is priced within 30 s of its link arriving (`QUICKPAY_WINDOW`), and from the link to the decision the
     app stayed on screen and out of ambient mode, the watch was never locked, and the wallet was not paused again
-    once it ran. A link that waited longer for the wallet, as one opened on a wallet that takes minutes to
+    once it ran. "On screen" is read from the send screen's own pause (`SendScreen` calls
+    `SendViewModel.onScreenPause`), which comes at once: the app's foreground state stops only about 700 ms after
+    the activity, too late for a send priced in between, and never for a shorter leave. A link that waited longer
+    for the wallet, as one opened on a wallet that takes minutes to
     connect, always ends on the review and the hold. The 30 s cover a wallet that connects and syncs as
     the link opens the app. The wait never runs across `WalletStatus.Offline` or `WalletStatus.Error`: an offline
     wallet, or one that could not start, ends the flow on the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
