@@ -685,6 +685,23 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStored keeps hardware rows for one receive address apart`() = test {
+        val first = testMetadata.copy(
+            walletId = "hw",
+            paymentId = "hw-1",
+            address = "bcrt1qreused",
+            isReceive = true,
+            tags = listOf("a")
+        )
+        val second = first.copy(paymentId = "hw-2", tags = listOf("b"))
+        val written = stubMerge(listOf(first))
+
+        sut.mergeStored(listOf(second))
+
+        assertEquals(listOf(second), written.single())
+    }
+
+    @Test
     fun `mergeStored puts a row whose activity is here onto it instead of adding the row back`() = test {
         val used = testMetadata.copy(paymentId = "bcrt1qpaid", address = "bcrt1qpaid", isReceive = true, txId = null)
         val written = stubMerge(emptyList(), applyToActivity = { it == used })

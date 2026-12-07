@@ -70,7 +70,7 @@ class PreActivityMetadataRepo @Inject constructor(
         val byPaymentId = local.associateBy { it.walletId to it.paymentId }
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
         // next address, so a stored row for an address this device also holds adds its tags to the local row.
-        val byAddress = local.filter { it.isReceive && !it.address.isNullOrEmpty() }
+        val byAddress = local.filter { it.sharesAddressKey }
             .associateBy { it.walletId to it.address }
         val rows = stored.mapNotNull { remote ->
             val byId = byPaymentId[remote.walletId to remote.paymentId]
@@ -78,15 +78,14 @@ class PreActivityMetadataRepo @Inject constructor(
             // instead of coming back as a row, even when this device holds a row for the same address.
             if (byId == null && applyToActivity(remote)) return@mapNotNull null
             val own = byId
-                ?: byAddress[remote.walletId to remote.address].takeIf { remote.isReceive }
+                ?: byAddress[remote.walletId to remote.address].takeIf { remote.sharesAddressKey }
                 ?: return@mapNotNull remote
             val tags = (own.tags + remote.tags).distinct()
             if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }
         // Rows for one receive address would replace each other in Core, so they go in as one row with every tag.
         return rows.groupBy {
-            val isReceiveRow = it.isReceive && !it.address.isNullOrEmpty()
-            if (isReceiveRow) "${it.walletId}:address:${it.address}" else "${it.walletId}:${it.paymentId}"
+            if (it.sharesAddressKey) "${it.walletId}:address:${it.address}" else "${it.walletId}:${it.paymentId}"
         }
             .map { (_, group) -> group.first().copy(tags = group.flatMap { it.tags }.distinct()) }
     }
@@ -211,3 +210,10 @@ class PreActivityMetadataRepo @Inject constructor(
         const val TAG = "PreActivityMetadataRepo"
     }
 }
+
+/**
+ * Only main-wallet receive rows share a key by address: the device holding a hardware wallet's activities sends a row
+ * for each of them, so joining two hardware rows would only put one payment's tags on another.
+ */
+private val PreActivityMetadata.sharesAddressKey: Boolean
+    get() = walletId == WalletScope.default && isReceive && !address.isNullOrEmpty()
