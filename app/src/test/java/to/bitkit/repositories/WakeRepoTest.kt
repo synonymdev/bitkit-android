@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.WakeEnvironment
 import com.synonym.bitkitcore.WakeException
@@ -52,7 +53,7 @@ class WakeRepoTest : BaseUnitTest() {
     companion object {
         private const val GATEWAY_URL = "http://127.0.0.1:9020"
         private const val AUDIENCE = "wake.localhost"
-        private const val PUSH_TOKEN = "fcm-token"
+        private const val PUSH_TOKEN = "cKz0-9_aBcDeFgHiJkLmNo"
         private const val NODE_ID = "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"
         private const val PUBKY_KEY = "47cz1q7hnqtedgwnxt5k5pz5in1ji5oyx7r9fwr3fsc5ojppftry"
         private const val NOW_SECS = 1_790_000_000L
@@ -87,6 +88,7 @@ class WakeRepoTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
+    private val firebaseInstallations = mock<FirebaseInstallations>()
     private val keychainValues = mutableMapOf<String, String>()
     private val preparedTimestamps = mutableListOf<Long>()
     private val preparedIdentities = mutableListOf<List<String>>()
@@ -150,11 +152,15 @@ class WakeRepoTest : BaseUnitTest() {
         whenever { lightningRepo.signMessage(MESSAGE) }.thenReturn(Result.success(LN_SIGNATURE))
         whenever { pubkyRepo.wakeIdentity() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.signWakeRegistration(PK_IDENTITY, MESSAGE) }.thenReturn(Result.success(PK_SIGNATURE))
-        val tokenTask = mock<Task<String>> {
+        val registerTask = mock<Task<Void>> {
+            on { isComplete } doReturn true
+        }
+        whenever(firebaseMessaging.register()).thenReturn(registerTask)
+        val installationIdTask = mock<Task<String>> {
             on { isComplete } doReturn true
             on { result } doReturn PUSH_TOKEN
         }
-        whenever(firebaseMessaging.token).thenReturn(tokenTask)
+        whenever(firebaseInstallations.id).thenReturn(installationIdTask)
         sut = createSut()
     }
 
@@ -166,6 +172,7 @@ class WakeRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         firebaseMessaging = firebaseMessaging,
+        firebaseInstallations = firebaseInstallations,
         clock = clock,
     )
 
@@ -177,6 +184,14 @@ class WakeRepoTest : BaseUnitTest() {
         assertEquals(listOf(listOf(LN_IDENTITY)), preparedIdentities)
         assertEquals(listOf(listOf(WakeIdentityProof(LN_IDENTITY, LN_SIGNATURE))), sentProofs)
         assertTrue(Keychain.Key.WAKE_CREDENTIALS.name in keychainValues, "Credentials are kept for the next launch")
+    }
+
+    @Test
+    fun `a sync registers with FCM and sends the installation id`() = test {
+        sut.syncRegistration().getOrThrow()
+
+        verify(firebaseMessaging).register()
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
     }
 
     @Test

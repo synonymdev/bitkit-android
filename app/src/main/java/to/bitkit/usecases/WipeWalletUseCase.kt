@@ -115,7 +115,7 @@ class WipeWalletUseCase @Inject constructor(
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
         step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
-        step("delete FCM token") { firebaseMessaging.deleteToken() }
+        step("unregister from FCM") { firebaseMessaging.unregister() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }
         step("reset settings") { settingsStore.reset() }

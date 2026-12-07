@@ -1,5 +1,6 @@
 package to.bitkit.repositories
 
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.WakeDevice
 import com.synonym.bitkitcore.WakeException
@@ -58,6 +59,7 @@ class WakeRepo @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
     private val firebaseMessaging: FirebaseMessaging,
+    private val firebaseInstallations: FirebaseInstallations,
     private val clock: Clock,
 ) {
     companion object {
@@ -140,7 +142,10 @@ class WakeRepo @Inject constructor(
         scope.launch { clearPresence() }
     }
 
-    /** Registers a new push token, retrying as [syncUntilSettled] does until a newer token replaces it. */
+    /**
+     * Registers a new push token, the Firebase Installation ID, retrying as [syncUntilSettled] does until a newer one
+     * replaces it. The gateway keeps one device per install id, so the new id replaces the old one there.
+     */
     fun onNewPushToken(pushToken: String) {
         pushTokenJob.getAndSet(scope.launch { syncUntilSettled(pushToken) })?.cancel()
     }
@@ -196,7 +201,7 @@ class WakeRepo @Inject constructor(
         }
         val registration = PendingRegistration(
             gatewayUrl = gatewayUrl,
-            pushToken = pushToken ?: firebaseMessaging.token.await(),
+            pushToken = pushToken ?: registeredInstallationId(),
             credentials = credentialStore.loadOrCreate(),
             lightningIdentity = lightningWakeIdentity(nodeId),
             pubkyIdentity = pubkyIdentity,
@@ -210,6 +215,11 @@ class WakeRepo @Inject constructor(
         credentialStore.updateRegistrationState { it.copy(fingerprint = fingerprint) }
         if (presenceJob?.isActive == true) presenceRenewal.trySend(Unit)
         return WakeSync.Registered(deviceId = accepted.deviceId, unknownTopics = accepted.unknownTopics)
+    }
+
+    private suspend fun registeredInstallationId(): String {
+        firebaseMessaging.register().await()
+        return firebaseInstallations.id.await()
     }
 
     private suspend fun register(registration: PendingRegistration): WakeRegistration {

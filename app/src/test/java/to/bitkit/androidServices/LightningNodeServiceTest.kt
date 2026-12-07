@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import androidx.test.core.app.ApplicationProvider
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import dagger.hilt.android.testing.BindValue
 import dagger.hilt.android.testing.HiltAndroidRule
@@ -89,6 +90,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
     @BindValue
     val firebaseMessaging = mock<FirebaseMessaging>()
+
+    @BindValue
+    val firebaseInstallations = mock<FirebaseInstallations>()
 
     @BindValue
     val toastManagerProvider = mock<(CoroutineScope) -> ToastQueueManager>()

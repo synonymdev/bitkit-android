@@ -278,6 +278,10 @@
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_color"
             android:resource="@color/brand" />
+        <!-- Register with FCM by Firebase Installation ID (onRegistered), not by token (onNewToken). -->
+        <meta-data
+            android:name="firebase_messaging_installation_id_enabled"
+            android:value="true" />
         <!-- Set default notifications channel for Firebase. -->
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
