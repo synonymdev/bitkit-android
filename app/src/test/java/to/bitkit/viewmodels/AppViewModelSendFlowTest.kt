@@ -12183,6 +12183,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `manual validation cancelled during its savings refresh publishes nothing`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        val write = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            // As WalletRepo does, the cache write's cancellation is caught
+            runCatching { write.await() }
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+        verify(walletRepo).syncBalances()
+        sut.setSendEvent(SendEvent.AddressChange(""))
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
     fun `an address refused by savings cached while the node is down waits for fresh balances`() = test {
         val input = stubOnchainAmountScan(amountSats = 10_000u)
         balanceState.value = BalanceState(maxSendOnchainSats = 0u)

@@ -510,6 +510,7 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
+
     /** Swipes and payments still running from the confirm screen, by [sendSession]; see [isSendSwipeRunning]. */
     private val sendSwipeRuns = mutableMapOf<Long, Int>()
     private val _isSendSwipeRunning = MutableStateFlow(false)
@@ -3906,6 +3907,8 @@ class AppViewModel @Inject constructor(
         val refusesSavings = maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain
         if (hardwareWalletId == null && refusesSavings && !isCachedSavings) {
             walletRepo.syncBalances()
+            // syncBalances swallows a cancellation, such as the input being cleared meanwhile
+            currentCoroutineContext().ensureActive()
             maxSendOnchain = maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
         }
         if (maxSendOnchain == 0uL) {
