@@ -1397,9 +1397,9 @@
     <string name="hardware__device_busy">Votre Trezor est occupé. Déverrouillez-le sur l\'appareil, puis réessayez.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; trouvé</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; trouvé</string>
-    <string name="hardware__found_text">Voulez-vous associer ce %1$s à Bitkit en toute sécurité ?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ntrouvé</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ntrouvé</string>
+    <string name="hardware__found_text">Voulez-vous associer ce %1$s à Bitkit ?</string>
     <string name="hardware__found_title">Appareil trouvé</string>
     <string name="hardware__intro_header">Ajoutez votre &lt;accent&gt;portefeuille&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Connectez votre appareil matériel pour suivre ou gérer vos fonds à long terme.</string>
@@ -1413,8 +1413,8 @@
     <string name="hardware__jade_psbt_too_large">Cette transaction est trop volumineuse pour être signée par Jade. Essayez d\'envoyer un montant plus petit.</string>
     <string name="hardware__jade_uninitialized">Ce Jade n\'est pas encore configuré. Créez ou restaurez un portefeuille sur l\'appareil, puis réessayez.</string>
     <string name="hardware__paired_finish">Terminer</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; associé</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; associé</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nassocié</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nassocié</string>
     <string name="hardware__paired_label">Étiqueter les fonds</string>
     <string name="hardware__paired_text">Bitkit a trouvé des fonds sur votre appareil et les a ajoutés à votre solde.</string>
     <string name="hardware__paired_title">Appareil connecté</string>

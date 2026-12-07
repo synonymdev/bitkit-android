@@ -4,7 +4,9 @@ import android.app.Application
 import android.os.StrictMode
 import dagger.hilt.android.HiltAndroidApp
 import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.env.Env
+import to.bitkit.wear.tile.TileUpdates
 import to.bitkit.wear.utils.Logger
 import javax.inject.Inject
 
@@ -14,10 +16,18 @@ class WearApp : Application() {
     @Inject
     lateinit var foregroundMonitor: ForegroundMonitor
 
+    /** Injected here so it sees the first activity resume and every pause after. */
+    @Inject
+    lateinit var screenMonitor: ScreenMonitor
+
+    @Inject
+    lateinit var tileUpdates: TileUpdates
+
     override fun onCreate() {
         if (Env.isDebug) logMainThreadBlocking()
         super.onCreate()
         if (Env.isDebug) Logger.init { filesDir }
+        tileUpdates.start()
     }
 
     /**

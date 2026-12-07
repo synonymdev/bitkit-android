@@ -87,10 +87,10 @@ class HwIntroSheetTest {
         }
         for ((width, fontScale, stacked) in listOf(
             Triple(360, 1f, false),
-            Triple(360, 1.15f, true),
-            Triple(360, 1.25f, true),
-            Triple(411, 1.15f, false),
-            Triple(411, 1.3f, false),
+            Triple(360, 1.25f, false),
+            Triple(360, 1.3f, true),
+            Triple(411, 1.5f, false),
+            Triple(411, 1.75f, true),
             Triple(360, 2f, true),
         )) {
             composeTestRule.runOnIdle { size.value = width to fontScale }

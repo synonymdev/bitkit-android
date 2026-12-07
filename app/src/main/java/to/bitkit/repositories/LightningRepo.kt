@@ -3178,6 +3178,27 @@ class LightningRepo @Inject constructor(
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 
+    /**
+     * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs while it is starting, stopping or has a start queued,
+     * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
+     * Returns at once when the node runs or no start is coming.
+     */
+    suspend fun awaitPendingNodeStart() {
+        val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            changes.first {
+                val lifecycle = _lightningState.value.nodeLifecycleState
+                val isStopping = lifecycle is NodeLifecycleState.Stopping
+                val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
+                lifecycle.isRunning() || !isComing
+            }
+        }
+    }
+
+    /** Whether [bolt11], with [paymentHash] in hex, pays this wallet's Spark balance, see [SparkRepo.isOwnInvoice]. */
+    suspend fun isOwnSparkInvoice(bolt11: String, paymentHash: String): Boolean =
+        sparkRepo.isOwnInvoice(bolt11, paymentHash)
+
     /** Whether Spark's whole balance covers a withdrawal debiting [debitSats], its fees included. */
     fun canWithdrawWithSpark(debitSats: ULong): Boolean = sparkRepo.canWithdraw(debitSats)
 

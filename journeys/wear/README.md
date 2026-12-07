@@ -14,6 +14,9 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
   listed (the balance, for one), but wait for the ring to stop before asserting on a balance that is still loading.
 - **The pending and hidden marks.** `WatchHomeBalancePending` has no text either, so `android layout` leaves it out;
   `uiautomator dump` lists it. The same goes for `RestoreHidden`, the empty screen the restore shows in ambient mode.
+- **The receive QR.** `WatchReceiveQr` is an image with no text or action, so `android layout` leaves it out;
+  `adb shell uiautomator dump` lists it. Check it there or from a screenshot. `WatchReceiveHidden`, the screen with the
+  dimmed icon that replaces it in ambient mode and once it rests, has a content-desc and is listed.
 - **Suggestion chips.** A chip's tag (`RestoreSuggestion-0`, counted from 0) is on the button and its word is a
   text node at the same `center`. A chip below the screen edge is not listed until the screen scrolls.
 - **The keyboard.** The Wear OS keyboard is a full-screen window that `android layout` does not show. It lists the
@@ -85,8 +88,10 @@ A dev watch build runs Spark on regtest. Two regtest networks exist, as for the 
 | Funding | Faucet | `./spark send`, `./spark pay` |
 | Physical watch | Works over Wi-Fi or LTE | Needs `adb reverse` over the Wi-Fi debugging connection, or the stack on a LAN IP |
 
-**Recommendation: hosted regtest for every journey in this suite.** None of them needs a payment, so the only cost is
-the first sync of the test wallet, which the [Restored wallet](#restored-wallet) precondition pays once.
+**Recommendation: hosted regtest for every journey that makes no payment**, where the only cost is the first sync of
+the test wallet, which the [Restored wallet](#restored-wallet) precondition pays once. **The payment journeys run on
+the [local `./spark` stack](#local-spark-stack)**, whose funds are ours alone and which pays and makes invoices from
+the command line. Run `receive-paid.xml` first: it funds the wallet the send journeys spend from.
 
 | Journey | Backend | Needs funds |
 | --- | --- | --- |
@@ -107,7 +112,49 @@ the first sync of the test wallet, which the [Restored wallet](#restored-wallet)
 | `offline-keeps-last-balance.xml` | hosted | yes |
 | `background-disconnects-spark.xml` | hosted | yes |
 | `nfc-hint-states.xml` | hosted, physical watch only | yes |
+| `nfc-pay-background.xml` | local | yes, 2 000 sats |
 | `screenshot-blocked.xml` | none | no |
+| `receive-qr.xml` | local | no |
+| `receive-qr-rests.xml` | local | no |
+| `receive-paid.xml` | local | no, it funds the wallet with 50 000 sats |
+| `send-deeplink-bolt11.xml` | local | yes, 2 000 sats |
+| `send-hold-cancel.xml` | local | yes, 2 000 sats |
+| `send-hold-animations-off.xml` | local | yes, 2 000 sats |
+| `send-ambient-hides-amount.xml` | local | yes, 2 000 sats |
+| `send-insufficient.xml` | local | yes, less than 10 000 000 sats |
+| `send-own-invoice-guard.xml` | local | yes, any balance above 0 |
+| `send-offline-error.xml` | local | yes, any balance above 0 |
+| `activity-list.xml` | local | yes, after `receive-paid.xml` and `send-deeplink-bolt11.xml` |
+| `receive-paid-ambient.xml` | local | no, it funds the wallet with 1 000 sats |
+| `tile-balance.xml` | hosted or local | no |
+| `settings-import-units.xml` | local, the private settings wallet, and a phone that wrote its settings | yes, any balance above 0 |
+| `settings-swap-survives-import.xml` | as `settings-import-units.xml`, after it | yes, any balance above 0 |
+| `quickpay-skips-hold.xml` | local, the private settings wallet, and a phone that wrote its settings | yes, 2 000 sats |
+| `quickpay-on-app-start.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
+| `quickpay-over-limit-holds.xml` | local, the private settings wallet, and a phone that wrote its settings | yes, 12 000 sats |
+| `quickpay-off-holds.xml` | as `quickpay-skips-hold.xml`, after it | yes, 2 000 sats |
+
+The six settings journeys read the phone's settings backup from Blocktank's hosted staging VSS, which every dev
+build uses whatever its Spark network is: a watch on the local `./spark` stack reads the same backup as one on hosted
+regtest. Nothing extra runs locally, no VSS and no LNURL-auth server. They need a phone app that wrote the backup
+first: see [Phone settings on VSS](#phone-settings-on-vss). They never run on the public test phrase, whose backup
+every other journey reads too: see [Private settings wallet](#private-settings-wallet).
+
+The daily QuickPay limit, a failed QuickPay payment that is taken out of the day's count, an amount the wearer
+typed, and a missing, unreadable or newer backup have no journey: they depend on the exchange rate of the day, a
+payment that fails on demand, an amountless invoice the local stack does not make, or a backup only a broken phone
+would write. `QuickPayRepoTest.kt`, `QuickPaySpendStoreTest.kt`, `PaymentsRepoTest.kt`, `SettingsSyncRepoTest.kt`
+and `PhoneSettingsParserTest.kt` cover them.
+
+A payment link opened again from Recents, which the watch takes as a plain launch, has no journey either: it was
+not tried on a device, and `ReplayedLaunchTest.kt` covers the check. To try it by hand: with the app not running,
+open a link as in `send-deeplink-bolt11.xml`, leave the review and Home with Back, open Bitkit from the watch's
+Recents and check that Home shows and `WatchSendHold` does not.
+
+Paying an LNURL-pay link or a Lightning address has no journey, under QuickPay or with the hold: the local stack's
+LNURL server serves only the Lightning addresses its Spark wallets registered, over plain HTTP, and nothing in it
+registers one. It is covered by `PaymentsRepoTest.kt` and `SendViewModelTest.kt`, which check the range, the amount
+entry, the invoice the service returns and that only a link with one amount goes out under QuickPay.
 
 ### Local `./spark` stack
 
@@ -126,8 +173,8 @@ regtest. A local wallet is new to that chain, so it starts at 0.
 
 ### Funding the test wallet
 
-The watch app has no receive screen yet, so take the deposit address or invoice from the phone app with the same
-recovery phrase: restore [the test wallet](#the-test-wallet) in a phone dev build on the same Spark network, read the
+On the local stack, `receive-paid.xml` funds the watch through its own receive QR. Otherwise, or for an on-chain
+deposit, take the deposit address or invoice from the phone app with the same recovery phrase: restore [the test wallet](#the-test-wallet) in a phone dev build on the same Spark network (and change none of its settings there, see [Private settings wallet](#private-settings-wallet)), read the
 Spark deposit address at Settings › Advanced › Lightning Connections › Spark (`SparkDepositAddress`), fund it, then
 close the phone app before you start the watch again. Two live Spark instances on one seed are unsafe (#2152), so never
 keep both open.
@@ -191,6 +238,146 @@ The test wallet restored with no passphrase, its balance loaded, Bitcoin as the 
 
 A wallet restored by an earlier journey can stay: only [Fresh app](#fresh-app) and `remove-wallet.xml` remove it.
 
+The watch imports the settings backup of whatever phrase it holds, so these journeys count on the public phrase's
+backup holding the phone's defaults (Bitcoin first, sats, USD, QuickPay off) or not existing. If the balance shows
+another currency or eight decimals, a phone app changed that backup: run the journeys with a private 12-word phrase
+of your own instead, which they support (see [The test wallet](#the-test-wallet)). That phrase's phone settings must
+be at their defaults too, so not the [Private settings wallet](#private-settings-wallet), whose backup holds
+whatever the last settings journey set.
+
+### Private settings wallet
+
+Every journey that changes the phone's settings (`settings-*.xml`, `quickpay-*.xml`) runs on a wallet of its own,
+never on the public test phrase. That phrase's settings backup is one object on the hosted staging VSS, shared by
+hosted regtest and the local `./spark` stack and by everyone who restores the phrase: fiat first, euros or QuickPay
+written there would reach every other watch on that phrase and break the journeys that expect the defaults.
+
+The private wallet is the public test phrase with a passphrase made on this machine. With a passphrase the phrase
+is another wallet, with a settings backup of its own, so each machine's settings journeys stay apart from everyone
+else's.
+
+The passphrase is not a secret. The phrase it is added to is public and the wallet holds regtest coins of no value;
+the passphrase only keeps one machine's settings backup apart from another's. It may show in a layout dump or a
+screenshot on your own machine. It still must not leave the machine, since anyone who has it can write to the same
+backup: never commit it, never put it in a journey file, a pull request's text or media, and never paste it into an
+issue. A screenshot or a recording of the phone's restore screen, or of the watch's passphrase screen, is not PR
+media.
+
+1. Make the passphrase, once per machine, in a file outside the repository:
+
+   ```bash
+   F=~/.config/bitkit-journeys/settings-passphrase
+   mkdir -p "${F%/*}"
+   [ -s "$F" ] || LC_ALL=C tr -dc a-z0-9 </dev/urandom | head -c 12 >"$F"
+   ```
+
+   It keeps a passphrase that is already there. Twelve lowercase letters and digits are short and plain enough for
+   `adb shell input text`, which drops characters from long or dotted strings.
+2. Restore it in the phone app, a plain dev build (see [Phone settings on VSS](#phone-settings-on-vss), step 1). From
+   a fresh install go through the onboarding to the Restore wallet screen (`RestoreWallet`, then
+   `MultipleDevices-button`). For each word, tap its field (`Word-0` to `Word-11`) and run
+   `adb shell input text <word>`: eleven times `abandon`, then `about`. Tap `AdvancedButton`, tap `PassphraseInput`
+   and type the passphrase:
+
+   ```bash
+   adb shell input text "$(cat ~/.config/bitkit-journeys/settings-passphrase)"
+   ```
+
+   [Check it](#checking-the-passphrase), then tap `RestoreButton`.
+3. Set the phone's settings to where the journeys start: Default Unit Bitcoin, Denomination Modern, Local Currency
+   USD and QuickPay off. A new wallet has them already. On a rerun the restore brings back whatever the last run
+   left, as the currency first, Classic and EUR after a run that stopped at `settings-import-units.xml`: set them
+   back and keep the app open for 20 s, so it uploads them
+   ([Phone settings on VSS](#phone-settings-on-vss), steps 3 and 4). Then close the phone app
+   (`adb shell am force-stop to.bitkit.dev`).
+4. Restore it on the watch: [Restored wallet](#restored-wallet) steps 1 to 3, then tap `RestorePassphraseAdd`
+   instead of `RestorePassphraseSkip`, tap `RestorePassphraseInput`, close the keyboard with Back
+   ([Typing](#typing)) and run the same `adb shell input text "$(cat …)"` command. [Check it](#checking-the-passphrase),
+   tap `RestorePassphraseConfirm` and wait for `WatchHomeBalance`. It reads `0` for a wallet that was never funded;
+   on a rerun against a local stack that kept its data it reads what the last run left.
+5. Fund it before the phone's settings change: on the local `./spark` stack run `receive-paid.xml` on this wallet
+   while the phone's settings are still the ones of step 3. That journey expects "50 000", which is what a watch
+   on Bitcoin and Modern shows for a wallet that held nothing; after `settings-import-units.xml` set Classic, the
+   same payment reads "0.00050000". On a rerun with at least 12 000 sats left, skip this step.
+6. Only now set what a journey asks for on the phone: [Phone settings on VSS](#phone-settings-on-vss).
+
+One private wallet serves all six journeys, in the order of the table: the settings journeys first, then the
+QuickPay ones, whose preconditions set the units and the currency back. Remove it from the watch
+(`remove-wallet.xml` or [Fresh app](#fresh-app)) before the journeys on the public phrase run again.
+
+To start over with an empty backup, delete `~/.config/bitkit-journeys/settings-passphrase` and begin at step 1: a
+new passphrase is a new wallet with no backup and no balance.
+
+#### Checking the passphrase
+
+`adb shell input text` can drop a character, and a passphrase that differs by one names another wallet with no
+backup. Check the field before you confirm: the layout dump has to hold the passphrase as typed, so this prints `1`
+or more.
+
+```bash
+android layout | grep -c -F "$(cat ~/.config/bitkit-journeys/settings-passphrase)"
+```
+
+On `0`, select all in the field, delete and type again, with the key events of
+[Replacing a word](#replacing-a-word), then check again. The proof that phone and watch hold the same wallet comes
+with the first import after step 6: the watch logs `Imported the phone's settings` once the phone wrote its backup.
+It logs `Found no settings backup of the phone` when the two differ, and also before the phone ever changed a
+setting.
+
+### Phone settings on VSS
+
+The watch never writes settings; it imports the ones a phone app backed up for the same recovery phrase
+(Settings sync in [docs/wear.md](../../docs/wear.md)). So a phone has to write them first, once per journey that
+names this precondition:
+
+1. Stop the watch emulator if this machine runs one emulator at a time, and start a phone emulator or connect a phone
+   ([journeys/README.md](../README.md) has the phone setup). Install a plain dev build of the phone app there with
+   `just install`: not an E2E build with `E2E_VSS_SERVER_URL` set, which would back up to a local server the watch
+   never reads.
+2. Use the [Private settings wallet](#private-settings-wallet) in the phone app, restored there with its
+   passphrase. Never restore the public test phrase without that passphrase in a phone app to change its settings.
+   The recovery phrase and passphrase must be the same on phone and watch, since they name the backup.
+3. Set what the journey asks for in the phone's Settings (`HeaderMenu`, `DrawerSettings`, `Tab-general`):
+   - Default Unit (`UnitSettings`): Bitcoin or the currency first, and the denomination (`DenominationModern`,
+     `DenominationClassic`).
+   - Local Currency (`CurrenciesSettings`).
+   - The QuickPay journeys read sats and dollars, so each of them asks for Default Unit Bitcoin, Denomination Modern
+     and Local Currency USD besides its QuickPay values: `settings-import-units.xml` leaves the wallet on the
+     currency, Classic and EUR.
+   - QuickPay (`QuickpaySettings`, past `QuickpayIntro-button` the first time): the switch (`QuickpayToggle`), the
+     amount (`QuickpayAmountSlider`, stops $1 to $50) and the daily limit (`QuickpayDailyLimitSlider`, 1× to 50×).
+     Tap the slider track above a stop's label, as in `settings/quickpay-payment-pin.xml`.
+4. Keep the phone app open and online for 20 s: it uploads the settings about 5 s after the last change. Settings ›
+   Security › Data Backups (`BackupSettings`) lists Settings with the time of its last backup.
+5. Close the phone app (`adb shell am force-stop to.bitkit.dev` on the phone). The phone and the watch must never be
+   open on the same Spark network with one recovery phrase at the same time (#2152).
+6. Start the watch again. It imports the settings when its wallet is ready, at every start and every 5 minutes, but
+   not within a minute of the last import and not in ambient mode; a tap on `WatchSettingsSync` on the Settings page
+   imports at once, and shows `WatchSettingsSyncFailed` when it could not. Debug builds log
+   `Imported the phone's settings`:
+
+   ```bash
+   adb logcat -d -s BitkitWear | grep "SettingsSyncRepo"
+   ```
+
+**Gotcha:** the public test phrase's backup belongs to everyone who restores it on a dev build, so its settings can
+change without notice. That is why no settings journey reads or writes it, and why a phone app that holds the public
+phrase without a passphrase, as for [Funding the test wallet](#funding-the-test-wallet), must leave its units, currency and QuickPay at
+their defaults.
+
+**Gotcha:** QuickPay pays only a link that the wearer is there for: the send has to be priced within 30 s of the
+link, with the watch unlocked, the app on screen and out of ambient mode all that time. A journey that sends its link
+to a watch that is asleep, locked or still connecting for longer gets the review and the hold instead. A watch that
+is offline gets neither: the flow ends on "Can't pay offline" and the link is dropped (`send-offline-error.xml`).
+
+**Gotcha:** the daily limit is counted per watch and per day on the watch's date, and every run of a paying QuickPay
+journey adds to it. After about a dozen runs on one day the next one gets the review and the hold, and
+`WatchSendSent` never shows. `remove-wallet.xml` or clearing the watch app's data clears the count; so does the next
+day.
+
+**Never install the phone app on the watch or the watch app on the phone:** they share one application id.
+`just install` and `just wear-install` each pick a device by `ANDROID_SERIAL`; set it before every install.
+
 ### Restart
 
 The journeys restart the app with:
@@ -253,6 +440,58 @@ adb shell input keyevent KEYCODE_ENTER
 
 Tapping a filled field puts the cursor where you tapped, so deleting with `KEYCODE_DEL` alone leaves part of the word.
 
+## Payments
+
+### Reading the receive invoice
+
+`android layout` cannot read a QR code. Debug builds log the invoice the receive QR shows, in lowercase:
+
+```bash
+adb logcat -d -s BitkitWear | grep -o "Showing invoice '[^']*'" | tail -n 1 | cut -d "'" -f 2
+```
+
+Each new invoice logs a new line (debug builds only; verified on the API 37 emulator), so the last line is the invoice on screen.
+
+### Holding to pay
+
+The review's pay button (`WatchSendHold`) pays only when held for about 1.2 s; a tap does nothing. Hold it with a
+swipe that does not move, for as long as its last argument says, at the `center` that `android layout` gives for the
+button:
+
+```bash
+adb shell input swipe <x> <y> <x> <y> 2000     # held 2 s: the ring fills and the payment goes out
+adb shell input swipe <x> <y> <x> <y> 500      # released after 0.5 s: the ring empties and nothing is paid
+```
+
+### Local invoices
+
+From the bitkit-docker checkout, `./spark invoice <sats>` prints a BOLT11 invoice of Alice's node, which the watch
+pays out of Spark, and `./spark pay <invoice> <sats>` pays a watch invoice from Alice (the amount is needed, the
+watch's invoices are amountless). Hand an invoice to the watch as a link, never by typing it:
+
+```bash
+adb shell am start -a android.intent.action.VIEW -d "lightning:<invoice>" to.bitkit.dev
+```
+
+## Tiles
+
+The system draws a tile, so `android layout` does not list what it shows; check it from a screenshot. Add, show and
+remove the Bitkit tile with the Wear OS debug broadcasts:
+
+```bash
+adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation add-tile \
+  --ecn component to.bitkit.dev/to.bitkit.wear.tile.BalanceTileService
+adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SYSUI --es operation show-tile --ei index 0
+adb shell am broadcast -a com.google.android.wearable.app.DEBUG_SURFACE --es operation remove-tile \
+  --ecn component to.bitkit.dev/to.bitkit.wear.tile.BalanceTileService
+```
+
+`add-tile` prints the index the tile took; pass that one to `show-tile` when other tiles are added.
+Wait about 5 s after `show-tile` before a screenshot: an earlier one can catch the watch face mid-transition. The
+Receive edge button is at about (227, 400) on the large screen. Adding the tile again (remove, then add) makes the
+system ask the app for it at once; the app also asks the system to redraw it whenever the balance or the wallet's
+status changes.
+
 ## Watch gestures
 
 Coordinates are pixels. The 227 dp screen is 454 px square (centre 227), the 192 dp screen 384 px (centre 192).
@@ -287,12 +526,20 @@ android screen capture -o shot.png
 ```
 
 Screen recordings, up to 170 s (the recorder stops at 180 s). The recording takes the screen's own size: 454 px
-square on the large emulator, 384 px on the small one.
+square on the large emulator, 384 px on the small one. Start the recorder in the background, run the steps, then
+stop it and wait for it to finish writing before pulling the file: a file pulled while `screenrecord` still writes
+has no `moov` atom and does not play.
 
 ```bash
-adb shell screenrecord --time-limit 170 /sdcard/<name>.mp4
+adb shell 'screenrecord --time-limit 170 /sdcard/<name>.mp4' &
+REC=$!
+# ... run the journey's steps ...
+adb shell pkill -INT screenrecord
+wait "$REC"
+sleep 2
 adb pull /sdcard/<name>.mp4
 adb shell rm /sdcard/<name>.mp4
+grep -q moov <name>.mp4 || echo "<name>.mp4 has no moov atom: record it again"
 ```
 
 The word and passphrase screens record as black frames (`FLAG_SECURE`), which is what `screenshot-blocked.xml`
@@ -354,3 +601,108 @@ build tools installed:
 ```bash
 AAPT2="$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/ | sort -V | tail -n 1)aapt2"
 ```
+
+### Tags and taps
+
+The emulators read no tag and offer none, so two things stand in for a tap there:
+
+- **A tapped tag.** `nfc-pay-background.xml` sends the intent Android's tag dispatch would send, with the request as
+  its data. The real intent always carries the tag (`EXTRA_TAG`) and its message (`EXTRA_NDEF_MESSAGES`), which `adb`
+  cannot build; the app reads the message when it is there and the data otherwise, so the journey takes a path no
+  real tap takes, and only unit tests cover the message (`LaunchRequestTest`). `adb` also adds
+  `FLAG_ACTIVITY_NEW_TASK` and names the package; the NFC stack starts the activity without that flag and by the
+  filter alone, so the journey shows neither where a real tap arrives (`MainActivity` is `singleTask` for that,
+  manual tests 1e to 1h) nor Android's chooser. The filter's uppercase `BITCOIN` and `LIGHTNING` entries match
+  only such an `adb` or app intent: Android lowercases a tag record's scheme. The journey passed on the API 37
+  emulator while `MainActivity` was `singleTop`. The activity is `singleTask` now, which changes how every wear
+  journey that starts it arrives (`onNewIntent`), so the journeys must be re-run under `singleTask`.
+  Re-run under `singleTask` at `7ac718aad` on the local stack: passed, along with send-deeplink-bolt11, send-own-invoice-guard, send-offline-error, receive-qr, receive-paid, tile-balance, nfc-required and restore-background-drops-words.
+
+  ```bash
+  adb shell am start -a android.nfc.action.NDEF_DISCOVERED -d "lightning:<invoice>" to.bitkit.dev
+  ```
+
+- **The receive tag and its hint.** Without an NFC adapter the receive QR never offers its tag and shows no hint
+  (`WatchReceiveNfc` and `WatchReceiveNfcOff` are not listed). The offer's lifecycle and the hint are covered by unit
+  tests and by the `PreviewNfc` and `PreviewNfcOff` previews of `ReceiveQrScreen`; see docs/wear.md › NFC › Checked
+  where.
+
+### Manual tests on a physical watch
+
+These need a capability the journey environment lacks: an NFC radio on the watch, and a second NFC device to tap.
+Run them on a physical watch with NFC on, unlocked and on the wrist, with a dev build
+([On a physical watch](#on-a-physical-watch)) and a funded wallet on hosted regtest, and a phone with a dev build of
+the phone app on **another** wallet: the two apps do not know each other's invoices before pairing, and with the
+same wallet the phone's invoice would be the watch's own. Debug builds log the tag's offer under `BitkitWear`
+(`Started the NFC tag`, `Stopped the NFC tag`).
+
+1. **Tap pays from the background.** On the phone open Receive with an amount of 1 000 sats, so that it offers its
+   NFC tag. On the watch leave Bitkit (press the crown) and keep the screen on. Hold the watch to the back of the
+   phone.
+   - Expected: Bitkit opens on the watch on the review with "1 000" and the hold to pay; nothing is paid before the
+     hold. Holding pays, and the phone shows the payment as received.
+   - 1a. Keep the watch on the phone for 10 s after the review shows: the review stays, and no second review or
+     chooser opens.
+   - 1b. With Bitkit open on the Balance page instead of in the background: the same review opens.
+   - 1c. With the watch's screen off, hold it to the phone for 5 s: nothing opens, as Android reads no tag with
+     the screen off. Wake the screen with the watch still on the phone: the review opens once, without lifting the
+     watch and tapping again.
+   - 1d. A printed or written NFC tag with one URI record `lightning:<invoice>` gives the same result as 1.
+   - 1e. One activity, one task: after 1 and again after 1b, run
+     `adb shell dumpsys activity activities | grep -c 'Hist.*to.bitkit.wear.ui.MainActivity'`. Expected: it prints
+     1, and the watch's Recents show Bitkit once: the tap reached the running activity and made no second one.
+   - 1f. Tap again during Sending: start a payment as in 1 with a second tag at hand (another invoice). Lift the
+     watch off the phone when the review shows and wait 3 s, so the watch reads tags again, then hold to pay and
+     tap the second tag while the bolt and ring show. Expected: the sending screen stays and ends on "Sent", and
+     no second review opens; the log lists "Dropped launch request 'Send' during a send", unless the tap came
+     while the watch still held off repeats of the first tag, when Android sends nothing and nothing is logged.
+     If "Sent" shows before the second tap, run it again. Lifting and tapping the second tag after the flow
+     closed opens its review.
+   - 1g. Tap with Bitkit open from the launcher: open Bitkit from the launcher, open a payment link from the
+     phone or `adb` so a review shows, then tap a tag with another invoice. Expected: the tag's review replaces
+     the first in the same activity; Recents shows Bitkit once, and nothing of the first link is paid.
+   - 1h. A link from another app's task, where the watch has an app that opens a `lightning:` link without a new
+     task, as a notes or browser app that shows links; skip it otherwise, since `adb` always adds a new task.
+     With Bitkit running, open the link from that app. Expected: the review opens in Bitkit's own task, and
+     Recents shows Bitkit once.
+   - 1i. A tag the watch refuses: write `bitcoin:<address>?req-foo=1` as one URI record to a tag and tap it.
+     Expected: "Not supported" with OK (`WatchTagRefused`), once, however long the watch stays on the tag; OK
+     returns to Home.
+2. **QuickPay on a tap.** With QuickPay on in the phone settings the watch imported and an amount within its limit
+   (the private settings wallet, see [Phone settings on VSS](#phone-settings-on-vss)), repeat 1 with a tag of
+   another wallet.
+   - Expected: the send goes out without the review and ends on "Sent"; the log lists "Skipped the hold to pay
+     under QuickPay".
+3. **Offline tap.** Turn the watch's Wi-Fi and Bluetooth off, wait for the offline icon on the Balance page, then
+   tap as in 1.
+   - Expected: "Can't pay offline" with OK; nothing is paid when the network returns.
+4. **The phone pays the watch's receive QR.** On the watch open Receive and the QR. On the phone open Send and its
+   NFC scanner, and hold the phone to the watch.
+   - Expected: below the QR the NFC hint animates (`WatchReceiveNfc`); the phone reads the watch's invoice and
+     opens its amount entry (the invoice is amountless); after the phone pays, the watch shows the check with the
+     amount.
+   - 4a. The hint is clear of the QR's white square, and the phone's camera still scans the QR.
+   - 4b. `adb shell svc nfc disable`: the hint turns dimmed and slashed (`WatchReceiveNfcOff`), the phone reads
+     nothing, and a tap on the hint opens the NFC settings. Run `adb shell svc nfc enable` and swipe back from the
+     NFC settings to the QR: the hint animates again and the phone reads the invoice.
+   - 4c. Leave the QR showing until the watch's screen is off, and wait until the invoice expired (1 h; the log's
+     "Showing invoice" line dates it). Wake the watch, and open Bitkit if the watch face shows: it returns on the
+     receive screen. Expected: the loading ring, then a new QR, or the QR-hidden icon that shows the new QR on a
+     tap (a screen that went off without ambient mode keeps the QR resting); the log lists a second "Showing
+     invoice" with another invoice; the phone's scanner never reads the old one.
+5. **The tag stops with the QR.** With the QR showing, check with the phone's scanner that each of these ends the
+   tag (the phone reads nothing, and the log lists "Stopped the NFC tag"): swiping back to the Receive page;
+   pressing the crown; covering the watch until it goes ambient; waiting 2 min until the QR rests; after a payment,
+   while the check shows.
+   - Expected: nothing is read in any of them, and tapping the resting screen, waking the watch or tapping the
+     check for a new invoice brings the tag back with the QR.
+   - 5a. A tag tapped on the QR: with the QR showing, tap the watch on a payment tag as in 1. Expected: the review
+     opens above Home in place of the QR, and the log lists "Stopped the NFC tag"; the phone's scanner reads
+     nothing from the watch while the review shows.
+   - 5b. Recreation: with the QR showing, change the watch's font size or language in its settings and return.
+     Expected: the same QR shows, the log lists "Stopped the NFC tag" and then "Started the NFC tag" once each,
+     and the phone reads the invoice again.
+6. **The watch's own tag.** Read the invoice of the watch's receive QR from the log
+   ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
+   blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
+   - Expected: "Can't pay own invoice" with OK, and no hold to pay.

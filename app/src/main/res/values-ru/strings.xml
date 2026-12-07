@@ -1417,9 +1417,9 @@
     <string name="hardware__device_busy">Ваш Trezor занят. Разблокируйте его на устройстве и попробуйте снова.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">Найден &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__found_header_jade">Найден &lt;accent&gt;Jade&lt;/accent&gt;</string>
-    <string name="hardware__found_text">Хотите безопасно сопрячь этот %1$s с Bitkit?</string>
+    <string name="hardware__found_header">Найден\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__found_header_jade">Найден\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__found_text">Хотите сопрячь этот %1$s с Bitkit?</string>
     <string name="hardware__found_title">Устройство Найдено</string>
     <string name="hardware__intro_header">Добавьте &lt;accent&gt;кошелёк&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Подключите аппаратное устройство, чтобы отслеживать или управлять долгосрочными средствами.</string>
@@ -1433,8 +1433,8 @@
     <string name="hardware__jade_psbt_too_large">Эта транзакция слишком велика для подписи на Jade. Попробуйте отправить меньшую сумму.</string>
     <string name="hardware__jade_uninitialized">Этот Jade ещё не настроен. Создайте или восстановите кошелёк на устройстве и попробуйте снова.</string>
     <string name="hardware__paired_finish">Готово</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; сопряжён</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; сопряжён</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nсопряжён</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nсопряжён</string>
     <string name="hardware__paired_label">Пометить Средства</string>
     <string name="hardware__paired_text">Bitkit нашёл средства на вашем устройстве и добавил их к вашему балансу.</string>
     <string name="hardware__paired_title">Устройство Подключено</string>

@@ -6,6 +6,7 @@ import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.NetworkMonitor
 import to.bitkit.wear.data.NfcMonitor
 import to.bitkit.wear.data.NfcState
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.ext.runSuspendCatching
 
 /** A [Bip39] over a few words, whose phrases are valid when they end in "about". */
@@ -25,18 +26,33 @@ class FakeBip39 : Bip39 {
             else -> Bip39Validation.InvalidChecksum
         }
     }
+
+    override fun toSeed(mnemonic: String, passphrase: String?): ByteArray =
+        "$mnemonic|${passphrase.orEmpty()}".encodeToByteArray()
 }
 
 class FakeForegroundMonitor(isForeground: Boolean = true) : ForegroundMonitor {
     override val isForeground = MutableStateFlow(isForeground)
 }
 
+class FakeScreenMonitor(isResumed: Boolean = true, pauses: Long = 0) : ScreenMonitor {
+    override val isResumed = MutableStateFlow(isResumed)
+    override val pauses = MutableStateFlow(pauses)
+
+    /** The activity paused and, unless [isBack] is false, resumed again. */
+    fun pause(isBack: Boolean = true) {
+        pauses.value += 1
+        isResumed.value = isBack
+    }
+}
+
 class FakeNetworkMonitor(isOnline: Boolean = true) : NetworkMonitor {
     override val isOnline = MutableStateFlow(isOnline)
 }
 
-class FakeNfcMonitor(state: NfcState = NfcState.On) : NfcMonitor {
+class FakeNfcMonitor(state: NfcState = NfcState.On, hasCardEmulation: Boolean = true) : NfcMonitor {
     override val state = MutableStateFlow(state)
+    override val hasCardEmulation = MutableStateFlow(hasCardEmulation)
 }
 
 class FakeDeviceLock(

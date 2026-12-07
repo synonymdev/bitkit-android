@@ -1397,9 +1397,9 @@
     <string name="hardware__device_busy">Dein Trezor ist beschäftigt. Entsperre ihn am Gerät und versuche es dann erneut.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; gefunden</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; gefunden</string>
-    <string name="hardware__found_text">Möchtest du deinen %1$s sicher mit Bitkit koppeln?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ngefunden</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ngefunden</string>
+    <string name="hardware__found_text">Möchtest du deinen %1$s mit Bitkit koppeln?</string>
     <string name="hardware__found_title">Gerät gefunden</string>
     <string name="hardware__intro_header">Füge dein\n&lt;accent&gt;Hardware-\nWallet&lt;/accent&gt; hinzu</string>
     <string name="hardware__intro_text">Verbinde dein Hardware-Gerät, um dein langfristiges Guthaben zu beobachten oder zu verwalten.</string>
@@ -1413,8 +1413,8 @@
     <string name="hardware__jade_psbt_too_large">Diese Transaktion ist zu groß, um von Jade signiert zu werden. Versuche, einen kleineren Betrag zu senden.</string>
     <string name="hardware__jade_uninitialized">Dieser Jade wurde noch nicht eingerichtet. Erstelle ein Wallet auf dem Gerät oder stelle eines wieder her und versuche es dann erneut.</string>
     <string name="hardware__paired_finish">Fertigstellen</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; gekoppelt</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; gekoppelt</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\ngekoppelt</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ngekoppelt</string>
     <string name="hardware__paired_label">Guthaben benennen</string>
     <string name="hardware__paired_text">Bitkit hat Guthaben auf deinem Gerät gefunden und zu deinem Kontostand hinzugefügt.</string>
     <string name="hardware__paired_title">Gerät verbunden</string>

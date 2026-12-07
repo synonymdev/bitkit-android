@@ -32,6 +32,7 @@ import to.bitkit.ui.components.HardwareTransferIllustration
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.components.sendOpenConnectRes
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.transfer.hardware.HwPassphrasePromptSheet
@@ -146,6 +147,7 @@ private fun HwSendSignContent(
         HardwareTransferIllustration(
             drawableRes = vendor.illustrationRes(),
             topRatio = SEND_SIGN_VISUAL_TOP_RATIO,
+            rotation = vendor.illustrationRotation(),
         )
 
         Column(modifier = Modifier.fillMaxSize()) {

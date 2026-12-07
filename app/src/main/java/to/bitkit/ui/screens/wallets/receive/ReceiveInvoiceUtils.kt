@@ -146,4 +146,4 @@ fun getQrLogoResource(tab: ReceiveTab): Int {
     }
 }
 
-private fun ReceiveTab.usesLightningInvoice(): Boolean = this == ReceiveTab.AUTO || this == ReceiveTab.SPENDING
+internal fun ReceiveTab.usesLightningInvoice(): Boolean = this == ReceiveTab.AUTO || this == ReceiveTab.SPENDING

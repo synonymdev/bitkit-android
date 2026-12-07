@@ -1374,9 +1374,9 @@
     <string name="hardware__device_busy">جهاز Trezor الخاص بك مشغول. افتح قفله على الجهاز، ثم حاول مرة أخرى.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">تم العثور على &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__found_header_jade">تم العثور على &lt;accent&gt;Jade&lt;/accent&gt;</string>
-    <string name="hardware__found_text">هل تريد إقران جهاز %1$s هذا مع Bitkit بشكل آمن؟</string>
+    <string name="hardware__found_header">تم العثور على\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__found_header_jade">تم العثور على\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__found_text">هل تريد إقران جهاز %1$s هذا مع Bitkit؟</string>
     <string name="hardware__found_title">تم العثور على جهاز</string>
     <string name="hardware__intro_header">أضف &lt;accent&gt;محفظة الأجهزة&lt;/accent&gt; الخاصة بك</string>
     <string name="hardware__intro_text">اربط جهازك لمراقبة أموالك طويلة الأجل أو إدارتها.</string>
@@ -1390,8 +1390,8 @@
     <string name="hardware__jade_psbt_too_large">هذه المعاملة كبيرة جدًا ليوقّعها Jade. حاول إرسال مبلغ أصغر.</string>
     <string name="hardware__jade_uninitialized">لم يتم إعداد جهاز Jade هذا بعد. أنشئ محفظة أو استعدها على الجهاز، ثم حاول مرة أخرى.</string>
     <string name="hardware__paired_finish">إنهاء</string>
-    <string name="hardware__paired_header">تم إقران &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__paired_header_jade">تم إقران &lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__paired_header">تم إقران\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__paired_header_jade">تم إقران\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">تسمية الأموال</string>
     <string name="hardware__paired_text">عثر Bitkit على أموال في جهازك وأضافها إلى رصيدك.</string>
     <string name="hardware__paired_title">تم توصيل الجهاز</string>

@@ -189,9 +189,9 @@
     <string name="hardware__device_busy">Your Trezor is busy. Unlock it on the device, then try again.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">Found &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__found_header_jade">Found &lt;accent&gt;Jade&lt;/accent&gt;</string>
-    <string name="hardware__found_text">Would you like to securely pair this %1$s with Bitkit?</string>
+    <string name="hardware__found_header">Found\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__found_header_jade">Found\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__found_text">Want to pair this %1$s with Bitkit?</string>
     <string name="hardware__found_title">Found Device</string>
     <string name="hardware__intro_header">Add your &lt;accent&gt;hardware wallet&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Connect your hardware device to watch or manage your long-term funds.</string>
@@ -205,8 +205,8 @@
     <string name="hardware__jade_psbt_too_large">This transaction is too large for Jade to sign. Try sending a smaller amount.</string>
     <string name="hardware__jade_uninitialized">This Jade has not been set up yet. Create or restore a wallet on the device, then try again.</string>
     <string name="hardware__paired_finish">Finish</string>
-    <string name="hardware__paired_header">Paired &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__paired_header_jade">Paired &lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__paired_header">Paired\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__paired_header_jade">Paired\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">Label Funds</string>
     <string name="hardware__paired_text">Bitkit found funds on your device and added these to your balance.</string>
     <string name="hardware__paired_title">Device Connected</string>
@@ -768,6 +768,9 @@
     <string name="profile__add_tag">Add Tag</string>
     <string name="profile__add_tag_label">TAG</string>
     <string name="profile__add_tag_placeholder">For example: \'Developer\'</string>
+    <string name="profile__auth_approval_account_description">Choose the Bitcoin account this server can view. A new account keeps this server apart from your other servers.</string>
+    <string name="profile__auth_approval_account_nav_title">Bitcoin Account</string>
+    <string name="profile__auth_approval_account_new">New account</string>
     <string name="profile__auth_approval_authorize">Authorize</string>
     <string name="profile__auth_approval_authorizing">Authorizing…</string>
     <string name="profile__auth_approval_before_continue">Before you continue</string>
