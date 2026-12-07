@@ -28,6 +28,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.security.DeviceLock
 import to.bitkit.wear.security.FakeDeviceLock
@@ -56,6 +57,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val deviceLock = FakeDeviceLock()
     private val networkMonitor = FakeNetworkMonitor()
     private val foregroundMonitor = FakeForegroundMonitor()
+    private val sendMonitor = SendMonitor()
     private val seed = WalletSeed(mnemonic = "words", passphrase = null)
 
     private lateinit var sut: WalletRepo
@@ -69,6 +71,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever { settingsStore.isWipePending() }.thenReturn(false)
         whenever(sparkService.wipeToken()).thenReturn(0)
         whenever(sparkService.isCurrent(any())).thenReturn(true)
+        whenever { sparkService.disconnect(any()) }.thenReturn(true)
         sut = WalletRepo(
             testDispatcher,
             seedStore,
@@ -77,6 +80,7 @@ class WalletRepoTest : BaseUnitTest() {
             deviceLock,
             networkMonitor,
             foregroundMonitor,
+            sendMonitor,
         )
     }
 
@@ -531,7 +535,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         deviceLock.isLocked.update { true }
 
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
 
         deviceLock.isLocked.update { false }
@@ -566,7 +570,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         foregroundMonitor.isForeground.update { true }
 
-        verify(sparkService, times(2)).disconnect()
+        verify(sparkService, times(2)).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
 
@@ -582,6 +586,7 @@ class WalletRepoTest : BaseUnitTest() {
             unannouncedLock,
             networkMonitor,
             foregroundMonitor,
+            sendMonitor,
         )
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
@@ -589,13 +594,13 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(sparkService.syncWallet()).thenReturn(offline)
         sut.start()
         assertEquals(WalletStatus.Offline, sut.walletState.value.status)
-        verify(sparkService, never()).disconnect()
+        verify(sparkService, never()).disconnect(any())
         whenever(unannouncedLock.isLocked).thenReturn(MutableStateFlow(true))
 
         val result = sut.start()
 
         assertIs<WalletError.DeviceLocked>(result.exceptionOrNull())
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
 
@@ -605,7 +610,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
         val disconnect = CompletableDeferred<Unit>()
-        whenever(sparkService.disconnect()).doSuspendableAnswer { disconnect.await() }
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer { disconnect.await().let { true } }
         deviceLock.isLocked.update { true }
 
         sut.wipe()
@@ -618,13 +623,13 @@ class WalletRepoTest : BaseUnitTest() {
     fun `a lock that lands while a lost key wipe runs leaves the wallet removed`() = test {
         whenever(seedStore.load()).thenReturn(Result.failure(SeedStoreError.KeyInvalidated()))
         val disconnect = CompletableDeferred<Unit>()
-        whenever(sparkService.disconnect()).doSuspendableAnswer { disconnect.await() }
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer { disconnect.await().let { true } }
         whenever(sparkService.wipeStorage()).doSuspendableAnswer { deviceLock.isLocked.update { true } }
 
         sut.start()
         disconnect.complete(Unit)
 
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         assertEquals(WalletState(WalletStatus.Removed), sut.walletState.value)
     }
 
@@ -656,7 +661,7 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.start()
 
         assertIs<WalletError.DeviceLocked>(result.exceptionOrNull())
-        verify(sparkService, atLeastOnce()).disconnect()
+        verify(sparkService, atLeastOnce()).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
 
@@ -676,7 +681,7 @@ class WalletRepoTest : BaseUnitTest() {
 
         inOrder(sparkService) {
             verify(sparkService).connect(seed, 0)
-            verify(sparkService, atLeastOnce()).disconnect()
+            verify(sparkService, atLeastOnce()).disconnect(any())
             verify(sparkService).connect(seed, 0)
         }
         assertEquals(WalletStatus.Ready, sut.walletState.value.status)
@@ -694,7 +699,7 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.start()
 
         assertIs<WalletError.DeviceLocked>(result.exceptionOrNull())
-        verify(sparkService, atLeastOnce()).disconnect()
+        verify(sparkService, atLeastOnce()).disconnect(any())
         verify(sparkService, never()).syncWallet()
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
@@ -833,6 +838,113 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start whose sync reaches Spark without a network ends offline, and ready once the network returns`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        networkMonitor.isOnline.update { false }
+
+        sut.start()
+
+        // A local stack is reached over adb's loopback, which airplane mode leaves up.
+        assertEquals(WalletState(WalletStatus.Offline, 21_000uL, hasSynced = true), sut.walletState.value)
+
+        networkMonitor.isOnline.update { true }
+
+        verify(sparkService, times(2)).syncWallet()
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a wallet paused when the network went is offline when the app returns, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        networkMonitor.isOnline.update { false }
+        val seen = mutableListOf<WalletStatus>()
+        val collector = launch { sut.walletState.collect { seen += it.status } }
+
+        foregroundMonitor.isForeground.update { true }
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+        assertFalse(WalletStatus.Ready in seen)
+        collector.cancel()
+    }
+
+    @Test
+    fun `a wallet locked when the network went is offline after the unlock, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        deviceLock.isLocked.update { true }
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        networkMonitor.isOnline.update { false }
+
+        deviceLock.isLocked.update { false }
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `the network going while the wallet syncs ends offline, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        whenever(sparkService.syncWallet()).doSuspendableAnswer {
+            networkMonitor.isOnline.update { false }
+            synced
+        }
+
+        sut.start()
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `the retry of an offline wallet without a network stays offline`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        networkMonitor.isOnline.update { false }
+
+        sut.start()
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `syncing the balance syncs with Spark before it loads the balance`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(20_000uL))
+        sut.start()
+        // What a failed payment gives back is in Spark's balance only after the next sync.
+        whenever(sparkService.syncWallet()).doSuspendableAnswer {
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            synced
+        }
+
+        val result = sut.syncBalance()
+
+        assertTrue(result.isSuccess)
+        assertEquals(21_000uL, sut.walletState.value.balanceSats)
+    }
+
+    @Test
+    fun `syncing the balance leaves a wallet alone that is not ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        networkMonitor.isOnline.update { false }
+
+        val result = sut.syncBalance()
+
+        assertTrue(result.isSuccess)
+        verify(sparkService, times(1)).syncWallet()
+        verify(sparkService, times(1)).getInfo()
+    }
+
+    @Test
     fun `the network returning leaves an error for the wearer to retry`() = test {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.syncWallet()).thenReturn(offline)
@@ -913,13 +1025,268 @@ class WalletRepoTest : BaseUnitTest() {
 
         foregroundMonitor.isForeground.update { false }
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE - 1.seconds)
-        verify(sparkService, never()).disconnect()
+        verify(sparkService, never()).disconnect(any())
         assertEquals(WalletStatus.Ready, sut.walletState.value.status)
 
         testScheduler.advanceTimeBy(2.seconds)
 
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         assertEquals(WalletState(WalletStatus.Paused, 21_000uL, hasSynced = true), sut.walletState.value)
+    }
+
+    @Test
+    fun `a payment that is settling keeps spark connected off screen, until its hold ends and the grace after`() =
+        test {
+            whenever(seedStore.load()).thenReturn(Result.success(seed))
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            sut.start()
+            sendMonitor.holdSettling()
+
+            foregroundMonitor.isForeground.update { false }
+            testScheduler.advanceTimeBy(SendOutcomeRepo.SETTLE_HOLD)
+            verify(sparkService, never()).disconnect(any())
+            assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+
+            sendMonitor.releaseSettling()
+            testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE - 1.seconds)
+            verify(sparkService, never()).disconnect(any())
+
+            testScheduler.advanceTimeBy(2.seconds)
+
+            verify(sparkService).disconnect(any())
+            assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        }
+
+    @Test
+    fun `a send that outlasts the grace and the disconnect's wait keeps spark connected while it settles`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.begin()
+
+        foregroundMonitor.isForeground.update { false }
+        // Longer than the grace and the disconnect's own wait for a send together.
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + WatchSparkService.SEND_GRACE * 2)
+        verify(sparkService, never()).disconnect(any())
+        // Spark returns the send as pending: the hold comes before the send ends.
+        sendMonitor.holdSettling()
+        sendMonitor.end()
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+        verify(sparkService, never()).disconnect(any())
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+
+        sendMonitor.releaseSettling()
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        verify(sparkService).disconnect(any())
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a network lost while a kept pause waited leaves the wallet offline, not ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+            networkMonitor.isOnline.update { false }
+            sendMonitor.holdSettling()
+            !it.getArgument<() -> Boolean>(0)()
+        }
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        assertEquals(WalletStatus.Offline, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a send that starts to settle while the disconnect waits keeps spark connected, and the grace starts over`() =
+        test {
+            whenever(seedStore.load()).thenReturn(Result.success(seed))
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            sut.start()
+            var isFirst = true
+            whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+                if (isFirst) {
+                    // A send that began meanwhile, as from a tag, comes back pending during the disconnect's wait.
+                    isFirst = false
+                    sendMonitor.begin()
+                    sendMonitor.holdSettling()
+                    sendMonitor.end()
+                }
+                !it.getArgument<() -> Boolean>(0)()
+            }
+
+            foregroundMonitor.isForeground.update { false }
+            testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+            verify(sparkService, times(1)).disconnect(any())
+            assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+
+            sendMonitor.releaseSettling()
+            testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+            verify(sparkService, times(2)).disconnect(any())
+            assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        }
+
+    @Test
+    fun `a payment that starts to settle during the grace period keeps spark connected`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE - 1.seconds)
+        sendMonitor.holdSettling()
+        testScheduler.advanceTimeBy(1.minutes)
+
+        verify(sparkService, never()).disconnect(any())
+        sendMonitor.releaseSettling()
+    }
+
+    @Test
+    fun `the app returning while a payment settles cancels the pause that waited for it`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.holdSettling()
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(1.minutes)
+        foregroundMonitor.isForeground.update { true }
+        sendMonitor.releaseSettling()
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        verify(sparkService, never()).disconnect(any())
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a lock disconnects at once, also while a payment is settling`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        sendMonitor.holdSettling()
+
+        deviceLock.isLocked.update { true }
+
+        verify(sparkService).disconnect(any())
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        sendMonitor.releaseSettling()
+    }
+
+    @Test
+    fun `the wallet reads locked while a lock disconnects it, never ready`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        val disconnected = CompletableDeferred<Unit>()
+        val seen = mutableListOf<WalletStatus>()
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+            seen += sut.walletState.value.status
+            disconnected.await()
+            true
+        }
+
+        deviceLock.isLocked.update { true }
+
+        assertEquals(listOf(WalletStatus.Locked), seen)
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+
+        disconnected.complete(Unit)
+
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        verify(sparkService, times(1)).connect(seed, 0)
+    }
+
+    @Test
+    fun `an unlock that lands while the lock still disconnects connects again once it is over`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        val disconnected = CompletableDeferred<Unit>()
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer { disconnected.await().let { true } }
+        deviceLock.isLocked.update { true }
+
+        deviceLock.isLocked.update { false }
+        assertEquals(WalletStatus.Locked, sut.walletState.value.status)
+        disconnected.complete(Unit)
+
+        verify(sparkService, times(2)).connect(seed, 0)
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+    }
+
+    @Test
+    fun `a start that an unlock began while the lock still disconnects never leaves a disconnected wallet ready`() =
+        test {
+            whenever(seedStore.load()).thenReturn(Result.success(seed))
+            whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+            var isConnected = false
+            whenever(sparkService.connect(seed, 0)).doSuspendableAnswer {
+                isConnected = true
+                true
+            }
+            sut.start()
+            // The disconnect waits, as for a send that is still inside Spark.
+            val disconnected = CompletableDeferred<Unit>()
+            whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+                disconnected.await()
+                isConnected = false
+                true
+            }
+            deviceLock.isLocked.update { true }
+
+            // The window regains focus after an unlock: this start finds Spark still connected.
+            deviceLock.pendingIsLocked = false
+            sut.refreshLock()
+            disconnected.complete(Unit)
+
+            assertEquals(WalletStatus.Ready, sut.walletState.value.status)
+            assertTrue(isConnected)
+        }
+
+    @Test
+    fun `a lock leaves a paused wallet paused and a removed one removed, and still disconnects`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+
+        deviceLock.isLocked.update { true }
+
+        assertEquals(WalletStatus.Paused, sut.walletState.value.status)
+        verify(sparkService, times(2)).disconnect(any())
+    }
+
+    @Test
+    fun `the wallet is not ready while a pause disconnects it, also to an app that returned meanwhile`() = test {
+        whenever(seedStore.load()).thenReturn(Result.success(seed))
+        whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
+        sut.start()
+        val disconnected = CompletableDeferred<Unit>()
+        val seen = mutableListOf<WalletStatus>()
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer {
+            seen += sut.walletState.value.status
+            // The app returns while Spark is still disconnecting, as for a tapped tag.
+            foregroundMonitor.isForeground.update { true }
+            seen += sut.walletState.value.status
+            disconnected.await()
+            true
+        }
+
+        foregroundMonitor.isForeground.update { false }
+        testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
+
+        assertEquals(listOf(WalletStatus.Connecting, WalletStatus.Connecting), seen)
+        verify(sparkService, times(1)).connect(seed, 0)
+
+        disconnected.complete(Unit)
+
+        verify(sparkService, times(2)).connect(seed, 0)
+        assertEquals(WalletStatus.Ready, sut.walletState.value.status)
     }
 
     @Test
@@ -933,7 +1300,7 @@ class WalletRepoTest : BaseUnitTest() {
         foregroundMonitor.isForeground.update { true }
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE)
 
-        verify(sparkService, never()).disconnect()
+        verify(sparkService, never()).disconnect(any())
         verify(sparkService, times(1)).connect(seed, 0)
         assertEquals(WalletStatus.Ready, sut.walletState.value.status)
     }
@@ -1001,7 +1368,7 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.start()
 
         assertIs<WalletError.Overtaken>(result.exceptionOrNull())
-        verify(sparkService, atLeastOnce()).disconnect()
+        verify(sparkService, atLeastOnce()).disconnect(any())
         assertEquals(WalletStatus.Paused, sut.walletState.value.status)
     }
 
@@ -1011,10 +1378,10 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
         val disconnecting = CompletableDeferred<Unit>()
-        whenever(sparkService.disconnect()).doSuspendableAnswer { disconnecting.await() }
+        whenever(sparkService.disconnect(any())).doSuspendableAnswer { disconnecting.await().let { true } }
         foregroundMonitor.isForeground.update { false }
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
 
         foregroundMonitor.isForeground.update { true }
         verify(sparkService, times(1)).connect(seed, 0)
@@ -1031,7 +1398,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
-        whenever(sparkService.disconnect()).thenAnswer { throw SparkError.NotConnected() }
+        whenever(sparkService.disconnect(any())).thenAnswer { throw SparkError.NotConnected() }
 
         foregroundMonitor.isForeground.update { false }
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
@@ -1049,14 +1416,14 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
-        whenever(sparkService.disconnect()).thenAnswer { throw SparkError.NotConnected() }
+        whenever(sparkService.disconnect(any())).thenAnswer { throw SparkError.NotConnected() }
         foregroundMonitor.isForeground.update { false }
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
-        verify(sparkService, times(1)).disconnect()
+        verify(sparkService, times(1)).disconnect(any())
 
         deviceLock.isLocked.update { true }
 
-        verify(sparkService, times(2)).disconnect()
+        verify(sparkService, times(2)).disconnect(any())
         assertEquals(WalletStatus.Paused, sut.walletState.value.status)
     }
 
@@ -1065,18 +1432,18 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
-        whenever(sparkService.disconnect()).thenAnswer { throw SparkError.NotConnected() }
+        whenever(sparkService.disconnect(any())).thenAnswer { throw SparkError.NotConnected() }
         deviceLock.isLocked.update { true }
-        verify(sparkService, times(1)).disconnect()
+        verify(sparkService, times(1)).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
         foregroundMonitor.isForeground.update { false }
         deviceLock.isLocked.update { false }
 
         deviceLock.isLocked.update { true }
-        verify(sparkService, times(2)).disconnect()
+        verify(sparkService, times(2)).disconnect(any())
 
         testScheduler.advanceTimeBy(WalletRepo.BACKGROUND_GRACE + 1.seconds)
-        verify(sparkService, times(3)).disconnect()
+        verify(sparkService, times(3)).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
 
@@ -1085,14 +1452,14 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(seedStore.load()).thenReturn(Result.success(seed))
         whenever(sparkService.getInfo()).thenReturn(info(21_000uL))
         sut.start()
-        whenever(sparkService.disconnect()).thenAnswer { throw SparkError.NotConnected() }
+        whenever(sparkService.disconnect(any())).thenAnswer { throw SparkError.NotConnected() }
         deviceLock.isLocked.update { true }
-        verify(sparkService, times(1)).disconnect()
+        verify(sparkService, times(1)).disconnect(any())
 
         val result = sut.start()
 
         assertIs<WalletError.DeviceLocked>(result.exceptionOrNull())
-        verify(sparkService, times(2)).disconnect()
+        verify(sparkService, times(2)).disconnect(any())
         assertEquals(WalletStatus.Locked, sut.walletState.value.status)
     }
 
@@ -1125,7 +1492,7 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.start()
 
         assertIs<WalletError.Backgrounded>(result.exceptionOrNull())
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         verify(sparkService, never()).syncWallet()
         assertEquals(WalletStatus.Paused, sut.walletState.value.status)
 
@@ -1147,7 +1514,7 @@ class WalletRepoTest : BaseUnitTest() {
         val result = sut.start()
 
         assertIs<WalletError.Backgrounded>(result.exceptionOrNull())
-        verify(sparkService).disconnect()
+        verify(sparkService).disconnect(any())
         assertEquals(WalletStatus.Paused, sut.walletState.value.status)
     }
 

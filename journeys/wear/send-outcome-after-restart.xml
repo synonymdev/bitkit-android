@@ -1,0 +1,26 @@
+<journey name="wear send outcome after restart">
+  <description>
+    The outcome of a pending payment that is found while the app is off screen is still told when Android stops the
+    app's process before the wearer comes back: the next open shows the check with the amount, once. Emulator and
+    physical watch.
+
+    Precondition: send-hold-invoice-pending.xml was run just before, on the same emulator or watch, and its payment
+    is still pending: keep its &lt;preimage&gt; and &lt;hash&gt;. The app is still open on the Balance page. Start
+    within 2 minutes of that journey's hold to pay: the watch stays connected off screen for 3 minutes after a send,
+    which is how the outcome is found there. README › Hold invoices has the claim command.
+  </description>
+  <actions>
+    <action>Run `adb logcat -c`</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME`</action>
+    <action>Claim the payment as in README › Hold invoices, with &lt;preimage&gt; and &lt;hash&gt;</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` every 5 s until it prints 1, for up to 1 minute: the outcome was found off screen</action>
+    <action>Run `adb shell am kill to.bitkit.dev`</action>
+    <action>Verify `adb shell pidof to.bitkit.dev` prints nothing: the process ended before the outcome was shown</action>
+    <action>Run `adb shell am start -n to.bitkit.dev/to.bitkit.wear.ui.MainActivity`</action>
+    <action>Wait up to 15 s until "WatchOutcomeSent" is listed, reading the layout at least once a second</action>
+    <action>Verify "WatchOutcomeSent" has the content-desc "Sent, ₿ 1 000"</action>
+    <action>Wait 3 s</action>
+    <action>Verify "WatchOutcomeSent" is not listed</action>
+    <action>Verify `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` prints 1: it was not found a second time</action>
+  </actions>
+</journey>
