@@ -18,7 +18,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.wear.compose.material3.CircularProgressIndicator
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlin.time.Duration.Companion.milliseconds
 
 /** How long the wearer holds the pay button before the payment goes out. */
@@ -62,10 +65,17 @@ fun rememberHoldToPayState(
                     state.progress.snapTo(0f)
                     val step = HOLD_TO_PAY_DURATION / HOLD_STEPS
                     for (index in 1..HOLD_STEPS) {
-                        state.progress.animateTo(
-                            targetValue = index.toFloat() / HOLD_STEPS,
-                            animationSpec = tween(step.inWholeMilliseconds.toInt(), easing = LinearEasing),
-                        )
+                        // The hold is timed by delay, which the watch's animation scale does not shorten; the ring
+                        // only follows it.
+                        coroutineScope {
+                            launch {
+                                state.progress.animateTo(
+                                    targetValue = index.toFloat() / HOLD_STEPS,
+                                    animationSpec = tween(step.inWholeMilliseconds.toInt(), easing = LinearEasing),
+                                )
+                            }
+                            delay(step)
+                        }
                         if (index < HOLD_STEPS) haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
                     }
                     haptic.performHapticFeedback(HapticFeedbackType.Confirm)

@@ -23,6 +23,7 @@ import androidx.wear.compose.foundation.rememberAmbientModeManager
 import androidx.wear.compose.material3.AppScaffold
 import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.wear.data.AmbientMonitor
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.nfc.NfcRepeatGuard
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.isAmbient
@@ -45,6 +46,9 @@ class MainActivity : ComponentActivity() {
     /** Decides what a link or a tap may open; one for the process, so it never depends on this instance. */
     @Inject
     lateinit var launchGate: LaunchGate
+
+    @Inject
+    lateinit var screenMonitor: ScreenMonitor
 
     private val startViewModel: StartViewModel by viewModels()
 
@@ -118,7 +122,8 @@ class MainActivity : ComponentActivity() {
 
     /**
      * Takes what [intent] asks for, as far as [LaunchGate] lets it through. A tapped tag's intent also arms the
-     * repeat guard for the next resume, as on the phone.
+     * repeat guard for the next resume, as on the phone. A payment is stamped with the screen's pauses so far: see
+     * [ScreenMonitor].
      */
     private fun handleLaunch(intent: Intent) {
         val isTap = intent.action == NfcAdapter.ACTION_NDEF_DISCOVERED
@@ -127,7 +132,12 @@ class MainActivity : ComponentActivity() {
             nfcTagToGuard = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
         }
         launchGate.admit(LaunchRequest.from(intent), isTap = isTap, tapData = intent.dataString)
-            ?.let { launchRequest = it }
+            ?.let { launchRequest = arrived(it) }
+    }
+
+    private fun arrived(request: LaunchRequest): LaunchRequest = when (request) {
+        is LaunchRequest.Send -> request.copy(pausesAtArrival = screenMonitor.pauses.value)
+        else -> request
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {

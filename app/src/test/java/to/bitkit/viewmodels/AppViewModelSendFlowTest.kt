@@ -134,6 +134,7 @@ import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.callbackAmountMsats
+import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
@@ -829,6 +830,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(migrationService.isShowingMigrationLoading).thenReturn(MutableStateFlow(false))
         whenever { migrationService.needsPostMigrationSync() }.thenReturn(false)
         whenever { migrationService.isMigrationChecked() }.thenReturn(true)
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever { lightningRepo.hasAdditionalWallets() }.thenReturn(Result.success(false))
         whenever { widgetsRepo.refreshEnabledWidgets() }.thenReturn(Unit)
         whenever(pubkyRepo.sessionRestorationFailed).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.sessionRestorationNeedsUpdate).thenReturn(MutableStateFlow(false))
@@ -4411,6 +4414,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `amount Spark can pay is valid above a stale spending limit`() = test {
+        // The cached limit is only re-derived once the node runs, so it can trail Spark's balance
+        balanceState.value = BalanceState(maxSendLightningSats = 1_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.canSend(5_000u)).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING))
+
+        sut.setSendEvent(SendEvent.AmountChange(5_000u))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
     fun `canSwitchWallet is false when not unified`() = test {
         sut.setSendEvent(SendEvent.AmountChange(1000u))
         advanceUntilIdle()
@@ -4647,6 +4664,61 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 verify(blocktankRepo, never()).refreshInfo()
             }
         }
+    }
+
+    @Test
+    fun `back from the contact picker cancels the contact payment it started`() = test {
+        val input = "lnbcrt1contactpickerback"
+        sut.setIsAuthenticated(true)
+        stubLightningScan(bolt11 = input, amountSats = 600u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            false
+        }
+        sut.showSheet(Sheet.Send())
+        runCurrent()
+        val scan = sut.openContactPayment(input, testPublicKey, fromSendVisit = true)
+        runCurrent()
+        assertTrue(entered.isCompleted)
+
+        sut.onContactPickerBack()
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(scan?.isCancelled == true)
+        verify(coreService, never()).decode(input)
+        assertTrue(sut.currentSheet.value is Sheet.Send)
+    }
+
+    @Test
+    fun `closing send cancels a contact payment picked in it`() = test {
+        val input = "lnbcrt1contactpickedinsend"
+        sut.setIsAuthenticated(true)
+        stubLightningScan(bolt11 = input, amountSats = 600u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            false
+        }
+        sut.showSheet(Sheet.Send())
+        runCurrent()
+        val scan = sut.openContactPayment(input, testPublicKey, fromSendVisit = true)
+        runCurrent()
+        assertTrue(entered.isCompleted)
+
+        sut.hideSheet()
+        sut.showSheet(Sheet.Send())
+        release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(scan?.isCancelled == true)
+        verify(coreService, never()).decode(input)
+        assertNull(activeContactPaymentContext())
     }
 
     @Test
@@ -5548,6 +5620,374 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertFalse(sut.sendUiState.value.isAddressInputValid)
         }
         verify(coreService, never()).decode(any())
+    }
+
+    @Test
+    fun `manual invoice Spark cannot cover waits for the node before checking capacity`() = test {
+        val bolt11 = "lnbcrt1manualwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `manual invoice waits for a running node's channels to reconnect`() = test {
+        val bolt11 = "lnbcrt1manualreconnect"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `manual invoice with usable channels refreshes node state once`() = test {
+        val bolt11 = "lnbcrt1manualusable"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "usable", isUsable = true)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+            )
+        )
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, times(1)).syncState()
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo).canSend(50_000u)
+    }
+
+    @Test
+    fun `manual invoice refreshes channels a dropped peer left marked usable`() = test {
+        val bolt11 = "lnbcrt1manualstale"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val usable = createChannelDetails().copy(channelId = "dropped", isUsable = true)
+        val state = MutableStateFlow(
+            LightningState(nodeLifecycleState = NodeLifecycleState.Running, channels = persistentListOf(usable))
+        )
+        whenever(lightningRepo.lightningState).thenReturn(state)
+        doAnswer {
+            state.value = state.value.copy(channels = persistentListOf(usable.copy(isUsable = false)))
+            null
+        }.whenever(lightningRepo).syncState()
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).syncState()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `scanned invoice Spark cannot cover waits for a pending node start before checking capacity`() = test {
+        val bolt11 = "lnbcrt1scanwait"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(lightningRepo).waitForUsableChannels(awaitUsable = true)
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `a home-scanner invoice waiting for the node shows a wait toast until the wait ends`() = test {
+        val bolt11 = "lnbcrt1scantoast"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeStarted = CompletableDeferred<Unit>()
+        whenever(lightningRepo.awaitPendingNodeStart()).doSuspendableAnswer { nodeStarted.await() }
+        whenever(context.getString(R.string.lightning__sync_connecting))
+            .thenReturn("<accent>Connecting</accent>\nto network")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(bolt11)
+        advanceTimeBy(2.seconds.inWholeMilliseconds)
+        verify(toastManager).enqueue(
+            check {
+                assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag)
+                assertEquals("Connecting to network", it.title)
+            }
+        )
+
+        nodeStarted.complete(Unit)
+        advanceUntilIdle()
+        // Dismissed before the scan goes on to a result toast, which would otherwise re-queue it
+        inOrder(toastManager, lightningRepo) {
+            verify(toastManager).dismiss(check { assertEquals(AppViewModel.NODE_WAIT_TOAST_TAG, it.testTag) })
+            verify(lightningRepo).canSend(50_000u)
+        }
+    }
+
+    @Test
+    fun `manual invoice Spark covers skips the queued node start`() = test {
+        val bolt11 = "lnbcrt1manualspark"
+        stubLightningScan(bolt11 = bolt11, amountSats = 5_000u)
+        whenever(lightningRepo.canSendWithSpark(5_000u)).thenReturn(true)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).waitForUsableChannels(awaitUsable = true)
+    }
+
+    @Test
+    fun `manual invoice with the node running checks capacity without waiting`() = test {
+        val bolt11 = "lnbcrt1manualrunning"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        sut.showSheet(Sheet.Send())
+
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo).canSend(50_000u)
+    }
+
+    @Test
+    fun `closing Send cancels a typed invoice's node wait`() = test {
+        val bolt11 = "lnbcrt1manualclosed"
+        stubLightningScan(bolt11 = bolt11, amountSats = 50_000u)
+        whenever(lightningRepo.canSendWithSpark(50_000u)).thenReturn(false)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        val nodeReady = CompletableDeferred<Unit>()
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer { nodeReady.await() }
+        sut.showSheet(Sheet.Send())
+        sut.setSendEvent(SendEvent.AddressChange(bolt11))
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertTrue(sut.isSendWaitingForNode.value)
+
+        sut.hideSheet()
+        runCurrent()
+        nodeReady.complete(Unit)
+        advanceUntilIdle()
+
+        assertFalse(sut.isSendWaitingForNode.value)
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `amount Spark can pay keeps the routing fee reserve`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 10_000u)
+        whenever(lightningRepo.canSendWithSpark(9_950u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(10_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, estimatedRoutingFee = 100u))
+
+        sut.setSendEvent(SendEvent.AmountChange(9_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(9_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `amount over Spark's reserve is refused while a running node's channels reconnect`() = test {
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        val reconnecting = createChannelDetails().copy(channelId = "reconnecting", isUsable = false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(
+                    nodeLifecycleState = NodeLifecycleState.Running,
+                    channels = persistentListOf(reconnecting),
+                )
+            )
+        )
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_050u)).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        setSendState(
+            SendUiState(
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice(bolt11 = "lnbcrt1amountless", amountSats = 0u),
+                estimatedRoutingFee = 100u,
+            )
+        )
+
+        sut.setSendEvent(SendEvent.AmountChange(39_950u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.AmountChange(39_900u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `max quote uses the displayed Spark limit and revalidates the entered amount`() = test {
+        val bolt11 = "lnbcrt1maxspark"
+        balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
+        whenever(lightningRepo.canSendWithSpark(1u)).thenReturn(true)
+        whenever(lightningRepo.canSendWithSpark(40_000u)).thenReturn(true)
+        val quote = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.AmountMax(40_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
+        runCurrent()
+        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        quote.complete(Result.success(120u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
+
+        assertEquals(120uL, sut.sendUiState.value.estimatedRoutingFee)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+    }
+
+    @Test
+    fun `a max quote after continue accepted the amount waits until amount shows again`() = test {
+        val bolt11 = "lnbcrt1maxaccepted"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 195_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(false)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 195_000u)).thenReturn(Result.success(2u))
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+        sut.setSendEvent(SendEvent.AmountChange(194_999u))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+        }
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+
+        // Back to Amount: it is asked for a new quote even with unchanged keys, and that quote applies
+        val request = sut.sendUiState.value.maxQuoteRequest
+        sut.onAmountShown()
+        assertEquals(request + 1, sut.sendUiState.value.maxQuoteRequest)
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 195_000u))
+        advanceUntilIdle()
+        assertEquals(2uL, sut.sendUiState.value.estimatedRoutingFee)
+        assertFalse(sut.sendUiState.value.isAmountInputValid)
+    }
+
+    @Test
+    fun `max quote holds Continue with the node running too`() = test {
+        val bolt11 = "lnbcrt1maxrunning"
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        balanceState.value = BalanceState(maxSendLightningSats = 40_000u)
+        whenever(lightningRepo.canSendWithSpark(any())).thenReturn(true)
+        whenever(lightningRepo.canSend(any())).thenReturn(true)
+        val quote = CompletableDeferred<Result<ULong>>()
+        whenever(lightningRepo.estimateMaxSendFee(bolt11, 40_000u)).doSuspendableAnswer { quote.await() }
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u)))
+
+        sut.setSendEvent(SendEvent.AmountMax(40_000u))
+        sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 40_000u))
+        runCurrent()
+
+        assertTrue(sut.sendUiState.value.awaitsSparkMaxFee)
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        quote.complete(Result.success(120u))
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.awaitsSparkMaxFee)
+    }
+
+    @Test
+    fun `a delayed Max quote cannot update another invoice or a reopened Send`() = test {
+        val bolt11 = "lnbcrt1maxfirst"
+        val first = SendUiState(payMethod = SendMethod.LIGHTNING, decodedInvoice = lightningInvoice(bolt11, 0u))
+        for (reopen in listOf(false, true)) {
+            sut.showSheet(Sheet.Send())
+            advanceUntilIdle()
+            setSendState(first)
+            val quote = CompletableDeferred<Result<ULong>>()
+            whenever(lightningRepo.estimateMaxSendFee(bolt11, 1000u)).doSuspendableAnswer { quote.await() }
+            sut.setSendEvent(SendEvent.EstimateMaxRoutingFee(bolt11, 1000u))
+            runCurrent()
+            if (reopen) {
+                sut.hideSheet()
+                sut.showSheet(Sheet.Send())
+                advanceUntilIdle()
+            }
+            val nextInvoice = if (reopen) bolt11 else "lnbcrt1maxsecond"
+            setSendState(first.copy(decodedInvoice = lightningInvoice(nextInvoice, 0u), estimatedRoutingFee = 10u))
+            quote.complete(if (reopen) Result.failure(IllegalStateException("old quote")) else Result.success(76u))
+            advanceUntilIdle()
+            assertEquals(10uL, sut.sendUiState.value.estimatedRoutingFee)
+        }
     }
 
     @Test
@@ -10330,6 +10770,130 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `restore marks activities seen only once the extra wallets synced too`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+        assertTrue(settingsData.value.pendingRestoreActivitySeen)
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertFalse(settingsData.value.pendingRestoreActivitySeen)
+        assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `migration completes only once the extra wallets synced too`() = test {
+        whenever(migrationService.isRestoringFromRNRemoteBackup).thenReturn(MutableStateFlow(false))
+        whenever(migrationService.needsPostMigrationSync()).thenReturn(true)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen()).thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.LIGHTNING_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo, never()).getPayments()
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(lightningRepo, atLeastOnce()).getPayments()
+    }
+
+    @Test
+    fun `restore waits for the wallet sync when the extra wallets sync first`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertEquals(98L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `restore waits again for extra wallets added back after all were removed`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 98u))
+        advanceUntilIdle()
+
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(false))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(1)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, times(2)).markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong()))
+        assertEquals(101L, settingsData.value.restoreSyncedBlockHeight)
+    }
+
+    @Test
+    fun `restore does not count syncs from before a node restart or when the wallets are unknown`() = test {
+        settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
+        val nodeState = lightningRepo.lightningState as MutableStateFlow<LightningState>
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())))
+            .thenReturn(Result.success(Unit))
+        advanceUntilIdle()
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.failure(AppError("node not set up")))
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 101u))
+        advanceUntilIdle()
+        verify(activityRepo, never()).markAllUnseenActivitiesAsSeen(any())
+        assertTrue(settingsData.value.pendingRestoreActivitySeen)
+    }
+
+    @Test
+    fun `restore prunes empty address types only once the extra wallets synced too`() = test {
+        settingsData.value = SettingsData(pendingRestoreAddressTypePrune = true)
+        whenever(lightningRepo.hasAdditionalWallets()).thenReturn(Result.success(true))
+        whenever(lightningRepo.pruneEmptyAddressTypesAfterRestore()).thenReturn(Result.success(Unit))
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ONCHAIN_WALLET, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo, never()).pruneEmptyAddressTypesAfterRestore()
+        assertTrue(settingsData.value.pendingRestoreAddressTypePrune)
+
+        emitNodeEvent(Event.SyncCompleted(syncType = SyncType.ADDITIONAL_ONCHAIN_WALLETS, syncedBlockHeight = 100u))
+        advanceUntilIdle()
+        verify(lightningRepo).pruneEmptyAddressTypesAfterRestore()
+        assertFalse(settingsData.value.pendingRestoreAddressTypePrune)
+    }
+
+    @Test
     fun `first onchain sync after restore keeps the pending flag when marking activities seen fails`() = test {
         settingsData.value = SettingsData(pendingRestoreActivitySeenSince = RESTORE_STARTED_AT)
         whenever { activityRepo.markAllUnseenActivitiesAsSeen(eq(RESTORE_STARTED_AT.toULong())) }
@@ -11833,6 +12397,184 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a below minimum bitcoin uri is refused on its amount without waiting for savings`() = test {
+        val input = stubOnchainAmountScan(amountSats = 100u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description)).thenReturn("Minimum: {amount}")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        val toasts = argumentCaptor<Toast>()
+        verify(toastManager).enqueue(toasts.capture())
+        assertEquals(listOf("AmountTooLowToast"), toasts.allValues.map { it.testTag })
+        verify(walletRepo, never()).syncNodeAndWallet()
+    }
+
+    @Test
+    fun `manual validation cancelled during its savings refresh publishes nothing`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        val write = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            // As WalletRepo does, the cache write's cancellation is caught
+            runCatching { write.await() }
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+        verify(walletRepo).syncBalances()
+        sut.setSendEvent(SendEvent.AddressChange(""))
+        advanceUntilIdle()
+
+        assertFalse(sut.sendUiState.value.isAddressInputValid)
+    }
+
+    @Test
+    fun `an address refused by savings cached while the node is down waits for fresh balances`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 50_000u)
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        inOrder(lightningRepo, walletRepo) {
+            verify(lightningRepo).awaitPendingNodeStart()
+            verify(walletRepo).syncNodeAndWallet()
+        }
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(10_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `an address refused by savings a just-started node has not synced waits for fresh balances`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)),
+        )
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Result.success(Unit)
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        verify(walletRepo).syncNodeAndWallet()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a savings refusal waits for a sync already running to apply the deposit`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        val lightning = MutableStateFlow(
+            LightningState(
+                nodeLifecycleState = NodeLifecycleState.Running,
+                lastSuccessfulSyncAt = 1L,
+                isSyncingWallet = true,
+            ),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(lightning)
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            if (!lightning.value.isSyncingWallet) balanceState.value = BalanceState(maxSendOnchainSats = 80_000u)
+            Unit
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+
+        lightning.value = lightning.value.copy(isSyncingWallet = false)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back during the savings wait never fills the review with the abandoned recipient`() = test {
+        val first = stubOnchainAmountScan(amountSats = 12_000u)
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AddressContinue(first))
+        advanceUntilIdle()
+        assertEquals(12_000uL, sut.sendUiState.value.amount)
+
+        val replacement = "bitcoin:$REGTEST_ADDRESS?amount=0.0012"
+        whenever(coreService.decode(replacement)).thenReturn(
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 120_000u, null, null, null)),
+        )
+        val synced = CompletableDeferred<Unit>()
+        whenever(walletRepo.syncNodeAndWallet()).doSuspendableAnswer {
+            synced.await()
+            balanceState.value = BalanceState(maxSendOnchainSats = 200_000u)
+            Result.success(Unit)
+        }
+        sut.setSendEvent(SendEvent.AddressContinue(replacement))
+        advanceUntilIdle()
+        sut.onAddressBack()
+        synced.complete(Unit)
+        advanceUntilIdle()
+
+        assertNotEquals(120_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back from manual entry drops the request its continue was preparing`() = test {
+        val input = stubOnchainAmountScan(amountSats = 10_000u)
+        val entered = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        whenever(coreService.decode(input)).doSuspendableAnswer {
+            entered.complete(Unit)
+            release.await()
+            Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 10_000u, null, null, null))
+        }
+
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(input))
+            advanceUntilIdle()
+            assertTrue(entered.isCompleted)
+            sut.onAddressBack()
+            release.complete(Unit)
+            advanceUntilIdle()
+
+            expectNoEvents()
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `onchain validation mismatch is silent after wallet replacement`() = test {
         val input = "bitcoin:$REGTEST_ADDRESS?amount=0.0001"
         whenever(coreService.decode(input)).thenReturn(
@@ -12329,7 +13071,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(quickPayRepo, never()).canApply(any<ULong>())
         assertNull(sut.quickPayData.value)
@@ -12352,7 +13094,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
 
         val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager).enqueue(toastCaptor.capture())
+        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(lightningRepo, never()).waitForUsableChannels()
         verify(lightningRepo, never()).canSend(any())
@@ -12412,6 +13154,59 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals("SelfPaymentToast", toastCaptor.lastValue.testTag)
         verify(lightningRepo, never()).canSend(any())
         assertNull(sut.sendUiState.value.decodedInvoice)
+    }
+
+    @Test
+    fun `unified fallback reads savings published during its lightning wait`() = test {
+        val bolt11 = "lnbcrt1foreignunifiedfreshsavings"
+        val uri = "bitcoin:$REGTEST_ADDRESS?amount=0.009&lightning=$bolt11"
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 900_000u, payeeNodeId = FOREIGN_NODE_ID.fromHex())
+        balanceState.value = BalanceState(maxSendOnchainSats = 799_821u)
+        whenever(lightningRepo.awaitNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.getLastKnownNodeId()).thenReturn(OWN_NODE_ID)
+        whenever(lightningRepo.canSend(any())).thenReturn(false)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(lightningRepo.waitForUsableChannels(any())).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 1_099_753u)
+            Unit
+        }
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(900_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `a refusal after the node synced derives savings the sync has not yet published`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        sut.showSheet(Sheet.Send())
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressContinue(input))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertEquals(30_000uL, sut.sendUiState.value.amount)
     }
 
     @Test
@@ -12494,6 +13289,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals("", sut.sendUiState.value.address)
         assertEquals(0uL, sut.sendUiState.value.amount)
         assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `manual input reads the node's savings when the published balance still refuses it`() = test {
+        val input = stubOnchainAmountScan(amountSats = 30_000u)
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        whenever(walletRepo.syncBalances()).doSuspendableAnswer {
+            balanceState.value = BalanceState(maxSendOnchainSats = 79_890u)
+            Unit
+        }
+        runCurrent()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(input))
+        advanceUntilIdle()
+
+        verify(toastManager, never()).enqueue(check { assertEquals("InsufficientSavingsToast", it.testTag) })
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
     }
 
     @Test
@@ -14495,6 +15313,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(context, never()).getString(R.string.other__pay_insufficient_savings_amount_description)
         verify(paykitPaymentRequestRepo, never()).accept(any<PaykitPaymentRequest>())
         verify(privatePaykitRepo, never()).consumePrivatePaymentList(any(), any())
+    }
+
+    @Test
+    fun `a below minimum request is refused without waiting for savings`() = test {
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__title)).thenReturn("Amount Too Low")
+        whenever(context.getString(R.string.wallet__lnurl_pay__error_min__description))
+            .thenReturn("The minimum amount for this invoice is ₿ {amount}.")
+        whenever(formatMoneyValue(547uL)).thenReturn("547")
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        val request = paymentRequest().copy(amount = PaykitAmount(PaykitAsset.BTC, 100uL))
+        stubIncomingOnchainRequest(request)
+
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        runCurrent()
+
+        verify(toastManager).enqueue(check { assertEquals("PaymentRequestAmountTooLowToast", it.testTag) })
+        assertNull(activeContactPaymentContext())
+        verify(walletRepo, never()).syncNodeAndWallet()
     }
 
     @Test

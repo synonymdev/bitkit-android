@@ -1385,9 +1385,9 @@
     <string name="hardware__device_busy">Su Trezor está ocupado. Desbloquéelo en el dispositivo e inténtelo de nuevo.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt; encontrado</string>
-    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; encontrado</string>
-    <string name="hardware__found_text">¿Desea vincular de forma segura este %1$s con Bitkit?</string>
+    <string name="hardware__found_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nencontrado</string>
+    <string name="hardware__found_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nencontrado</string>
+    <string name="hardware__found_text">¿Desea vincular este %1$s con Bitkit?</string>
     <string name="hardware__found_title">Dispositivo encontrado</string>
     <string name="hardware__intro_header">Añada su &lt;accent&gt;monedero de hardware&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Conecte su dispositivo de hardware para supervisar o gestionar sus fondos a largo plazo.</string>
@@ -1401,8 +1401,8 @@
     <string name="hardware__jade_psbt_too_large">Esta transacción es demasiado grande para que Jade la firme. Intente enviar una cantidad menor.</string>
     <string name="hardware__jade_uninitialized">Este Jade aún no se ha configurado. Cree o restaure un monedero en el dispositivo e inténtelo de nuevo.</string>
     <string name="hardware__paired_finish">Finalizar</string>
-    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt; vinculado</string>
-    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt; vinculado</string>
+    <string name="hardware__paired_header">&lt;accent&gt;Trezor&lt;/accent&gt;\nvinculado</string>
+    <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nvinculado</string>
     <string name="hardware__paired_label">Etiquetar fondos</string>
     <string name="hardware__paired_text">Bitkit encontró fondos en su dispositivo y los añadió a su saldo.</string>
     <string name="hardware__paired_title">Dispositivo conectado</string>

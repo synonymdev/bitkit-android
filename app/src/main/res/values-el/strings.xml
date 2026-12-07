@@ -1369,9 +1369,9 @@
     <string name="hardware__device_busy">Το Trezor σου είναι απασχολημένο. Ξεκλείδωσέ το στη συσκευή και δοκίμασε ξανά.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">Βρέθηκε &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__found_header_jade">Βρέθηκε &lt;accent&gt;Jade&lt;/accent&gt;</string>
-    <string name="hardware__found_text">Θέλεις να συζεύξεις με ασφάλεια αυτό το %1$s με το Bitkit;</string>
+    <string name="hardware__found_header">Βρέθηκε\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__found_header_jade">Βρέθηκε\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__found_text">Θέλεις να συζεύξεις αυτό το %1$s με το Bitkit;</string>
     <string name="hardware__found_title">Βρέθηκε συσκευή</string>
     <string name="hardware__intro_header">Πρόσθεσε το &lt;accent&gt;πορτοφόλι υλικού&lt;/accent&gt; σου</string>
     <string name="hardware__intro_text">Σύνδεσε τη συσκευή υλικού σου για να παρακολουθείς ή να διαχειρίζεσαι τα μακροπρόθεσμα κεφάλαιά σου.</string>
@@ -1385,8 +1385,8 @@
     <string name="hardware__jade_psbt_too_large">Αυτή η συναλλαγή είναι πολύ μεγάλη για να την υπογράψει το Jade. Δοκίμασε να στείλεις μικρότερο ποσό.</string>
     <string name="hardware__jade_uninitialized">Αυτό το Jade δεν έχει ρυθμιστεί ακόμα. Δημιούργησε ή επανάφερε ένα πορτοφόλι στη συσκευή και δοκίμασε ξανά.</string>
     <string name="hardware__paired_finish">Ολοκλήρωση</string>
-    <string name="hardware__paired_header">Το &lt;accent&gt;Trezor&lt;/accent&gt; συζεύχθηκε</string>
-    <string name="hardware__paired_header_jade">Το &lt;accent&gt;Jade&lt;/accent&gt; συζεύχθηκε</string>
+    <string name="hardware__paired_header">Το &lt;accent&gt;Trezor&lt;/accent&gt;\nσυζεύχθηκε</string>
+    <string name="hardware__paired_header_jade">Το &lt;accent&gt;Jade&lt;/accent&gt;\nσυζεύχθηκε</string>
     <string name="hardware__paired_label">Ετικέτα κεφαλαίων</string>
     <string name="hardware__paired_text">Το Bitkit βρήκε κεφάλαια στη συσκευή σου και τα πρόσθεσε στο υπόλοιπό σου.</string>
     <string name="hardware__paired_title">Η συσκευή συνδέθηκε</string>

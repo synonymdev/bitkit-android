@@ -39,6 +39,7 @@ import to.bitkit.wear.repositories.WalletRepo
 import to.bitkit.wear.repositories.WalletState
 import to.bitkit.wear.repositories.WalletStatus
 import to.bitkit.wear.security.FakeForegroundMonitor
+import to.bitkit.wear.security.FakeScreenMonitor
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.LaunchRequest
 import to.bitkit.wear.ui.Routes
@@ -57,6 +58,7 @@ class SendViewModelTest : BaseUnitTest() {
     private val settingsStore = mock<SettingsStore>()
     private val walletState = MutableStateFlow(WalletState(WalletStatus.Ready, 100_000uL, hasSynced = true))
     private val foregroundMonitor = FakeForegroundMonitor()
+    private val screenMonitor = FakeScreenMonitor()
     private val ambientMonitor = AmbientMonitor()
     private var elapsedMs = 1_000_000L
 
@@ -77,6 +79,7 @@ class SendViewModelTest : BaseUnitTest() {
         currencyRepo,
         settingsStore,
         foregroundMonitor,
+        screenMonitor,
         ambientMonitor,
     ) { elapsedMs }
 
@@ -174,18 +177,16 @@ class SendViewModelTest : BaseUnitTest() {
 
     @Test
     fun `a link that waited long for the wallet is reviewed and held, never paid under quickpay`() = test {
-        for (status in listOf(WalletStatus.Error, WalletStatus.Connecting)) {
-            walletState.update { it.copy(status = status) }
-            stubInvoice(prepared())
-            whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
 
-            val sut = createSut()
-            elapsedMs += SendViewModel.QUICKPAY_WINDOW.inWholeMilliseconds + 1
-            walletState.update { it.copy(status = WalletStatus.Ready) }
+        val sut = createSut()
+        elapsedMs += SendViewModel.QUICKPAY_WINDOW.inWholeMilliseconds + 1
+        walletState.update { it.copy(status = WalletStatus.Ready) }
 
-            assertIs<SendStep.Review>(sut.uiState.value.step, "$status")
-            assertTrue(sut.uiState.value.isHoldEnabled)
-        }
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        assertTrue(sut.uiState.value.isHoldEnabled)
         verify(paymentsRepo, never()).skipConfirmation(any(), any())
         verify(paymentsRepo, never()).send(any())
     }
@@ -362,6 +363,84 @@ class SendViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a screen paused while quickpay was decided is asked to hold, before the app reports the background`() =
+        test {
+            walletState.update { it.copy(status = WalletStatus.Connecting) }
+            val prepared = prepared()
+            stubInvoice(prepared)
+            whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).doSuspendableAnswer {
+                // The activity paused; the process still reads as foreground, as it does for about 700 ms.
+                screenMonitor.pause(isBack = false)
+                it.getArgument<() -> Boolean>(1)()
+            }
+
+            val sut = createSut()
+            walletState.update { it.copy(status = WalletStatus.Ready) }
+
+            assertIs<SendStep.Review>(sut.uiState.value.step)
+            verify(paymentsRepo, never()).send(any())
+        }
+
+    @Test
+    fun `a screen that paused and came back before pricing is reviewed and held`() = test {
+        walletState.update { it.copy(status = WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+
+        val sut = createSut()
+        screenMonitor.pause()
+        walletState.update { it.copy(status = WalletStatus.Ready) }
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).skipConfirmation(any(), any())
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a pause between the link and the send screen is counted from the link`() = test {
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        // The link arrived at 3 pauses; the wearer left and came back while the app was still starting.
+        screenMonitor.pauses.value = 4
+
+        val sut = createSut(sendState(pausesAtArrival = 3))
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a screen not resumed when quickpay is decided is asked to hold`() = test {
+        stubInvoice(prepared())
+        whenever(paymentsRepo.skipConfirmation(any(), any())).thenReturn(true)
+        screenMonitor.isResumed.value = false
+
+        val sut = createSut()
+
+        assertIs<SendStep.Review>(sut.uiState.value.step)
+        verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a link delivered to the open app pays under quickpay, the pause that delivered it counted`() = test {
+        val prepared = prepared()
+        stubInvoice(prepared)
+        whenever(paymentsRepo.skipConfirmation(eq(prepared), any())).doSuspendableAnswer {
+            it.getArgument<() -> Boolean>(1)()
+        }
+        whenever(paymentsRepo.send(prepared)).thenReturn(Result.success(payment(PaymentState.Completed)))
+        // Android pauses the activity to hand it a new intent; the link is stamped after that pause.
+        screenMonitor.pauses.value = 5
+
+        createSut(sendState(pausesAtArrival = 5))
+
+        verify(paymentsRepo).send(prepared)
+    }
+
+    private fun sendState(pausesAtArrival: Long) =
+        SavedStateHandle(mapOf(Routes.SEND_INPUT to INPUT, Routes.SEND_PAUSES to pausesAtArrival))
+
+    @Test
     fun `a quickpay send that fails shows the failure like any other`() = test {
         val prepared = prepared()
         stubInvoice(prepared)
@@ -386,6 +465,19 @@ class SendViewModelTest : BaseUnitTest() {
         val step = assertIs<SendStep.Review>(sut.uiState.value.step)
         assertEquals("0.00021000", step.amount.text)
         verify(paymentsRepo, never()).send(any())
+    }
+
+    @Test
+    fun `a wallet that fails to start ends the flow instead of loading forever`() = test {
+        walletState.update { WalletState(WalletStatus.Connecting) }
+        stubInvoice(prepared())
+        val sut = createSut()
+        assertEquals(SendStep.Loading, sut.uiState.value.step)
+
+        walletState.update { it.copy(status = WalletStatus.Error) }
+
+        assertEquals(SendStep.Offline, sut.uiState.value.step)
+        verify(paymentsRepo, never()).parse(any())
     }
 
     @Test

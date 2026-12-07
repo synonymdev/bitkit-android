@@ -62,8 +62,17 @@ internal object Env {
 
     /** The LNURL-auth server that signs the watch in to [vssServerUrl], as it does the phone. */
     fun lnurlAuthServerUrl(network: WalletNetwork = this.network): String = when (network) {
-        WalletNetwork.BITCOIN -> "https://bitkit.to/lnurl_auth/auth"
+        WalletNetwork.BITCOIN -> "https://api.bitkit.to/lnurl_auth/auth"
         else -> "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
+    }
+
+    /**
+     * The domain the LNURL-auth key is derived for, when it differs from [lnurlAuthServerUrl]'s host: mainnet keeps
+     * the key of `bitkit.to`, where its server used to be, so the watch signs in as the phone does.
+     */
+    fun lnurlAuthKeyDomain(network: WalletNetwork = this.network): String? = when (network) {
+        WalletNetwork.BITCOIN -> "bitkit.to"
+        else -> null
     }
 
     val btcRatesServer: String

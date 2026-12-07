@@ -3,12 +3,23 @@ package to.bitkit.ui.sheets
 import org.junit.Test
 import to.bitkit.repositories.SparkState
 import to.bitkit.viewmodels.QuickPayData
+import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class SendSheetSyncOverlayTest {
     private val funded = SparkState(isSupported = true, isReady = true, balanceSats = 100_000uL)
+
+    @Test
+    fun `a max quote reaches the view model only while amount entry is active`() {
+        val quote = SendEvent.EstimateMaxRoutingFee("lnbcrt1quote", 100_000u)
+        assertTrue(forwardsAmountEvent(quote, isAmountActive = true))
+        assertFalse(forwardsAmountEvent(quote, isAmountActive = false))
+        assertTrue(forwardsAmountEvent(SendEvent.AmountContinue, isAmountActive = false))
+    }
 
     @Test
     fun `a scanned invoice a ready funded spark can pay skips the wait for a stopped node`() {
@@ -23,6 +34,14 @@ class SendSheetSyncOverlayTest {
     fun `confirm and quick pay go ahead without the node when spark can pay`() {
         assertTrue(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = true))
         assertFalse(canSendWithoutWaiting(isNodeRunning = false, isHardwareWallet = false, sparkCanPay = false))
+        assertTrue(
+            canSendWithoutWaiting(
+                isNodeRunning = false,
+                isHardwareWallet = false,
+                sparkCanPay = false,
+                isSubmitted = true,
+            )
+        )
         assertTrue(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded))
         assertFalse(sparkCanPayQuickPay(QuickPayData.Bolt11(1_000uL, "lnbc1"), funded.copy(isReady = false)))
     }
@@ -44,5 +63,78 @@ class SendSheetSyncOverlayTest {
         assertFalse(waitsForNode(true, hasAnyChannels = false, hasUsableChannels = false, sparkCanPay = false))
         assertTrue(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = false, sparkCanPay = false))
         assertFalse(waitsForNode(true, hasAnyChannels = true, hasUsableChannels = true, sparkCanPay = false))
+    }
+
+    @Test
+    fun `recipient steps never wait for the node`() {
+        // Coming Soon is Contact's fallback while Paykit is off, so it shows at once too
+        listOf(
+            SendRoute.Recipient,
+            SendRoute.Address,
+            SendRoute.ContactSelect,
+            SendRoute.QrScanner,
+            SendRoute.ComingSoon,
+        ).forEach {
+            assertTrue(isRecipientStep(it))
+        }
+        listOf(SendRoute.Amount, SendRoute.Confirm, SendRoute.QuickPay).forEach {
+            assertFalse(isRecipientStep(it))
+        }
+    }
+
+    @Test
+    fun `an amountless invoice spark pays uses the entered amount`() {
+        assertEquals(1_000uL, sendInvoiceSats(invoiceSats = 1_000uL, enteredSats = 5uL))
+        assertEquals(5uL, sendInvoiceSats(invoiceSats = 0uL, enteredSats = 5uL))
+        assertNull(sendInvoiceSats(invoiceSats = 0uL, enteredSats = 0uL))
+        assertNull(sendInvoiceSats(invoiceSats = null, enteredSats = 5uL))
+        assertTrue(sparkCanPayInvoice(SendMethod.LIGHTNING, sendInvoiceSats(0uL, 1_000uL), funded))
+    }
+
+    @Test
+    fun `amount entry and its Max quote use the capacity of the available rails`() {
+        assertEquals(40_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = false))
+        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = false))
+        assertEquals(40_000uL, lightningAmountLimit(0u, 40_000u, hasUsableChannels = true))
+        assertEquals(100_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = true))
+        assertEquals(100_000uL, lightningAmountLimit(100_000u, null, hasUsableChannels = true))
+    }
+
+    private fun polls(running: Boolean, overlay: Boolean, any: Boolean, usable: Boolean, submitted: Boolean = false) =
+        pollsChannels(
+            isNodeRunning = running,
+            isPastSubmission = submitted,
+            shouldShowSyncOverlay = overlay,
+            hasAnyChannels = any,
+            hasUsableChannels = usable,
+        )
+
+    @Test
+    fun `channels are polled while they reconnect even with the overlay off`() {
+        assertTrue(polls(running = true, overlay = false, any = true, usable = false))
+        assertFalse(polls(running = true, overlay = false, any = true, usable = false, submitted = true))
+        assertTrue(polls(running = true, overlay = true, any = true, usable = false))
+        assertFalse(polls(running = true, overlay = false, any = true, usable = true))
+        assertFalse(polls(running = true, overlay = false, any = false, usable = false))
+        assertFalse(polls(running = false, overlay = true, any = true, usable = false))
+    }
+
+    @Test
+    fun `a submitted send keeps the overlay off until its result route`() {
+        assertTrue(isPastSubmission(isPastReview = false, isSendSwipeRunning = true))
+        assertTrue(isPastSubmission(isPastReview = true, isSendSwipeRunning = false))
+        assertFalse(isPastSubmission(isPastReview = false, isSendSwipeRunning = false))
+    }
+
+    @Test
+    fun `spark takes the amount of an amountless invoice only`() {
+        assertTrue(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 1_000uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, null, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = true, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.ONCHAIN, 0uL, isLnurl = false, funded))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(isReady = false)))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(balanceSats = 0uL)))
+        assertFalse(sparkCanTakeAmount(SendMethod.LIGHTNING, 0uL, isLnurl = false, funded.copy(isExiting = true)))
     }
 }

@@ -56,6 +56,7 @@ class VssPhoneBackupReader @Inject constructor() : PhoneBackupReader {
                 mnemonic = seed.mnemonic,
                 passphrase = seed.passphrase,
                 lnurlAuthServerUrl = Env.lnurlAuthServerUrl(),
+                keyDomain = Env.lnurlAuthKeyDomain(),
             )
             try {
                 vssGet(key)?.value

@@ -11,9 +11,11 @@ import to.bitkit.wear.nfc.nfcPaymentRequest
 sealed interface LaunchRequest {
     /**
      * Pay the payment input of a `bitcoin:`, `lightning:`, `lnurl:`, `lnurlp:` or `spark:` link, in any case, or
-     * the one read from an NFC tag.
+     * the one read from an NFC tag. [pausesAtArrival] is [to.bitkit.wear.data.ScreenMonitor.pauses] when the link
+     * or tap arrived, so QuickPay can tell whether the wearer left since; 0 until the activity sets it, which counts
+     * every pause.
      */
-    data class Send(val input: String) : LaunchRequest
+    data class Send(val input: String, val pausesAtArrival: Long = 0) : LaunchRequest
 
     /** Show the receive QR, as from the tile. */
     data object Receive : LaunchRequest

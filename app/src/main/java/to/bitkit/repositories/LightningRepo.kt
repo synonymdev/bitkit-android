@@ -148,6 +148,7 @@ class LightningRepo @Inject constructor(
     private val urlValidator: UrlValidator,
     private val electrumProbeService: ElectrumProbeService,
     private val sparkRepo: SparkRepo,
+    private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -537,16 +538,15 @@ class LightningRepo @Inject constructor(
 
                 if (lightningService.status?.isRunning == true) {
                     Logger.info("LDK node already running", context = TAG)
-                    runSuspendCatching { lightningService.reconcileWatchOnlyAccounts() }
-                        .onFailure {
-                            Logger.warn("Failed to reconcile Paykit Server accounts during startup", it, context = TAG)
-                        }
                     return@withLock adoptRunningNode()
                 }
 
                 lightningService.start(timeout, ::onEvent)
 
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
+                // accounts unloaded.
+                queueWatchOnlyAccountsLoad()
                 listPaymentsKeepingSendHashes()
 
                 // Initial state sync
@@ -663,10 +663,20 @@ class LightningRepo @Inject constructor(
 
     private suspend fun adoptRunningNode(): Result<Unit> {
         _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
         return lightningService.startEventListener(::onEvent).onFailure {
             Logger.warn("Failed to start event listener", it, context = TAG)
         }
+    }
+
+    /** Queues the load of the Paykit Server accounts, which the node is built without, when the wallet tracks any. */
+    private suspend fun queueWatchOnlyAccountsLoad() {
+        // On a failed read the worker is queued anyway; it does nothing when no account is tracked.
+        val hasTracked = runSuspendCatching { lightningService.hasTrackedWatchOnlyAccounts() }
+            .onFailure { Logger.warn("Failed to read tracked Paykit Server accounts", it, context = TAG) }
+            .getOrDefault(true)
+        if (hasTracked) watchOnlyAccountsWork.schedule()
     }
 
     private suspend fun releaseUnsavedConfigNode() {
@@ -1406,6 +1416,11 @@ class LightningRepo @Inject constructor(
     }
 
     fun isChangingAddressType(): Boolean = isChangingAddressType.get()
+
+    /** Whether the node tracks wallets besides the primary one, which sync in their own pass. */
+    suspend fun hasAdditionalWallets(): Result<Boolean> = runSuspendCatching {
+        lightningService.listOnchainWalletAccounts().size > 1
+    }
 
     suspend fun pruneEmptyAddressTypesAfterRestore(): Result<Unit> = withContext(bgDispatcher) {
         if (isChangingAddressType.get()) return@withContext Result.success(Unit)
@@ -3132,6 +3147,23 @@ class LightningRepo @Inject constructor(
 
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
+
+    /**
+     * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs while it is starting, stopping or has a start queued,
+     * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
+     * Returns at once when the node runs or no start is coming.
+     */
+    suspend fun awaitPendingNodeStart() {
+        val changes = combine(_lightningState, pendingStartCount) { _, _ -> }
+        withTimeoutOrNull(NODE_RUN_WAIT_TIMEOUT) {
+            changes.first {
+                val lifecycle = _lightningState.value.nodeLifecycleState
+                val isStopping = lifecycle is NodeLifecycleState.Stopping
+                val isComing = lifecycle.canRun() || isStopping || pendingStartCount.value > 0
+                lifecycle.isRunning() || !isComing
+            }
+        }
+    }
 
     /** Whether [bolt11], with [paymentHash] in hex, pays this wallet's Spark balance, see [SparkRepo.isOwnInvoice]. */
     suspend fun isOwnSparkInvoice(bolt11: String, paymentHash: String): Boolean =

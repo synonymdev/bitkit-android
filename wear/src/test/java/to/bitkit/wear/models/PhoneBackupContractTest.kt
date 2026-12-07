@@ -2,6 +2,7 @@ package to.bitkit.wear.models
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Test
@@ -46,11 +47,12 @@ class PhoneBackupContractTest {
 
         assertEquals(WalletNetwork.entries.map { it.name }.toSet(), networks.keys)
         for (network in WalletNetwork.entries) {
-            val expected = networks.getValue(network.name).jsonObject.mapValues { it.value.jsonPrimitive.content }
+            val expected = networks.getValue(network.name).jsonObject.mapValues { it.value.jsonPrimitive.contentOrNull }
             val actual = mapOf(
                 "storeIdPrefix" to Env.vssStoreIdPrefix(network),
                 "vssServerUrl" to Env.vssServerUrl(network),
                 "lnurlAuthServerUrl" to Env.lnurlAuthServerUrl(network),
+                "lnurlAuthKeyDomain" to Env.lnurlAuthKeyDomain(network),
             )
             assertEquals(expected, actual, "$network")
         }

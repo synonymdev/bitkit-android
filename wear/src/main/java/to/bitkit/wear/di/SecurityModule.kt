@@ -14,6 +14,7 @@ import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
+import to.bitkit.wear.data.ActivityScreenMonitor
 import to.bitkit.wear.data.AdapterNfcMonitor
 import to.bitkit.wear.data.ConnectivityNetworkMonitor
 import to.bitkit.wear.data.ElapsedClock
@@ -23,6 +24,7 @@ import to.bitkit.wear.data.NfcMonitor
 import to.bitkit.wear.data.OwnInvoiceStore
 import to.bitkit.wear.data.ProcessForegroundMonitor
 import to.bitkit.wear.data.QuickPaySpendStore
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.data.SettingsOwnInvoiceStore
 import to.bitkit.wear.data.SettingsQuickPaySpendStore
 import to.bitkit.wear.data.SettingsUncertainSendStore
@@ -69,6 +71,10 @@ abstract class SecurityModule {
     @Binds
     @Singleton
     abstract fun bindForegroundMonitor(monitor: ProcessForegroundMonitor): ForegroundMonitor
+
+    @Binds
+    @Singleton
+    abstract fun bindScreenMonitor(monitor: ActivityScreenMonitor): ScreenMonitor
 
     @Binds
     @Singleton

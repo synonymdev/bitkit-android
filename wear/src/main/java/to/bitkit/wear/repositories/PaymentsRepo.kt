@@ -196,13 +196,14 @@ class PaymentsRepo @Inject constructor(
     suspend fun createInvoice(): Result<ReceiveInvoice> = withContext(ioDispatcher) {
         runSuspendCatching {
             if (!isReady()) throw ReceiveError.NotReady()
+            val wipeToken = sparkService.wipeToken() ?: throw ReceiveError.NotReady()
             val bolt11 = sparkService.receiveBolt11(amountSats = null, description = "", INVOICE_EXPIRY_SECS)
             val details = (sparkService.parse(bolt11) as InputType.Bolt11Invoice).v1
             // Remembered before it is shown, so the watch never pays an invoice it handed out.
             ownInvoiceStore.add(details.paymentHash, details.expiresAt)
             // A wipe that began meanwhile clears the store before or after the add, so the wiped wallet's invoice
-            // is taken out again and never shown.
-            if (!isReady() || sparkService.isWiping) {
+            // is taken out again and never shown, also when another wallet was restored since.
+            if (!isReady() || !sparkService.isCurrent(wipeToken)) {
                 runSuspendCatching { ownInvoiceStore.remove(details.paymentHash) }
                     .onFailure { Logger.warn("Failed to forget an invoice made during a wipe", it, context = TAG) }
                 throw ReceiveError.NotReady()
@@ -571,13 +572,14 @@ class PaymentsRepo @Inject constructor(
         }
         try {
             val sent = sendNoted(prepared, key)
-            // Spark lists the payment from here on, so the list tells its outcome.
-            settle(key)
             val payment = if (sent.status == PaymentStatus.PENDING) {
                 withTimeoutOrNull(SETTLE_TIMEOUT) { settled.first { sent.id in it }.getValue(sent.id) } ?: sent
             } else {
                 sent
             }
+            // A send still pending keeps its note: a transfer has no payment hash, so the note is the only way a retry
+            // to the same wallet finds it in Spark's list, as in flight, rather than paying again under a new key.
+            if (payment.status != PaymentStatus.PENDING) settle(key)
             if (payment.status == PaymentStatus.FAILED) throw SendError.Failed()
             if (payment.amount.toLong().toULong() != prepared.amountSats) {
                 Logger.warn("Sent payment '${payment.id}' is an earlier send at another amount", context = TAG)
@@ -595,6 +597,7 @@ class PaymentsRepo @Inject constructor(
      * or stopped being ready before the note was written sends nothing and leaves no note behind.
      */
     private suspend fun sendNoted(prepared: PreparedSend, key: String): Payment {
+        val wipeToken = sparkService.wipeToken() ?: throw SendError.NotReady()
         sparkService.holdSend()
         try {
             // Noted before it goes out, so a send the app is closed during is known to be in doubt afterwards.
@@ -602,7 +605,7 @@ class PaymentsRepo @Inject constructor(
                 uncertainSendStore.begin(UncertainSend(key, prepared.sparkPayee, prepared.expiresAtSecs))
             }.getOrElse { throw SendError.Failed(it) }
             // A wipe that ran meanwhile cleared the store before the note, which would outlive the wiped wallet.
-            if (!isReady() || sparkService.isWiping) {
+            if (!isReady() || !sparkService.isCurrent(wipeToken)) {
                 if (!wasUncertain) settle(key)
                 throw SendError.NotReady()
             }

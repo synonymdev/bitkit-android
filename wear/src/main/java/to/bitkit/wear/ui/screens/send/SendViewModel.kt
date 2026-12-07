@@ -22,6 +22,7 @@ import to.bitkit.wear.R
 import to.bitkit.wear.data.AmbientMonitor
 import to.bitkit.wear.data.ElapsedClock
 import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.BitcoinDisplayUnit
@@ -50,7 +51,10 @@ import kotlin.time.Duration.Companion.seconds
  * and the request is dropped, not kept for when the network returns.
  *
  * QuickPay is asked only for a send the wearer is there for: one priced within [QUICKPAY_WINDOW] of its link, with
- * the app on screen, out of ambient mode and the watch unlocked all the while. A link that waited longer for the
+ * the app on screen, out of ambient mode and the watch unlocked all the while. "On screen" is read from the
+ * activity itself ([ScreenMonitor]): no pause since the link arrived, counted from [Routes.SEND_PAUSES], and resumed
+ * now. The app's foreground state stops only about 700 ms after the activity, too late for a send priced in between,
+ * and never for a shorter leave. A link that waited longer for the
  * wallet, as while it connects, or across a lock, a pause or ambient mode, always ends on the review and the hold,
  * so nothing is ever paid long after the wearer looked away. Nor is a flow whose screen is no longer shown, as
  * one that a new link, tap or tile request just took off the back stack: it never pays unseen. A wallet that turns
@@ -66,6 +70,7 @@ class SendViewModel @Inject constructor(
     private val currencyRepo: CurrencyRepo,
     private val settingsStore: SettingsStore,
     private val foregroundMonitor: ForegroundMonitor,
+    private val screenMonitor: ScreenMonitor,
     private val ambientMonitor: AmbientMonitor,
     private val clock: ElapsedClock,
 ) : ViewModel() {
@@ -98,6 +103,9 @@ class SendViewModel @Inject constructor(
     }
 
     private val input: String = savedStateHandle.get<String>(Routes.SEND_INPUT).orEmpty()
+
+    /** The activity's pauses when the link arrived; any pause after it means the wearer may have left. */
+    private val pausesAtArrival: Long = savedStateHandle.get<Long>(Routes.SEND_PAUSES) ?: 0L
 
     private val _uiState = MutableStateFlow(SendUiState())
     val uiState: StateFlow<SendUiState> = _uiState.asStateFlow()
@@ -150,7 +158,8 @@ class SendViewModel @Inject constructor(
         viewModelScope.launch {
             walletRepo.walletState.collect { wallet ->
                 _uiState.update { it.copy(isWalletReady = wallet.status == WalletStatus.Ready) }
-                if (wallet.status == WalletStatus.Offline) dropOffline()
+                // A start that failed is not retried by itself, so the flow ends rather than wait for Ready.
+                if (wallet.status == WalletStatus.Offline || wallet.status == WalletStatus.Error) dropOffline()
             }
         }
     }
@@ -196,8 +205,9 @@ class SendViewModel @Inject constructor(
     }
 
     /**
-     * Ends a flow whose send has not started on [SendStep.Offline]: on arrival, while the input is read or priced,
-     * during the amount entry or on review. A send already under way keeps its own outcome.
+     * Ends a flow whose send has not started on [SendStep.Offline], also when the wallet could not start: on arrival,
+     * while the input is read or priced, during the amount entry or on review. A send already under way keeps its own
+     * outcome.
      */
     private fun dropOffline() {
         val step = _uiState.value.step
@@ -264,14 +274,18 @@ class SendViewModel @Inject constructor(
         _uiState.value.step !is SendStep.Offline
 
     /**
-     * Whether the wearer was there since the link arrived and still is: the app on screen, not in ambient mode, the
-     * watch never locked, and the wallet never paused after it ran.
+     * Whether the wearer was there since the link arrived and still is: the app on screen, its activity never paused
+     * since the link and resumed now, not in ambient mode, the watch never locked, and the wallet never paused after
+     * it ran.
      */
-    private fun isAttended(): Boolean = !wasAway && isThere(
-        walletRepo.walletState.value.status,
-        foregroundMonitor.isForeground.value,
-        ambientMonitor.isAmbient.value,
-    )
+    private fun isAttended(): Boolean = !wasAway &&
+        screenMonitor.pauses.value == pausesAtArrival &&
+        screenMonitor.isResumed.value &&
+        isThere(
+            walletRepo.walletState.value.status,
+            foregroundMonitor.isForeground.value,
+            ambientMonitor.isAmbient.value,
+        )
 
     private fun isThere(status: WalletStatus, isForeground: Boolean, isAmbient: Boolean): Boolean =
         isForeground && !isAmbient && status != WalletStatus.Locked

@@ -1394,9 +1394,9 @@
     <string name="hardware__device_busy">Twój Trezor jest zajęty. Odblokuj go na urządzeniu, a następnie spróbuj ponownie.</string>
     <string name="hardware__device_model_jade">Jade</string>
     <string name="hardware__device_model_trezor">Trezor</string>
-    <string name="hardware__found_header">Znaleziono &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__found_header_jade">Znaleziono &lt;accent&gt;Jade&lt;/accent&gt;</string>
-    <string name="hardware__found_text">Czy chcesz bezpiecznie sparować to urządzenie %1$s z Bitkit?</string>
+    <string name="hardware__found_header">Znaleziono\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__found_header_jade">Znaleziono\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__found_text">Czy chcesz sparować to urządzenie %1$s z Bitkit?</string>
     <string name="hardware__found_title">Znaleziono urządzenie</string>
     <string name="hardware__intro_header">Dodaj swój &lt;accent&gt;portfel sprzętowy&lt;/accent&gt;</string>
     <string name="hardware__intro_text">Połącz urządzenie sprzętowe, aby obserwować lub zarządzać swoimi długoterminowymi środkami.</string>
@@ -1410,8 +1410,8 @@
     <string name="hardware__jade_psbt_too_large">Ta transakcja jest zbyt duża, aby Jade mógł ją podpisać. Spróbuj wysłać mniejszą kwotę.</string>
     <string name="hardware__jade_uninitialized">Ten Jade nie został jeszcze skonfigurowany. Utwórz lub przywróć portfel na urządzeniu, a następnie spróbuj ponownie.</string>
     <string name="hardware__paired_finish">Zakończ</string>
-    <string name="hardware__paired_header">Sparowano &lt;accent&gt;Trezor&lt;/accent&gt;</string>
-    <string name="hardware__paired_header_jade">Sparowano &lt;accent&gt;Jade&lt;/accent&gt;</string>
+    <string name="hardware__paired_header">Sparowano\n&lt;accent&gt;Trezor&lt;/accent&gt;</string>
+    <string name="hardware__paired_header_jade">Sparowano\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">Oznacz środki</string>
     <string name="hardware__paired_text">Bitkit znalazł środki na Twoim urządzeniu i dodał je do Twojego salda.</string>
     <string name="hardware__paired_title">Urządzenie połączone</string>

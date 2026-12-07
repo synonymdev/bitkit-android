@@ -175,7 +175,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   again, so a forgotten QR does not hold the screen at full brightness; a tap anywhere on that screen, or waking the watch from
   ambient mode, shows it for another 2 min. The invoice is made once the
   wallet is ready, under the loading ring; a failure shows one line and a retry (`WatchReceiveError`,
-  `WatchReceiveRetry`). An invoice is replaced by a new one a minute before it expires, and it stays on screen until
+  `WatchReceiveRetry`). A wallet that could not start (`WalletStatus.Error`) shows that error at once, and its retry
+  starts the wallet again before it makes the invoice. An invoice is replaced by a new one a minute before it expires, and it stays on screen until
   the new one exists; a replacement that fails is tried again every 5 s meanwhile, and when none exists by then, the
   loading ring, or the error, takes its place as it expires. A replaced invoice is still watched until it expires, so
   a payer who scanned the earlier QR gets the check too. An
@@ -228,7 +229,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     button, "Hold to pay" (`WatchSendHold`).
   - Hold to pay: holding the button fills a ring around the bezel (`HoldToPayRing`, the geometry of `BezelLoading`)
     over 1.2 s, with a light tick (`SegmentTick`) at each quarter and the confirm haptic at the end, and only then
-    the payment goes out. Releasing early empties the ring; a tap never pays. While the wallet connects, locks or
+    the payment goes out. Releasing early empties the ring; a tap never pays. The 1.2 s is
+    timed apart from the ring, so turning animations off on the watch does not shorten the hold. While the wallet connects, locks or
     pauses, the button is disabled under the loading ring.
   - Offline: the app pays only online. A wallet that is offline (`WalletStatus.Offline`) while a request is open and
     its send has not started (on arrival, while it is read or priced, on the amount entry or on review before the
@@ -236,7 +238,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     offline" (`WatchSendOfflineError`), the reject haptic and OK (`WatchSendClose`), which closes the flow. The
     request is dropped, never kept to pay when the network returns, so nothing (QuickPay included) pays it later.
     Once the hold completed and the send started, going offline changes nothing: the send keeps its pending or
-    unknown outcome.
+    unknown outcome. A wallet that could not start (`WalletStatus.Error`) ends the flow the same way, since nothing
+    retries a failed start by itself and the flow would otherwise wait for Ready forever.
     `PaymentsRepo.skipConfirmation` is asked once the send is priced, for a send the wearer is there for: under
     the phone's QuickPay the review and the hold are skipped and the send goes out at once (see QuickPay).
   - Screen readers: a screen reader's wearer cannot hold, and the button's click pays nothing, so the button
@@ -261,7 +264,9 @@ On-screen copy stays short: a title or one line of at most about six words per s
   It is read when Spark connects and after every payment or sync, and the last list stays while Spark is
   disconnected, with its times counted again every minute; a list just read counts from its own time. A tap opens the detail: the amount, the fee of a send, the
   date and time and the status (`WatchActivityDetailAmount`, `…Fee`, `…Time`, `…Status`); Spark's list carries no payee or description. With no
-  payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A detail whose payment the list does not
+  payments it shows a dimmed icon and "No activity" (`WatchActivityEmpty`). A wallet that could not start before the
+  first list was read shows "Couldn't load wallet" and a retry that starts it again (`WatchActivityError`,
+  `WatchActivityRetry`). A detail whose payment the list does not
   hold, while it loads or after newer payments pushed it out, shows the dimmed icon (`WatchActivityDetailMissing`).
   Ambient mode hides the amounts.
 - **Settings.** A short list of icon rows: About, Phone settings and Remove wallet. The watch has no settings of
@@ -394,10 +399,15 @@ The two differences from the phone:
   off across its lock, since whoever unlocks did not confirm it. The watch has the same case in more shapes, so:
   - The send is priced within 30 s of its link arriving (`QUICKPAY_WINDOW`), and from the link to the decision the
     app stayed on screen and out of ambient mode, the watch was never locked, and the wallet was not paused again
-    once it ran. A link that waited longer for the wallet, as one opened on a wallet that takes minutes to
+    once it ran. "On screen" is read from the activity itself (`ScreenMonitor`, through the application's activity
+    callbacks): `MainActivity` stamps each payment link with the activity's pause count as it arrives
+    (`Routes.SEND_PAUSES`), and QuickPay needs that count unchanged and the activity resumed when it decides. A
+    leave of any length counts, also one before the send screen exists, as while a cold start loads the wallet. The
+    app's foreground state (`ForegroundMonitor`) stops only about 700 ms after the activity, too late for a send
+    priced in between, and never for a shorter leave. A link that waited longer for the wallet, as one opened on a wallet that takes minutes to
     connect, always ends on the review and the hold. The 30 s cover a wallet that connects and syncs as
-    the link opens the app. The wait never runs across `WalletStatus.Offline`: an offline wallet ends the flow on
-    the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
+    the link opens the app. The wait never runs across `WalletStatus.Offline` or `WalletStatus.Error`: an offline
+    wallet, or one that could not start, ends the flow on the offline refusal (see Send), the request is dropped, and QuickPay is not asked for it, then or when the
     network returns.
   - The flow's screen is still shown (`SendViewModel.onShownChange`, from the screen's `LifecycleStartEffect`). A
     flow that a new link, tap or tile request took off the back stack is stopped at once, while its view model
@@ -646,7 +656,9 @@ from VSS and never writes there.
 - **Access.** `VssPhoneBackupReader` sets vss-client up exactly as the phone's `VssBackupClient` and
   `VssStoreIdProvider` do: the server (`Env.vssServerUrl`), the store id derived from the recovery phrase and
   passphrase with the prefix `bitkit_v1_` plus the network name, and the LNURL-auth sign-in
-  (`Env.lnurlAuthServerUrl`) whose key the library derives from the same seed. The library decrypts the object with
+  (`Env.lnurlAuthServerUrl`) whose key the library derives from the same seed, for the domain
+  `Env.lnurlAuthKeyDomain` names when it differs from the server's (mainnet signs in at `api.bitkit.to` with the
+  key of `bitkit.to`, as the phone does). The library decrypts the object with
   a key from the seed too. Dev and tnet builds use Blocktank's staging servers, as the phone does; the phone's
   `E2E_VSS_SERVER_URL` override for local backup tests has no counterpart on the watch.
 - **Kept equal to the phone.** `wear/src/test/resources/phone-backup-contract.json` holds what the watch relies on:

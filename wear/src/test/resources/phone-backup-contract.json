@@ -15,17 +15,20 @@
     "BITCOIN": {
       "storeIdPrefix": "bitkit_v1_bitcoin",
       "vssServerUrl": "https://api.bitkit.to/vss_rs_auth",
-      "lnurlAuthServerUrl": "https://bitkit.to/lnurl_auth/auth"
+      "lnurlAuthServerUrl": "https://api.bitkit.to/lnurl_auth/auth",
+      "lnurlAuthKeyDomain": "bitkit.to"
     },
     "TESTNET": {
       "storeIdPrefix": "bitkit_v1_testnet",
       "vssServerUrl": "https://bitkit.stag0.blocktank.to/vss_rs_auth",
-      "lnurlAuthServerUrl": "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
+      "lnurlAuthServerUrl": "https://bitkit.stag0.blocktank.to/lnurl_auth/auth",
+      "lnurlAuthKeyDomain": null
     },
     "REGTEST": {
       "storeIdPrefix": "bitkit_v1_regtest",
       "vssServerUrl": "https://bitkit.stag0.blocktank.to/vss_rs_auth",
-      "lnurlAuthServerUrl": "https://bitkit.stag0.blocktank.to/lnurl_auth/auth"
+      "lnurlAuthServerUrl": "https://bitkit.stag0.blocktank.to/lnurl_auth/auth",
+      "lnurlAuthKeyDomain": null
     }
   }
 }

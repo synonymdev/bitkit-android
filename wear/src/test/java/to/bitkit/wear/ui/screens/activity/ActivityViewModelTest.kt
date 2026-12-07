@@ -57,6 +57,20 @@ class ActivityViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet that fails to start shows the error, and the retry starts it again`() = test {
+        val sut = createSut()
+
+        walletState.update { it.copy(status = WalletStatus.Error) }
+
+        assertTrue(sut.uiState.value.isError)
+        assertFalse(sut.uiState.value.isLoaded)
+
+        sut.onRetryClick()
+
+        verify(walletRepo).start()
+    }
+
+    @Test
     fun `a payment or a sync reads the list again`() = test {
         walletState.update { it.copy(status = WalletStatus.Ready) }
         whenever(paymentsRepo.recentPayments()).thenReturn(Result.success(listOf(payment("a"))))
