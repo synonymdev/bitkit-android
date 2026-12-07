@@ -779,6 +779,9 @@ class AppViewModel @Inject constructor(
     }
     private var isCompletingMigration = false
     private var isCompletingRestoreHold = false
+
+    /** The height each on-chain sync pass reported since the node started: the extra wallets sync apart. */
+    private val onchainSyncedSinceStart = mutableMapOf<SyncType, UInt>()
     private var addressValidationJob: Job? = null
 
     /**
@@ -882,6 +885,12 @@ class AppViewModel @Inject constructor(
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
+        viewModelScope.launch {
+            // Cleared again on Starting: a sync from a stopping node can land after the stop cleared it.
+            lightningRepo.lightningState.map { it.nodeLifecycleState }.distinctUntilChanged().collect {
+                if (!it.isRunning()) onchainSyncedSinceStart.clear()
+            }
+        }
         viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
                 updateCanSwitchWallet()
@@ -2953,17 +2962,27 @@ class AppViewModel @Inject constructor(
         val onActivitiesSynced: suspend () -> Unit = {
             viewModelScope.launch { refreshPublicPaykitAddressAfterActivitySync(canPublish) }
         }
-        if (event.syncType == SyncType.ONCHAIN_WALLET) completePendingRestoreActivitySeen(event.syncedBlockHeight)
+        // Recorded before suspending, so a node restart that follows clears it.
+        recordOnchainSync(event)
+        val settings = settingsStore.data.first()
+        val isNeeded = settings.pendingRestoreAddressTypePrune || settings.pendingRestoreActivitySeen ||
+            migrationService.isShowingMigrationLoading.value || migrationService.isRestoringFromRNRemoteBackup.value ||
+            migrationService.needsPostMigrationSync()
+        val allWalletsSyncedHeight = if (isNeeded && isOnchainSync(event)) allOnchainWalletsSyncedHeight() else null
+        allWalletsSyncedHeight?.let { completePendingRestoreActivitySeen(it) }
 
+        // Read after the suspensions above, which another sync's handler may have spent finishing this work.
+        val pendingPrune = settingsStore.data.first().pendingRestoreAddressTypePrune
         val isShowingLoading = migrationService.isShowingMigrationLoading.value
         val isRestoringRemote = migrationService.isRestoringFromRNRemoteBackup.value
         val needsPostMigrationSync = migrationService.needsPostMigrationSync()
-        val pendingPrune = settingsStore.data.first().pendingRestoreAddressTypePrune
+        val isMigrating = isShowingLoading || needsPostMigrationSync || isRestoringRemote
 
         when {
+            isMigrating && allWalletsSyncedHeight == null -> Unit
             (isShowingLoading || needsPostMigrationSync) && !isCompletingMigration -> completeMigration()
             isRestoringRemote && !isCompletingMigration -> completeRNRemoteBackupRestore()
-            pendingPrune -> {
+            pendingPrune && allWalletsSyncedHeight != null -> {
                 settingsStore.update { it.copy(pendingRestoreAddressTypePrune = false) }
                 delay(POST_RESTORE_PRUNE_DELAY_MS)
                 lightningRepo.pruneEmptyAddressTypesAfterRestore()
@@ -2985,6 +3004,28 @@ class AppViewModel @Inject constructor(
             .onFailure {
                 Logger.warn("Failed to reconcile private Paykit on-chain activity", it, context = TAG)
             }
+    }
+
+    private fun isOnchainSync(event: Event.SyncCompleted) =
+        event.syncType == SyncType.ONCHAIN_WALLET || event.syncType == SyncType.ADDITIONAL_ONCHAIN_WALLETS
+
+    private fun recordOnchainSync(event: Event.SyncCompleted) {
+        if (isOnchainSync(event)) onchainSyncedSinceStart[event.syncType] = event.syncedBlockHeight
+    }
+
+    private suspend fun allOnchainWalletsSyncedHeight(): UInt? {
+        if (onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] == null) return null
+        // Unknown wallets wait for the next sync rather than count as none.
+        val hasAdditionalWallets = lightningRepo.hasAdditionalWallets().getOrNull() ?: return null
+        // Read after the suspension: a node restart meanwhile clears the heights.
+        val primary = onchainSyncedSinceStart[SyncType.ONCHAIN_WALLET] ?: return null
+        if (!hasAdditionalWallets) {
+            // Drop a height left by extra wallets since removed, so adding one back waits for its sync.
+            onchainSyncedSinceStart.remove(SyncType.ADDITIONAL_ONCHAIN_WALLETS)
+            return primary
+        }
+        val additional = onchainSyncedSinceStart[SyncType.ADDITIONAL_ONCHAIN_WALLETS] ?: return null
+        return minOf(primary, additional)
     }
 
     private suspend fun retryPendingMigrationData() {
@@ -4032,10 +4073,17 @@ class AppViewModel @Inject constructor(
                 return@takeIf canSend
             }
 
-    /** On a cold start the node id is known only once the node runs, so that wait is shown. */
+    /**
+     * Whether this wallet created the invoice: the node is its payee, or it pays the wallet's Spark balance, which
+     * the phone and a paired watch share. On a cold start the node id is known only once the node runs, so that wait
+     * is shown.
+     */
     private suspend fun LightningInvoice.isOwnInvoice(): Boolean = isPayee(
         lightningRepo.getLastKnownNodeId() ?: showingNodeWait { lightningRepo.awaitNodeId() }
-    )
+    ) || isOwnSparkInvoice()
+
+    private suspend fun LightningInvoice.isOwnSparkInvoice(): Boolean =
+        lightningRepo.isOwnSparkInvoice(bolt11, paymentHash.toHex())
 
     private fun LightningInvoice.isPayee(nodeId: String?): Boolean {
         val payee = payeeNodeId?.toHex() ?: return false
@@ -4046,7 +4094,7 @@ class AppViewModel @Inject constructor(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
     ): Boolean = decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
-        ?.isPayee(lightningRepo.getLastKnownNodeId()) == true
+        ?.let { it.isPayee(lightningRepo.getLastKnownNodeId()) || it.isOwnSparkInvoice() } == true
 
     private suspend fun decodeLightningParam(params: Map<String, String>?): LightningInvoice? =
         params?.get("lightning")?.let { bolt11 ->
