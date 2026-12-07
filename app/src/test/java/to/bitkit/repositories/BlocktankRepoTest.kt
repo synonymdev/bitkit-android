@@ -4,9 +4,11 @@ import app.cash.turbine.test
 import com.synonym.bitkitcore.IBtInfo
 import com.synonym.bitkitcore.IBtOrder
 import com.synonym.bitkitcore.IcJitEntry
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -108,6 +110,30 @@ class BlocktankRepoTest : BaseUnitTest() {
         val result = sut.getOrder("nonExistentOrder")
 
         assertNull(result.getOrThrow())
+    }
+
+    @Test
+    fun `a restore during the startup load keeps the restored orders`() = test {
+        val savedOrders = CompletableDeferred<List<IBtOrder>>()
+        whenever(blocktankService.orders()).doSuspendableAnswer { savedOrders.await() }
+        sut = createSut()
+
+        sut.restoreFromBackup(BlocktankBackupV1(createdAt = 0L, orders = listOf(testOrder1), cjitEntries = emptyList()))
+        savedOrders.complete(emptyList())
+
+        assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
+    }
+
+    @Test
+    fun `a reset during the startup load keeps the state empty`() = test {
+        val savedOrders = CompletableDeferred<List<IBtOrder>>()
+        whenever(blocktankService.orders()).doSuspendableAnswer { savedOrders.await() }
+        sut = createSut()
+
+        sut.resetState()
+        savedOrders.complete(listOf(testOrder1))
+
+        assertEquals(emptyList(), sut.blocktankState.value.orders)
     }
 
     @Test

@@ -8,11 +8,16 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.async.appScope
 import to.bitkit.di.BgDispatcher
@@ -41,11 +46,13 @@ class BlocktankRepo @Inject constructor(
     private val _blocktankState = MutableStateFlow(BlocktankState())
     val blocktankState: StateFlow<BlocktankState> = _blocktankState.asStateFlow()
 
+    private val ordersMutex = Mutex()
+
+    /** Loads the saved orders once at start; a later restore or reset cancels it so it can't overwrite them. */
+    private val startupLoad: Job = repoScope.launch { loadSavedOrders() }
+
     init {
-        repoScope.launch {
-            loadSavedOrders()
-            refreshInfo()
-        }
+        repoScope.launch { refreshInfo() }
     }
 
     suspend fun refreshInfo() = withContext(bgDispatcher) {
@@ -66,15 +73,18 @@ class BlocktankRepo @Inject constructor(
 
     private suspend fun loadSavedOrders() {
         runSuspendCatching {
-            val orders = coreService.blocktank.orders()
-            val cjitEntries = coreService.blocktank.cjitEntries()
-            _blocktankState.update { state ->
-                state.copy(
-                    orders = orders.toImmutableList(),
-                    cjitEntries = cjitEntries.toImmutableList(),
-                )
+            ordersMutex.withLock {
+                val orders = coreService.blocktank.orders()
+                val cjitEntries = coreService.blocktank.cjitEntries()
+                currentCoroutineContext().ensureActive()
+                _blocktankState.update { state ->
+                    state.copy(
+                        orders = orders.toImmutableList(),
+                        cjitEntries = cjitEntries.toImmutableList(),
+                    )
+                }
+                Logger.debug("Loaded '${orders.size}' saved orders, '${cjitEntries.size}' CJIT entries", context = TAG)
             }
-            Logger.debug("Loaded '${orders.size}' saved orders, '${cjitEntries.size}' CJIT entries", context = TAG)
         }.onFailure {
             Logger.warn("Failed to load saved orders", it, context = TAG)
         }
@@ -90,27 +100,31 @@ class BlocktankRepo @Inject constructor(
     }
 
     suspend fun resetState() = withContext(bgDispatcher) {
-        _blocktankState.update { BlocktankState() }
+        startupLoad.cancel()
+        ordersMutex.withLock { _blocktankState.update { BlocktankState() } }
         Logger.debug("Blocktank state reset", context = TAG)
     }
 
     suspend fun restoreFromBackup(payload: BlocktankBackupV1): Result<Unit> = withContext(bgDispatcher) {
-        return@withContext runCatching {
-            coreService.blocktank.upsertOrderList(payload.orders)
-            coreService.blocktank.upsertCjitList(payload.cjitEntries)
-            payload.info?.let { info ->
-                coreService.blocktank.setInfo(info)
-            }
+        startupLoad.cancel()
+        ordersMutex.withLock {
+            runSuspendCatching {
+                coreService.blocktank.upsertOrderList(payload.orders)
+                coreService.blocktank.upsertCjitList(payload.cjitEntries)
+                payload.info?.let { info ->
+                    coreService.blocktank.setInfo(info)
+                }
 
-            _blocktankState.update {
-                it.copy(
-                    orders = payload.orders.toImmutableList(),
-                    cjitEntries = payload.cjitEntries.toImmutableList(),
-                    info = payload.info,
-                )
+                _blocktankState.update {
+                    it.copy(
+                        orders = payload.orders.toImmutableList(),
+                        cjitEntries = payload.cjitEntries.toImmutableList(),
+                        info = payload.info,
+                    )
+                }
+            }.onSuccess {
+                Logger.debug("Restored ${payload.orders.size} orders, ${payload.cjitEntries.size} CJITs", TAG)
             }
-        }.onSuccess {
-            Logger.debug("Restored ${payload.orders.size} orders, ${payload.cjitEntries.size} CJITs", TAG)
         }
     }
 }

@@ -264,6 +264,58 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the latest backup time skips the blocktank orders, which are no longer uploaded`() {
+        assertFalse(BackupCategory.BLOCKTANK.isUploaded)
+        assertFalse(BackupCategory.BLOCKTANK in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
+    }
+
+    @Test
+    fun `blocktank orders are never uploaded`() = test {
+        assertTrue(sut.triggerBackup(BackupCategory.BLOCKTANK).isFailure)
+
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+    }
+
+    @Test
+    fun `a full backup skips the blocktank orders`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+
+        sut.scheduleFullBackup()
+        runCurrent()
+        advanceTimeBy(61_000)
+        runCurrent()
+
+        assertFalse(BackupCategory.BLOCKTANK in statuses.value)
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+    }
+
+    @Test
+    fun `a stale blocktank backup status neither uploads nor warns`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        val statuses = MutableStateFlow(
+            mapOf(BackupCategory.BLOCKTANK to BackupItemStatus(synced = 1_000, required = 2_000))
+        )
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(31.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `restore marker storage reads leave Main responsive`() = test {
         val entered = CompletableDeferred<Thread>()
         val release = CountDownLatch(1)
