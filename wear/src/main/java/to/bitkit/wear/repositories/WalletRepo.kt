@@ -340,31 +340,43 @@ class WalletRepo @Inject constructor(
         graceJob = scope.launch {
             // A payment sent from this watch that is still settling keeps Spark connected, for as long as its hold
             // lasts, so its outcome is learned. A lock does not wait for it.
-            while (true) {
+            do {
                 do {
                     sendMonitor.isSettling.first { !it }
                     delay(BACKGROUND_GRACE)
                 } while (sendMonitor.isSettling.value)
-                // A send still in Spark's call can come back pending and start to settle: waited for as long as the
-                // disconnect would wait, so the hold it then takes is seen before anything disconnects.
-                withTimeoutOrNull(WatchSparkService.SEND_GRACE) { sendMonitor.isSending.first { !it } }
-                if (!sendMonitor.isSettling.value) break
-            }
-            // Returning to the app cancels only the wait above, never a pause that began.
-            withContext(NonCancellable) { pause() }
+                // A send still running can come back pending and start to settle: it is waited for to its end, which
+                // its own time limits bound, as the hold it takes comes before that end.
+                sendMonitor.isSending.first { !it }
+                // Returning to the app cancels only the waits above, never a pause that began. A send that began or
+                // started to settle while the pause waited keeps Spark connected, and the grace starts over.
+                val isPaused = !sendMonitor.isSettling.value && withContext(NonCancellable) { pause() }
+            } while (!isPaused)
         }
     }
 
-    private suspend fun pause() {
-        if (isForeground) return
+    private suspend fun pause(): Boolean {
+        if (isForeground) return true
         // Not ready from before the disconnect on, which can take seconds: an app that returns meanwhile must not
         // price or send on a wallet that is going away. It reads as connecting, which starts nothing by itself,
         // until the disconnect is over and the wallet is paused.
-        _walletState.update { if (it.status == WalletStatus.Ready) it.copy(status = WalletStatus.Connecting) else it }
-        val isDisconnected = disconnectQuietly()
+        val previous = _walletState.getAndUpdate {
+            if (it.status == WalletStatus.Ready) it.copy(status = WalletStatus.Connecting) else it
+        }
+        val result = runSuspendCatching {
+            sparkService.disconnect(isKept = { sendMonitor.isSending.value || sendMonitor.isSettling.value })
+        }.onFailure { Logger.warn("Failed to disconnect wallet", it, context = TAG) }
+        if (result.getOrNull() == false) {
+            _walletState.update {
+                if (it.status == WalletStatus.Connecting) it.copy(status = previous.status) else it
+            }
+            Logger.info("Kept wallet connected for a send that is still running or settling", context = TAG)
+            return false
+        }
         _walletState.update { if (it.status in pausableStatuses) it.copy(status = WalletStatus.Paused) else it }
-        if (isDisconnected) Logger.info("Disconnected wallet because the app left the screen", context = TAG)
+        if (result.isSuccess) Logger.info("Disconnected wallet because the app left the screen", context = TAG)
         scope.launch { resume() }
+        return true
     }
 
     private suspend fun resume() {

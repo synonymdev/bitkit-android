@@ -171,9 +171,11 @@ On-screen copy stays short: a title or one line of at most about six words per s
   disconnected, the app keeps hold of it so the next lock, pause or wipe tries again: each of them disconnects
   whatever the wallet's status says, as does a start that finds the watch locked. One thing puts the pause off: a
   payment sent from this watch that is still settling keeps Spark connected for up to 3 minutes after the send, and
-  the 10 s count from when it settled or that time ran out (see Pending payments). A send still in Spark's call
-  when that count ends is waited for, up to 10 s as the disconnect would, since it can come back pending and start
-  to settle; the count then runs again. A lock never waits for it.
+  the 10 s count from when it settled or that time ran out (see Pending payments). A send still running
+  when that count ends is waited for to its end, which its own time limits bound, since it can come back pending and
+  start to settle; the count then runs again. The disconnect checks once more, after its own wait for a send: a send
+  that is running or settling by then, as one a tag began meanwhile, keeps Spark connected and the count starts
+  over. A lock never waits for it.
   Ambient mode is not the
   background: the app stays on screen and connected. `AmbientMonitor` carries it from the activity to what runs
   outside the screens: in ambient mode the phone's settings are not imported and no send goes out under QuickPay.
