@@ -231,6 +231,16 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice is not counted as spark made while its remembered invoices cannot be read`() = test {
+        val store = mock<CacheStore>()
+        whenever { store.hasSparkOwnInvoice(any(), any()) }.doSuspendableAnswer { throw IOException("disk") }
+        whenever { sparkService.carriesOwnSparkAddress(any()) }.thenReturn(false)
+        val sut = createSut(cacheStore = store)
+
+        assertFalse(sut.madeInvoice("lnbcrt1other", "cd34"))
+    }
+
+    @Test
     fun `an invoice that carries this wallet's spark address is its own without being remembered`() = test {
         whenever { sparkService.carriesOwnSparkAddress("lnbcrt1hint") }.thenReturn(true)
         whenever { sparkService.carriesOwnSparkAddress("lnbcrt1other") }.thenReturn(false)

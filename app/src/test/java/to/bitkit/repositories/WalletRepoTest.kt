@@ -311,7 +311,7 @@ class WalletRepoTest : BaseUnitTest() {
     private fun sparkRepoWith(state: MutableStateFlow<SparkState>): SparkRepo = mock {
         on { this.state } doReturn state
         on { nodeEvents } doReturn MutableSharedFlow()
-        onBlocking { isOwnInvoice(any(), any()) } doReturn false
+        onBlocking { madeInvoice(any(), any()) } doReturn false
     }
 
     @Test
@@ -1739,7 +1739,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     @Test
     fun `setBolt11 marks an invoice spark made`() = test {
-        whenever(sparkRepo.isOwnInvoice(INVOICE, "")).thenReturn(true)
+        whenever(sparkRepo.madeInvoice(INVOICE, "")).thenReturn(true)
 
         sut.setBolt11(INVOICE)
 

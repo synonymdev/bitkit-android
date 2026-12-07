@@ -882,7 +882,7 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun isSparkInvoice(bolt11: String, paymentHash: String): Boolean =
-        bolt11.isNotEmpty() && sparkRepo.isOwnInvoice(bolt11, paymentHash)
+        bolt11.isNotEmpty() && sparkRepo.madeInvoice(bolt11, paymentHash)
 
     suspend fun setBip21(bip21: String) = updateReceiveState(trackPending = false) { setBip21Locked(bip21) }
 

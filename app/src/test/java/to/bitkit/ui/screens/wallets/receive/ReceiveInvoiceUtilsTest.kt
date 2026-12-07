@@ -2,9 +2,19 @@ package to.bitkit.ui.screens.wallets.receive
 
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class ReceiveInvoiceUtilsTest {
+
+    @Test
+    fun `a spark invoice shows while the node is stopped and a cached node invoice waits`() {
+        assertTrue(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = true, isBolt11OnSpark = true))
+        assertFalse(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = true, isBolt11OnSpark = false))
+        assertFalse(canShowBolt11(isNodeRunning = false, canReceiveWithSpark = false, isBolt11OnSpark = true))
+        assertTrue(canShowBolt11(isNodeRunning = true, canReceiveWithSpark = false, isBolt11OnSpark = false))
+    }
 
     @Test
     fun `pending updates keep Details on the loading view`() {

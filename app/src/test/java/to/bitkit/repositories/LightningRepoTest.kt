@@ -3235,6 +3235,26 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `spark takes the invoice while the node is down despite channels left in the state`() = test {
+        readyChannelWithInbound(1_000_000uL)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
+
+        verify(lightningService, never()).receive(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a sub-sat withdrawal waits for the node while spark can receive`() = test {
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertIs<NodeNotRunningError>(sut.createInvoiceMsats(222_500uL, "withdraw").exceptionOrNull())
+
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `spark invoice is made after a failed node start`() = test {
         whenever(sparkRepo.canReceive()).thenReturn(true)
         whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))

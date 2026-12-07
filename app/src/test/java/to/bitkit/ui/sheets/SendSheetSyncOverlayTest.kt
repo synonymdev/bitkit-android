@@ -107,11 +107,15 @@ class SendSheetSyncOverlayTest {
         val variable = withdraw(minWithdrawable = 1_000uL, maxWithdrawable = 50_000uL)
         val fixedSubSat = withdraw(minWithdrawable = 222_538uL, maxWithdrawable = 222_538uL)
 
-        assertTrue(sparkTakesWithdraw(variable, funded))
-        assertTrue(sparkTakesWithdraw(withdraw(minWithdrawable = 222_000uL, maxWithdrawable = 222_000uL), funded))
-        assertFalse(sparkTakesWithdraw(fixedSubSat, funded))
-        assertFalse(sparkTakesWithdraw(variable, funded.copy(isReady = false)))
-        assertFalse(sparkTakesWithdraw(null, funded))
+        val fixedWholeSat = withdraw(minWithdrawable = 222_000uL, maxWithdrawable = 222_000uL)
+
+        assertTrue(sparkTakesWithdraw(variable, funded, isNodeRunning = false))
+        assertTrue(sparkTakesWithdraw(fixedWholeSat, funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(fixedSubSat, funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(variable, funded.copy(isReady = false), isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(null, funded, isNodeRunning = false))
+        // A running node's channels may take it, so the sheet keeps its usual wait
+        assertFalse(sparkTakesWithdraw(variable, funded, isNodeRunning = true))
     }
 
     private fun withdraw(minWithdrawable: ULong, maxWithdrawable: ULong) = LnurlParams.LnurlWithdraw(

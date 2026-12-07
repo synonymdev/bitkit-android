@@ -1612,9 +1612,9 @@ class LightningRepo @Inject constructor(
             requireWalletRestoreComplete()
             sparkRepo.createInvoice(amountSats, description, expirySeconds)
         }
-        // Spark needs no node, so its invoice is made at once. Before the node runs its channels aren't known, so
-        // Spark takes the invoice whenever it can receive.
-        if (isReceivedOnSparkBeforeNodeRuns(amountSats, isContactEndpoint)) {
+        // Spark needs no node, so its invoice is made at once. Before the node runs its channels can't take it, even
+        // ones a stopped node left in the state, so Spark takes the invoice whenever it can receive.
+        if (isReceivedOnSparkBeforeNodeRuns()) {
             return executeWithoutNode("createInvoice", createOnSpark)
         }
         return executeWhenNodeRunning("createInvoice") {
@@ -1642,7 +1642,7 @@ class LightningRepo @Inject constructor(
         }
         // A sub-sat amount waits for the node's channels, which take it exactly
         val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
-        if (isWholeSat && isReceivedOnSparkBeforeNodeRuns(amountSats)) {
+        if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
             return executeWithoutNode("createInvoiceMsats", createOnSpark)
         }
         return executeWhenNodeRunning("createInvoiceMsats") {
@@ -1652,8 +1652,8 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    private fun isReceivedOnSparkBeforeNodeRuns(amountSats: ULong?, isContactEndpoint: Boolean = false): Boolean =
-        !_lightningState.value.nodeLifecycleState.isRunning() && shouldReceiveWithSpark(amountSats, isContactEndpoint)
+    private fun isReceivedOnSparkBeforeNodeRuns(): Boolean =
+        !_lightningState.value.nodeLifecycleState.isRunning() && sparkRepo.canReceive()
 
     private suspend fun <T> executeWithoutNode(
         operationName: String,

@@ -777,6 +777,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
 
     @Test
     fun `syncPublishedEndpoints publishes a spark invoice without waiting for the node`() = test {
+        settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
         whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
 
@@ -790,7 +791,21 @@ class PublicPaykitRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `syncPublishedEndpoints waits for the node for the onchain address while spark can receive`() = test {
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
+        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        val nodeError = AppError("node not running")
+        whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any())).thenReturn(Result.failure(nodeError))
+
+        val result = sut.syncPublishedEndpoints(publish = true)
+
+        assertEquals(nodeError, result.exceptionOrNull())
+        verifyBlocking(paykitSdkService, never()) { syncPublicEndpointsWithEpoch(any(), any(), anyOrNull()) }
+    }
+
+    @Test
     fun `syncPublishedEndpoints waits for the node when spark cannot receive`() = test {
+        settingsFlow.value = settingsFlow.value.copy(publicPaykitOnchainEnabled = false)
         stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(1, 2, 3))
         whenever(lightningRepo.canReceiveWithSpark()).thenReturn(false)
         val nodeError = AppError("node not running")

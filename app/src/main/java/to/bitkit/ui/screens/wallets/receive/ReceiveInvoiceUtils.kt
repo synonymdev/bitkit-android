@@ -19,6 +19,10 @@ internal fun nearbyReceiveRequest(
     return request.takeIf { mode == ReceiveInvoiceDisplayMode.QR }
 }
 
+/** A cached node invoice waits for the node, while one Spark made can be paid without it. */
+internal fun canShowBolt11(isNodeRunning: Boolean, canReceiveWithSpark: Boolean, isBolt11OnSpark: Boolean): Boolean =
+    isNodeRunning || canReceiveWithSpark && isBolt11OnSpark
+
 internal fun getReceiveInvoiceDisplayMode(
     tab: ReceiveTab,
     hasInvoiceError: Boolean,

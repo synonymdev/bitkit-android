@@ -147,13 +147,13 @@ internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, hasUsableC
 }
 
 /**
- * Whether Spark takes an LNURL withdrawal without the node: it receives any whole-sat amount, so only a fixed amount
- * with a sub-sat part waits for the node's channels.
+ * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount, so only a
+ * fixed amount with a sub-sat part waits for the node's channels. A running node's channels may take it instead.
  */
-internal fun sparkTakesWithdraw(lnurl: LnurlParams?, sparkState: SparkState): Boolean {
+internal fun sparkTakesWithdraw(lnurl: LnurlParams?, sparkState: SparkState, isNodeRunning: Boolean): Boolean {
     val withdraw = (lnurl as? LnurlParams.LnurlWithdraw)?.data ?: return false
     val isWholeSat = !withdraw.isFixedAmount() || withdraw.maxWithdrawable % MSat.PER_SAT == 0uL
-    return sparkState.isUsable && isWholeSat
+    return !isNodeRunning && sparkState.isUsable && isWholeSat
 }
 
 /** Whether Spark can pay a Quick Pay invoice; an LNURL one still waits for the node. */
@@ -300,7 +300,11 @@ fun SendSheet(
         isLnurl = sendUiState.lnurl != null,
         sparkState = sparkState,
     )
-    val sparkTakesWithdraw = sparkTakesWithdraw(sendUiState.lnurl, sparkState)
+    val sparkTakesWithdraw = sparkTakesWithdraw(
+        lnurl = sendUiState.lnurl,
+        sparkState = sparkState,
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+    )
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
     // Until navigation settles the entry is null, and the sheet shows its start destination

@@ -166,9 +166,11 @@ fun ReceiveQrScreen(
         initialTab?.takeIf { it in visibleTabs } ?: visibleTabs.defaultReceiveTab()
     }
 
-    // A cached node invoice waits for the node, while one Spark made can be paid without it
-    val canShowBolt11 = lightningState.nodeLifecycleState.isRunning() ||
-        canReceiveWithSpark && walletState.isBolt11OnSpark
+    val canShowBolt11 = canShowBolt11(
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        canReceiveWithSpark = canReceiveWithSpark,
+        isBolt11OnSpark = walletState.isBolt11OnSpark,
+    )
     val invoicesByTab = remember(
         visibleTabs,
         walletState.bip21,
@@ -765,7 +767,7 @@ private fun ReceiveDetailsView(
                             testTag = "ReceiveOnchainAddress",
                         )
                     }
-                    if (walletState.bolt11.isNotEmpty()) {
+                    if (walletState.bolt11.isNotEmpty() && canShowBolt11) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
                             address = walletState.bolt11,

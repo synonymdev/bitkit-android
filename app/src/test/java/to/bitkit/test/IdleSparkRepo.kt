@@ -14,5 +14,5 @@ fun idleSparkRepo(): SparkRepo = mock {
     on { nodeEvents } doReturn MutableSharedFlow()
     on { wipe(any()) } doReturn Result.success(Unit)
     onBlocking { holdsRestoredInvoices() } doReturn false
-    onBlocking { isOwnInvoice(any(), any()) } doReturn false
+    onBlocking { madeInvoice(any(), any()) } doReturn false
 }
