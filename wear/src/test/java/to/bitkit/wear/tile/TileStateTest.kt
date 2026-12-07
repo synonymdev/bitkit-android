@@ -1,6 +1,9 @@
 package to.bitkit.wear.tile
 
 import org.junit.Test
+import to.bitkit.wear.models.BitcoinDisplayUnit
+import to.bitkit.wear.models.BitcoinDisplayUnit.CLASSIC
+import to.bitkit.wear.models.BitcoinDisplayUnit.MODERN
 import to.bitkit.wear.repositories.WalletState
 import to.bitkit.wear.repositories.WalletStatus
 import to.bitkit.wear.ui.screens.home.DisplayAmount
@@ -28,12 +31,22 @@ class TileStateTest {
     }
 
     @Test
-    fun `a synced balance shows in bitcoin`() {
+    fun `a synced balance shows in bitcoin in the modern unit`() {
         val wallet = WalletState(WalletStatus.Ready, balanceSats = 125_000uL, hasSynced = true)
 
         assertEquals(
             TileState.Wallet(DisplayAmount("₿", "125 000")),
             tile(wallet),
+        )
+    }
+
+    @Test
+    fun `a synced balance shows in bitcoin in the classic unit`() {
+        val wallet = WalletState(WalletStatus.Ready, balanceSats = 125_000uL, hasSynced = true)
+
+        assertEquals(
+            TileState.Wallet(DisplayAmount("₿", "0.00125000")),
+            tile(wallet, unit = CLASSIC),
         )
     }
 
@@ -71,6 +84,10 @@ class TileStateTest {
         assertEquals(TileState.Wallet(balance = null), tile(paused, isLocked = true))
     }
 
-    private fun tile(wallet: WalletState, isLocked: Boolean = false, hasWallet: Boolean = true) =
-        tileState(hasWallet, wallet, isLocked, Locale.US)
+    private fun tile(
+        wallet: WalletState,
+        isLocked: Boolean = false,
+        hasWallet: Boolean = true,
+        unit: BitcoinDisplayUnit = MODERN,
+    ) = tileState(hasWallet, wallet, isLocked, unit, Locale.US)
 }

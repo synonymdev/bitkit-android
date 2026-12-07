@@ -90,7 +90,13 @@ fun WearNavHost(
         }
         composable(
             route = Routes.SEND,
-            arguments = listOf(navArgument(Routes.SEND_INPUT) { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument(Routes.SEND_INPUT) { type = NavType.StringType },
+                navArgument(Routes.SEND_PAUSES) {
+                    type = NavType.LongType
+                    defaultValue = 0L
+                },
+            ),
         ) {
             SendScreen(
                 onClose = { navController.popBackStack(Routes.SEND, inclusive = true) },
@@ -186,7 +192,7 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
     }
     popBackStack(Routes.HOME, inclusive = false)
     when (request) {
-        is LaunchRequest.Send -> navigateTo(Routes.send(request.input))
+        is LaunchRequest.Send -> navigateTo(Routes.send(request.input, request.pausesAtArrival))
         LaunchRequest.Receive -> navigateTo(Routes.RECEIVE_QR)
     }
 }
