@@ -118,6 +118,11 @@ class WalletRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to acknowledge wallet removal", it, context = TAG) }
     }
 
+    /** Whether a wipe was noted that has not finished; [recover] finishes it. */
+    suspend fun isWipePending(): Boolean = withContext(ioDispatcher) {
+        runSuspendCatching { settingsStore.isWipePending() }.getOrDefault(false)
+    }
+
     /**
      * Run at every launch before the wallet is used: finishes a wipe that the last process did not complete, and
      * deletes Spark storage, a seed key and a half-written seed file that no stored seed owns.
@@ -458,6 +463,21 @@ class WalletRepo @Inject constructor(
      * [WalletStatus.Missing] on the way, so the wearer is told at once.
      */
     suspend fun wipe(): Result<Unit> = wipe(isKeyLost = false, isNoteRequired = true)
+
+    /**
+     * Removes the wallet because the paired phone asked for it, as [wipe] does, and ends in [WalletStatus.Removed]
+     * with the removed notice left for the wearer, as after a lost seed key: the wearer did not ask for this.
+     */
+    suspend fun eraseByPhone(): Result<Unit> = wipe(isKeyLost = true, isNoteRequired = true)
+
+    /**
+     * Notes that the paired phone asked for the wallet to be removed, before the watch tells the phone so: once
+     * this has returned, [eraseByPhone] or, when the process dies first, [recover] at the next launch removes the
+     * wallet. Fails when the note cannot be written, even on a second try; nothing is promised to the phone then.
+     */
+    suspend fun noteEraseByPhone(): Result<Unit> = withContext(ioDispatcher + NonCancellable) {
+        walletMutex.withLock { noteWipe(isKeyLost = true) }
+    }
 
     private suspend fun wipe(isKeyLost: Boolean, isNoteRequired: Boolean): Result<Unit> =
         withContext(ioDispatcher + NonCancellable) {

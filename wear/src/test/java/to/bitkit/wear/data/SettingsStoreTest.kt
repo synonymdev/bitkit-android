@@ -91,7 +91,7 @@ class SettingsStoreTest : BaseUnitTest() {
 
     @Test
     fun `the phone's settings are adopted and survive a restart`() = test {
-        open().applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        open().applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
         close()
 
         val settings = open().data.first()
@@ -122,9 +122,13 @@ class SettingsStoreTest : BaseUnitTest() {
     @Test
     fun `display values the backup does not hold keep the watch's, and unreadable quickpay turns it off`() = test {
         val sut = open()
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
 
-        sut.applyPhoneSettings(PhoneSettings(null, null, null, quickPay = null), syncedAtMs = 6_000L)
+        sut.applyBackupSettings(
+            PhoneSettings(null, null, null, quickPay = null),
+            syncedAtMs = 6_000L,
+            createdAtMs = null,
+        )
 
         val settings = sut.data.first()
         assertEquals(PrimaryDisplay.FIAT, settings.primaryDisplay)
@@ -138,14 +142,18 @@ class SettingsStoreTest : BaseUnitTest() {
     @Test
     fun `the wearer's unit swap lasts until the phone's setting changes`() = test {
         val sut = open()
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
         sut.setPrimaryDisplay(PrimaryDisplay.BITCOIN)
 
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 6_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 6_000L, createdAtMs = null)
         assertEquals(PrimaryDisplay.BITCOIN, sut.data.first().primaryDisplay)
 
-        sut.applyPhoneSettings(PHONE_SETTINGS.copy(primaryDisplay = PrimaryDisplay.BITCOIN), syncedAtMs = 7_000L)
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 8_000L)
+        sut.applyBackupSettings(
+            PHONE_SETTINGS.copy(primaryDisplay = PrimaryDisplay.BITCOIN),
+            syncedAtMs = 7_000L,
+            createdAtMs = null,
+        )
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 8_000L, createdAtMs = null)
         assertEquals(PrimaryDisplay.FIAT, sut.data.first().primaryDisplay)
         close()
     }
@@ -153,9 +161,9 @@ class SettingsStoreTest : BaseUnitTest() {
     @Test
     fun `clearing quickpay keeps the display values and forgets the import time`() = test {
         val sut = open()
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
 
-        sut.clearQuickPay()
+        sut.clearBackupQuickPay()
 
         val settings = sut.data.first()
         assertNull(settings.quickPay)
@@ -168,13 +176,13 @@ class SettingsStoreTest : BaseUnitTest() {
     @Test
     fun `the wallet's wipe clears everything imported from the phone, as does an overtaken import`() = test {
         val sut = open()
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
 
         sut.finishWipe()
 
         assertEquals(WatchSettings(), sut.data.first())
 
-        sut.applyPhoneSettings(PHONE_SETTINGS, syncedAtMs = 5_000L)
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
         sut.clearPhoneSettings()
 
         assertEquals(WatchSettings(), sut.data.first())

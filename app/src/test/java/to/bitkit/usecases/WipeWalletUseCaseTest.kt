@@ -72,6 +72,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
@@ -133,6 +134,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     ) { mock() }
     private val wakeRepo = mock<WakeRepo>()
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
+    private val watchLinkRepo = mock<WatchLinkRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -204,6 +206,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         contactPaymentSettingsRepo = Provider { sharingRepo },
         connectionRecovery = connectionRecovery,
         wakeRepo = wakeRepo,
+        watchLinkRepo = Provider { watchLinkRepo },
     )
 
     private fun realPubkyRepo(service: PubkyService, shared: SharedPubkyClient = mock()): PubkyRepo {
@@ -540,6 +543,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo,
             migrationService,
             wakeRepo,
+            watchLinkRepo,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -548,6 +552,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)

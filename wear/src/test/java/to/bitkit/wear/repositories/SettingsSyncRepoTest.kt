@@ -13,7 +13,9 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.timeout
@@ -21,6 +23,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.SettingsPhoneStateSink
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
@@ -83,11 +86,13 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(sparkService.wipeToken()).thenReturn(TOKEN)
         whenever(sparkService.isCurrent(TOKEN)).thenReturn(true)
+        whenever { settingsStore.applyBackupSettings(any(), any(), anyOrNull()) }.thenReturn(true)
         sut = SettingsSyncRepo(
             testDispatcher,
             seedStore,
             reader,
             settingsStore,
+            SettingsPhoneStateSink(settingsStore),
             sparkService,
             walletRepo,
             { elapsedMs },
@@ -100,7 +105,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         sut.sync().getOrThrow()
 
         assertEquals(listOf(SEED to "SETTINGS"), reads)
-        verify(settingsStore).applyPhoneSettings(SETTINGS, NOW)
+        verify(settingsStore).applyBackupSettings(eq(SETTINGS), eq(NOW), anyOrNull())
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -110,7 +115,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         sut.sync().getOrThrow()
 
-        verify(settingsStore).clearQuickPay()
+        verify(settingsStore).clearBackupQuickPay()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -122,7 +127,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
             assertTrue(sut.sync(isForced = true).isSuccess, raw)
         }
 
-        verify(settingsStore, times(2)).clearQuickPay()
+        verify(settingsStore, times(2)).clearBackupQuickPay()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -132,7 +137,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertTrue(sut.sync().isSuccess)
 
-        verify(settingsStore).clearQuickPay()
+        verify(settingsStore).clearBackupQuickPay()
         verifyNoMoreInteractions(settingsStore)
     }
 
@@ -150,7 +155,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         elapsedMs += SettingsSyncRepo.MIN_READ_GAP.inWholeMilliseconds
         assertTrue(sut.sync().isSuccess)
         assertEquals(3, reads.size)
-        verify(settingsStore, times(3)).applyPhoneSettings(SETTINGS, NOW)
+        verify(settingsStore, times(3)).applyBackupSettings(eq(SETTINGS), eq(NOW), anyOrNull())
     }
 
     @Test
@@ -252,6 +257,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
                 BACKUP
             },
             settingsStore,
+            SettingsPhoneStateSink(settingsStore),
             sparkService,
             walletRepo,
             { elapsedMs },
@@ -277,7 +283,9 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         }
         // The second import was only left waiting, so it lands once its read ends.
         assertTrue(isReadEnded.await(WAIT_SECS, TimeUnit.SECONDS))
-        runBlocking { verify(settingsStore, timeout(WAIT_SECS * 1_000)).applyPhoneSettings(SETTINGS, NOW) }
+        runBlocking {
+            verify(settingsStore, timeout(WAIT_SECS * 1_000)).applyBackupSettings(eq(SETTINGS), eq(NOW), anyOrNull())
+        }
     }
 
     @Test
@@ -319,7 +327,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertIs<SparkError.WipeInProgress>(result.await().exceptionOrNull())
         val order = inOrder(settingsStore)
-        order.verify(settingsStore).applyPhoneSettings(any(), any())
+        order.verify(settingsStore).applyBackupSettings(any(), any(), anyOrNull())
         order.verify(settingsStore).clearPhoneSettings()
     }
 
@@ -339,14 +347,16 @@ class SettingsSyncRepoTest : BaseUnitTest() {
 
         assertTrue(next.await().isSuccess)
         assertEquals(1, reads.size)
-        verify(settingsStore).applyPhoneSettings(SETTINGS, NOW)
+        verify(settingsStore).applyBackupSettings(eq(SETTINGS), eq(NOW), anyOrNull())
         verifyNoMoreInteractions(settingsStore)
     }
 
     @Test
     fun `a caller that goes away after the read still gets the outcome written whole`() = test {
         val stored = CompletableDeferred<Unit>()
-        whenever(settingsStore.applyPhoneSettings(any(), any())).doSuspendableAnswer { stored.await() }
+        whenever(settingsStore.applyBackupSettings(any(), any(), anyOrNull())).doSuspendableAnswer {
+            stored.await().let { true }
+        }
         val result = async { sut.sync() }
 
         // A wipe overtakes the import while it is stored, and the caller leaves.
@@ -355,7 +365,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
         stored.complete(Unit)
 
         val order = inOrder(settingsStore)
-        order.verify(settingsStore).applyPhoneSettings(SETTINGS, NOW)
+        order.verify(settingsStore).applyBackupSettings(eq(SETTINGS), eq(NOW), anyOrNull())
         order.verify(settingsStore).clearPhoneSettings()
     }
 }

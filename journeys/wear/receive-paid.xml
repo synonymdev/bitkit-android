@@ -1,7 +1,7 @@
 <journey name="wear receive paid">
   <description>
-    Paying the receive QR's invoice turns the QR into a check with the amount, with a firm haptic; a tap on the check
-    shows a new invoice. This also funds the wallet for the send journeys. Emulator and physical watch.
+    Paying the receive QR's invoice turns the QR into a check with the amount, with a firm haptic; the check takes
+    no tap, and the New invoice button below it shows a new invoice. This also funds the wallet for the send journeys. Emulator and physical watch.
 
     Precondition: a wallet restored on the local ./spark stack, see journeys/wear/README.md › Local ./spark stack: the
     Restored wallet (README › Restored wallet), or the Private settings wallet (README › Private settings wallet)
@@ -19,7 +19,9 @@
     <action>Run `../bitkit-docker/spark pay &lt;invoice&gt; 50000` from this repo's parent checkout</action>
     <action>Wait up to 20 s until "WatchReceivePaid" is listed</action>
     <action>Verify "WatchReceivePaidAmount" reads "50 000"</action>
-    <action>Tap "WatchReceivePaid"</action>
+    <action>Verify the button below the check reads "New invoice" (tag "WatchReceiveNew")</action>
+    <action>Tap the check (tag "WatchReceivePaid") and verify "WatchReceivePaid" is still listed 2 s later: the check is no button</action>
+    <action>Tap New invoice (tag "WatchReceiveNew")</action>
     <action>Wait up to 10 s until `adb shell uiautomator dump` lists "WatchReceiveQr"</action>
     <action>Read the invoice from the log again as &lt;next&gt;</action>
     <action>Verify &lt;next&gt; differs from &lt;invoice&gt;</action>

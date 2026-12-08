@@ -572,6 +572,7 @@ class BackupRepoTest : BaseUnitTest() {
         contactPaymentSettingsRepo = Provider { sharing },
         connectionRecovery = connectionRecoveryFixture(settingsStore, keychain, vssClients),
         wakeRepo = mock(),
+        watchLinkRepo = Provider { mock() },
     )
 
     @Test
