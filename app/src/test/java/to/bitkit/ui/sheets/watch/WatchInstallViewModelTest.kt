@@ -97,6 +97,19 @@ class WatchInstallViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a watch that was gone at the first look is looked for again on the next tap`() = test {
+        whenever { repo.watchWithoutApp() }.thenReturn(null, WATCH)
+        val sut = WatchInstallViewModel(context, repo)
+        assertNull(sut.uiState.value.watchName)
+
+        sut.onInstallClick { opened++ }
+
+        verify(repo).installOnWatch("node")
+        assertEquals("Pixel Watch", sut.uiState.value.watchName)
+        assertEquals(1, opened)
+    }
+
+    @Test
     fun `a listing that cannot be opened keeps the prompt, and a second tap tries again`() = test {
         whenever { repo.installOnWatch(any()) }.thenReturn(Result.failure(LinkError.Unreachable()))
         val toasts = toasts()

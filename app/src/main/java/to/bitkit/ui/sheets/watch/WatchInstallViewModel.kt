@@ -16,6 +16,7 @@ import to.bitkit.R
 import to.bitkit.models.Toast
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.wearlink.LinkNode
 import javax.inject.Inject
 
 /**
@@ -30,26 +31,28 @@ class WatchInstallViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(WatchInstallUiState())
     val uiState: StateFlow<WatchInstallUiState> = _uiState.asStateFlow()
 
-    private val lookup = viewModelScope.async {
-        watchLinkRepo.watchWithoutApp().also { watch -> _uiState.update { it.copy(watchName = watch?.name) } }
-    }
+    private val lookup = viewModelScope.async { findWatch() }
 
     /**
      * Opens the Play listing on the watch once the look for it has returned, says so, and then calls [onOpen], which
-     * closes the prompt for good. When no watch without Bitkit is connected any more, or the listing cannot be
-     * opened, it says the watch is not reachable and the prompt stays, so it is not marked seen for nothing. A tap
-     * while one is under way does nothing.
+     * closes the prompt for good. A first look that found no watch is made again, as the watch may have reconnected
+     * since. When no watch without Bitkit is connected any more, or the listing cannot be opened, it says the watch is
+     * not reachable and the prompt stays, so it is not marked seen for nothing. A tap while one is under way does
+     * nothing.
      */
     fun onInstallClick(onOpen: () -> Unit) {
         if (_uiState.value.isInstalling) return
         _uiState.update { it.copy(isInstalling = true) }
         viewModelScope.launch {
-            val result = lookup.await()?.let { watchLinkRepo.installOnWatch(it.id) }
+            val result = (lookup.await() ?: findWatch())?.let { watchLinkRepo.installOnWatch(it.id) }
             sendWatchInstallToast(context, isOpened = result?.isSuccess == true)
             _uiState.update { it.copy(isInstalling = false) }
             if (result?.isSuccess == true) onOpen()
         }
     }
+
+    private suspend fun findWatch(): LinkNode? =
+        watchLinkRepo.watchWithoutApp().also { watch -> _uiState.update { it.copy(watchName = watch?.name) } }
 }
 
 /** Says what became of opening Bitkit's Play listing on the watch: to continue there, or that it is not reachable. */
