@@ -46,9 +46,13 @@ data class MetadataBackupV1(
     val sparkExitEarlierAddresses: Map<String, List<SparkExitEarlierAddressBackupV1>>? = null,
 )
 
-/** The tag rows of a metadata backup, as `walletId/paymentId`: a row counts once it holds a non-blank tag. */
+/**
+ * The main wallet's tag rows of a metadata backup, as `walletId/paymentId`: a row counts once it holds a non-blank tag.
+ * Hardware wallet tags travel in the metadata backup itself and never in the activity backup, so none is held for it.
+ */
 fun List<PreActivityMetadata>.tagRowIds(): Set<String> =
-    filter { row -> row.tags.any { it.isNotBlank() } }.mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
+    filter { row -> row.walletId == WalletScope.default && row.tags.any { it.isNotBlank() } }
+        .mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
 
 /**
  * An earlier Spark exit address as both apps back it up. [kind] is `keptChange` or `cancelledFunding`; a reader skips

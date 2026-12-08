@@ -1,19 +1,26 @@
 package to.bitkit.data.backup
 
-import com.synonym.vssclient.ConditionalKeyValue
-import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.KeyVersion
-import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
+import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandler
+import com.synonym.vssclient.VssMergeHandlerException
 import com.synonym.vssclient.vssDelete
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
+import com.synonym.vssclient.vssMarkSeen
+import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
-import com.synonym.vssclient.vssPutConditional
+import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -22,12 +29,9 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
-import java.security.MessageDigest
-import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
@@ -126,7 +130,6 @@ class VssBackupClient @Inject constructor(
             isSetup = CompletableDeferred()
         }
         vssStoreIdProvider.clearCache()
-        seenDigests.clear()
         Logger.debug("VSS client reset", context = TAG)
     }
 
@@ -150,10 +153,10 @@ class VssBackupClient @Inject constructor(
 
     /**
      * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
-     * the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at [seenVersion]
-     * (the version this device last wrote or merged), hands it to [merge] to fold into local state first; then it
-     * stores what [build] returns over that copy's version. A copy stored in between starts the next try. A copy this
-     * build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+     * the meantime is never replaced unseen. The client hands a stored copy this device has not seen to [merge] to
+     * fold into local state first, then stores what [build] returns over that copy's version, retrying when another
+     * device writes in between. A copy this build cannot read or decode is written over, so it never blocks the
+     * upload. Returns the version stored.
      */
     suspend fun putMerged(
         key: String,
@@ -163,63 +166,58 @@ class VssBackupClient @Inject constructor(
     ): Result<Long> = withContext(ioDispatcher) {
         isSetup.await()
         runSuspendCatching {
-            repeat(MERGE_ATTEMPTS) { attempt ->
-                val stored = readStored(key)
-                val value = stored?.value
-                val isOwnCopy = value != null && isSeen(key, value)
-                val isNew = stored != null && (stored.version != seenVersion || stored.version == LEGACY_VERSION)
-                if (value != null && !isOwnCopy && isNew) {
-                    runSuspendCatching { merge(value).also { markSeen(key, value) } }.onFailure {
-                        if (it !is IllegalArgumentException) throw it
-                        Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
-                    }
-                }
-                val item = ConditionalKeyValue(key = key, value = build(), expectedVersion = stored?.version ?: 0)
-                markSeen(key, item.value)
-                try {
-                    val version = vssPutConditional(listOf(item)).single().version
-                    Logger.verbose("VSS 'putMerged' success for '$key' at version: '$version'", context = TAG)
-                    return@runSuspendCatching version
-                } catch (_: ConditionalWriteException.Conflict) {
-                    Logger.debug(
-                        "Retrying VSS 'putMerged' for '$key' after a concurrent write '${attempt + 1}'",
-                        context = TAG,
-                    )
-                }
+            withMergeHandler(key, merge, build, isWrite = true) {
+                vssPutMerged(key = key, seenVersion = seenVersion, handler = it)
             }
-            throw VssMergeConflict(key)
+        }.onSuccess {
+            Logger.verbose("VSS 'putMerged' success for '$key' at version: '$it'", context = TAG)
         }.onFailure {
             Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
         }
     }
 
-    private suspend fun readStored(key: String): StoredCopy? = try {
-        vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
-    } catch (_: VssException.GetException) {
-        // The version to replace is listed before a second read, so a copy another device writes meanwhile is either
-        // read and merged or makes the conditional write conflict, never replaced unread.
-        val listed = vssListKeys(prefix = key).firstOrNull { it.key == key }?.version
-        try {
-            vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
-        } catch (e: VssException.GetException) {
-            Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
-            listed?.let { StoredCopy(it, value = null) }
+    /**
+     * Hands [merge] the stored copy of [key] when it may hold changes this device has not seen since [seenVersion],
+     * without writing. Returns the stored version to save as the next seen one, or null when nothing new is stored.
+     */
+    suspend fun mergeStored(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+    ): Result<Long?> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
+                vssMergeStored(key = key, seenVersion = seenVersion, handler = it)
+            }
+        }.onFailure {
+            Logger.verbose("VSS 'mergeStored' error for '$key'", it, context = TAG)
         }
     }
 
-    private val seenDigests = ConcurrentHashMap<String, MutableSet<String>>()
-
-    /** Whether [value] is a copy of [key] this device wrote, merged or restored since setup, so merging it again
-     * would only undo what changed here since. */
-    fun isSeen(key: String, value: ByteArray) = seenDigests[key]?.contains(digest(value)) == true
-
+    /** Records [value] as a copy of [key] this device holds, such as a restored one, so merges skip it. */
     fun markSeen(key: String, value: ByteArray) {
-        seenDigests.computeIfAbsent(key) { ConcurrentHashMap.newKeySet() }.add(digest(value))
+        runCatching { vssMarkSeen(key = key, value = value) }.onFailure {
+            Logger.warn("Failed to mark '$key' seen", it, context = TAG)
+        }
     }
 
-    private fun digest(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value).toHex()
-
-    private class StoredCopy(val version: Long, val value: ByteArray?)
+    private suspend fun <T> withMergeHandler(
+        key: String,
+        merge: suspend (ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+        isWrite: Boolean,
+        call: (VssMergeHandler) -> T,
+    ): T {
+        val handler = MergeHandler(key, isWrite, currentCoroutineContext().job, merge, build)
+        return runCatching { call(handler) }.getOrElse {
+            throw when (it) {
+                is VssMergeException.Handler -> handler.failure ?: it
+                is VssMergeException.Conflict -> VssMergeConflict(key)
+                else -> it
+            }
+        }
+    }
 
     suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
         isSetup.await()
@@ -287,12 +285,36 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
-        private const val MERGE_ATTEMPTS = 5
+    }
 
-        /**
-         * The version an unconditional write resets a key to. An app version from before conditional writes stores
-         * that way, so a copy at this version may hold another device's data even when this device last saw it.
-         */
-        internal const val LEGACY_VERSION = 1L
+    private class MergeHandler(
+        private val key: String,
+        private val isWrite: Boolean,
+        private val parent: Job,
+        private val onMerge: suspend (ByteArray) -> Unit,
+        private val onBuild: suspend () -> ByteArray,
+    ) : VssMergeHandler {
+        @Volatile
+        var failure: Throwable? = null
+
+        override fun merge(stored: ByteArray) = bridge(isMerge = true) { onMerge(stored) }
+
+        override fun build(): ByteArray = bridge(isMerge = false) { onBuild() }
+
+        private fun <T> bridge(isMerge: Boolean, block: suspend () -> T): T {
+            val job = SupervisorJob(parent)
+            return runCatching { runBlocking(job) { block() } }
+                .also { job.complete() }
+                .getOrElse {
+                    failure = it
+                    if (isMerge && it is IllegalArgumentException) {
+                        if (isWrite) {
+                            Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
+                        }
+                        throw VssMergeHandlerException.Undecodable(it.toString())
+                    }
+                    throw VssMergeHandlerException.Failed(it.toString())
+                }
+        }
     }
 }

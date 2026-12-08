@@ -2,8 +2,8 @@ package to.bitkit.repositories
 
 import android.content.Context
 import com.synonym.bitkitcore.UsdtException
-import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssMergeException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1015,19 +1015,20 @@ class BackupRepo @Inject constructor(
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
-                    val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
                     val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-                    val isLegacy = stored.version == VssBackupClient.LEGACY_VERSION
-                    if (stored.version == seenVersion && !isLegacy) return@withLock
-                    if (!vssBackupClient.isSeen(category.name, stored.value)) {
-                        merge(stored.value)
-                        vssBackupClient.markSeen(category.name, stored.value)
-                    }
-                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = stored.version) }
-                    Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
+                    val version = vssBackupClient.mergeStored(category.name, seenVersion) {
+                        if (shouldSkipBackup(category) || hasPendingWalletRestore()) throw MergeSkipped()
+                        merge(it)
+                    }.getOrThrow() ?: return@withLock
+                    // A copy this phone already holds skips the lambda, so its version waits for the same check.
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+                    Logger.info("Merged stored '$category' at version '$version'", context = TAG)
                 }
             }.onFailure {
+                // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
+                if (it is MergeSkipped) return true
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
                 // Metadata waits for its activities, so its tag rows find them.
                 return false
@@ -1046,10 +1047,11 @@ class BackupRepo @Inject constructor(
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
-        // Held only once their tags are written, so an activity backup a later write runs holds them.
+        // Held only once their tags are written, so an activity backup a later write runs holds them. While the held
+        // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
         val storedRows = stored.tagRowIds()
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
-            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows))
+            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
         }
     }
 
@@ -1843,13 +1845,17 @@ private data class RestoredCoreBackup(
     val complete: Boolean = true,
 )
 
+private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
+
 internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarilyUnavailable() || when (this) {
     is VssException.ConnectionException,
     is VssException.NetworkException,
     is VssException.StoreException,
     is VssException.PutException,
     is VssException.UnknownException,
-    is ConditionalWriteException.OutcomeUnknown,
+    is VssMergeException.ClientNotInitialized,
+    is VssMergeException.Unavailable,
+    is VssMergeException.OutcomeUnknown,
     is VssMergeConflict,
     -> true
     else -> false
