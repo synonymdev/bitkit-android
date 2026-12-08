@@ -779,6 +779,28 @@ class ActivityService(
         com.synonym.bitkitcore.getAllActivitiesTags()
     }
 
+    /**
+     * Reads what the activity backup holds in one Core-queue step that never suspends, so no payment sync writes an
+     * activity or its tags between the reads.
+     */
+    suspend fun backupSnapshot(): ActivityBackupSnapshot = ServiceQueue.CORE.background {
+        ActivityBackupSnapshot(
+            activities = getActivities(
+                walletId = defaultWalletId,
+                filter = null,
+                txType = null,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ),
+            activityTags = com.synonym.bitkitcore.getAllActivitiesTags().filter { it.walletId == defaultWalletId },
+            closedChannels = getAllClosedChannels(SortDirection.ASC),
+        )
+    }
+
     suspend fun getAllPreActivityMetadata(): List<PreActivityMetadata> = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.getAllPreActivityMetadata()
     }
@@ -2576,3 +2598,10 @@ class OnchainService {
 
 /** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
 data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)
+
+/** The default wallet's activities with their tags, and the closed channels, read in one Core-queue step. */
+data class ActivityBackupSnapshot(
+    val activities: List<Activity>,
+    val activityTags: List<ActivityTags>,
+    val closedChannels: List<ClosedChannelDetails>,
+)
