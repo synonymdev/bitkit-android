@@ -348,13 +348,8 @@ class PubkyRepo @Inject constructor(
     private val _sessionRestorationNeedsUpdate = MutableStateFlow(false)
     val sessionRestorationNeedsUpdate: StateFlow<Boolean> = _sessionRestorationNeedsUpdate.asStateFlow()
 
-    private val _identityRestorationSettled = MutableStateFlow(false)
-
-    /**
-     * Set once restoring the stored identity has ended without signing in and without a retry of a temporary error
-     * pending. Wallet backups then keep the stored Paykit state instead of waiting for the identity.
-     */
-    val identityRestorationSettled: StateFlow<Boolean> = _identityRestorationSettled.asStateFlow()
+    @Volatile
+    private var settledIdentityRevision: Long? = null
 
     private val _restorationNeedsUpdate = MutableStateFlow(false)
 
@@ -757,7 +752,8 @@ class PubkyRepo @Inject constructor(
             }.onFailure {
                 Logger.error("Failed to initialize paykit", it, context = TAG)
                 deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPaykitTemporarilyUnavailable() }
-                _identityRestorationSettled.update { _ -> !it.isPaykitTemporarilyUnavailable() }
+                settledIdentityRevision = storedIdentityRevision.get()
+                    .takeUnless { _ -> it.isPaykitTemporarilyUnavailable() }
                 if (notifyFailure && it.isPaykitIdentityError() && hasSavedSession()) {
                     _sessionRestorationFailed.update { true }
                 }
@@ -802,9 +798,8 @@ class PubkyRepo @Inject constructor(
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
-            _identityRestorationSettled.update {
-                result !is InitResult.Restored && result != InitResult.RestorationDeferred
-            }
+            settledIdentityRevision = storedIdentityRevision.get()
+                .takeUnless { result is InitResult.Restored || result == InitResult.RestorationDeferred }
             initializationReady.complete(Unit)
             return result is InitResult.Restored
         } finally {
@@ -2436,6 +2431,12 @@ class PubkyRepo @Inject constructor(
             !keychain.loadString(Keychain.Key.PAYKIT_SESSION.name).isNullOrEmpty() ||
             !keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name).isNullOrEmpty()
     }
+
+    /**
+     * Whether restoring the stored identity has ended without signing in and without a retry of a temporary error
+     * pending. Wallet backups then keep the stored Paykit state instead of waiting for the identity.
+     */
+    internal fun isIdentityRestorationSettled(): Boolean = settledIdentityRevision == storedIdentityRevision.get()
 
     internal suspend fun hasIdentityForBackup(): Boolean = withContext(ioDispatcher) {
         _publicKey.value != null || listOf(

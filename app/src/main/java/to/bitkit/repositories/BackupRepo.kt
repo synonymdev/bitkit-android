@@ -80,6 +80,7 @@ import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.formatPlural
 import to.bitkit.ext.isPaykitIdentityError
+import to.bitkit.ext.isPaykitStateFromNewerVersion
 import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -1568,11 +1569,13 @@ class BackupRepo @Inject constructor(
         val snapshot = privateRepo.backupSnapshot()
         snapshot.getOrNull()?.takeIf { it.state != null }?.let { return it }
         val failure = snapshot.exceptionOrNull()
-        if (failure != null && !failure.isPaykitIdentityError()) throw failure
+        val identityUnusable = failure == null || failure.isPaykitIdentityError() ||
+            failure.isPaykitStateFromNewerVersion()
+        if (!identityUnusable) throw requireNotNull(failure)
         val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentityForBackup() }
             .getOrElse { throw BackupIdentityUnavailable(it) }
         if (!hasIdentity) return snapshot.getOrThrow()
-        if (!pubkyRepo.identityRestorationSettled.value) throw BackupIdentityUnavailable(failure)
+        if (!pubkyRepo.isIdentityRestorationSettled()) throw BackupIdentityUnavailable(failure)
         val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
         val storedState = stored?.let {
             json.decodeFromString<WalletBackupV1>(it.decodeToString()).paykitSdkBackupState
