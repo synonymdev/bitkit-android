@@ -23,7 +23,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.flags.PaykitFeatureFlags
@@ -73,7 +72,6 @@ fun DevSettingsScreen(
                 .verticalScroll(rememberScrollState())
         ) {
             SettingsButtonRow("Fee Settings") { navController.navigateTo(Routes.FeeSettings) }
-            SettingsButtonRow("Channel Orders") { navController.navigateTo(Routes.ChannelOrdersSettings) }
             SettingsButtonRow("LDK") { navController.navigateTo(Routes.LdkDebug) }
             SettingsButtonRow("VSS") { navController.navigateTo(Routes.VssDebug) }
             SettingsButtonRow("Probing Tool") { navController.navigateTo(Routes.ProbingTool) }
@@ -158,12 +156,6 @@ fun DevSettingsScreen(
                 onClick = viewModel::wipeLogs
             )
 
-            if (Env.network == Network.REGTEST) {
-                SectionHeader("REGTEST")
-
-                SettingsButtonRow("Blocktank Regtest") { navController.navigateTo(Routes.RegtestSettings) }
-            }
-
             SectionHeader("APP CACHE")
 
             SettingsTextButtonRow(
@@ -206,13 +198,6 @@ fun DevSettingsScreen(
                 onClick = {
                     viewModel.resetDatabase()
                     app.toast(type = Toast.ToastType.SUCCESS, title = "Database state reset")
-                }
-            )
-            SettingsTextButtonRow(
-                title = "Reset Blocktank State",
-                onClick = {
-                    viewModel.resetBlocktankState()
-                    app.toast(type = Toast.ToastType.SUCCESS, title = "Blocktank state reset")
                 }
             )
             SettingsTextButtonRow(

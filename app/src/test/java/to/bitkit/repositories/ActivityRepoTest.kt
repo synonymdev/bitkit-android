@@ -4,7 +4,6 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
-import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
@@ -39,8 +38,6 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
-import to.bitkit.ext.createChannelDetails
-import to.bitkit.ext.mock
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
@@ -1133,43 +1130,6 @@ class ActivityRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         verify(coreService.activity).insert(hardwareActivity)
-    }
-
-    @Test
-    fun `insertActivityFromCjit returns true when newly inserted`() = test {
-        val channel = createChannelDetails()
-        val id = channel.fundingTxo?.txid.orEmpty()
-        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(null)
-        whenever { coreService.activity.insert(any()) }.thenReturn(Unit)
-
-        val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
-
-        assertTrue(result.isSuccess)
-        assertTrue(result.getOrThrow())
-        verify(coreService.activity).insert(any())
-    }
-
-    @Test
-    fun `insertActivityFromCjit returns false when activity already exists`() = test {
-        val channel = createChannelDetails()
-        val id = channel.fundingTxo?.txid.orEmpty()
-        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(testActivity)
-
-        val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
-
-        assertTrue(result.isSuccess)
-        assertFalse(result.getOrThrow())
-        verify(coreService.activity, never()).insert(any())
-    }
-
-    @Test
-    fun `insertActivityFromCjit fails when cjitEntry is null`() = test {
-        val channel = createChannelDetails()
-
-        val result = sut.insertActivityFromCjit(cjitEntry = null, channel = channel)
-
-        assertTrue(result.isFailure)
-        verify(coreService.activity, never()).insert(any())
     }
 
     @Test

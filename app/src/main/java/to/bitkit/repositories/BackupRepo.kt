@@ -272,7 +272,8 @@ class BackupRepo @Inject constructor(
             ((category == null || category == BackupCategory.WALLET) && isUsdtRestorePending())
     }
     private fun BackupItemStatus.shouldBackup(category: BackupCategory) =
-        this.isRequired &&
+        category.isUploaded &&
+            this.isRequired &&
             !this.running &&
             !shouldSkipBackup(category) &&
             failedBackupRequired[category] != this.required
@@ -497,9 +498,6 @@ class BackupRepo @Inject constructor(
             )
         )
 
-        // BLOCKTANK - Observe blocktank state changes (orders, cjitEntries, info)
-        dataListenerJobs.add(observeBackupChanges(blocktankRepo.blocktankState, BackupCategory.BLOCKTANK))
-
         // ACTIVITY - Observe activity changes
         dataListenerJobs.add(observeBackupChanges(activityRepo.activitiesChanged, BackupCategory.ACTIVITY))
         // Hardware tags are carried by the metadata backup. Observe the narrower tag signal so ordinary
@@ -624,7 +622,7 @@ class BackupRepo @Inject constructor(
         // find if there are any backup categories that have been failing for more than 30 minutes
         scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
-            val hasFailedBackups = BackupCategory.entries.any { category ->
+            val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
@@ -662,6 +660,9 @@ class BackupRepo @Inject constructor(
         category: BackupCategory,
         skipUnchangedActivity: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
+        if (!category.isUploaded) {
+            return@withContext Result.failure(IllegalArgumentException("'$category' is no longer backed up"))
+        }
         if (category == BackupCategory.WALLET || category == BackupCategory.METADATA) {
             walletBackupMutex.withLock { performBackup(category, skipUnchangedActivity) }
         } else {
@@ -910,18 +911,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
-        BackupCategory.BLOCKTANK -> {
-            val blocktankState = blocktankRepo.blocktankState.first()
-
-            val payload = BlocktankBackupV1(
-                createdAt = currentTimeMillis(),
-                orders = blocktankState.orders,
-                cjitEntries = blocktankState.cjitEntries,
-                info = blocktankState.info,
-            )
-
-            json.encodeToString(payload).toByteArray()
-        }
+        BackupCategory.BLOCKTANK -> throw AppError("Blocktank orders are only restored from older backups")
 
         BackupCategory.ACTIVITY -> json.encodeToString(getActivityBackupPayload()).toByteArray()
 
@@ -1644,7 +1634,7 @@ class BackupRepo @Inject constructor(
     fun scheduleFullBackup() {
         Logger.debug("Scheduling backups for all categories", context = TAG)
         BackupCategory.entries
-            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
             .forEach {
                 scheduleBackup(it, skipUnchangedActivity = false)
             }
@@ -1754,7 +1744,8 @@ class BackupRepo @Inject constructor(
 
         /**
          * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
-         * out: reading its timestamp downloads data that can reach several MB.
+         * out: reading its timestamp downloads data that can reach several MB. [BackupCategory.BLOCKTANK] stays in, no
+         * longer uploaded: a wallet whose newest backup holds its old orders still restores from VSS.
          */
         internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
             it != BackupCategory.LIGHTNING_CONNECTIONS &&
