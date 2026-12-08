@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- What the phone app looks for to tell a watch with Bitkit from one without. Play services reads this array by
+         name, so nothing in the code refers to it: res/raw/keep.xml keeps it through resource shrinking. -->
+    <string-array name="android_wear_capabilities" translatable="false">
+        <item>bitkit_watch_v1</item>
+    </string-array>
+</resources>

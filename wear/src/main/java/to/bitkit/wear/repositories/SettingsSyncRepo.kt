@@ -11,6 +11,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.ElapsedClock
+import to.bitkit.wear.data.PhoneStateSink
+import to.bitkit.wear.data.PhoneStateSource
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
@@ -31,7 +33,8 @@ import kotlin.time.Duration.Companion.seconds
 /**
  * Imports the phone's settings from its backup on VSS, which the watch can read because it holds the same seed. It
  * only reads: see [PhoneBackupReader]. The watch adopts the units, the currency and QuickPay, and sets none of them
- * itself.
+ * itself. What it read goes to the [PhoneStateSink], which the paired phone's live push feeds too and which decides
+ * which of the two holds.
  */
 @Singleton
 class SettingsSyncRepo internal constructor(
@@ -39,6 +42,7 @@ class SettingsSyncRepo internal constructor(
     private val seedStore: SeedStore,
     private val backupReader: PhoneBackupReader,
     private val settingsStore: SettingsStore,
+    private val sink: PhoneStateSink,
     private val sparkService: WatchSparkService,
     private val walletRepo: WalletRepo,
     private val clock: ElapsedClock,
@@ -66,6 +70,7 @@ class SettingsSyncRepo internal constructor(
         seedStore: SeedStore,
         backupReader: PhoneBackupReader,
         settingsStore: SettingsStore,
+        sink: PhoneStateSink,
         sparkService: WatchSparkService,
         walletRepo: WalletRepo,
         clock: ElapsedClock,
@@ -74,6 +79,7 @@ class SettingsSyncRepo internal constructor(
         seedStore,
         backupReader,
         settingsStore,
+        sink,
         sparkService,
         walletRepo,
         clock,
@@ -122,22 +128,23 @@ class SettingsSyncRepo internal constructor(
         val seed = seedStore.load().getOrThrow()
         val backup = withTimeoutOrNull(READ_TIMEOUT) { readWhileReady(seed) } ?: throw SettingsSyncError.Timeout()
         val parsed = backup.fold(
-            onSuccess = { bytes -> runSuspendCatching { bytes?.let { PhoneSettingsParser.parse(it) } } },
+            onSuccess = { bytes -> runSuspendCatching { bytes?.let { PhoneSettingsParser.parseBackup(it) } } },
             onFailure = { if (it is PhoneBackupUnreadable) Result.failure(it) else throw it },
         )
-        val settings = parsed.getOrNull()
+        val phoneBackup = parsed.getOrNull()
         when {
             parsed.isFailure -> {
                 Logger.warn("Failed to read the phone's settings backup", parsed.exceptionOrNull(), context = TAG)
-                settingsStore.clearQuickPay()
+                sink.onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
             }
-            settings == null -> {
+            phoneBackup == null -> {
                 Logger.info("Found no settings backup of the phone", context = TAG)
-                settingsStore.clearQuickPay()
+                sink.onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
             }
             else -> {
-                settingsStore.applyPhoneSettings(settings, nowMs())
-                Logger.info("Imported the phone's settings", context = TAG)
+                val source = PhoneStateSource.Backup(phoneBackup.createdAtMs)
+                val isApplied = sink.applySettings(phoneBackup.settings, source, nowMs())
+                Logger.info("Imported the phone's settings, applied '$isApplied'", context = TAG)
             }
         }
         lastRead = wipeToken to clock.nowMs()

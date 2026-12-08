@@ -137,4 +137,12 @@ class LaunchRequestTest {
 
     private fun fromTag(data: String?, texts: List<String>? = null) =
         LaunchRequest.from(NfcAdapter.ACTION_NDEF_DISCOVERED, data, open = null, tagTexts = texts)
+
+    @Test
+    fun `the phone's pair link asks for the pair screen, in any case`() {
+        assertEquals(LaunchRequest.Pair, LaunchRequest.from(Intent.ACTION_VIEW, "bitkitwear://pair", open = null))
+        assertEquals(LaunchRequest.Pair, LaunchRequest.from(Intent.ACTION_VIEW, "BITKITWEAR://PAIR", open = null))
+        assertNull(LaunchRequest.from(Intent.ACTION_VIEW, "bitkitwear://other", open = null))
+        assertNull(LaunchRequest.from(Intent.ACTION_MAIN, "bitkitwear://pair", open = null))
+    }
 }

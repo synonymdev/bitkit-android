@@ -1,0 +1,28 @@
+<journey name="wear pair receive wallet pin">
+  <description>
+    Sending the wallet to a watch asks for the phone's PIN first. Leaving the PIN screen, by the system Back or by
+    its back arrow, sends nothing and returns to the code with the pairing still running: the watch keeps waiting
+    and stays without a wallet. Entering the PIN sends it. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket. Phone: a dev build with a wallet
+    and the PIN 1111 set with biometrics off (Settings › Security › PIN Code), so the check is the PIN pad and not
+    the fingerprint prompt, on Home. Watch: Fresh app, on onboarding.
+
+    Timing: a pairing lasts at most 90 s from the phone's Pair Watch tap, and everything up to the PIN entry runs
+    inside one. Read each screen once and move on; a run that was too slow ends on "Pairing timed out."
+    (`PairedWatchPairError`) and is started again from a Fresh app on the watch.
+  </description>
+  <actions>
+    <action>On the watch, tap From phone (tag "WatchOnboardingFromPhone")</action>
+    <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchCode", then tap Match on the watch (tag "WatchPairConfirm")</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") and verify the PIN pad is listed (tag "N1")</action>
+    <action>Press Back on the phone and verify "PairedWatchCode" is listed again, and neither "PairedWatchPairDone" nor "PairedWatchPairError"</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") again, then the PIN pad's back arrow (tag "NavigationBack"), and verify "PairedWatchCode" is listed again</action>
+    <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists no seed file</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") again</action>
+    <action>Enter the PIN: tap "N1" four times</action>
+    <action>Wait up to 20 s until the phone lists "PairedWatchPairDone"</action>
+    <action>Wait up to 15 s until the watch lists "WatchHomePager"</action>
+  </actions>
+</journey>

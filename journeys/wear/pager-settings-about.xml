@@ -1,7 +1,7 @@
 <journey name="wear pager settings about">
   <description>
-    Swiping left on Balance shows the Settings page; About shows the app version and network; swipe-to-dismiss returns
-    to Settings and a swipe right returns to Balance. Emulator and physical watch.
+    Swiping left three times from Balance, past Receive and Activity, shows the Settings page; About shows the app version and network; swipe-to-dismiss returns
+    to Settings and three swipes right return to Balance. Emulator and physical watch.
 
     Precondition: Restored wallet, see journeys/wear/README.md › Restored wallet. Backend: hosted regtest. Gestures are
     in README › Watch gestures. Read the screen size once with `adb shell wm size` and use the swipe written for it:
@@ -11,7 +11,7 @@
   </description>
   <actions>
     <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
-    <action>Swipe the pager left: on a 454 px screen `adb shell input swipe 400 227 60 227 300`, on a 384 px screen `adb shell input swipe 340 192 50 192 300`</action>
+    <action>Swipe the pager left three times, past Receive and Activity: each time, on a 454 px screen `adb shell input swipe 400 227 60 227 300`, on a 384 px screen `adb shell input swipe 340 192 50 192 300`</action>
     <action>Verify the Settings page: About (tag "WatchSettingsAbout") is listed</action>
     <action>Tap About (tag "WatchSettingsAbout")</action>
     <action>Run `adb shell dumpsys package to.bitkit.dev | grep -E 'versionName|versionCode'` and note both values</action>
@@ -19,7 +19,7 @@
     <action>Verify "WatchAboutNetwork" reads "regtest"</action>
     <action>Swipe to dismiss from the left edge: on a 454 px screen `adb shell input swipe 20 227 400 227 300`, on a 384 px screen `adb shell input swipe 15 192 340 192 300`</action>
     <action>Verify the Settings page again: "WatchSettingsAbout" is listed</action>
-    <action>Swipe the pager right: on a 454 px screen `adb shell input swipe 100 227 420 227 300`, on a 384 px screen `adb shell input swipe 85 192 355 192 300`</action>
+    <action>Swipe the pager right three times: each time, on a 454 px screen `adb shell input swipe 100 227 420 227 300`, on a 384 px screen `adb shell input swipe 85 192 355 192 300`</action>
     <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
   </actions>
 </journey>
