@@ -182,6 +182,8 @@ class LightningNodeService : Service() {
                 activityManager.appTasks.forEach { it.finishAndRemoveTask() }
                 // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
                 nodeServiceFgState.setForegroundServiceRunning(false)
+                // A later start command on this instance starts the node again.
+                hasStartedNode = false
                 serviceScope.launch { lightningRepo.stop() }
             }
 
@@ -241,6 +243,8 @@ class LightningNodeService : Service() {
         stopForegroundService(startId)
         // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
         nodeServiceFgState.setForegroundServiceRunning(false)
+        // A later start command on this instance starts the node again.
+        hasStartedNode = false
         stopNodeIfBackgrounded()
         super.onTimeout(startId, fgsType)
     }

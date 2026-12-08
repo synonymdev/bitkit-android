@@ -110,9 +110,9 @@ class WalletViewModel @Inject constructor(
     /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
     private var isStartQueued = false
 
-    /** Whether a migration's node start yielded because the app was off screen. */
+    /** Whether the migration's own node start ended, started or not; none may run alongside it before. */
     @Volatile
-    private var isMigrationStartYielded = false
+    private var hasMigrationStartEnded = false
 
     /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
     @Volatile
@@ -437,7 +437,10 @@ class WalletViewModel @Inject constructor(
                     pendingWalletStart = true
                     return@runSuspendCatching
                 }
-                startNode(0).onFailure { if (it is NodeStartYieldedToStopError) isMigrationStartYielded = true }
+                val result = startNode(0)
+                hasMigrationStartEnded = true
+                // The loader's foreground may have come before this start ended, so it is not waited for.
+                if (result.exceptionOrNull() is NodeStartYieldedToStopError && isAppOnScreen()) start()
             } else {
                 migrationService.setShowingMigrationLoading(false)
             }
@@ -753,12 +756,12 @@ class WalletViewModel @Inject constructor(
     }
 
     /**
-     * Starts the node a migration left unstarted because the app was off screen. The migration loader hides the
-     * wallet screen whose foreground starts the node, so the loader calls this on its own foreground.
+     * Starts the node a migration left unstarted, as its start does when the app is off screen. The migration loader
+     * hides the wallet screen whose foreground starts the node, so the loader calls this on each of its own.
      */
-    fun startAfterMigrationYield() {
-        if (!isMigrationStartYielded) return
-        isMigrationStartYielded = false
+    fun startAfterMigration() {
+        if (!hasMigrationStartEnded) return
+        if (lightningState.value.nodeLifecycleState.isRunningOrStarting()) return
         start()
     }
 

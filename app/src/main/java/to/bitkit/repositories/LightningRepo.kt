@@ -3758,8 +3758,14 @@ class LightningRepo @Inject constructor(
             } else {
                 // Outside a server change, so none can begin between this reading and the stop it counts.
                 configChangeMutex.withLock {
+                    // A stop since the caller's reading wins before this restart stops anything: the node may be
+                    // one a server change started since.
+                    if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                        Logger.info("Skipped restart because a stop was requested", context = TAG)
+                        return@withContext Result.failure(NodeStartYieldedToStopError(null))
+                    }
                     // One more than now is this restart's own stop; any other count means another was requested.
-                    stopRequests = (stopRequestsSeen ?: stopRequestCount.get()) + 1
+                    stopRequests = stopRequestCount.get() + 1
                     stop()
                 }
             }

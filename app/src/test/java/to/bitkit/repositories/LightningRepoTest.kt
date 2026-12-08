@@ -1318,6 +1318,52 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(listOf(true), duringSetup)
     }
 
+    // The caller checked its own conditions after this reading, so a stop since then wins too
+    @Test
+    fun `a start told to keep pending stops yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+
+        val result = sut.start(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
+    @Test
+    fun `a start retry yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()) }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+    }
+
+    // The node may be one a server change started since, which this restart must not stop
+    @Test
+    fun `a restart told to keep pending stops yields without stopping to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+        clearInvocations(lightningService)
+
+        val result = sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { stop() }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
     @Test
     fun `a node built for the server the last start reached keeps the chain source reached`() = test {
         stubNodeForRestart()

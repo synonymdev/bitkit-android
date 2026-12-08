@@ -204,6 +204,33 @@ class LightningNodeServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start action starts the node again after the stop action`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(LightningNodeService.ACTION_STOP_SERVICE_AND_APP), 0, STOP_START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun `start action starts the node again after the foreground service timeout`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onTimeout(TIMEOUT_START_ID, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
     fun `start action starts the node again after its start yielded to a stop`() = test {
         lightningRepo.stub {
             on {

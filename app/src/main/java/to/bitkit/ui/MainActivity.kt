@@ -193,7 +193,7 @@ class MainActivity : FragmentActivity() {
                         val lifecycle = LocalLifecycleOwner.current.lifecycle
                         DisposableEffect(lifecycle) {
                             val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_START) walletViewModel.startAfterMigrationYield()
+                                if (event == Lifecycle.Event.ON_START) walletViewModel.startAfterMigration()
                             }
                             lifecycle.addObserver(observer)
                             onDispose { lifecycle.removeObserver(observer) }

@@ -1910,42 +1910,105 @@ class WalletViewModelTest : BaseUnitTest() {
         }
     }
 
-    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
-    @Test
-    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
-        advanceUntilIdle()
+    private suspend fun stubRnMigration() {
         whenever(migrationService.isMigrationChecked()).thenReturn(false)
         whenever(migrationService.hasRNWalletData()).thenReturn(true)
         stubWalletExists()
         stubSuccessfulNodeStart(lightningRepo)
+    }
+
+    private fun migratingViewModel() = WalletViewModel(
+        context = context,
+        bgDispatcher = testDispatcher,
+        walletRepo = walletRepo,
+        lightningRepo = lightningRepo,
+        settingsStore = settingsStore,
+        backupRepo = backupRepo,
+        blocktankRepo = blocktankRepo,
+        pubkyRepo = pubkyRepo,
+        migrationService = migrationService,
+        connectivityRepo = connectivityRepo,
+        connectionRecovery = connectionRecovery,
+        pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+        nodeServiceFgState = nodeServiceFgState,
+        sparkRepo = sparkRepo,
+    )
+
+    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
+    @Test
+    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
+        stubRnMigration()
         App.currentActivity?.onActivityStopped(activity)
 
-        val viewModel = WalletViewModel(
-            context = context,
-            bgDispatcher = testDispatcher,
-            walletRepo = walletRepo,
-            lightningRepo = lightningRepo,
-            settingsStore = settingsStore,
-            backupRepo = backupRepo,
-            blocktankRepo = blocktankRepo,
-            pubkyRepo = pubkyRepo,
-            migrationService = migrationService,
-            connectivityRepo = connectivityRepo,
-            connectionRecovery = connectionRecovery,
-            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
-            nodeServiceFgState = nodeServiceFgState,
-            sparkRepo = sparkRepo,
-        )
+        val viewModel = migratingViewModel()
         advanceUntilIdle()
         verifyNodeNotStarted(lightningRepo)
 
         App.currentActivity?.onActivityStarted(activity)
-        viewModel.startAfterMigrationYield()
+        viewModel.startAfterMigration()
         advanceUntilIdle()
-        verifyNodeStarts(1)
 
-        viewModel.startAfterMigrationYield()
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `rn local migration start left off screen twice runs on the loader's foreground after`() = test {
+        stubRnMigration()
+        App.currentActivity?.onActivityStopped(activity)
+        val viewModel = migratingViewModel()
         advanceUntilIdle()
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 1) App.currentActivity?.onActivityStopped(activity)
+            null
+        }
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+        verifyNodeNotStarted(lightningRepo)
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `the loader's foreground starts nothing while the rn local migration runs`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeNotStarted(lightningRepo)
+        verify(lightningRepo, never()).cancelPendingStop()
+
+        finishMigration.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    // The loader's foreground can come before the migration's start ends, and no other follows it
+    @Test
+    fun `rn local migration start that yields as the app returns to the screen runs again`() = test {
+        stubRnMigration()
+        App.currentActivity?.onActivityStopped(activity)
+        var unlocks = 0
+        whenever(migrationService.unlockChannelMigration()).thenAnswer {
+            if (unlocks++ == 0) App.currentActivity?.onActivityStarted(activity)
+            Unit
+        }
+
+        migratingViewModel()
+        advanceUntilIdle()
+
         verifyNodeStarts(1)
     }
 
