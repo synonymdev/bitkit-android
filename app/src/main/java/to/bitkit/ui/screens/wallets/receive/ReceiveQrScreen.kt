@@ -93,6 +93,7 @@ import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.shared.util.shareQrCode
 import to.bitkit.ui.shared.util.shareText
 import to.bitkit.ui.theme.AppShapes
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 
@@ -906,7 +907,8 @@ fun CopyAddressCard(
         Caption13Up(text = title, color = Colors.White64)
         VerticalSpacer(16.dp)
         BodyS(
-            text = (body ?: address),
+            text = body ?: address,
+            style = AppTextStyles.BodyS.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = testTag?.let { Modifier.testTag(it) } ?: Modifier

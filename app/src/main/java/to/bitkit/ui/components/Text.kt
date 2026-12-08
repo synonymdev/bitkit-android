@@ -494,9 +494,11 @@ fun BodyS(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     letterSpacing: TextUnit = TextUnit.Unspecified,
+    style: TextStyle = AppTextStyles.BodyS,
 ) {
     BodyS(
         text = AnnotatedString(text),
+        style = style,
         letterSpacing = letterSpacing,
         color = color,
         textAlign = textAlign,
@@ -515,10 +517,11 @@ fun BodyS(
     maxLines: Int = Int.MAX_VALUE,
     overflow: TextOverflow = TextOverflow.Clip,
     letterSpacing: TextUnit = TextUnit.Unspecified,
+    style: TextStyle = AppTextStyles.BodyS,
 ) {
     Text(
         text = text,
-        style = AppTextStyles.BodyS.merge(
+        style = style.merge(
             letterSpacing = letterSpacing,
             color = color,
             textAlign = textAlign,

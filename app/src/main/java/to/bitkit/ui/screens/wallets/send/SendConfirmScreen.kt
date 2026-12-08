@@ -97,6 +97,7 @@ import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberBiometricAuthSupported
@@ -704,6 +705,9 @@ private fun OnChainDetails(
                         text = uiState.address,
                         maxLines = 1,
                         overflow = TextOverflow.MiddleEllipsis,
+                        style = AppTextStyles.BodySSB.copy(
+                            fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES,
+                        ),
                         modifier = Modifier
                             .height(28.dp)
                             .wrapContentHeight(Alignment.CenterVertically)
