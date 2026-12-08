@@ -1,5 +1,6 @@
 package to.bitkit.ui.sheets.hardware
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,13 +60,22 @@ fun HwPairedSheet(
     HwPairedContent(
         uiState = uiState,
         header = stringResource(uiState.vendor.pairedHeaderRes()).withAccent(accentColor = Colors.Blue),
-        text = stringResource(R.string.hardware__paired_text),
+        text = stringResource(pairedTextRes(isPassphraseWallet = false, balanceSats = uiState.balanceSats)),
         screenTag = "HardwareWalletPairedScreen",
         onLabelChange = onLabelChange,
         onPassphrase = onPassphrase,
         onFinish = onFinish,
         modifier = modifier
     )
+}
+
+/** The found-funds copy only when there are funds: an empty wallet gets copy that does not claim any were found. */
+@StringRes
+internal fun pairedTextRes(isPassphraseWallet: Boolean, balanceSats: ULong): Int = when {
+    isPassphraseWallet && balanceSats == 0uL -> R.string.hardware__passphrase_paired_text_empty
+    isPassphraseWallet -> R.string.hardware__passphrase_paired_text
+    balanceSats == 0uL -> R.string.hardware__paired_text_empty
+    else -> R.string.hardware__paired_text
 }
 
 /**

@@ -1430,6 +1430,7 @@
     <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nсопряжён</string>
     <string name="hardware__paired_label">Пометить Средства</string>
     <string name="hardware__paired_text">Bitkit нашёл средства на вашем устройстве и добавил их к вашему балансу.</string>
+    <string name="hardware__paired_text_empty">Ваше устройство сопряжено. Средства, полученные на него, появятся в вашем балансе.</string>
     <string name="hardware__paired_title">Устройство Подключено</string>
     <string name="hardware__pairing_text">Введите 6-значный код, показанный на аппаратном устройстве.</string>
     <string name="hardware__pairing_title">Сопряжение Устройства</string>
@@ -1440,6 +1441,7 @@
     <string name="hardware__passphrase_mismatch">Эта кодовая фраза открывает другой кошелёк. Введите ту, с которой вы сопрягли этот кошелёк.</string>
     <string name="hardware__passphrase_paired_header">Кодовая фраза: &lt;accent&gt;средства найдены&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit нашёл средства, защищённые кодовой фразой, и добавил их к балансу вашего кошелька.</string>
+    <string name="hardware__passphrase_paired_text_empty">Средства, защищённые этой кодовой фразой, пока не найдены. Полученные средства появятся в балансе вашего кошелька.</string>
     <string name="hardware__passphrase_sign_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло подписать транзакцию.</string>
     <string name="hardware__passphrase_text">Если у вас есть средства, защищённые кодовой фразой, введите её ниже, чтобы также добавить эти средства к балансу кошелька.</string>
     <string name="hardware__passphrase_verify_address_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло показать адрес получения для проверки.</string>

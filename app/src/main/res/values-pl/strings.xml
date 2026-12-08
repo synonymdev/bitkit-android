@@ -1414,6 +1414,7 @@
     <string name="hardware__paired_header_jade">Sparowano\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">Oznacz środki</string>
     <string name="hardware__paired_text">Bitkit znalazł środki na Twoim urządzeniu i dodał je do Twojego salda.</string>
+    <string name="hardware__paired_text_empty">Twoje urządzenie jest sparowane. Środki, które na nie otrzymasz, pojawią się w Twoim saldzie.</string>
     <string name="hardware__paired_title">Urządzenie połączone</string>
     <string name="hardware__pairing_text">Wprowadź 6-cyfrowy kod wyświetlony na urządzeniu sprzętowym.</string>
     <string name="hardware__pairing_title">Sparuj urządzenie</string>
@@ -1424,6 +1425,7 @@
     <string name="hardware__passphrase_mismatch">To hasło otwiera inny portfel. Wprowadź to, z którym sparowano ten portfel.</string>
     <string name="hardware__passphrase_paired_header">Hasło: &lt;accent&gt;znaleziono środki&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit znalazł środki chronione hasłem i dodał je do salda Twojego portfela.</string>
+    <string name="hardware__passphrase_paired_text_empty">Nie znaleziono jeszcze środków chronionych tym hasłem. Środki, które otrzymasz, pojawią się w saldzie Twojego portfela.</string>
     <string name="hardware__passphrase_sign_text">Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło podpisać transakcję.</string>
     <string name="hardware__passphrase_text">Jeśli masz środki chronione hasłem, wprowadź je poniżej, aby również dodać te środki do salda portfela.</string>
     <string name="hardware__passphrase_verify_address_text">Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło wyświetlić adres odbiorczy do weryfikacji.</string>
