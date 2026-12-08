@@ -214,6 +214,10 @@ class LightningRepo @Inject constructor(
     /** Counts [stop] calls, so a start can tell a stop ran since its caller checked. */
     private val stopRequestCount = AtomicLong(0)
     private val pendingStopLock = Any()
+
+    /** The Electrum server the last node start reached, null once a start fails. */
+    @Volatile
+    private var reachedChainSourceUrl: String? = null
     private val lifecycleMutex = Mutex()
 
     /** Starts called and not returned yet, also while one waits for a stop to finish or between its retries. */
@@ -440,6 +444,9 @@ class LightningRepo @Inject constructor(
             channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
             shouldCancelPendingStop = shouldCancelPendingStop,
+            // A caller that keeps pending stops yields to any stop requested from here on.
+            stopRequestsSeen = stopRequestCount.get().takeUnless { shouldCancelPendingStop },
+            yieldsToPendingStop = !shouldCancelPendingStop,
         )
     }
 
@@ -463,7 +470,7 @@ class LightningRepo @Inject constructor(
         shouldValidateGraph: Boolean = true,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
-        isRetry: Boolean = false,
+        yieldsToPendingStop: Boolean = false,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (_isRecoveryMode.value) {
             return@withContext Result.failure(RecoveryModeError())
@@ -486,7 +493,7 @@ class LightningRepo @Inject constructor(
         val result = lifecycleMutex.withLock {
             if (isWiping) return@withLock Result.failure(WipeInProgressError())
             // A stop that ran since the caller checked wins, including one that found the node already stopped.
-            if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+            if (isStopRequestedSince(stopRequestsSeen, yieldsToPendingStop)) {
                 Logger.info("Skipped start because a stop was requested", context = TAG)
                 return@withLock Result.failure(NodeStartYieldedToStopError(null))
             }
@@ -507,7 +514,8 @@ class LightningRepo @Inject constructor(
             }
 
             runCatching {
-                _lightningState.update { startingState(it, isConfigChange) }
+                val chainSourceUrl = chainSourceUrl(customServerUrl)
+                _lightningState.update { startingState(it, chainSourceUrl) }
 
                 // Setup if needed
                 if (lightningService.node == null) {
@@ -536,18 +544,21 @@ class LightningRepo @Inject constructor(
                     return@withLock Result.failure(NodeStartYieldedToStopError(null))
                 }
 
-                // The app left the screen while the retry built its node, and Android blocks a backgrounded app's
+                // The app left the screen while this start built its node, and Android blocks a backgrounded app's
                 // network. The pending stop releases the node; a foreground that cancels that stop starts it.
-                yieldBuiltRetryToStop(isRetry, isConfigChange, initialLifecycleState)?.let { return@withLock it }
+                yieldBuiltNodeToStop(yieldsToPendingStop, isConfigChange, initialLifecycleState)
+                    ?.let { return@withLock it }
 
                 if (lightningService.status?.isRunning == true) {
                     Logger.info("LDK node already running", context = TAG)
                     return@withLock adoptRunningNode()
                 }
 
+                reachedChainSourceUrl = null
                 _lightningState.update { it.copy(isConnectingChainSource = true, hasChainSourceConnected = false) }
                 try {
                     lightningService.start(timeout, ::onEvent)
+                    reachedChainSourceUrl = chainSourceUrl
                     _lightningState.update { it.copy(hasChainSourceConnected = true) }
                 } finally {
                     _lightningState.update { it.copy(isConnectingChainSource = false) }
@@ -642,7 +653,7 @@ class LightningRepo @Inject constructor(
                 channelMigration = channelMigration,
                 shouldValidateGraph = shouldValidateGraph,
                 shouldCancelPendingStop = false,
-                isRetry = true,
+                yieldsToPendingStop = true,
             )
         }
 
@@ -659,19 +670,25 @@ class LightningRepo @Inject constructor(
                 shouldValidateGraph = false, // Prevent infinite loop
                 shouldCancelPendingStop = shouldCancelPendingStop,
                 stopRequestsSeen = stopRequestsAtStart,
+                yieldsToPendingStop = yieldsToPendingStop,
             )
         }
 
         result
     }
 
-    private suspend fun yieldBuiltRetryToStop(
-        isRetry: Boolean,
+    private fun isStopRequestedSince(stopRequestsSeen: Long?, yieldsToPendingStop: Boolean): Boolean {
+        if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) return true
+        return yieldsToPendingStop && pendingStopJob.get() != null
+    }
+
+    private suspend fun yieldBuiltNodeToStop(
+        yieldsToPendingStop: Boolean,
         isConfigChange: Boolean,
         initialLifecycleState: NodeLifecycleState,
     ): Result<Unit>? {
-        if (!isRetry || pendingStopJob.get() == null) return null
-        Logger.info("Skipped start retry because a stop was requested during setup", context = TAG)
+        if (!yieldsToPendingStop || pendingStopJob.get() == null) return null
+        Logger.info("Skipped start because a stop was requested during setup", context = TAG)
         if (isConfigChange) releaseUnsavedConfigNode()
         _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
         return Result.failure(NodeStartYieldedToStopError(null))
@@ -961,10 +978,14 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    // A changed server has not been reached yet, whatever the last start reached.
-    private fun startingState(previous: LightningState, isConfigChange: Boolean) = previous.copy(
+    private suspend fun chainSourceUrl(customServerUrl: String?): String? =
+        customServerUrl ?: runSuspendCatching { settingsStore.data.first().electrumServer }.getOrNull()
+
+    // A server other than the one the last start reached has not been reached yet.
+    private fun startingState(previous: LightningState, chainSourceUrl: String?) = previous.copy(
         nodeLifecycleState = NodeLifecycleState.Starting,
-        hasChainSourceConnected = previous.hasChainSourceConnected && !isConfigChange,
+        hasChainSourceConnected = previous.hasChainSourceConnected &&
+            chainSourceUrl != null && chainSourceUrl == reachedChainSourceUrl,
     )
 
     private fun stoppedState(previous: LightningState) = LightningState(
@@ -3703,6 +3724,8 @@ class LightningRepo @Inject constructor(
     ): Result<Unit> = withContext(bgDispatcher) {
         whileStartPending {
             Logger.info("Restarting node", context = TAG)
+            // One more than now is this restart's own stop; any other count means another stop was requested.
+            val stopRequests = (stopRequestCount.get() + 1).takeUnless { shouldCancelPendingStop }
             stop().onFailure {
                 Logger.error("Failed to stop node during restart", it, context = TAG)
                 return@withContext Result.failure(it)
@@ -3711,6 +3734,8 @@ class LightningRepo @Inject constructor(
                 walletIndex = walletIndex,
                 channelMigration = channelMigration,
                 shouldCancelPendingStop = shouldCancelPendingStop,
+                stopRequestsSeen = stopRequests,
+                yieldsToPendingStop = !shouldCancelPendingStop,
             ).onFailure {
                 if (it is NodeStartYieldedToStopError) {
                     Logger.info("Deferred node restart to a requested stop", context = TAG)

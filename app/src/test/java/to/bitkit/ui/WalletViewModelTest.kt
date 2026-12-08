@@ -891,6 +891,39 @@ class WalletViewModelTest : BaseUnitTest() {
         assertNull(sut.connectionStartupError.value)
     }
 
+    // A stop deferred before the foreground can stop the node past cancelling, so the foreground's start must run
+    @Test
+    fun `a foreground start asked for during a start that then succeeds runs after it`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            finishStart.await()
+            Result.success(Unit)
+        }
+
+        sut.start()
+        startEntered.await()
+        sut.stop()
+        sut.start()
+        finishStart.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+    }
+
+    @Test
+    fun `a start that succeeds with no foreground start asked for meanwhile runs once`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
     @Test
     fun `a start that yields to a stop does not run again while the app stays in the background`() = test {
         stubWalletExists()
@@ -1603,7 +1636,7 @@ class WalletViewModelTest : BaseUnitTest() {
 
         verifyNodeNotStarted(lightningRepo)
         val migration = argumentCaptor<ChannelDataMigration>()
-        verify(lightningRepo).restartNode(migration.capture(), eq(0), any())
+        verify(lightningRepo).restartNode(migration.capture(), eq(0), eq(false))
         assertEquals(listOf(1.toUByte()), migration.firstValue.channelManager)
         assertEquals(listOf(listOf(2.toUByte())), migration.firstValue.channelMonitors)
         inOrder(migrationService) {

@@ -1136,24 +1136,36 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a start told to keep pending stops leaves a stop deferred before it to stop the node`() = test {
+    fun `a start told to keep pending stops yields to a stop deferred before it`() = test {
         stubNodeForRestart()
         sut.stopDebounced()
 
         val result = sut.start(shouldCancelPendingStop = false)
 
-        assertTrue(result.isSuccess)
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
         verify(nodeStopWork, never()).cancel()
 
         testScheduler.advanceUntilIdle()
 
-        verify(lightningService).stop()
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // The deferred stop found nothing to stop, so a start after it would leave the node running in the background
+    @Test
+    fun `a start told to keep pending stops yields to a deferred stop that already ran`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+        testScheduler.advanceUntilIdle()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
     }
 
     @Test
-    fun `a restart told to keep pending stops leaves a stop deferred during its own stop to stop the node`() = test {
+    fun `a restart told to keep pending stops yields to a stop deferred during its own stop`() = test {
         stubNodeForRestart()
         var stops = 0
         whenever { lightningService.stop() }.thenAnswer {
@@ -1163,13 +1175,58 @@ class LightningRepoTest : BaseUnitTest() {
 
         val result = sut.restartNode(shouldCancelPendingStop = false)
 
-        assertTrue(result.isSuccess)
-        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
 
         testScheduler.advanceUntilIdle()
 
-        assertEquals(2, stops)
-        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a start that keeps pending stops starts the node when none was requested`() = test {
+        stubNodeForRestart()
+
+        assertTrue(sut.start(shouldCancelPendingStop = false).isSuccess)
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false).isSuccess)
+
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a node built for the server the last start reached keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+        sut.stop()
+        sut.start(customRgsServerUrl = "https://rgs.example")
+        sut.stop()
+        sut.start(customServerUrl = "ssl://other.example:50002")
+
+        assertEquals(listOf(false, true, true, false), duringSetup)
+    }
+
+    @Test
+    fun `adopting a running node marks the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        whenever(status.isRunning).thenReturn(true)
+        whenever(lightningService.status).thenReturn(status)
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+
+        sut.start()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
     }
 
     @Test

@@ -787,7 +787,13 @@ class WalletViewModel @Inject constructor(
         // Null when the start waits for the network or was cancelled.
         val error = (result ?: return).exceptionOrNull()
         when {
-            error == null -> startFailureCount.set(0)
+            error == null -> {
+                startFailureCount.set(0)
+                // A foreground asked for a start while this one ran. A stop deferred before it may stop this
+                // start's node past cancelling, and starting a node that runs is skipped.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
+            }
+
             // A start that yielded to a background stop runs again on the next foreground, or now when that
             // foreground came while it still ran.
             error is NodeStartYieldedToStopError -> if (isQueued && !isStopRequested) launchStart(walletIndex)
