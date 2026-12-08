@@ -50,6 +50,14 @@ object LinkGuards {
         peer?.takeIf { it.dayKey == dayKey }?.spentCents?.coerceIn(0, MAX_CENTS) ?: 0
 
     /**
+     * [peerCents] for a reader that [isPaired]: a paired peer whose count has not arrived yet, as right after the
+     * pairing or when its document was lost, may already have spent the day's limit, so its count fills the day
+     * ([MAX_CENTS]) and QuickPay asks for the confirmation until one arrives. Without a pairing there is no peer.
+     */
+    fun pairedPeerCents(isPaired: Boolean, peer: QuickPayDoc?, dayKey: String): Long =
+        if (isPaired && peer == null) MAX_CENTS else peerCents(peer, dayKey)
+
+    /**
      * The peer's open send of the invoice with [paymentHash] that still counts, or null. One counts until the peer
      * drops it, unless Spark's own list shows its attempt failed ([failedIds], the ids of failed payments, which are
      * the keys they went out under) or it [isStale]. The start bounds every open send, so its invoice's expiry

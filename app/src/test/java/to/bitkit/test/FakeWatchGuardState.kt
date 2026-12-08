@@ -9,6 +9,7 @@ class FakeWatchGuardState : WatchGuardState {
     var invoices: Set<String> = emptySet()
     var quickPay: QuickPayDoc? = null
     var sends: List<OpenSend> = emptyList()
+    var isPaired = false
     var failure: Throwable? = null
 
     override suspend fun hasWatchInvoice(paymentHash: String, now: Long): Boolean {
@@ -24,5 +25,10 @@ class FakeWatchGuardState : WatchGuardState {
     override suspend fun watchSends(): List<OpenSend> {
         failure?.let { throw it }
         return sends
+    }
+
+    override suspend fun isWatchPaired(): Boolean {
+        failure?.let { throw it }
+        return isPaired
     }
 }

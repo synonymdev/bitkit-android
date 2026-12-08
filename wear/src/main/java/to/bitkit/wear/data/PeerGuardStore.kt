@@ -38,6 +38,9 @@ interface PeerGuardStore {
     /** The phone's last QuickPay count, or null when none arrived. */
     suspend fun quickPay(): QuickPayDoc?
 
+    /** Whether a pairing exists, so a missing count is one that has not arrived rather than no phone at all. */
+    suspend fun isPaired(): Boolean
+
     /**
      * Replaces the phone's open sends with [sends], each one already known keeping its earlier start. A stored list
      * that cannot be decoded is replaced as if it were empty, so it never blocks the next one.
@@ -122,6 +125,8 @@ class SettingsPeerGuardStore internal constructor(
     }
 
     override suspend fun sends(): List<OpenSend> = paired()?.sends().orEmpty()
+
+    override suspend fun isPaired(): Boolean = paired() != null
 
     override suspend fun clear() {
         dataStore.edit {

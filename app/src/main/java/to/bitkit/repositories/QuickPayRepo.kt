@@ -989,9 +989,12 @@ class QuickPayRepo @Inject constructor(
         return notified
     }
 
-    /** What the paired watch spent on [day]; a count that cannot be read fills the day, so the user swipes. */
+    /**
+     * What the paired watch spent on [day]; a count that cannot be read, or that a paired watch has not sent yet,
+     * fills the day, so the user swipes.
+     */
     private suspend fun watchCents(day: String): Long = runSuspendCatching {
-        LinkGuards.peerCents(watchGuards.watchQuickPay(), day)
+        LinkGuards.pairedPeerCents(watchGuards.isWatchPaired(), watchGuards.watchQuickPay(), day)
     }.onFailure { Logger.warn("Failed to read the watch's QuickPay count", it, context = TAG) }
         .getOrDefault(LinkGuards.MAX_CENTS)
 

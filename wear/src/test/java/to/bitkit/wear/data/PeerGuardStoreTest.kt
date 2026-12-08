@@ -29,6 +29,7 @@ class FakePeerGuardStore : PeerGuardStore {
     var invoices = emptyList<PeerInvoice>()
     var quickPay: QuickPayDoc? = null
     var sends = emptyList<OpenSend>()
+    var isPaired = false
     var failure: Throwable? = null
 
     override suspend fun setInvoices(invoices: List<PeerInvoice>) = run { this.invoices = invoices }
@@ -50,6 +51,11 @@ class FakePeerGuardStore : PeerGuardStore {
     override suspend fun sends(): List<OpenSend> {
         failure?.let { throw it }
         return sends
+    }
+
+    override suspend fun isPaired(): Boolean {
+        failure?.let { throw it }
+        return isPaired
     }
 
     override suspend fun clear() {

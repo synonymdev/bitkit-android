@@ -21,6 +21,7 @@ import to.bitkit.wear.data.WatchSettings
 import to.bitkit.wear.models.QuickPayLimits
 import to.bitkit.wear.models.rate
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.QuickPayDoc
 import java.io.IOException
 import java.time.ZoneId
@@ -314,5 +315,15 @@ class QuickPayRepoTest : BaseUnitTest() {
 
         assertNull(sut.reserve(1uL))
         assertEquals(0L, spend.spentCents)
+    }
+
+    @Test
+    fun `a paired phone whose count has not arrived skips nothing, until its first count does`() = test {
+        phone.isPaired = true
+
+        assertNull(sut.reserve(1uL))
+
+        phone.quickPay = QuickPayDoc(LinkGuards.NO_DAY, 0)
+        assertNotNull(sut.reserve(1uL))
     }
 }

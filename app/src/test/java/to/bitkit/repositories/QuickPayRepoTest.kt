@@ -52,6 +52,7 @@ import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.QuickPayDoc
 import java.io.IOException
 import java.math.BigDecimal
@@ -641,6 +642,18 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertFalse(sut.canApply(1u).getOrThrow())
         assertNull(sut.reserveBound("a", 1u).getOrThrow())
     }
+
+    @Test
+    fun `a paired watch whose count has not arrived lets nothing skip the swipe, until its first count does`() =
+        test {
+            watchGuards.isPaired = true
+
+            assertFalse(sut.canApply(1u).getOrThrow())
+            assertNull(sut.reserveBound("a", 1u).getOrThrow())
+
+            watchGuards.quickPay = QuickPayDoc(LinkGuards.NO_DAY, 0)
+            assertTrue(sut.canApply(1u).getOrThrow())
+        }
 
     @Test
     fun `canApply is true under threshold and cap`() = test {

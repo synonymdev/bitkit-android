@@ -120,7 +120,7 @@ class QuickPayRepo internal constructor(
         val cents = fiatCents.setScale(0, RoundingMode.HALF_UP).toLong().coerceAtLeast(1L)
         val today = Instant.ofEpochMilli(nowMs()).atZone(zone()).toLocalDate().toString()
         val dayKey = spendStore.reserve(today, cents, quickPay.dailyCapCents) { day ->
-            LinkGuards.peerCents(peerGuardStore.quickPay(), day)
+            LinkGuards.pairedPeerCents(peerGuardStore.isPaired(), peerGuardStore.quickPay(), day)
         } ?: return null
         return QuickPayReservation(dayKey, cents)
     }

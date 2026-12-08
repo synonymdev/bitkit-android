@@ -369,6 +369,16 @@ class LinkGuardsTest {
     }
 
     @Test
+    fun `a paired peer's count that has not arrived fills the day, and no pairing counts nothing`() {
+        val day = "2026-11-28"
+
+        assertEquals(LinkGuards.MAX_CENTS, LinkGuards.pairedPeerCents(isPaired = true, peer = null, dayKey = day))
+        assertEquals(0, LinkGuards.pairedPeerCents(isPaired = false, peer = null, dayKey = day))
+        assertEquals(0, LinkGuards.pairedPeerCents(isPaired = true, QuickPayDoc(LinkGuards.NO_DAY, 0), day))
+        assertEquals(300, LinkGuards.pairedPeerCents(isPaired = true, QuickPayDoc(day, 300), day))
+    }
+
+    @Test
     fun `a peer's open send of the invoice is pending, in either case of its hash`() {
         val send = OpenSend("key-0", paymentHash = HASH_A.uppercase(), expiresAtSecs = NOW, startedAtSecs = NOW)
 

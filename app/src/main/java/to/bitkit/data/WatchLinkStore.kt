@@ -41,6 +41,9 @@ interface WatchGuardState {
     /** The watch's last QuickPay count, or null without a paired watch or before its first count. */
     suspend fun watchQuickPay(): QuickPayDoc?
 
+    /** Whether a watch is paired, so a missing count is one that has not arrived rather than no watch at all. */
+    suspend fun isWatchPaired(): Boolean
+
     /** The watch's open sends as it last listed them. */
     suspend fun watchSends(): List<OpenSend>
 }
@@ -84,6 +87,8 @@ class WatchLinkStore internal constructor(
     override suspend fun watchQuickPay(): QuickPayDoc? = paired()?.watchQuickPay
 
     override suspend fun watchSends(): List<OpenSend> = paired()?.watchSends.orEmpty()
+
+    override suspend fun isWatchPaired(): Boolean = paired() != null
 
     /** Replaces the watch's invoices with [invoices], leaving out the ones expired at [now]. */
     suspend fun setWatchInvoices(invoices: List<PeerInvoice>, now: Long) {
