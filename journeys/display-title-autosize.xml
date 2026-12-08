@@ -1,0 +1,16 @@
+<journey name="display titles auto-size">
+  <description>
+    Large display titles auto-size to preserve explicit line breaks instead of wrapping mid-line in
+    longer locales such as Dutch, while balance amounts stay fixed-size. Use a fresh onboarded
+    wallet with zero balance; no backend funds are required. Restores the original language at the
+    end.
+  </description>
+  <actions>
+    <action>From Home, open the menu (id "HeaderMenu") and Settings (id "DrawerSettings"), open Language (id "LanguageSettings"), and record the currently selected language</action>
+    <action>Select Nederlands and navigate back to Home</action>
+    <action>On the empty Home screen, verify from a screenshot that the empty-wallet display headline renders "OM TE BEGINNEN" on a single line (5 lines total) without wrapping mid-line</action>
+    <action>Tap the Spending balance card (id "ActivitySpending") to open the Spending screen</action>
+    <action>Verify from a screenshot that the display headline renders "STUUR", "BITCOIN", "NAAR JE", and "BESTEDINGSSALDO" across 4 lines without splitting "BESTEDINGSSALDO" or wrapping unexpectedly, then navigate back to Home</action>
+    <action>Open Settings, Language (id "LanguageSettings"), and restore the language recorded at the start</action>
+  </actions>
+</journey>

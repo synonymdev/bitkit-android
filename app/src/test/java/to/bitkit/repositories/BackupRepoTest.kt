@@ -8,6 +8,7 @@ import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.paykit.PaykitException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
+import com.synonym.vssclient.VssMergeException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,7 @@ import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssClientCoordinator
+import to.bitkit.data.backup.VssMergeConflict
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.keychain.Keychain
@@ -96,6 +98,7 @@ import to.bitkit.data.serializers.AppCacheSerializer
 import to.bitkit.data.withPublicSharingDisabledForRestore
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
@@ -264,6 +267,15 @@ class BackupRepoTest : BaseUnitTest() {
         whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
             val build = it.getArgument<suspend () -> ByteArray>(3)
             vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+        }
+        // The startup merge reads through getObject here, so tests stub a stored copy in one place.
+        whenever { vssBackupClient.mergeStored(any(), any(), any()) }.doSuspendableAnswer {
+            runSuspendCatching {
+                val stored = vssBackupClient.getObject(it.getArgument(0)).getOrThrow()
+                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runSuspendCatching null
+                it.getArgument<suspend (ByteArray) -> Unit>(2)(stored.value)
+                stored.version
+            }
         }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
@@ -5584,6 +5596,39 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the startup merge holds the stored copy's rows while the held rows are unknown`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(null)
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `hardware wallet tag rows are never held`() {
+        val hardware = preActivityMetadata().copy(walletId = "trezor:wallet")
+
+        assertEquals(setOf("${WalletScope.default}/p1"), listOf(preActivityMetadata(), hardware).tagRowIds())
+    }
+
+    @Test
     fun `a startup merge that fails to apply the stored tag rows holds none of them`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
@@ -6186,6 +6231,11 @@ class BackupRepoTest : BaseUnitTest() {
             )
         }
         assertFalse(VssException.GetException("undecryptable").isTemporaryBackupFailure())
+        assertTrue(VssMergeException.Unavailable("timeout").isTemporaryBackupFailure())
+        assertFalse(VssMergeException.Read("unauthorized").isTemporaryBackupFailure())
+        assertTrue(VssMergeException.OutcomeUnknown().isTemporaryBackupFailure())
+        assertTrue(VssMergeException.ClientNotInitialized().isTemporaryBackupFailure())
+        assertTrue(VssMergeConflict("ACTIVITY").isTemporaryBackupFailure())
     }
 
     @Test

@@ -48,6 +48,7 @@ fun MoneyDisplay(
                     fontWeight = FontWeight.ExtraBold,
                 ),
             ),
+            autoSize = false,
             modifier = modifier
                 .clickableAlpha(onClick = onClick)
                 .testTag("MoneyText")

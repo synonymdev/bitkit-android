@@ -230,6 +230,7 @@ fun NumberPadAmountText(
                 text = symbol,
                 color = Colors.White64,
                 fontWeight = FontWeight.ExtraBold,
+                autoSize = false,
                 modifier = Modifier.padding(end = 6.dp)
             )
         }
@@ -246,6 +247,7 @@ fun NumberPadAmountText(
                     }
                 }
             },
+            autoSize = false,
             modifier = Modifier.weight(1f, fill = false)
         )
         if (isSymbolSuffix) {
@@ -253,6 +255,7 @@ fun NumberPadAmountText(
                 text = symbol,
                 color = Colors.White64,
                 fontWeight = FontWeight.ExtraBold,
+                autoSize = false,
                 modifier = Modifier.padding(start = 6.dp)
             )
         }

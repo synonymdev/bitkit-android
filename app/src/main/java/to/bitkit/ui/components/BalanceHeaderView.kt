@@ -438,6 +438,7 @@ fun LargeRow(
             ) { isHidden ->
                 Display(
                     text = if (isHidden) UiConstants.HIDE_BALANCE_LONG else text,
+                    autoSize = false,
                     modifier = Modifier.testTag("MoneyText")
                 )
             }
@@ -459,7 +460,8 @@ private fun SecondaryDisplay(text: String, modifier: Modifier = Modifier) {
         text = text,
         fontWeight = FontWeight.ExtraBold,
         color = Colors.White64,
-        modifier = modifier,
+        autoSize = false,
+        modifier = modifier
     )
 }
 
