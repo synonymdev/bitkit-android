@@ -23,6 +23,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.data.FakePeerGuardStore
 import to.bitkit.wear.data.SettingsPhoneStateSink
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.models.BitcoinDisplayUnit
@@ -92,7 +93,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
             seedStore,
             reader,
             settingsStore,
-            SettingsPhoneStateSink(settingsStore),
+            SettingsPhoneStateSink(settingsStore, FakePeerGuardStore()),
             sparkService,
             walletRepo,
             { elapsedMs },
@@ -257,7 +258,7 @@ class SettingsSyncRepoTest : BaseUnitTest() {
                 BACKUP
             },
             settingsStore,
-            SettingsPhoneStateSink(settingsStore),
+            SettingsPhoneStateSink(settingsStore, FakePeerGuardStore()),
             sparkService,
             walletRepo,
             { elapsedMs },
