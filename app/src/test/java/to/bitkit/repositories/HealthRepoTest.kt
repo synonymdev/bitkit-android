@@ -562,6 +562,57 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `electrum is not pending while the node is only being built`() = test {
+        val lightningState = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.PENDING, state.node)
+            assertEquals(HealthState.READY, state.electrum)
+            assertEquals(HealthState.PENDING, state.app)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum is pending while the built node connects to it`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Starting,
+            isConnectingChainSource = true,
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.PENDING, state.node)
+            assertEquals(HealthState.PENDING, state.electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum is error when the node failed to start`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.ErrorStarting(RuntimeException("Connection failed")),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.ERROR, state.node)
+            assertEquals(HealthState.ERROR, state.electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `isOnline returns true when internet is ready`() = test {
         sut = createSut()
 
