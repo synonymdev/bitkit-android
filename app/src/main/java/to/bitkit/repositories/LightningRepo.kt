@@ -456,6 +456,11 @@ class LightningRepo @Inject constructor(
      * otherwise run between a change's stop and its start, which leaves the change's config unapplied. A change that
      * begins after this returns counts its stop, which that start then yields to.
      */
+    /** Waits for a server change in progress, which stops and starts the node itself, to end. */
+    suspend fun awaitConfigChange() {
+        if (configChangeMutex.isLocked) configChangeMutex.withLock { }
+    }
+
     private suspend fun stopRequestsAfterConfigChange(): Long {
         while (true) {
             val stopRequests = stopRequestCount.get()
@@ -3741,9 +3746,18 @@ class LightningRepo @Inject constructor(
     ): Result<Unit> = withContext(bgDispatcher) {
         whileStartPending {
             Logger.info("Restarting node", context = TAG)
-            // One more than now is this restart's own stop; any other count means another stop was requested.
-            val stopRequests = if (shouldCancelPendingStop) null else stopRequestsAfterConfigChange() + 1
-            stop().onFailure {
+            var stopRequests: Long? = null
+            val stopResult = if (shouldCancelPendingStop) {
+                stop()
+            } else {
+                // Outside a server change, so none can begin between this reading and the stop it counts.
+                configChangeMutex.withLock {
+                    // One more than now is this restart's own stop; any other count means another was requested.
+                    stopRequests = stopRequestCount.get() + 1
+                    stop()
+                }
+            }
+            stopResult.onFailure {
                 Logger.error("Failed to stop node during restart", it, context = TAG)
                 return@withContext Result.failure(it)
             }

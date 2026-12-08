@@ -59,6 +59,7 @@ import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
@@ -104,6 +105,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val startRetryBackoffMs = 2_000L
 
     private val activity = mock<Activity>()
+    private val nodeServiceFgState = NodeServiceFgState()
 
     @After
     fun tearDown() {
@@ -142,6 +144,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
     }
@@ -993,6 +996,89 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start that runs again after a yield starts the node off screen under the keep-alive service`() = test {
+        stubWalletExists()
+        nodeServiceFgState.setForegroundServiceRunning(true)
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 2) App.currentActivity?.onActivityStopped(activity)
+            null
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+    }
+
+    // The keep-alive service can end and stop the node while a start waits for a server change
+    @Test
+    fun `a start does not start the node off screen once the keep-alive service ended`() = test {
+        stubWalletExists()
+        nodeServiceFgState.setForegroundServiceRunning(true)
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+        whenever { lightningRepo.awaitConfigChange() }.doSuspendableAnswer {
+            App.currentActivity?.onActivityStopped(activity)
+            nodeServiceFgState.setForegroundServiceRunning(false)
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+        assertNull(sut.connectionStartupError.value)
+    }
+
+    @Test
+    fun `a start that waited for a server change starts the node off screen under the keep-alive service`() = test {
+        stubWalletExists()
+        nodeServiceFgState.setForegroundServiceRunning(true)
+        whenever(lightningRepo.startAny()).thenReturn(Result.success(Unit))
+        whenever { lightningRepo.awaitConfigChange() }.doSuspendableAnswer {
+            App.currentActivity?.onActivityStopped(activity)
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `a network return off screen without the keep-alive service does not start the node`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(AppError("Connection failed")))
+        sut.start()
+        advanceUntilIdle()
+        App.currentActivity?.onActivityStopped(activity)
+
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `a network return off screen under the keep-alive service starts the node`() = test {
+        stubWalletExists()
+        nodeServiceFgState.setForegroundServiceRunning(true)
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(AppError("Connection failed")))
+        sut.start()
+        advanceUntilIdle()
+        App.currentActivity?.onActivityStopped(activity)
+
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+    }
+
+    @Test
     fun `a start that keeps yielding to stops while the app is on screen runs again once`() = test {
         stubWalletExists()
         whenever(lightningRepo.startAny()).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
@@ -1526,6 +1612,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
 
@@ -1596,6 +1683,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
 
@@ -1654,6 +1742,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
 
@@ -1695,6 +1784,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
 
@@ -1788,6 +1878,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
             sparkRepo = sparkRepo,
         )
         advanceUntilIdle()

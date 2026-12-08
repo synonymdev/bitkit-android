@@ -56,6 +56,7 @@ import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -84,6 +85,7 @@ class WalletViewModel @Inject constructor(
     private val connectivityRepo: ConnectivityRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
+    private val nodeServiceFgState: NodeServiceFgState,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
@@ -107,10 +109,6 @@ class WalletViewModel @Inject constructor(
 
     /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
     private var isStartQueued = false
-
-    /** Whether the start that runs is one run again after it yielded to a stop. */
-    @Volatile
-    private var isStartYieldRelaunch = false
 
     /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
     @Volatile
@@ -759,7 +757,6 @@ class WalletViewModel @Inject constructor(
             }
             isStarting = true
             isStartQueued = false
-            isStartYieldRelaunch = isYieldRelaunch
         }
         pendingWalletStart = false
 
@@ -782,7 +779,6 @@ class WalletViewModel @Inject constructor(
             } finally {
                 val isQueued = synchronized(startLock) {
                     isStarting = false
-                    isStartYieldRelaunch = false
                     isStartQueued.also { isStartQueued = false }
                 }
                 onStartEnded(walletIndex, result, isQueued, isYieldRelaunch)
@@ -884,9 +880,13 @@ class WalletViewModel @Inject constructor(
         // The app left the screen while this start waited. A foreground start cancels a deferred stop itself, so
         // the node start leaves alone one deferred since: it stops the node this starts.
         if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
-        // The app can leave the screen without a stop request, as it does under the keep-alive service. A start
-        // that runs again after yielding has no service or stop behind it there, so it starts only on screen.
-        if (isStartYieldRelaunch && !isAppOnScreen()) return Result.failure(NodeStartYieldedToStopError(null))
+        // A server change in progress starts the node itself, and a stop can land while this start waits for it.
+        lightningRepo.awaitConfigChange()
+        // Off screen only the keep-alive service holds the node. Without it nothing would stop the node this
+        // starts, so the next foreground starts it.
+        if (!isAppOnScreen() && !nodeServiceFgState.isForegroundServiceRunning) {
+            return Result.failure(NodeStartYieldedToStopError(null))
+        }
         val result = if (isRestoreRetry) {
             lightningRepo.restartNode(channelMigration, walletIndex, shouldCancelPendingStop = false)
         } else {
