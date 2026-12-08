@@ -137,8 +137,20 @@ class BlocktankRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restoreFromBackup saves and exposes the backed up orders`() = test {
+    fun `resetState clears the orders but keeps the info`() = test {
         sut = createSut()
+        val info = sut.blocktankState.value.info
+
+        sut.resetState()
+
+        assertEquals(emptyList(), sut.blocktankState.value.orders)
+        assertEquals(info, sut.blocktankState.value.info)
+    }
+
+    @Test
+    fun `restoreFromBackup saves and exposes the backed up orders but keeps the current info`() = test {
+        sut = createSut()
+        val currentInfo = sut.blocktankState.value.info
         val entry = mock<IcJitEntry>()
         val info = mock<IBtInfo>()
 
@@ -149,8 +161,7 @@ class BlocktankRepoTest : BaseUnitTest() {
         assertEquals(Unit, result.getOrThrow())
         verify(blocktankService).upsertOrderList(listOf(testOrder1))
         verify(blocktankService).upsertCjitList(listOf(entry))
-        verify(blocktankService).setInfo(info)
         assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
-        assertEquals(info, sut.blocktankState.value.info)
+        assertEquals(currentInfo, sut.blocktankState.value.info)
     }
 }

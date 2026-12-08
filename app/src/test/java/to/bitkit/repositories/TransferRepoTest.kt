@@ -755,8 +755,8 @@ class TransferRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `syncTransferStates settles TO_SPENDING transfer with a Blocktank order while its channel is opening`() = test {
-        val settledAt = setupClockNowMock()
+    fun `syncTransferStates keeps a Blocktank order transfer while its channel is opening`() = test {
+        setupClockNowMock()
         val transfer = transferEntity(id = ID_TRANSFER, fundingTxId = null, channelId = ID_CHANNEL)
             .copy(lspOrderId = ID_ORDER)
         val channelDetails = createChannelDetails().copy(channelId = ID_CHANNEL, isChannelReady = false)
@@ -769,7 +769,7 @@ class TransferRepoTest : BaseUnitTest() {
         val result = sut.syncTransferStates()
 
         assertTrue(result.isSuccess)
-        verify(transferDao).markSettled(eq(ID_TRANSFER), eq(settledAt))
+        verify(transferDao, never()).markSettled(any(), any())
     }
 
     @Test

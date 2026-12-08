@@ -204,6 +204,8 @@ class TransferRepo @Inject constructor(
             val channel = channelId?.let { channels.find { c -> c.channelId == it } }
 
             when {
+                transfer.lspOrderId != null && channel?.isChannelReady == false -> Unit
+
                 transfer.lspOrderId != null -> {
                     markSettled(transfer.id)
                     Logger.info(

@@ -74,8 +74,8 @@ See: `TransferEntity.kt`
 ### Legacy Blocktank Order (TO_SPENDING)
 
 Blocktank no longer sells channels, so the app creates no new `TO_SPENDING` record. `syncTransferStates()` settles
-every active transfer that carries an `lspOrderId` without asking Blocktank: it still links the funding transaction's
-activity to the channel when the saved order names one, then settles the transfer.
+every active transfer that carries an `lspOrderId` without asking Blocktank, unless its channel is still open and not
+ready yet; it then settles once the channel is ready or gone.
 
 ### Manual Channel Open (MANUAL_SETUP)
 
@@ -185,7 +185,7 @@ See: `TransferRepo.resolveChannelIdForTransfer()`
 - Just-in-time channelId resolution via `resolveChannelIdForTransfer()`
 
 ### Settlement Conditions
-- toSpending (TO_SPENDING/MANUAL_SETUP): When channel.isChannelReady == true, or its channel is in LDK's closed channels; a transfer with an `lspOrderId` always settles
+- toSpending (TO_SPENDING/MANUAL_SETUP): When channel.isChannelReady == true, or its channel is in LDK's closed channels; a transfer with an `lspOrderId` settles unless its channel is still open and not ready
 - toSavings (TO_SAVINGS/COOP_CLOSE/FORCE_CLOSE): When balance.channelId not in lightning_balances
 
 ### Event-Driven Updates
@@ -239,7 +239,7 @@ See: `DeriveBalanceStateUseCase.kt`
 ### Legacy Blocktank Order
 ```
 Detection: the transfer carries an lspOrderId
-Action: Mark transfer as settled (Blocktank opens no more channels, so it no longer affects balance)
+Action: Mark transfer as settled, unless its channel is still open and not ready (Blocktank opens no more channels)
 ```
 
 ### App Restarts During Transfer

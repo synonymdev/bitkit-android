@@ -101,7 +101,7 @@ class BlocktankRepo @Inject constructor(
 
     suspend fun resetState() = withContext(bgDispatcher) {
         startupLoad.cancel()
-        ordersMutex.withLock { _blocktankState.update { BlocktankState() } }
+        ordersMutex.withLock { _blocktankState.update { BlocktankState(info = it.info) } }
         Logger.debug("Blocktank state reset", context = TAG)
     }
 
@@ -111,15 +111,12 @@ class BlocktankRepo @Inject constructor(
             runSuspendCatching {
                 coreService.blocktank.upsertOrderList(payload.orders)
                 coreService.blocktank.upsertCjitList(payload.cjitEntries)
-                payload.info?.let { info ->
-                    coreService.blocktank.setInfo(info)
-                }
 
+                // The backup's info is frozen at its last upload; keep the info fetched at start.
                 _blocktankState.update {
                     it.copy(
                         orders = payload.orders.toImmutableList(),
                         cjitEntries = payload.cjitEntries.toImmutableList(),
-                        info = payload.info,
                     )
                 }
             }.onSuccess {

@@ -56,7 +56,6 @@ import com.synonym.bitkitcore.upsertActivities
 import com.synonym.bitkitcore.upsertActivity
 import com.synonym.bitkitcore.upsertCjitEntries
 import com.synonym.bitkitcore.upsertClosedChannels
-import com.synonym.bitkitcore.upsertInfo
 import com.synonym.bitkitcore.upsertOnchainActivityPreservingFeeRate
 import com.synonym.bitkitcore.upsertOrders
 import com.synonym.bitkitcore.upsertTransactionDetails
@@ -2345,10 +2344,6 @@ class BlocktankService(
         return ServiceQueue.CORE.background {
             getOrders(orderIds = orderIds, filter = filter, refresh = false)
         }
-    }
-
-    suspend fun setInfo(info: IBtInfo) = ServiceQueue.CORE.background {
-        upsertInfo(info)
     }
 
     suspend fun upsertOrderList(orders: List<IBtOrder>) = ServiceQueue.CORE.background {

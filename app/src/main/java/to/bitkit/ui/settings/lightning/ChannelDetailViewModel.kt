@@ -14,6 +14,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,6 +52,7 @@ class ChannelDetailViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private var observerJob: Job? = null
+    private var loadedOrder: IBtOrder? = null
     private val connectionText by lazy { context.getString(R.string.lightning__connection) }
 
     fun loadChannel(channelId: String) = viewModelScope.launch {
@@ -68,20 +70,21 @@ class ChannelDetailViewModel @Inject constructor(
             return@launch
         }
 
-        val isClosedChannel = closedChannels.any { it.details.channelId == channelId }
+        val resolvedChannelId = channelUi.details.channelId
+        val isClosedChannel = closedChannels.any { it.details.channelId == resolvedChannelId }
 
         _uiState.update {
             it.copy(
                 channelLoadState = ChannelLoadState.Success(channelUi),
-                orders = blocktankRepo.blocktankState.value.orders,
+                orders = withLoadedOrder(blocktankRepo.blocktankState.value.orders),
                 cjitEntries = blocktankRepo.blocktankState.value.cjitEntries,
                 isClosedChannel = isClosedChannel,
                 nodeId = lightningRepo.getLastKnownNodeId().orEmpty(),
             )
         }
 
-        fetchActivityTimestamp(channelId)
-        observeChannelUpdates(channelId)
+        fetchActivityTimestamp(resolvedChannelId)
+        observeChannelUpdates(resolvedChannelId)
     }
 
     fun onPullToRefresh() = viewModelScope.launch {
@@ -91,22 +94,44 @@ class ChannelDetailViewModel @Inject constructor(
         _uiState.update { it.copy(isRefreshing = false) }
     }
 
-    private fun findChannelUi(channelId: String, closedChannels: List<ChannelUi>): ChannelUi? {
+    private suspend fun findChannelUi(channelId: String, closedChannels: List<ChannelUi>): ChannelUi? {
         val channels = lightningRepo.lastKnownChannels.value
-        val blocktankState = blocktankRepo.blocktankState.value
 
         return resolveActiveChannel(channelId, channels)
             ?: closedChannels.find { it.details.channelId == channelId }
-            ?: blocktankState.orders.find { it.id == channelId }?.let { order ->
-                createChannelDetails().copy(
-                    channelId = order.id,
-                    counterpartyNodeId = order.lspNode?.pubkey.orEmpty(),
-                    fundingTxo = order.channel?.fundingTx?.let { OutPoint(txid = it.id, vout = it.vout.toUInt()) },
-                    channelValueSats = order.clientBalanceSat.safe() + order.lspBalanceSat.safe(),
-                    outboundCapacityMsat = order.clientBalanceSat * 1000u,
-                    inboundCapacityMsat = order.lspBalanceSat * 1000u,
-                ).mapToUiModel(channels, connectionText)
+            ?: blocktankRepo.getOrder(channelId).getOrNull()?.let {
+                loadedOrder = it
+                findOrderChannelUi(it, channels, closedChannels)
             }
+    }
+
+    private fun findOrderChannelUi(
+        order: IBtOrder,
+        channels: List<ChannelDetails>,
+        closedChannels: List<ChannelUi>,
+    ): ChannelUi {
+        val fundingTx = order.channel?.fundingTx
+        if (fundingTx != null) {
+            val isOrderOutput = { outPoint: OutPoint? ->
+                outPoint != null && outPoint.txid == fundingTx.id && outPoint.vout.toULong() == fundingTx.vout
+            }
+            val openChannel = channels.find { isOrderOutput(it.fundingTxo) }
+            if (openChannel != null) return openChannel.mapToUiModel(channels, connectionText)
+            closedChannels.find { isOrderOutput(it.details.fundingTxo) }?.let { return it }
+        }
+        return createChannelDetails().copy(
+            channelId = order.id,
+            counterpartyNodeId = order.lspNode?.pubkey.orEmpty(),
+            fundingTxo = order.channel?.fundingTx?.let { OutPoint(txid = it.id, vout = it.vout.toUInt()) },
+            channelValueSats = order.clientBalanceSat.safe() + order.lspBalanceSat.safe(),
+            outboundCapacityMsat = order.clientBalanceSat * 1000u,
+            inboundCapacityMsat = order.lspBalanceSat * 1000u,
+        ).mapToUiModel(channels, connectionText)
+    }
+
+    private fun withLoadedOrder(orders: ImmutableList<IBtOrder>): ImmutableList<IBtOrder> {
+        val order = loadedOrder ?: return orders
+        return if (orders.any { it.id == order.id }) orders else (orders + order).toImmutableList()
     }
 
     private fun resolveActiveChannel(channelId: String, channels: List<ChannelDetails>): ChannelUi? =
@@ -160,7 +185,7 @@ class ChannelDetailViewModel @Inject constructor(
                     _uiState.update {
                         it.copy(
                             channelLoadState = ChannelLoadState.Success(updatedChannel),
-                            orders = blocktankState.orders,
+                            orders = withLoadedOrder(blocktankState.orders),
                             cjitEntries = blocktankState.cjitEntries,
                             nodeId = lightningRepo.getLastKnownNodeId().orEmpty(),
                         )
@@ -168,14 +193,14 @@ class ChannelDetailViewModel @Inject constructor(
                 } else {
                     val freshClosed = loadClosedChannels()
                     val isNowClosed = freshClosed.any { it.details.channelId == channelId }
-                    val isPendingOrder = blocktankState.orders.any { it.id == channelId }
+                    val isPendingOrder = withLoadedOrder(blocktankState.orders).any { it.id == channelId }
                     if (isNowClosed) {
                         val closedChannel = freshClosed.first { it.details.channelId == channelId }
                         _uiState.update {
                             it.copy(
                                 channelLoadState = ChannelLoadState.Success(closedChannel),
                                 isClosedChannel = true,
-                                orders = blocktankState.orders,
+                                orders = withLoadedOrder(blocktankState.orders),
                                 cjitEntries = blocktankState.cjitEntries,
                                 nodeId = lightningRepo.getLastKnownNodeId().orEmpty(),
                             )
