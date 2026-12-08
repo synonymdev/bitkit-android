@@ -191,9 +191,22 @@ class MainActivity : FragmentActivity() {
                     migrationLoading = {
                         // The loader hides the wallet screen, whose foreground starts the node.
                         val lifecycle = LocalLifecycleOwner.current.lifecycle
-                        DisposableEffect(lifecycle) {
+                        DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
                             val observer = LifecycleEventObserver { _, event ->
-                                if (event == Lifecycle.Event.ON_START) walletViewModel.startAfterMigration()
+                                when (event) {
+                                    Lifecycle.Event.ON_START -> walletViewModel.startAfterMigration()
+                                    // The wallet screen's background stop is hidden too.
+                                    Lifecycle.Event.ON_STOP -> {
+                                        val keptAliveByService = notificationsGranted &&
+                                            keepActive &&
+                                            appViewModel.isForegroundServiceRunning()
+                                        if (walletExists && !isRecoveryMode && !keptAliveByService) {
+                                            walletViewModel.stop()
+                                        }
+                                    }
+
+                                    else -> Unit
+                                }
                             }
                             lifecycle.addObserver(observer)
                             onDispose { lifecycle.removeObserver(observer) }

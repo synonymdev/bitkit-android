@@ -3806,8 +3806,9 @@ class LightningRepo @Inject constructor(
                         Logger.info("Skipped restart because a stop was requested", context = TAG)
                         return@withContext Result.failure(NodeStartYieldedToStopError(null))
                     }
-                    // One more than now is this restart's own stop; any other count means another was requested.
-                    stopRequests = stopRequestCount.get() + 1
+                    // One more than the reading is this restart's own stop; any other count means another was
+                    // requested. The caller's reading is kept, so a stop right after the check above is seen too.
+                    stopRequests = (stopRequestsSeen ?: stopRequestCount.get()) + 1
                     stop()
                 }
             }

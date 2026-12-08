@@ -1995,6 +1995,35 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
     }
 
+    // The loader hides the wallet screen, so the loader's own background requests the stop
+    @Test
+    fun `rn local migration start yields to the loader's background stop and runs on its next foreground`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+        val viewModel = migratingViewModel()
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 1) {
+                App.currentActivity?.onActivityStopped(activity)
+                viewModel.stop()
+            }
+            null
+        }
+
+        finishMigration.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeNotStarted(lightningRepo)
+        verify(lightningRepo).stopDebounced()
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
     // The loader's foreground can come before the migration's start ends, and no other follows it
     @Test
     fun `rn local migration start that yields as the app returns to the screen runs again`() = test {
