@@ -69,6 +69,7 @@ import to.bitkit.data.WatchOnlyAccountData
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
@@ -226,15 +227,17 @@ class BackupRepoTest : BaseUnitTest() {
         // Uploads that merge another device's copy end in putObject here, so tests check every upload in one place.
         whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
             val build = it.getArgument<suspend () -> ByteArray>(3)
-            vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+            val value = build()
+            vssBackupClient.putObject(it.getArgument(0), value).map { item -> MergedCopy.of(value, item.version) }
         }
         // The startup merge reads through getObject here, so tests stub a stored copy in one place.
         whenever { vssBackupClient.mergeStored(any(), any(), any()) }.doSuspendableAnswer {
             runSuspendCatching {
                 val stored = vssBackupClient.getObject(it.getArgument(0)).getOrThrow()
-                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runSuspendCatching null
+                val seen = it.getArgument<MergedCopy>(1)
+                if (stored == null || stored.version == seen.version) return@runSuspendCatching null
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored.value)
-                stored.version
+                MergedCopy.of(stored.value, stored.version)
             }
         }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
@@ -3008,7 +3011,8 @@ class BackupRepoTest : BaseUnitTest() {
                 val stored = metadataEnvelope(listOf(preActivityMetadata())).toByteArray()
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
                 val build = it.getArgument<suspend () -> ByteArray>(3)
-                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+                val value = build()
+                vssBackupClient.putObject(it.getArgument(0), value).map { item -> MergedCopy.of(value, item.version) }
             }
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
@@ -3197,6 +3201,10 @@ class BackupRepoTest : BaseUnitTest() {
             verifyBlocking(activityRepo, times(2)) { mergeStoredBackup(merged.capture()) }
             assertEquals(listOf(defaultTag()), merged.lastValue.activityTags)
             assertEquals(3L, cacheData.value.backupStatuses[BackupCategory.ACTIVITY]?.mergedVersion)
+            assertEquals(
+                MergedCopy.of(activityEnvelope(listOf(defaultTag())).toByteArray(), 3).digest,
+                cacheData.value.backupStatuses[BackupCategory.ACTIVITY]?.mergedDigest,
+            )
         } finally {
             sut.stopObservingBackups()
         }
@@ -3589,6 +3597,24 @@ class BackupRepoTest : BaseUnitTest() {
         sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
 
         verify(vssBackupClient, times(2)).putObject(eq(BackupCategory.ACTIVITY.name), any())
+    }
+
+    @Test
+    fun `a merged write passes back the copy it last wrote`() = test {
+        stubActivityBackupReads()
+        // Saves statuses into the cache, so the second write reads what the first one saved.
+        stubHeldTagRows(emptySet())
+
+        sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
+        sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
+
+        val seen = argumentCaptor<MergedCopy>()
+        verifyBlocking(vssBackupClient, times(2)) {
+            putMerged(eq(BackupCategory.ACTIVITY.name), seen.capture(), any(), any())
+        }
+        assertEquals(MergedCopy(0), seen.firstValue)
+        assertEquals(1L, seen.secondValue.version)
+        assertNotNull(seen.secondValue.digest)
     }
 
     @Test
