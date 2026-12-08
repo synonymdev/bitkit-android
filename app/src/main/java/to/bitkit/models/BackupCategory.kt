@@ -55,6 +55,10 @@ enum class BackupCategory(
     //     icon = R.drawable.ic_users,
     //     title = R.string.settings__backup__category_contacts,
     // ),
+    ;
+
+    /** Whether Bitkit still uploads this category; [BLOCKTANK] is only restored from older backups. */
+    val isUploaded: Boolean get() = this != BLOCKTANK
 }
 
 /**

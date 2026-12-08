@@ -158,17 +158,6 @@ internal fun idlePeerIds(
     return peers.filter { it.isPersisted && it.nodeId !in busyPeerIds }.map { it.nodeId }
 }
 
-/** Returns the [lspPeers] that are stored channel peers saved under another address. */
-internal fun movedPeers(
-    peers: List<PeerDetails>,
-    channels: List<ChannelDetails>,
-    lspPeers: List<PeerDetails>,
-): List<PeerDetails> {
-    val channelPeerIds = channels.map { it.counterpartyNodeId }.toSet()
-    val stored = peers.filter { it.isPersisted && it.nodeId in channelPeerIds }.associate { it.nodeId to it.address }
-    return lspPeers.filter { stored[it.nodeId] != null && stored[it.nodeId] != it.address }
-}
-
 internal fun enabledOnchainWalletAccountConfigs(
     records: List<WatchOnlyAccountRecord>,
     walletIndex: Int,
@@ -929,19 +918,6 @@ class LightningService internal constructor(
                     .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
                     .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
             }
-        }
-    }
-
-    /** Connects channel peers that [lspPeers] lists at another address, which replaces the stored one. */
-    suspend fun connectMovedPeers(lspPeers: List<PeerDetails>) {
-        val moved = ServiceQueue.LDK.background(ldkQueue) {
-            // Read on the queue, as this runs detached and a stop may have released the node meanwhile
-            val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
-            movedPeers(node.listPeers(), node.listChannels(), lspPeers)
-        }
-        for (peer in moved) {
-            // The first try can join a dial of the old address already in flight, and fail with it.
-            if (connectPeer(peer).isFailure) connectPeer(peer)
         }
     }
 

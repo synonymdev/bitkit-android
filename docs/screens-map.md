@@ -255,8 +255,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | BackupSettingsScreen.kt | Back up wallet › Data Backups |
-| BlocktankRegtestScreen.kt | `n/a` |
-| ChannelOrdersScreen.kt | `n/a` |
 | LanguageSettingsScreen.kt | Settings > General › Settings Language |
 | LogsScreen.kt | `n/a` |
 | SettingsScreen.kt | Settings Categories › Settings General |

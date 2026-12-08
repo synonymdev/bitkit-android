@@ -129,7 +129,6 @@ import to.bitkit.data.dto.Platforms
 import to.bitkit.data.dto.ReleaseInfoDTO
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
@@ -329,7 +328,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val blocktankRepo = mock<BlocktankRepo>()
     private val appUpdaterService = mock<AppUpdaterService>()
     private val notifyPaymentReceivedHandler = mock<NotifyPaymentReceivedHandler>()
-    private val notifyChannelReadyHandler = mock<NotifyChannelReadyHandler>()
     private val cacheStore = mock<CacheStore>()
     private val quickPayRepo = mock<QuickPayRepo>()
     private val quickPayUnhandledFailures = MutableSharedFlow<Throwable>(extraBufferCapacity = 8)
@@ -1141,7 +1139,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         blocktankRepo = blocktankRepo,
         appUpdaterService = appUpdaterService,
         notifyPaymentReceivedHandler = receiveHandler,
-        notifyChannelReadyHandler = notifyChannelReadyHandler,
         cacheStore = cacheStore,
         quickPayRepo = quickPayRepo,
         transferRepo = transferRepo,
@@ -22010,7 +22007,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
             sut.onRecoveredTransfer(original)
             advanceUntilIdle()
-            assertEquals(MainScreenEffect.Navigate(Routes.OrderDetail("original-order")), awaitItem())
+            assertEquals(MainScreenEffect.Navigate(Routes.ChannelDetail("original-order")), awaitItem())
         }
         assertNull(sut.successSendUiState.value.paymentHashOrTxId)
     }

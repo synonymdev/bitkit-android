@@ -6,10 +6,7 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
-import com.synonym.bitkitcore.IcJitEntry
-import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
-import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -30,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -39,9 +35,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
-import to.bitkit.ext.amountOnClose
 import to.bitkit.ext.contact
-import to.bitkit.ext.create
 import to.bitkit.ext.isReplacedSentTransaction
 import to.bitkit.ext.matchesPaymentId
 import to.bitkit.ext.nowMillis
@@ -878,51 +872,6 @@ class ActivityRepo @Inject constructor(
             notifyActivitiesChanged()
         }.onFailure {
             Logger.error("upsertActivity error", it, context = TAG)
-        }
-    }
-
-    /**
-     * Inserts a new activity for a fulfilled (channel ready) CJIT order.
-     *
-     * Returns `true` when a new activity was inserted and `false` when one already existed for the
-     * channel. Callers use this to deduplicate repeated channel ready events so the same CJIT receive
-     * is not reported twice.
-     */
-    suspend fun insertActivityFromCjit(
-        cjitEntry: IcJitEntry?,
-        channel: ChannelDetails,
-    ): Result<Boolean> = withContext(bgDispatcher) {
-        runCatching {
-            requireNotNull(cjitEntry)
-            val id = channel.fundingTxo?.txid.orEmpty()
-            if (coreService.activity.getActivity(id, WalletScope.default) != null) {
-                Logger.debug("Skipping CJIT activity insert: already exists for '$id'", context = TAG)
-                return@runCatching false
-            }
-            val amount = channel.amountOnClose
-            val now = nowTimestamp().epochSecond.toULong()
-            insertActivity(
-                Activity.Lightning(
-                    LightningActivity.create(
-                        id = id,
-                        txType = PaymentType.RECEIVED,
-                        status = PaymentState.SUCCEEDED,
-                        value = amount,
-                        fee = 0U,
-                        invoice = cjitEntry.invoice.request,
-                        message = "",
-                        timestamp = now,
-                        preimage = null,
-                        contact = null,
-                        createdAt = now,
-                        updatedAt = null,
-                        seenAt = null,
-                    )
-                )
-            ).getOrThrow()
-            true
-        }.onFailure {
-            Logger.error("insertActivity error", it, context = TAG)
         }
     }
 

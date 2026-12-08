@@ -231,30 +231,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.hasAdditionalWallets().isFailure)
     }
 
-    @Test
-    fun `start succeeds and connects no moved peers on regtest when Blocktank is unreachable`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.sync()).thenReturn(Unit)
-        val blocktank = mock<BlocktankService>()
-        whenever(coreService.blocktank).thenReturn(blocktank)
-        val response = CompletableDeferred<Unit>()
-        whenever(blocktank.info(any())).doSuspendableAnswer {
-            response.await()
-            throw IOException("unreachable")
-        }
-
-        val result = sut.start()
-
-        assertTrue(result.isSuccess)
-        verify(lightningService, never()).connectMovedPeers(any())
-
-        response.complete(Unit)
-        advanceUntilIdle()
-
-        verify(lightningService).connectMovedPeers(emptyList())
-    }
-
     private suspend fun startNodeForTesting() {
         sut.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
@@ -6643,7 +6619,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     private suspend fun useCachedFeesAfterGatewayFailure(): BlocktankService {
-        val blocktank = spy(BlocktankService(coreService, lightningService))
+        val blocktank = spy(BlocktankService(coreService))
         val onchain = mock<IBtInfoOnchain>()
         whenever(onchain.feeRates).thenReturn(FeeRates(fast = 37u, mid = 19u, slow = 7u))
         val info = mock<IBtInfo>()

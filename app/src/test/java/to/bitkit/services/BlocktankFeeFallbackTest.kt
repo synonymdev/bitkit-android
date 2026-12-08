@@ -26,7 +26,7 @@ import kotlin.test.assertSame
 
 class BlocktankFeeFallbackTest : BaseUnitTest() {
     private val rates = FeeRates(fast = 37u, mid = 19u, slow = 7u)
-    private val service = spy(BlocktankService(mock(), mock()))
+    private val service = spy(BlocktankService(mock()))
 
     @Test
     fun `fresh rates do not read the cache`() = test {

@@ -359,7 +359,8 @@ class BackupRepo @Inject constructor(
             ((category == null || category == BackupCategory.WALLET) && isUsdtRestorePending())
     }
     private fun BackupItemStatus.shouldBackup(category: BackupCategory) =
-        this.isRequired &&
+        category.isUploaded &&
+            this.isRequired &&
             !this.running &&
             !shouldSkipBackup(category) &&
             failedBackupRequired[category] != this.required
@@ -612,9 +613,6 @@ class BackupRepo @Inject constructor(
             privatePaykitAddressReservationRepo.get().backupStateVersion,
             BackupCategory.WALLET,
         )
-
-        // BLOCKTANK - Observe blocktank state changes (orders, cjitEntries, info)
-        observeBackupChanges(owner, blocktankRepo.blocktankState, BackupCategory.BLOCKTANK)
 
         // ACTIVITY - Observe activity changes
         observeBackupChanges(owner, activityRepo.activitiesChanged, BackupCategory.ACTIVITY)
@@ -904,7 +902,7 @@ class BackupRepo @Inject constructor(
         // find if there are any backup categories that have been failing for more than 30 minutes
         owner.scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
-            val hasFailedBackups = BackupCategory.entries.any { category ->
+            val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
@@ -941,34 +939,38 @@ class BackupRepo @Inject constructor(
     private suspend fun performExplicitBackup(
         category: BackupCategory,
         usdtSnapshot: String? = null,
-    ): Result<Unit> = withBackupOperation { expectedGeneration ->
-        var reservedRequired: Long? = null
-        if (usdtSnapshot != null) {
-            withContext(NonCancellable) {
-                updateBackupStatus(category, expectedGeneration) {
-                    val required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1)
-                    reservedRequired = required
-                    it.copy(required = required)
+    ): Result<Unit> = if (!category.isUploaded) {
+        Result.failure(IllegalArgumentException("'$category' is no longer backed up"))
+    } else {
+        withBackupOperation { expectedGeneration ->
+            var reservedRequired: Long? = null
+            if (usdtSnapshot != null) {
+                withContext(NonCancellable) {
+                    updateBackupStatus(category, expectedGeneration) {
+                        val required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1)
+                        reservedRequired = required
+                        it.copy(required = required)
+                    }
                 }
             }
-        }
-        categoryMutexes.getValue(category).withLock {
-            if (synchronized(lifecycleLock) { resetting || !ownsState(expectedGeneration) }) {
-                return@withLock Result.failure(UsdtException.BackupUnavailable())
-            }
-            runningBackups += category
-            try {
-                performBackup(
-                    category,
-                    expectedGeneration,
-                    usdtSnapshot,
-                    explicitAttempt = true,
-                    reservedRequired = reservedRequired,
-                ).map { }
-            } finally {
-                finishBackup(category, expectedGeneration)
-                withContext(NonCancellable) {
-                    schedulePendingBackup(category, expectedGeneration)
+            categoryMutexes.getValue(category).withLock {
+                if (synchronized(lifecycleLock) { resetting || !ownsState(expectedGeneration) }) {
+                    return@withLock Result.failure(UsdtException.BackupUnavailable())
+                }
+                runningBackups += category
+                try {
+                    performBackup(
+                        category,
+                        expectedGeneration,
+                        usdtSnapshot,
+                        explicitAttempt = true,
+                        reservedRequired = reservedRequired,
+                    ).map { }
+                } finally {
+                    finishBackup(category, expectedGeneration)
+                    withContext(NonCancellable) {
+                        schedulePendingBackup(category, expectedGeneration)
+                    }
                 }
             }
         }
@@ -1309,16 +1311,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
-        BackupCategory.BLOCKTANK -> {
-            val payload = BlocktankBackupV1(
-                createdAt = currentTimeMillis(),
-                orders = coreService.blocktank.orders(refresh = false),
-                cjitEntries = coreService.blocktank.cjitEntries(refresh = false),
-                info = coreService.blocktank.info(refresh = false),
-            )
-
-            json.encodeToString(payload).toByteArray()
-        }
+        BackupCategory.BLOCKTANK -> throw AppError("Blocktank orders are only restored from older backups")
 
         BackupCategory.ACTIVITY -> json.encodeToString(getActivityBackupPayload()).toByteArray()
 
@@ -2073,7 +2066,7 @@ class BackupRepo @Inject constructor(
         }
         val requestedGeneration = synchronized(lifecycleLock) { BackupOwner(generation, native) }
         BackupCategory.entries
-            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
             .forEach {
                 scheduleBackup(it, requestedGeneration = requestedGeneration)
             }
@@ -2183,7 +2176,8 @@ class BackupRepo @Inject constructor(
 
         /**
          * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
-         * out: reading its timestamp downloads data that can reach several MB.
+         * out: reading its timestamp downloads data that can reach several MB. [BackupCategory.BLOCKTANK] stays in, no
+         * longer uploaded: a wallet whose newest backup holds its old orders still restores from VSS.
          */
         internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
             it != BackupCategory.LIGHTNING_CONNECTIONS &&

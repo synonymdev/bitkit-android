@@ -151,7 +151,7 @@ class HealthRepo @Inject constructor(
                     synced >= required || (now - required) < 5.minutes.inWholeMilliseconds
 
                 val isBackupSyncOk = BackupCategory.entries
-                    .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+                    .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
                     .all { category ->
                         val status: BackupItemStatus? = backupStatuses[category]
                         if (status != null) {

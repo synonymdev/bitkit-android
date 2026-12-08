@@ -43,7 +43,7 @@ class BackupsViewModel @Inject constructor(
             cacheStore.backupStatuses.collect { cachedStatuses ->
                 // Spark's exit data shows only where Spark runs.
                 val categories = BackupCategory.entries.filter {
-                    it != BackupCategory.SPARK_EXIT || sparkRepo.state.value.isSupported
+                    it.isUploaded && (it != BackupCategory.SPARK_EXIT || sparkRepo.state.value.isSupported)
                 }.map { category ->
                     val cachedStatus = cachedStatuses[category] ?: BackupItemStatus(synced = 0, required = 1)
                     category.toUiState(cachedStatus)

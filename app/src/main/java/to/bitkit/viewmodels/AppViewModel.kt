@@ -113,8 +113,6 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
-import to.bitkit.domain.commands.NotifyChannelReady
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
@@ -347,7 +345,6 @@ class AppViewModel @Inject constructor(
     private val blocktankRepo: BlocktankRepo,
     private val appUpdaterService: AppUpdaterService,
     private val notifyPaymentReceivedHandler: NotifyPaymentReceivedHandler,
-    private val notifyChannelReadyHandler: NotifyChannelReadyHandler,
     private val cacheStore: CacheStore,
     private val quickPayRepo: QuickPayRepo,
     private val transferRepo: TransferRepo,
@@ -2849,7 +2846,7 @@ class AppViewModel @Inject constructor(
                     is Event.BalanceChanged -> handleBalanceChanged()
                     is Event.ChannelClosed -> handleChannelClosed(event)
                     is Event.ChannelPending -> handleChannelPending()
-                    is Event.ChannelReady -> handleChannelReady(event)
+                    is Event.ChannelReady -> handleChannelReady()
                     is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(
                         event,
                         publicPaykitAdmission,
@@ -2891,9 +2888,9 @@ class AppViewModel @Inject constructor(
         transferRepo.syncTransferStates()
     }
 
-    private suspend fun handleChannelReady(event: Event.ChannelReady) {
+    private suspend fun handleChannelReady() {
         refreshPaykitEndpointsAfterChannelAvailabilityChanged("channel ready")
-        notifyChannelReady(event)
+        notifyChannelReady()
         delay(PAYKIT_CHANNEL_USABILITY_REFRESH_DELAY_MS)
         refreshPaykitEndpointsAfterChannelAvailabilityChanged(
             reason = "channel ready delayed",
@@ -3491,14 +3488,7 @@ class AppViewModel @Inject constructor(
 
     // region Notifications
 
-    private suspend fun notifyChannelReady(event: Event.ChannelReady) {
-        val command = NotifyChannelReady.Command(event = event)
-        val result = notifyChannelReadyHandler(command).getOrNull()
-        if (result is NotifyChannelReady.Result.ShowSheet) {
-            showTransactionSheet(result.sheet)
-            return
-        }
-        if (result is NotifyChannelReady.Result.Duplicate) return
+    private fun notifyChannelReady() {
         toast(
             type = Toast.ToastType.LIGHTNING,
             title = context.getString(R.string.lightning__channel_opened_title),
@@ -8152,7 +8142,7 @@ class AppViewModel @Inject constructor(
                 if (current.transferContext == null) return@runSuspendCatching
                 val orderId = current.orderId ?: return@runSuspendCatching
                 hideSheet()
-                mainScreenEffect(MainScreenEffect.Navigate(Routes.OrderDetail(orderId)))
+                mainScreenEffect(MainScreenEffect.Navigate(Routes.ChannelDetail(orderId)))
             }.onFailure { Logger.warn("Failed to open recovered transfer", it, context = TAG) }
         }
     }
