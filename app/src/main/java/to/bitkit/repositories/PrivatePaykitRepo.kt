@@ -450,6 +450,7 @@ class PrivatePaykitRepo @Inject constructor(
     suspend fun republishSavedContactEndpoints(publicKey: String) = withContext(serializedDispatcher) {
         runSuspendCatching {
             val normalizedKey = normalizedPublicKey(publicKey) ?: return@runSuspendCatching
+            rememberSavedContacts(listOf(normalizedKey), replacing = false)
             scheduleContactPreparation(listOf(normalizedKey), requeueActive = true)
         }.onFailure {
             Logger.warn("Failed to republish private Paykit endpoints for '${redacted(publicKey)}'", it, context = TAG)

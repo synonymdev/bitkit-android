@@ -1119,6 +1119,16 @@ class PaykitSdkService @Inject constructor(
                     it.state == LinkedPeerState.LINKING || it.state == LinkedPeerState.RECOVERY_REQUIRED
                 }
                 if (peers.any { it.state == LinkedPeerState.LINKED } || (hasQueuedPrivateList && isLinking)) {
+                    if (isLinking) {
+                        // Paykit acks a withdrawal only from a linked peer, so advance or recover the link first.
+                        val state = runSuspendCatching {
+                            completeSdkCall { handle.ensureLinkWithPeer(publicKey, 1u) }.state
+                        }.onFailure {
+                            Logger.warn("Failed to link before contact withdrawal", it, context = TAG)
+                        }.getOrNull()
+                        // An unlinked peer cannot acknowledge, so keep its list instead of queueing an empty one.
+                        if (state != LinkedPeerState.LINKED) throw PubkyContactError.WithdrawalFailed
+                    }
                     val report = runSuspendCatching {
                         completeSdkCall { handle.clearPrivatePaymentListAndProcessOutbound(publicKey) }
                     }.onFailure { invalidatePaykitKeyIfNeeded(it) }.getOrThrow()

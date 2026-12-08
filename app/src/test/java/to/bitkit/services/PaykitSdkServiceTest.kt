@@ -3585,18 +3585,26 @@ class PaykitSdkServiceTest {
             val sdk = mock<PaykitSdk>()
             whenever(sdk.paymentRequests()).thenReturn(emptyList())
             whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(state)))
-            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY))
-                .thenReturn(acknowledgedClear().copy(acknowledged = emptyList()))
+            var link: LinkedPeerState? = null
+            whenever(sdk.ensureLinkWithPeer(RING_PUBKY, 1u)).thenAnswer {
+                LinkedPeerHandshakeReport(RING_PUBKY, checkNotNull(link) { "peer unreachable" }, 1uL, null)
+            }
+            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)).thenReturn(acknowledgedClear())
             val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
 
-            val thrown = runSuspendCatching { service.removeContact(RING_PUBKY, hasQueuedPrivateList = true) }
-            assertEquals(PubkyContactError.WithdrawalFailed, thrown.exceptionOrNull())
+            for (unlinked in listOf(null, LinkedPeerState.LINKING)) {
+                link = unlinked
+                val thrown = runSuspendCatching { service.removeContact(RING_PUBKY, hasQueuedPrivateList = true) }
+                assertEquals(PubkyContactError.WithdrawalFailed, thrown.exceptionOrNull())
+            }
+            verify(sdk, never()).clearPrivatePaymentListAndProcessOutbound(any())
             verify(sdk, never()).blockPeer(any())
 
-            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)).thenReturn(acknowledgedClear())
+            link = LinkedPeerState.LINKED
             service.removeContact(RING_PUBKY, hasQueuedPrivateList = true)
             inOrder(sdk) {
-                verify(sdk, times(2)).clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)
+                verify(sdk, times(3)).ensureLinkWithPeer(RING_PUBKY, 1u)
+                verify(sdk).clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)
                 verify(sdk).blockPeer(RING_PUBKY)
                 verify(sdk).removeContact(RING_PUBKY)
             }
