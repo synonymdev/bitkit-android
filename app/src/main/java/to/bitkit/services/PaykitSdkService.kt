@@ -1113,20 +1113,25 @@ class PaykitSdkService @Inject constructor(
                     PubkyPublicKeyFormat.matches(it.counterparty, publicKey) && it.hasActiveSubscription(now)
                 }
                 if (hasActiveSubscription) throw PubkyContactError.ActiveSubscription
-                peers.filter { it.state == LinkedPeerState.LINKED }.forEach {
-                    runSuspendCatching {
-                        val report = completeSdkCall { handle.clearPrivatePaymentListAndProcessOutbound(publicKey) }
-                        if (report.failedToQueue.isNotEmpty() || report.failedToDeliver.isNotEmpty()) {
-                            Logger.warn("Failed to withdraw private endpoints before contact deletion", context = TAG)
-                        }
-                    }.onFailure {
-                        invalidatePaykitKeyIfNeeded(it)
-                        Logger.warn("Failed to withdraw private endpoints before contact deletion", it, context = TAG)
-                    }
+                // A blocked peer gets no later withdrawal, so a list it still holds would refuse the profile's cleanup.
+                if (peers.any { it.state == LinkedPeerState.LINKED }) {
+                    val report = runSuspendCatching {
+                        completeSdkCall { handle.clearPrivatePaymentListAndProcessOutbound(publicKey) }
+                    }.onFailure { invalidatePaykitKeyIfNeeded(it) }.getOrThrow()
+                    if (!report.hasAcknowledgedClear(publicKey)) throw PubkyContactError.WithdrawalFailed
                 }
                 completeSdkCall { handle.blockPeer(publicKey) }
                 completeSdkCall { handle.removeContact(publicKey) }
             }
+        }
+    }
+
+    private fun PrivatePaymentListDeliveryReport.hasAcknowledgedClear(publicKey: String): Boolean {
+        if (failedToQueue.isNotEmpty() || failedToDeliver.isNotEmpty()) return false
+        val clear = cleared.singleOrNull { PubkyPublicKeyFormat.matches(it.counterparty, publicKey) } ?: return false
+        val messageId = clear.outboundMessageId ?: return false
+        return clear.error == null && acknowledged.any {
+            PubkyPublicKeyFormat.matches(it.counterparty, publicKey) && it.outboundMessageId == messageId
         }
     }
 

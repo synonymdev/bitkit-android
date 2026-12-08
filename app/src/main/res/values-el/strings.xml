@@ -68,6 +68,7 @@
     <string name="common__yes_proceed">Ναι, Προχώρα</string>
     <string name="contacts__add_button">Προσθήκη</string>
     <string name="contacts__add_scan_qr">Σάρωση QR</string>
+    <string name="contacts__delete_error">Αποτυχία διαγραφής επαφής</string>
     <string name="contacts__detail_title">Επαφή</string>
     <string name="fee__custom__description">Εξαρτάται από το τέλος</string>
     <string name="fee__custom__duration">Εξαρτάται από το τέλος</string>

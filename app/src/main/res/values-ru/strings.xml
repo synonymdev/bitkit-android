@@ -78,6 +78,7 @@
     <string name="contacts__add_contact_title">Добавить Контакт</string>
     <string name="contacts__add_scan_qr">Сканировать QR</string>
     <string name="contacts__add_sheet_title">Добавить Контакт</string>
+    <string name="contacts__delete_error">Не удалось удалить контакт</string>
     <string name="contacts__detail_title">Контакт</string>
     <string name="contacts__edit_contact_title">Изменить Контакт</string>
     <string name="contacts__intro_add_contact">Добавить Контакт</string>

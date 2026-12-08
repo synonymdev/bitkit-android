@@ -70,6 +70,7 @@
     <string name="contacts__add_contact_title">Afegir contacte</string>
     <string name="contacts__add_scan_qr">Escanejar QR</string>
     <string name="contacts__add_sheet_title">Afegir contacte</string>
+    <string name="contacts__delete_error">No s\'ha pogut eliminar el contacte</string>
     <string name="contacts__detail_title">Contacte</string>
     <string name="contacts__edit_contact_title">Editar contacte</string>
     <string name="contacts__intro_add_contact">Afegir contacte</string>

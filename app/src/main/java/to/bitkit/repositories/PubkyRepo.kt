@@ -108,6 +108,7 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object CannotAddSelf : PubkyContactError("Cannot add your own pubky as a contact")
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object ActiveSubscription : PubkyContactError("Contact has an active subscription")
+    data object WithdrawalFailed : PubkyContactError("Failed to withdraw the private payment list from the contact")
     class ActiveProfileSubscriptions(val endsAtMillis: Long?) : PubkyContactError("Profile has active subscriptions")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
 }
@@ -2227,6 +2228,7 @@ class PubkyRepo @Inject constructor(
         }
     }.recoverCatching {
         if (it.hasCause(PubkyContactError.ActiveSubscription)) throw PubkyContactError.ActiveSubscription
+        if (it.hasCause(PubkyContactError.WithdrawalFailed)) throw PubkyContactError.WithdrawalFailed
         throw it
     }
 

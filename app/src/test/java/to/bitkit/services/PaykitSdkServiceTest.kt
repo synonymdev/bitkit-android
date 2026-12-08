@@ -36,6 +36,7 @@ import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
 import com.synonym.paykit.PrivateMessageSchedulingSnapshot
 import com.synonym.paykit.PrivatePaymentListAcknowledgement
+import com.synonym.paykit.PrivatePaymentListDeliveryFailure
 import com.synonym.paykit.PrivatePaymentListDeliveryReport
 import com.synonym.paykit.PrivatePaymentListReservationUpdateInput
 import com.synonym.paykit.PrivatePaymentListSyncChange
@@ -3271,6 +3272,9 @@ class PaykitSdkServiceTest {
             val contact = mock<ContactRecord>()
             whenever(sdk.contactRecord(RING_PUBKY)).thenReturn(contact)
             whenever(sdk.linkedPeers()).thenReturn(listOfNotNull(state?.let { contactPeer(it) }))
+            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)).thenReturn(
+                acknowledgedClear(),
+            )
             if (failBlock) {
                 whenever(sdk.blockPeer(RING_PUBKY))
                     .thenThrow(IllegalStateException("storage failure"))
@@ -3525,32 +3529,63 @@ class PaykitSdkServiceTest {
     }
 
     @Test
-    fun `deletion withdraws private endpoints before blocking even when withdrawal fails`() = runTest {
-        for (failWithdrawal in listOf(false, true)) {
-            val sdk = mock<PaykitSdk>()
-            whenever(sdk.paymentRequests()).thenReturn(emptyList())
-            whenever(sdk.linkedPeers()).thenReturn(
-                listOf(contactPeer(LinkedPeerState.LINKED)),
-            )
-            val withdrawal = whenever(
-                sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY),
-            )
-            if (failWithdrawal) {
-                withdrawal.thenThrow(IllegalStateException("network unavailable"))
-            } else {
-                withdrawal.thenReturn(
-                    PrivatePaymentListDeliveryReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
-                )
-            }
-            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
-            service.removeContact(RING_PUBKY)
-            inOrder(sdk) {
-                verify(sdk).clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)
-                verify(sdk).blockPeer(RING_PUBKY)
-                verify(sdk).removeContact(RING_PUBKY)
-            }
+    fun `deletion withdraws private endpoints before blocking`() = runTest {
+        val sdk = mock<PaykitSdk>()
+        whenever(sdk.paymentRequests()).thenReturn(emptyList())
+        whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(LinkedPeerState.LINKED)))
+        whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)).thenReturn(acknowledgedClear())
+        val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+
+        service.removeContact(RING_PUBKY)
+
+        inOrder(sdk) {
+            verify(sdk).clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)
+            verify(sdk).blockPeer(RING_PUBKY)
+            verify(sdk).removeContact(RING_PUBKY)
         }
     }
+
+    @Test
+    fun `deletion keeps the contact unblocked when its withdrawal fails`() = runTest {
+        val clear = PrivatePaymentListSyncChange(RING_PUBKY, 7uL, null)
+        val failures = listOf<Result<PrivatePaymentListDeliveryReport>>(
+            Result.failure(IllegalStateException("network unavailable")),
+            Result.success(acknowledgedClear().copy(acknowledged = emptyList())),
+            Result.success(
+                acknowledgedClear().copy(
+                    failedToQueue = listOf(clear),
+                ),
+            ),
+            Result.success(
+                acknowledgedClear().copy(
+                    failedToDeliver = listOf(PrivatePaymentListDeliveryFailure(RING_PUBKY, 7uL, null, mock())),
+                ),
+            ),
+            Result.success(acknowledgedClear().copy(cleared = listOf(clear.copy(outboundMessageId = null)))),
+        )
+        for (outcome in failures) {
+            val sdk = mock<PaykitSdk>()
+            whenever(sdk.paymentRequests()).thenReturn(emptyList())
+            whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(LinkedPeerState.LINKED)))
+            val withdrawal = whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY))
+            outcome.fold({ withdrawal.thenReturn(it) }, { withdrawal.thenThrow(it) })
+            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+
+            val thrown = runSuspendCatching { service.removeContact(RING_PUBKY) }.exceptionOrNull()
+
+            assertEquals(outcome.exceptionOrNull() ?: PubkyContactError.WithdrawalFailed, thrown)
+            verify(sdk, never()).blockPeer(any())
+            verify(sdk, never()).removeContact(any())
+        }
+    }
+
+    private fun acknowledgedClear() = PrivatePaymentListDeliveryReport(
+        queued = emptyList(),
+        cleared = listOf(PrivatePaymentListSyncChange(RING_PUBKY, 7uL, null)),
+        acknowledged = listOf(PrivatePaymentListAcknowledgement(RING_PUBKY, 7uL)),
+        failedToQueue = emptyList(),
+        failedToDeliver = emptyList(),
+    )
 
     @Test
     fun `activation isolates cached identity data by sdk or cache owner`() = runTest {

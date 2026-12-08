@@ -37,6 +37,7 @@
     <string name="contacts__add_contact_title">Ajouter un contact</string>
     <string name="contacts__add_scan_qr">Scanner QR</string>
     <string name="contacts__add_sheet_title">Ajouter un contact</string>
+    <string name="contacts__delete_error">Échec de la suppression du contact</string>
     <string name="contacts__edit_contact_title">Modifier le contact</string>
     <string name="contacts__intro_add_contact">Ajouter un contact</string>
     <string name="contacts__intro_title">Contacts\n&lt;accent&gt;dynamiques&lt;/accent&gt;</string>

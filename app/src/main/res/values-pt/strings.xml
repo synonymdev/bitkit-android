@@ -35,6 +35,7 @@
     <string name="common__yes_proceed">Sim, continuar</string>
     <string name="contacts__add_button">Adicionar</string>
     <string name="contacts__add_scan_qr">Escanear QR</string>
+    <string name="contacts__delete_error">Falha ao eliminar contacto</string>
     <string name="contacts__detail_title">Contato</string>
     <string name="contacts__nav_title">Contatos</string>
     <string name="common__try_again">Tente novamente</string>

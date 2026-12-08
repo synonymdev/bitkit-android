@@ -36,6 +36,7 @@
     <string name="contacts__add_contact_title">Dodaj kontakt</string>
     <string name="contacts__add_scan_qr">Skanuj QR</string>
     <string name="contacts__add_sheet_title">Dodaj kontakt</string>
+    <string name="contacts__delete_error">Nie udało się usunąć kontaktu</string>
     <string name="contacts__detail_title">Kontakt</string>
     <string name="contacts__edit_contact_title">Edytuj kontakt</string>
     <string name="contacts__intro_add_contact">Dodaj kontakt</string>

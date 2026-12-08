@@ -70,6 +70,7 @@
     <string name="contacts__add_contact_title">Přidat kontakt</string>
     <string name="contacts__add_scan_qr">Skenovat QR</string>
     <string name="contacts__add_sheet_title">Přidat kontakt</string>
+    <string name="contacts__delete_error">Kontakt se nepodařilo smazat</string>
     <string name="contacts__detail_title">Kontakt</string>
     <string name="contacts__edit_contact_title">Upravit kontakt</string>
     <string name="contacts__intro_add_contact">Přidat kontakt</string>

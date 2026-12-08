@@ -68,6 +68,7 @@
     <string name="common__yes_proceed">نعم، تابع</string>
     <string name="contacts__add_button">إضافة</string>
     <string name="contacts__add_scan_qr">مسح QR</string>
+    <string name="contacts__delete_error">فشل حذف جهة الاتصال</string>
     <string name="contacts__detail_title">جهة الاتصال</string>
     <string name="fee__custom__description">يعتمد على الرسوم</string>
     <string name="fee__custom__duration">يعتمد على الرسوم</string>
