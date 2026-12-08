@@ -175,6 +175,11 @@ class LightningRepo @Inject constructor(
     /** Channels from the last read of a running node, kept while the node stops and restarts. */
     val lastKnownChannels = _lastKnownChannels.asStateFlow()
 
+    private val _closedChannelsChanged = MutableStateFlow(0L)
+
+    /** Counts the closed channels saved, so screens can reload closed channels after a close. */
+    val closedChannelsChanged = _closedChannelsChanged.asStateFlow()
+
     @Volatile
     private var isWiping = false
 
@@ -1084,6 +1089,7 @@ class LightningRepo @Inject constructor(
             )
 
             coreService.activity.upsertClosedChannelList(listOf(closedChannel))
+            _closedChannelsChanged.update { it + 1 }
 
             channelCache.remove(channelId)
 

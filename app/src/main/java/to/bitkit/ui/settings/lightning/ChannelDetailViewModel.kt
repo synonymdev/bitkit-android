@@ -55,6 +55,7 @@ class ChannelDetailViewModel @Inject constructor(
     private var loadJob: Job? = null
     private var timestampJob: Job? = null
     private var loadedOrder: IBtOrder? = null
+    private var timestampChannelId: String? = null
     private val connectionText by lazy { context.getString(R.string.lightning__connection) }
 
     fun loadChannel(channelId: String) {
@@ -67,6 +68,7 @@ class ChannelDetailViewModel @Inject constructor(
     private suspend fun load(channelId: String) {
         _uiState.update { it.copy(channelLoadState = ChannelLoadState.Loading, txTime = null) }
         loadedOrder = null
+        timestampChannelId = null
 
         val closedChannels = loadClosedChannels()
         val channelUi = findChannelUi(channelId, closedChannels)
@@ -93,7 +95,7 @@ class ChannelDetailViewModel @Inject constructor(
             )
         }
 
-        timestampJob = fetchActivityTimestamp(resolvedChannelId)
+        loadTimestamp(resolvedChannelId)
         observeChannelUpdates(resolvedChannelId)
     }
 
@@ -160,6 +162,13 @@ class ChannelDetailViewModel @Inject constructor(
             .orEmpty()
     }
 
+    private fun loadTimestamp(channelId: String) {
+        if (channelId == timestampChannelId && (_uiState.value.txTime != null || timestampJob?.isActive == true)) return
+        timestampChannelId = channelId
+        timestampJob?.cancel()
+        timestampJob = fetchActivityTimestamp(channelId)
+    }
+
     private fun fetchActivityTimestamp(channelId: String) = viewModelScope.launch {
         val activities = activityRepo.getActivities(
             walletId = null,
@@ -184,12 +193,14 @@ class ChannelDetailViewModel @Inject constructor(
             combine(
                 lightningRepo.lastKnownChannels,
                 blocktankRepo.blocktankState,
-            ) { channels, blocktankState ->
+                lightningRepo.closedChannelsChanged,
+            ) { channels, blocktankState, _ ->
                 val updatedChannel = channels.find { isWatchedChannel(channelId, it) }
                     ?.mapToUiModel(channels, connectionText)
                 Pair(updatedChannel, blocktankState)
             }.collect { (updatedChannel, blocktankState) ->
                 if (updatedChannel != null) {
+                    loadTimestamp(updatedChannel.details.channelId)
                     _uiState.update {
                         it.copy(
                             channelLoadState = ChannelLoadState.Success(updatedChannel),
@@ -201,8 +212,8 @@ class ChannelDetailViewModel @Inject constructor(
                 } else {
                     val freshClosed = loadClosedChannels()
                     val closedChannel = freshClosed.find { isWatchedChannel(channelId, it.details) }
-                    val isPendingOrder = withLoadedOrder(blocktankState.orders).any { it.id == channelId }
                     if (closedChannel != null) {
+                        loadTimestamp(closedChannel.details.channelId)
                         _uiState.update {
                             it.copy(
                                 channelLoadState = ChannelLoadState.Success(closedChannel),
@@ -212,8 +223,6 @@ class ChannelDetailViewModel @Inject constructor(
                                 nodeId = lightningRepo.getLastKnownNodeId().orEmpty(),
                             )
                         }
-                    } else if (!isPendingOrder) {
-                        _uiState.update { it.copy(channelLoadState = ChannelLoadState.NotFound) }
                     }
                 }
             }

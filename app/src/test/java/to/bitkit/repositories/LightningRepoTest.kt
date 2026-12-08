@@ -54,6 +54,7 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainWalletAccount
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -332,6 +333,24 @@ class LightningRepoTest : BaseUnitTest() {
         sut.setInitNodeLifecycleState()
         assertIs<NodeRunTimeoutError>(sut.payInvoice("invoice", null, onBeforeSend = beforeSend).exceptionOrNull())
         assertFalse(dispatched)
+    }
+
+    @Test
+    fun `saving a closed channel signals closedChannelsChanged`() = test {
+        val activityService = mock<ActivityService>()
+        whenever(coreService.activity).thenReturn(activityService)
+        val fundingTxo = OutPoint(txid = "txid", vout = 0u)
+        val channel = createChannelDetails().copy(channelId = "channel-id", fundingTxo = fundingTxo)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        val onEvent = startNodeAndCaptureEvents()
+        onEvent(Event.ChannelReady("channel-id", "user-channel-id", null, fundingTxo))
+        advanceUntilIdle()
+
+        onEvent(Event.ChannelClosed("channel-id", "user-channel-id", null, null))
+        advanceUntilIdle()
+
+        verify(activityService).upsertClosedChannelList(any())
+        assertEquals(1L, sut.closedChannelsChanged.value)
     }
 
     private suspend fun startNodeAndCaptureEvents(): NodeEventHandler {
