@@ -434,6 +434,8 @@ class LightningRepo @Inject constructor(
         shouldValidateGraph: Boolean = true,
         shouldCancelPendingStop: Boolean = true,
     ): Result<Unit> = whileStartPending {
+        // A caller that keeps pending stops yields to any stop requested from here on.
+        val stopRequests = if (shouldCancelPendingStop) null else stopRequestsAfterConfigChange()
         startNode(
             walletIndex = walletIndex,
             timeout = timeout,
@@ -444,10 +446,22 @@ class LightningRepo @Inject constructor(
             channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
             shouldCancelPendingStop = shouldCancelPendingStop,
-            // A caller that keeps pending stops yields to any stop requested from here on.
-            stopRequestsSeen = stopRequestCount.get().takeUnless { shouldCancelPendingStop },
+            stopRequestsSeen = stopRequests,
             yieldsToPendingStop = !shouldCancelPendingStop,
         )
+    }
+
+    /**
+     * The count of stops requested so far, read while no server change runs. A start that keeps pending stops could
+     * otherwise run between a change's stop and its start, which leaves the change's config unapplied. A change that
+     * begins after this returns counts its stop, which that start then yields to.
+     */
+    private suspend fun stopRequestsAfterConfigChange(): Long {
+        while (true) {
+            val stopRequests = stopRequestCount.get()
+            if (!configChangeMutex.isLocked) return stopRequests
+            configChangeMutex.withLock { }
+        }
     }
 
     private inline fun <T> whileStartPending(start: () -> T): T {
@@ -3728,7 +3742,7 @@ class LightningRepo @Inject constructor(
         whileStartPending {
             Logger.info("Restarting node", context = TAG)
             // One more than now is this restart's own stop; any other count means another stop was requested.
-            val stopRequests = (stopRequestCount.get() + 1).takeUnless { shouldCancelPendingStop }
+            val stopRequests = if (shouldCancelPendingStop) null else stopRequestsAfterConfigChange() + 1
             stop().onFailure {
                 Logger.error("Failed to stop node during restart", it, context = TAG)
                 return@withContext Result.failure(it)

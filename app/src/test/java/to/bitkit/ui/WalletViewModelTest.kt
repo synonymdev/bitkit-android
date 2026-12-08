@@ -1,5 +1,6 @@
 package to.bitkit.ui
 
+import android.app.Activity
 import android.content.Context
 import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
@@ -16,6 +17,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
+import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDataMigration
@@ -32,6 +34,8 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
+import to.bitkit.App
+import to.bitkit.CurrentActivity
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
@@ -99,8 +103,16 @@ class WalletViewModelTest : BaseUnitTest() {
     /** Mirrors the wait before `WalletViewModel` retries a start that failed once, on a returning network. */
     private val startRetryBackoffMs = 2_000L
 
+    private val activity = mock<Activity>()
+
+    @After
+    fun tearDown() {
+        App.currentActivity = null
+    }
+
     @Before
     fun setUp() = runBlocking {
+        App.currentActivity = CurrentActivity().also { it.onActivityStarted(activity) }
         whenever(context.getString(any())).thenReturn("")
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
@@ -924,7 +936,7 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
     }
 
-    // The keep-alive service stops the node without the app leaving the screen, and no foreground follows it
+    // A stop that is not this app leaving the screen, like the keep-alive service ending, has no foreground after it
     @Test
     fun `a start that yields to a stop while the app is on screen runs again`() = test {
         stubWalletExists()
@@ -938,6 +950,46 @@ class WalletViewModelTest : BaseUnitTest() {
 
         verifyNodeStarts(2)
         assertNull(sut.connectionStartupError.value)
+    }
+
+    // Under the keep-alive service the app leaves the screen without a stop request, then the service stops the node
+    @Test
+    fun `a start that yields to the keep-alive service's stop in the background does not run again`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            finishStart.await()
+            Result.failure(NodeStartYieldedToStopError(null))
+        }
+
+        sut.start()
+        startEntered.await()
+        App.currentActivity?.onActivityStopped(activity)
+        finishStart.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+        verify(lightningRepo, never()).stopDebounced()
+    }
+
+    // The stop action ends the service, removes the app's tasks and stops the node, in that order or the reverse
+    @Test
+    fun `a start that runs again after a yield does not start the node once the app left the screen`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
+        var prepared = 0
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            if (++prepared == 2) App.currentActivity?.onActivityStopped(activity)
+            null
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        assertEquals(2, prepared)
+        verifyNodeStarts(1)
     }
 
     @Test

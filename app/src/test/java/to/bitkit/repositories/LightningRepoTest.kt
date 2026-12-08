@@ -6246,6 +6246,40 @@ class LightningRepoTest : BaseUnitTest() {
         assertNull(builtWith, "Node left on '$builtWith', the server of the cancelled change")
     }
 
+    // The start would build from the saved server, and the change would then find a node it did not configure
+    @Test
+    fun `a start told to keep pending stops waits for a server change between its stop and start`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            stopEntered.complete(Unit)
+            finishStop.await()
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertTrue(change.await().isSuccess)
+        assertTrue(start.await().isSuccess)
+        assertEquals(listOf<String?>(newUrl), builtWith)
+    }
+
     @Test
     fun `restartWithElectrumServer retry builds its own node over a handle another start left`() = test {
         startNodeForTesting()
