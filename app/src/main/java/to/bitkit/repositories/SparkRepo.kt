@@ -575,6 +575,17 @@ class SparkRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to read the watch's invoices", it, context = TAG) }
             .getOrDefault(false)
 
+    /**
+     * Whether this Spark wallet made [bolt11], with [paymentHash] in hex, so it can be paid without the node. Unlike
+     * [isOwnInvoice], an unreadable cache counts as not made here, so a node invoice is never shown as payable.
+     */
+    suspend fun madeInvoice(bolt11: String, paymentHash: String): Boolean = withContext(bgDispatcher) {
+        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, clock.now().epochSeconds) }
+            .onFailure { Logger.warn("Failed to read the wallet's own Spark invoices", it, context = TAG) }
+            .getOrDefault(false)
+        isRemembered || runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }.getOrDefault(false)
+    }
+
     /** Returns the Lightning routing fee plus Spark's 0.25% service fee for paying [bolt11]. */
     suspend fun estimateFeeSats(bolt11: String, amountSats: ULong?): Result<ULong> = withContext(bgDispatcher) {
         runSuspendCatching {

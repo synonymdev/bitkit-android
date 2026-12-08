@@ -311,6 +311,7 @@ class WalletRepoTest : BaseUnitTest() {
     private fun sparkRepoWith(state: MutableStateFlow<SparkState>): SparkRepo = mock {
         on { this.state } doReturn state
         on { nodeEvents } doReturn MutableSharedFlow()
+        onBlocking { madeInvoice(any(), any()) } doReturn false
     }
 
     @Test
@@ -604,7 +605,7 @@ class WalletRepoTest : BaseUnitTest() {
                     tab = ReceiveTab.SAVINGS,
                     bip21 = it.bip21,
                     bolt11 = it.bolt11,
-                    isNodeRunning = true,
+                    canShowBolt11 = true,
                     onchainAddress = it.onchainAddress,
                     isReceiveInvoiceUpdating = it.isReceiveInvoiceUpdating,
                 ).contains(ADDRESS)
@@ -1737,6 +1738,37 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `setBolt11 marks an invoice spark made`() = test {
+        whenever(sparkRepo.madeInvoice(INVOICE, "")).thenReturn(true)
+
+        sut.setBolt11(INVOICE)
+
+        assertTrue(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
+    fun `cache hydration marks a cached invoice spark made`() = test {
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE, bolt11PaymentHash = "hash"))
+        )
+        whenever(sparkRepo.madeInvoice(INVOICE, "hash")).thenReturn(true)
+        sut = createSut()
+
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        assertTrue(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
+    fun `setBolt11 leaves a node invoice unmarked`() = test {
+        sut.setBolt11(INVOICE)
+
+        assertFalse(sut.walletState.value.isBolt11OnSpark)
+    }
+
+    @Test
     fun `setBip21 should update storage and state`() = test {
         val testBip21 = "testBip21"
 
@@ -2298,7 +2330,7 @@ class WalletRepoTest : BaseUnitTest() {
                     tab = tab,
                     bip21 = it.bip21,
                     bolt11 = it.bolt11,
-                    isNodeRunning = true,
+                    canShowBolt11 = true,
                     onchainAddress = it.onchainAddress,
                     isReceiveInvoiceUpdating = it.isReceiveInvoiceUpdating,
                 )
