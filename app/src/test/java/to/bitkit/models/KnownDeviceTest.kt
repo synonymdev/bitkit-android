@@ -109,4 +109,64 @@ class KnownDeviceTest {
         walletId = walletId,
         vendor = vendor,
     )
+
+    @Test
+    fun `a qr export sharing a key with a paired jade joins its wallet`() {
+        val paired = jade(
+            id = "jade:serial:aabbcc",
+            transportType = TransportType.USB,
+            xpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr"),
+            walletId = "jade:abc",
+        )
+
+        val walletId = listOf(paired).findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+        )
+
+        assertEquals("jade:abc", walletId)
+    }
+
+    @Test
+    fun `a qr export of another seed gets its own wallet`() {
+        val paired = jade(id = "jade:serial:aabbcc", transportType = TransportType.USB, walletId = "jade:abc")
+
+        val walletId = listOf(paired).findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpubOther"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+        )
+
+        assertTrue(walletId != "jade:abc")
+    }
+
+    @Test
+    fun `a qr entry round trips its transport and fingerprint`() {
+        val device = jade(id = "jade:qr:e3ebcc79", transportType = TransportType.QR, walletId = "jade:abc")
+            .copy(masterFingerprint = "e3ebcc79")
+
+        val decoded = json.decodeFromString<KnownDevice>(json.encodeToString(device))
+
+        assertEquals(TransportType.QR, decoded.transportType)
+        assertEquals("e3ebcc79", decoded.masterFingerprint)
+    }
+
+    private fun jade(
+        id: String,
+        transportType: TransportType,
+        walletId: String,
+        xpubs: Map<String, String> = mapOf("nativeSegwit" to "zpub"),
+    ) = KnownDevice(
+        id = id,
+        name = null,
+        path = id,
+        transportType = transportType,
+        label = null,
+        model = null,
+        lastConnectedAt = 0L,
+        xpubs = xpubs,
+        walletId = walletId,
+        vendor = HwWalletVendor.BLOCKSTREAM,
+    )
 }

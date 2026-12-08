@@ -89,6 +89,7 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `jade-sign-on-device.xml` | Interactive Jade: decline on the device keeps the payment unsent, approve sends it |
 | `jade-wallet-mismatch.xml` | Paired Jade reseeded: Verify on Device shows the different-wallet message |
 | `jade-passphrase.xml` | Interactive Jade asking for a passphrase: pairing adds the passphrase wallet next to the Jade's own |
+| `jade-qr-mode.xml` | Interactive Jade in QR mode: QR PIN unlock, add by xpub QR code, receive address checked on the Jade, send signed by QR codes |
 | `receive-onchain.xml` | Trezor Receive tab: current address and QR display plus exact on-device address verification |
 | `passphrase-pairing.xml` | Passphrase button on Paired → Enter Passphrase → Passphrase Funds Found; second home tile, own label, no passphrase in logs |
 | `passphrase-duplicate.xml` | Re-entering a watched passphrase reports "already added" and adds no tile |

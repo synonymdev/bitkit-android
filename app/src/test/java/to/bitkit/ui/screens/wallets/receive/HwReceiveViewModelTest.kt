@@ -48,6 +48,7 @@ class HwReceiveViewModelTest : BaseUnitTest() {
         whenever(hwWalletRepo.wallets).thenReturn(wallets)
         whenever(hwWalletRepo.observeReceiveAddress(any(), any())).thenReturn(receiveAddress)
         whenever { hwWalletRepo.reconnectTimeout(any()) }.thenReturn(30.seconds)
+        whenever { hwWalletRepo.isQrWallet(any()) }.thenReturn(false)
         whenever { hwWalletRepo.disconnectStaleSession(any()) }.thenReturn(Result.success(Unit))
         whenever(context.getString(any())).thenReturn("message")
         sut = HwReceiveViewModel(context, hwWalletRepo)

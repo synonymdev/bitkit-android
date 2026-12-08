@@ -34,6 +34,11 @@ data class KnownDevice(
     val vendor: HwWalletVendor = HwWalletVendor.TREZOR,
     /** The Jade's efuse MAC: the one identifier that survives a USB replug, which renumbers [path]. */
     val jadeDeviceId: String? = null,
+    /**
+     * Root fingerprint read from the device's QR export. A QR wallet never connects, so composing its
+     * PSBTs takes the key origins from here instead of asking the device.
+     */
+    val masterFingerprint: String? = null,
 ) {
     /** The vendor's own stable device identifier, when the device reported one. */
     val hardwareId: String?
@@ -89,7 +94,12 @@ internal fun List<KnownDevice>.findHardwareWalletId(
     vendor: HwWalletVendor,
 ): String {
     val walletKey = walletKey(xpubs, fallback)
-    return firstOrNull { it.vendor == vendor && it.walletKey == walletKey }
+    // A QR export carries one account and a wired connect reads them all, so the same device adds one
+    // entry with a subset of the other's keys. Sharing a key makes them one wallet.
+    return (
+        firstOrNull { it.vendor == vendor && it.walletKey == walletKey }
+            ?: firstOrNull { it.vendor == vendor && it.walletId.isNotBlank() && it.sharesAccountWith(xpubs) }
+        )
         ?.walletId
         ?.takeIf { it.isNotBlank() }
         ?: deriveHardwareWalletId(xpubs, vendor).orEmpty()
@@ -108,3 +118,7 @@ internal fun List<KnownDevice>.withHardwareWalletIds(): List<KnownDevice> {
         if (it.walletId == walletId) it else it.copy(walletId = walletId)
     }
 }
+
+/** Whether an entry holds the same key as [xpubs] for an address type both of them carry. */
+internal fun KnownDevice.sharesAccountWith(xpubs: Map<String, String>): Boolean =
+    xpubs.any { (addressType, xpub) -> this.xpubs[addressType] == xpub }

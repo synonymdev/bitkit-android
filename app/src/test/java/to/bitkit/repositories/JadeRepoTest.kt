@@ -20,6 +20,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
+import org.lightningdevkit.ldknode.Network
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -33,6 +34,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.HwWalletStore
+import to.bitkit.env.Env
 import to.bitkit.models.HwFundingAddressType
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
@@ -780,9 +782,33 @@ class JadeRepoTest : BaseUnitTest() {
         jadeOtaMaxChunk = null,
     )
 
-    private fun accountExport(xpub: String = "zpubNS") = JadeAccountExport(
+    @Test
+    fun `a qr export of another network's keys is refused`() = test {
+        val otherNetworkXpub = if (Env.network == Network.BITCOIN) "tpubNS" else "xpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = otherNetworkXpub))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<JadeException.NetworkMismatch>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export of an account other than the first is refused`() = test {
+        val xpub = if (Env.network == Network.BITCOIN) "xpubNS" else "tpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = xpub, accountIndex = 1u))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<IllegalArgumentException>(result.exceptionOrNull())
+        verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    private fun accountExport(xpub: String = "zpubNS", accountIndex: UInt = 0u) = JadeAccountExport(
         masterFingerprint = "deadbeef",
-        accountIndex = 0u,
+        accountIndex = accountIndex,
         accounts = listOf(
             JadeAccount(variant = JadeAddressVariant.WPKH, xpub = xpub, derivationPath = "m/84'/1'/0'"),
         ),

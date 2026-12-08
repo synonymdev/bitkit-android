@@ -19,7 +19,9 @@ import com.synonym.bitkitcore.jadeGetVersionInfo
 import com.synonym.bitkitcore.jadeIsConnected
 import com.synonym.bitkitcore.jadeListDevices
 import com.synonym.bitkitcore.jadeNotifyDisconnected
+import com.synonym.bitkitcore.jadeParseAccountExport
 import com.synonym.bitkitcore.jadePing
+import com.synonym.bitkitcore.jadeQrPinReply
 import com.synonym.bitkitcore.jadeRefreshVersionInfo
 import com.synonym.bitkitcore.jadeScan
 import com.synonym.bitkitcore.jadeSetTransportCallback
@@ -135,4 +137,11 @@ class JadeService @Inject constructor(
 
     suspend fun finalizePsbt(originalPsbt: String, signedPsbt: String): CompletedTransaction =
         ServiceQueue.CORE.background { coreFinalizePsbt(originalPsbt = originalPsbt, signedPsbt = signedPsbt) }
+
+    /** Answers a Jade's QR unlock request through the PIN server; returns the QR frames for the Jade to scan. */
+    suspend fun qrPinReply(request: ByteArray): List<String> = jadeQrPinReply(request)
+
+    /** Reads the account export a Jade showed as its xpub QR code. */
+    suspend fun parseAccountExport(cbor: ByteArray): JadeAccountExport =
+        ServiceQueue.CORE.background { jadeParseAccountExport(cbor) }
 }

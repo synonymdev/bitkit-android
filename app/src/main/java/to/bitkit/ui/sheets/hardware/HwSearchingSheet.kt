@@ -63,10 +63,12 @@ private const val MESSAGE_TRANSITION_MS = 200
 fun HwSearchingSheet(
     modifier: Modifier = Modifier,
     errorMessage: String? = null,
+    onUseQrCode: () -> Unit = {},
     onCancel: () -> Unit = {},
 ) {
     Content(
         errorMessage = errorMessage,
+        onUseQrCode = onUseQrCode,
         onCancel = onCancel,
         modifier = modifier
     )
@@ -76,6 +78,7 @@ fun HwSearchingSheet(
 private fun Content(
     modifier: Modifier = Modifier,
     errorMessage: String? = null,
+    onUseQrCode: () -> Unit = {},
     onCancel: () -> Unit = {},
 ) {
     Column(
@@ -124,6 +127,12 @@ private fun Content(
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp)
         ) {
+            SecondaryButton(
+                text = stringResource(R.string.hardware__connect_qr),
+                onClick = onUseQrCode,
+                modifier = Modifier.testTag("HardwareWalletSearchingQr"),
+            )
+            VerticalSpacer(16.dp)
             SecondaryButton(
                 text = stringResource(R.string.common__cancel),
                 onClick = onCancel,

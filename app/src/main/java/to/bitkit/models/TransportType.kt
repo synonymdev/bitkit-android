@@ -11,4 +11,8 @@ enum class TransportType {
 
     @SerialName("usb")
     USB,
+
+    /** Air-gapped: the wallet was added by scanning the device's QR code, and signs by QR codes. */
+    @SerialName("qr")
+    QR,
 }

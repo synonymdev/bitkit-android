@@ -103,6 +103,7 @@ class HwWalletRepo @Inject constructor(
     private val hwWalletStore: HwWalletStore,
     private val settingsStore: SettingsStore,
     private val hwRetainedSendRepo: HwRetainedSendRepo,
+    private val hwQrSigner: HwQrSigner,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -170,7 +171,9 @@ class HwWalletRepo @Inject constructor(
         scope.launch {
             sessionMutex.withLock {
                 val target = vendor ?: preferredReconnectVendor(transportType)
-                if (hwWalletStore.loadKnownDevices().none { it.vendor == target }) return@withLock
+                val reconnectable = hwWalletStore.loadKnownDevices()
+                    .filter { it.transportType != TransportType.QR }
+                if (reconnectable.none { it.vendor == target }) return@withLock
                 disconnectOtherVendor(target).onFailure {
                     Logger.warn("Failed to prepare '$target' transport restore", it, context = TAG)
                     return@withLock
@@ -246,6 +249,7 @@ class HwWalletRepo @Inject constructor(
 
     fun warmUpKnownDevice(walletId: String) {
         scope.launch {
+            if (isQrWallet(walletId)) return@launch
             sessionMutex.withLock {
                 val deviceId = transportDeviceIdOrNull(walletId) ?: return@withLock
                 val vendor = vendorOf(walletId)
@@ -257,6 +261,24 @@ class HwWalletRepo @Inject constructor(
             }
         }
     }
+
+    /**
+     * Whether [walletId] was added by QR code only. Such a wallet never connects: its device steps are QR
+     * codes the user scans with the device. A wallet also paired over Bluetooth or USB uses that link.
+     */
+    suspend fun isQrWallet(walletId: String): Boolean = withContext(ioDispatcher) {
+        val devices = devicesForWallet(walletId)
+        devices.isNotEmpty() && devices.all { it.transportType == TransportType.QR }
+    }
+
+    /** Answers a Jade's QR unlock request; see [JadeRepo.qrPinReply]. */
+    suspend fun jadeQrPinReply(request: ByteArray): Result<ImmutableList<String>> = jadeRepo.qrPinReply(request)
+
+    /** Adds a Jade from the account QR code it showed; see [JadeRepo.addQrDevice]. */
+    suspend fun addJadeQrDevice(cbor: ByteArray): Result<HwConnectedDevice> =
+        jadeRepo.addQrDevice(cbor).map {
+            HwConnectedDevice(vendor = HwWalletVendor.BLOCKSTREAM, id = it.id, walletId = it.walletId)
+        }
 
     /** The vendor of the device tracking [walletId]; entries stored before Jade existed are Trezor ones. */
     private suspend fun vendorOf(walletId: String): HwWalletVendor =
@@ -277,7 +299,10 @@ class HwWalletRepo @Inject constructor(
 
     /** Transport-level id to reach [walletId] with: the connected entry, else the most recent one. */
     private suspend fun transportDeviceIdOrNull(walletId: String): String? {
-        val devices = devicesForWallet(walletId)
+        // A QR entry has no link, so a wallet also paired over Bluetooth or USB is reached there.
+        val devices = devicesForWallet(walletId).let { all ->
+            all.filterNot { it.transportType == TransportType.QR }.ifEmpty { all }
+        }
         val connectedId = deviceState.value.connectedDeviceId()
         return devices.find { it.id == connectedId }?.id ?: devices.maxByOrNull { it.lastConnectedAt }?.id
     }
@@ -475,6 +500,12 @@ class HwWalletRepo @Inject constructor(
      * reopen; a passphrase wallet does, which the caller has to collect.
      */
     suspend fun ensureConnected(walletId: String): Result<HwConnectedDevice> = withContext(ioDispatcher) {
+        if (isQrWallet(walletId)) {
+            // Nothing to connect: every device step of a QR wallet is a QR code the user scans.
+            return@withContext runSuspendCatching {
+                HwConnectedDevice(vendor = vendorOf(walletId), id = transportDeviceId(walletId), walletId = walletId)
+            }
+        }
         sessionMutex.withLock {
             runSuspendCatching {
                 val deviceId = transportDeviceId(walletId)
@@ -656,6 +687,10 @@ class HwWalletRepo @Inject constructor(
         walletId: String,
         receiveAddress: HwReceiveAddress,
     ): Result<Unit> = withContext(ioDispatcher) {
+        if (isQrWallet(walletId)) {
+            // The device searches its own accounts for a scanned address and confirms on its screen.
+            return@withContext runSuspendCatching { hwQrSigner.showAddress(receiveAddress.address) }
+        }
         if (vendorOf(walletId) == HwWalletVendor.BLOCKSTREAM) {
             return@withContext verifyJadeReceiveAddress(walletId, receiveAddress)
         }
@@ -752,8 +787,10 @@ class HwWalletRepo @Inject constructor(
                 ).getOrThrow()
                 // The PSBT must carry the Jade's key origins, or the device signs nothing.
                 is HwFundingAccount.Jade -> {
-                    ensureConnected(walletId).getOrThrow()
-                    val fingerprint = jadeRepo.getMasterFingerprint().getOrThrow()
+                    val fingerprint = qrMasterFingerprint(walletId) ?: run {
+                        ensureConnected(walletId).getOrThrow()
+                        jadeRepo.getMasterFingerprint().getOrThrow()
+                    }
                     trezorRepo.composeTransactionOffline(
                         extendedKey = account.xpub,
                         outputs = outputs,
@@ -918,7 +955,22 @@ class HwWalletRepo @Inject constructor(
         if (this.walletId != null && this.walletId != walletId) throw HwWalletMismatchError()
     }
 
+    /** The root fingerprint a QR wallet's export carried; null for a wallet that connects. */
+    private suspend fun qrMasterFingerprint(walletId: String): String? {
+        if (!isQrWallet(walletId)) return null
+        return requireNotNull(devicesForWallet(walletId).firstNotNullOfOrNull { it.masterFingerprint }) {
+            "QR wallet '$walletId' has no master fingerprint"
+        }
+    }
+
     private suspend fun signJadeFunding(walletId: String, funding: HwFundingTransaction): String {
+        if (isQrWallet(walletId)) {
+            val signed = hwQrSigner.signPsbt(funding.psbt)
+            // Rejects a PSBT for any other transaction, such as one signed for an earlier quote.
+            return jadeRepo.finalizePsbt(originalPsbt = funding.psbt, signedPsbt = signed)
+                .getOrElse { throw HwQrSignError(it) }
+                .serializedTx
+        }
         // A foreground reconnect or transport restore can replace the session between composing and
         // signing, and a different Jade would be asked to sign inputs it holds no keys for.
         if (!jadeRepo.state.value.connected.isSessionOf(walletId)) {
@@ -1016,6 +1068,7 @@ class HwWalletRepo @Inject constructor(
     suspend fun disconnectStaleSession(walletId: String): Result<Unit> = withContext(NonCancellable) {
         withContext(ioDispatcher) {
             runSuspendCatching {
+                if (isQrWallet(walletId)) return@runSuspendCatching
                 val deviceId = transportDeviceIdOrNull(walletId) ?: return@runSuspendCatching
                 when (vendorOf(walletId)) {
                     HwWalletVendor.TREZOR -> trezorRepo.disconnectStaleSession(deviceId).getOrThrow()
@@ -1037,7 +1090,9 @@ class HwWalletRepo @Inject constructor(
             }
             val customLabel = label.trim().take(DEVICE_LABEL_MAX_LENGTH).ifEmpty { null }
             val updated = devices.map {
-                if (it.vendorWalletKey == target.vendorWalletKey) it.copy(customLabel = customLabel) else it
+                // A Jade added by QR code and over a link shares the wallet id, not the key set.
+                val sameWallet = it.resolvedWalletId() == walletId || it.vendorWalletKey == target.vendorWalletKey
+                if (sameWallet) it.copy(customLabel = customLabel) else it
             }
             hwWalletStore.saveKnownDevices(updated)
         }
@@ -1133,14 +1188,19 @@ class HwWalletRepo @Inject constructor(
         // The same physical device paired over both bluetooth and usb is stored as two
         // entries with different transport-level ids; its xpubs are the cross-transport
         // identity, so group by them to show one wallet and count its balance once. A
-        // passphrase wallet derives different xpubs, so it groups into its own wallet.
+        // passphrase wallet derives different xpubs, so it groups into its own wallet. A QR export
+        // holds one account where a connect reads all four, so entries group by the wallet id they
+        // were saved under first.
         data.knownDevices
             .filter { it.xpubs.isNotEmpty() }
-            .groupBy { it.vendorWalletKey }
+            .groupBy { it.resolvedWalletId() ?: it.vendorWalletKey }
             .mapNotNull { (_, devices) ->
                 val walletId = devices.firstNotNullOfOrNull { it.resolvedWalletId() } ?: return@mapNotNull null
                 val connectedDevice = devices.find { it.id == hwState.connectedDeviceId() }
-                val device = connectedDevice ?: devices.maxBy { it.lastConnectedAt }
+                // A QR entry has no link to show, so a wallet also paired over Bluetooth or USB shows that one.
+                val device = connectedDevice
+                    ?: devices.filterNot { it.transportType == TransportType.QR }.maxByOrNull { it.lastConnectedAt }
+                    ?: devices.maxBy { it.lastConnectedAt }
                 val ids = devices.map { it.id }.toSet()
                 val walletWatchers = watcherData.values.filter { it.walletId == walletId }
                 val fundingBalanceSats = walletWatchers
@@ -1551,6 +1611,9 @@ class HwReceiveAddressMismatchError(message: String) : AppError(message)
 
 /** The connected device holds another wallet than the one being signed from. */
 class HwWalletMismatchError : AppError("A different hardware wallet is connected")
+
+/** The QR code scanned back from the device does not hold this transaction, signed. */
+class HwQrSignError(cause: Throwable) : AppError("The scanned QR code is not the signed transaction", cause)
 
 /**
  * A removal asked to keep the wallet's backup data, but its tags could not be read. Raised before

@@ -307,6 +307,7 @@ class HwWalletRepoTest : BaseUnitTest() {
         hwWalletStore = hwWalletStore,
         settingsStore = settingsStore,
         hwRetainedSendRepo = hwRetainedSendRepo,
+        hwQrSigner = HwQrSigner(),
         ioDispatcher = testDispatcher,
     )
 
@@ -321,6 +322,29 @@ class HwWalletRepoTest : BaseUnitTest() {
         assertEquals(0uL, wallet.balanceSats)
         assertEquals(true, sut.walletsLoaded.value)
         assertEquals(0uL, sut.totalSats.value)
+    }
+
+    @Test
+    fun `a jade added by qr code and over bluetooth lists as one wallet`() = test {
+        val bluetooth = jadeDevice.copy(xpubs = mapOf("nativeSegwit" to "zpubJade", "taproot" to "xpubJadeTr"))
+        val qr = jadeDevice.copy(
+            id = "jade:qr:e3ebcc79",
+            path = "jade:qr:e3ebcc79",
+            transportType = TransportType.QR,
+            label = null,
+            model = null,
+            lastConnectedAt = 1L,
+            masterFingerprint = "e3ebcc79",
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(bluetooth, qr))
+
+        val sut = createRepo()
+
+        val wallet = sut.wallets.value.single()
+        assertEquals(JADE_WALLET_ID, wallet.id)
+        assertEquals(setOf("jade1", "jade:qr:e3ebcc79"), wallet.deviceIds)
+        assertEquals(TransportType.BLUETOOTH, wallet.transportType)
+        assertEquals(false, sut.isQrWallet(JADE_WALLET_ID))
     }
 
     @Test

@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
@@ -318,7 +319,9 @@ class JadeRepo @Inject constructor(
             if (isConnectInProgress()) {
                 return@withContext Result.failure(AppError("Connect already in progress"))
             }
+            // A wallet added by QR code has no link to reconnect.
             val knownDevices = _state.value.knownDevices.ifEmpty { loadKnownDevices() }
+                .filterNot { it.transportType == TransportType.QR }
             if (knownDevices.isEmpty()) {
                 return@withContext Result.failure(AppError("No known devices"))
             }
@@ -377,6 +380,70 @@ class JadeRepo @Inject constructor(
             _state.update { s -> s.copy(error = errorMessage(it)) }
         }
     }
+
+    /**
+     * Adds the account a Jade showed as its xpub QR code. The wallet never connects: it is watched from the
+     * key, and signs by QR codes. Sharing the key with a Jade paired over Bluetooth or USB makes it that
+     * wallet, so the same Jade is never listed twice.
+     */
+    suspend fun addQrDevice(cbor: ByteArray): Result<KnownDevice> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val export = jadeService.parseAccountExport(cbor)
+            // Sending composes for the first account only, so the Jade could not sign for another one.
+            require(export.accountIndex == 0u) { "Not the first Jade account" }
+            val xpubs = export.accounts.associate {
+                HwFundingAddressType.fromJadeVariant(it.variant).settingsKey to it.xpub
+            }
+            require(xpubs.containsKey(HwFundingAddressType.DEFAULT.settingsKey)) { "Not a native segwit account" }
+            val expectedPrefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+            if (!xpubs.values.all { it.startsWith(expectedPrefix) }) {
+                throw JadeException.NetworkMismatch("The QR export is for another network")
+            }
+            val stored = loadKnownDevices()
+            val storedEntries = stored.map { it.id to it.walletKey }.toSet()
+            val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+            val id = "jade:qr:${export.masterFingerprint}"
+            val walletId = knownDevices.findHardwareWalletId(xpubs, fallback = id, vendor = HwWalletVendor.BLOCKSTREAM)
+            val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
+            val pendingName = pendingNameFor(walletId)
+            val known = KnownDevice(
+                id = id,
+                name = null,
+                path = id,
+                transportType = TransportType.QR,
+                label = null,
+                model = null,
+                lastConnectedAt = clock.nowMs(),
+                xpubs = xpubs,
+                customLabel = previous?.customLabel
+                    ?: knownDevices.firstNotNullOfOrNull { device ->
+                        device.customLabel.takeIf { device.walletId == walletId }
+                    }
+                    ?: pendingName,
+                walletId = walletId,
+                vendor = HwWalletVendor.BLOCKSTREAM,
+                masterFingerprint = export.masterFingerprint,
+            )
+            val updated = knownDevices.filterNot { it.id == id && it.walletKey == known.walletKey } + known
+            saveKnownDevices(
+                updated,
+                pendingName = pendingName?.let { PendingNameUpdate(walletId, name = null) },
+            )
+            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+            known
+        }.onFailure { Logger.error("Adding a Jade by QR code failed", it, context = TAG) }
+    }
+
+    /** Answers a Jade's QR unlock request; returns the QR frames for the Jade to scan. */
+    suspend fun qrPinReply(request: ByteArray): Result<ImmutableList<String>> = withContext(ioDispatcher) {
+        runSuspendCatching { jadeService.qrPinReply(request).toImmutableList() }
+    }
+
+    /** Completes a PSBT the device signed out of band, such as by QR codes, against the one it was shown. */
+    suspend fun finalizePsbt(originalPsbt: String, signedPsbt: String): Result<CompletedTransaction> =
+        withContext(ioDispatcher) {
+            runSuspendCatching { jadeService.finalizePsbt(originalPsbt = originalPsbt, signedPsbt = signedPsbt) }
+        }
 
     suspend fun getMasterFingerprint(): Result<String> = withContext(ioDispatcher) {
         runSuspendCatching { jadeService.getMasterFingerprint(Env.network.toJadeNetwork()) }
@@ -792,7 +859,12 @@ class JadeRepo @Inject constructor(
             model = version.boardType.toJadeModel(),
             lastConnectedAt = clock.nowMs(),
             xpubs = xpubs,
-            customLabel = named?.customLabel ?: pendingName,
+            // A name given to the same wallet added by QR code carries over.
+            customLabel = named?.customLabel
+                ?: knownDevices.firstNotNullOfOrNull { device ->
+                    device.customLabel.takeIf { device.walletId == resolvedWalletId }
+                }
+                ?: pendingName,
             walletId = resolvedWalletId,
             vendor = HwWalletVendor.BLOCKSTREAM,
             jadeDeviceId = version.efuseMac,
@@ -1028,4 +1100,5 @@ fun JadeTransportKind.toTransportType(): TransportType = when (this) {
 fun TransportType.toJadeTransportKind(): JadeTransportKind = when (this) {
     TransportType.BLUETOOTH -> JadeTransportKind.BLUETOOTH
     TransportType.USB -> JadeTransportKind.SERIAL
+    TransportType.QR -> throw AppError("A Jade added by QR code has no link to connect over")
 }

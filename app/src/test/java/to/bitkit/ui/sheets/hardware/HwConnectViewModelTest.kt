@@ -2,7 +2,9 @@ package to.bitkit.ui.sheets.hardware
 
 import android.content.Context
 import app.cash.turbine.test
+import com.synonym.bitkitcore.JadeException
 import com.synonym.bitkitcore.TrezorException
+import com.synonym.bitkitcore.UrPayload
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
@@ -56,6 +58,8 @@ class HwConnectViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.hardware__search_error)).thenReturn(SEARCH_ERROR)
         whenever(context.getString(R.string.hardware__device_busy)).thenReturn(DEVICE_BUSY_MESSAGE)
         whenever(context.getString(R.string.common__error)).thenReturn(ERROR_TITLE)
+        whenever(context.getString(R.string.hardware__qr_scan_error)).thenReturn(QR_SCAN_ERROR)
+        whenever(context.getString(R.string.hardware__jade_network_mismatch)).thenReturn(NETWORK_MISMATCH)
         sut = HwConnectViewModel(
             hwWalletRepo = hwWalletRepo,
             context = context,
@@ -601,6 +605,63 @@ class HwConnectViewModelTest : BaseUnitTest() {
         assertEquals("", sut.uiState.value.passphraseInput)
     }
 
+    @Test
+    fun `a scanned Jade unlock request shows the PIN server's reply until the Jade takes it`() = test {
+        val reply = persistentListOf("ur:jade-pin/1-2/a", "ur:jade-pin/2-2/b")
+        whenever(hwWalletRepo.jadeQrPinReply(any())).thenReturn(Result.success(reply))
+        sut.onUseQrCode()
+
+        sut.onQrScanned(UrPayload.Cbor(urType = "jade-pin", cbor = byteArrayOf(1)))
+        runCurrent()
+        assertEquals(reply, sut.uiState.value.qrPinReply)
+        assertFalse(sut.uiState.value.isConnecting)
+
+        sut.onQrScanned(UrPayload.Cbor(urType = "crypto-account", cbor = byteArrayOf(2)))
+        runCurrent()
+        verify(hwWalletRepo, never()).addJadeQrDevice(any())
+
+        sut.onQrPinReplyDone()
+        assertNull(sut.uiState.value.qrPinReply)
+    }
+
+    @Test
+    fun `a scanned Jade account export adds the Jade`() = test {
+        val jade = HwConnectedDevice(vendor = HwWalletVendor.BLOCKSTREAM, id = "jade:abc", label = null, model = null)
+        whenever(hwWalletRepo.addJadeQrDevice(any())).thenReturn(Result.success(jade))
+        sut.onUseQrCode()
+
+        sut.effects.test {
+            sut.onQrScanned(UrPayload.Cbor(urType = "crypto-account", cbor = byteArrayOf(2)))
+            assertEquals(HwConnectEffect.NavigateToPaired, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `a Jade export for another network shows the network message`() = test {
+        whenever(hwWalletRepo.addJadeQrDevice(any()))
+            .thenReturn(Result.failure(AppError(JadeException.NetworkMismatch("tpub on mainnet"))))
+        sut.onUseQrCode()
+
+        sut.onQrScanned(UrPayload.Cbor(urType = "crypto-account", cbor = byteArrayOf(2)))
+        runCurrent()
+
+        assertEquals(NETWORK_MISMATCH, sut.uiState.value.errorMessage)
+        assertFalse(sut.uiState.value.isConnecting)
+    }
+
+    @Test
+    fun `a QR code that is not a Jade's shows the scan error`() = test {
+        sut.onUseQrCode()
+
+        sut.onQrScanned(UrPayload.CryptoPsbt(psbt = "cHNidP8="))
+        runCurrent()
+
+        assertEquals(QR_SCAN_ERROR, sut.uiState.value.errorMessage)
+        verify(hwWalletRepo, never()).addJadeQrDevice(any())
+        verify(hwWalletRepo, never()).jadeQrPinReply(any())
+    }
+
     private suspend fun TestScope.givenPairedDevice() {
         givenDeviceFound()
         val connectedFeatures = features(model = "Safe 3")
@@ -657,6 +718,8 @@ class HwConnectViewModelTest : BaseUnitTest() {
         const val DUPLICATE_ERROR = "Already watching this passphrase wallet"
         const val ERROR_TITLE = "Error"
         const val SEARCH_ERROR = "Could not search"
+        const val QR_SCAN_ERROR = "Not a Jade account QR code"
+        const val NETWORK_MISMATCH = "Your Jade is set up for a different Bitcoin network."
         const val DEVICE_BUSY_MESSAGE = "Your Trezor is busy. Unlock it on the device, then try again."
     }
 }
