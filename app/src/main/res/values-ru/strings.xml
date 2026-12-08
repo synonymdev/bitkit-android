@@ -1440,6 +1440,7 @@
     <string name="hardware__passphrase_header">Введите &lt;accent&gt;кодовую фразу&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Эта кодовая фраза открывает другой кошелёк. Введите ту, с которой вы сопрягли этот кошелёк.</string>
     <string name="hardware__passphrase_paired_header">Кодовая фраза: &lt;accent&gt;средства найдены&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Кодовая фраза: &lt;accent&gt;кошелёк сопряжён&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit нашёл средства, защищённые кодовой фразой, и добавил их к балансу вашего кошелька.</string>
     <string name="hardware__passphrase_paired_text_empty">Средства, защищённые этой кодовой фразой, пока не найдены. Полученные средства появятся в балансе вашего кошелька.</string>
     <string name="hardware__passphrase_sign_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло подписать транзакцию.</string>

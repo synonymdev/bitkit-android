@@ -220,6 +220,7 @@
     <string name="hardware__passphrase_header">Enter &lt;accent&gt;passphrase&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">That passphrase opens a different wallet. Enter the one you paired this wallet with.</string>
     <string name="hardware__passphrase_paired_header">Passphrase &lt;accent&gt;funds found&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Passphrase &lt;accent&gt;wallet paired&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit found funds behind a passphrase, and added these to your wallet balance.</string>
     <string name="hardware__passphrase_paired_text_empty">No funds were found behind this passphrase yet. Funds you receive on it will show in your wallet balance.</string>
     <string name="hardware__passphrase_sign_text">Enter the passphrase of this wallet so your hardware device can sign the transaction.</string>

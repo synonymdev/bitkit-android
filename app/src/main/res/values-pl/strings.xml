@@ -1424,6 +1424,7 @@
     <string name="hardware__passphrase_header">Wprowadź &lt;accent&gt;hasło&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">To hasło otwiera inny portfel. Wprowadź to, z którym sparowano ten portfel.</string>
     <string name="hardware__passphrase_paired_header">Hasło: &lt;accent&gt;znaleziono środki&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Hasło: &lt;accent&gt;portfel sparowany&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit znalazł środki chronione hasłem i dodał je do salda Twojego portfela.</string>
     <string name="hardware__passphrase_paired_text_empty">Nie znaleziono jeszcze środków chronionych tym hasłem. Środki, które otrzymasz, pojawią się w saldzie Twojego portfela.</string>
     <string name="hardware__passphrase_sign_text">Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło podpisać transakcję.</string>

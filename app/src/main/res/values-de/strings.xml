@@ -1420,6 +1420,7 @@
     <string name="hardware__passphrase_header">&lt;accent&gt;Passphrase&lt;/accent&gt; eingeben</string>
     <string name="hardware__passphrase_mismatch">Diese Passphrase öffnet ein anderes Wallet. Gib die Passphrase ein, mit der du dieses Wallet gekoppelt hast.</string>
     <string name="hardware__passphrase_paired_header">Passphrase-&lt;accent&gt;Guthaben gefunden&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Passphrase-&lt;accent&gt;Wallet gekoppelt&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit hat Guthaben hinter einer Passphrase gefunden und zu deinem Wallet-Kontostand hinzugefügt.</string>
     <string name="hardware__passphrase_paired_text_empty">Hinter dieser Passphrase wurde noch kein Guthaben gefunden. Guthaben, das du darauf empfängst, erscheint in deinem Wallet-Kontostand.</string>
     <string name="hardware__passphrase_sign_text">Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Transaktion signieren kann.</string>

@@ -1397,6 +1397,7 @@
     <string name="hardware__passphrase_header">أدخل &lt;accent&gt;عبارة المرور&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">عبارة المرور هذه تفتح محفظة مختلفة. أدخل العبارة التي أقرنت بها هذه المحفظة.</string>
     <string name="hardware__passphrase_paired_header">تم العثور على &lt;accent&gt;أموال عبارة المرور&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">تم إقران &lt;accent&gt;محفظة عبارة المرور&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">عثر Bitkit على أموال محمية بعبارة مرور، وأضافها إلى رصيد محفظتك.</string>
     <string name="hardware__passphrase_paired_text_empty">لم يُعثر بعد على أموال محمية بعبارة المرور هذه. ستظهر الأموال التي تستلمها عليها في رصيد محفظتك.</string>
     <string name="hardware__passphrase_sign_text">أدخل عبارة المرور لهذه المحفظة حتى يتمكن جهازك من توقيع المعاملة.</string>

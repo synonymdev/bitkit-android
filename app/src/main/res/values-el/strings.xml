@@ -1399,6 +1399,7 @@
     <string name="hardware__passphrase_header">Εισαγωγή &lt;accent&gt;κωδικής φράσης&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Αυτή η κωδική φράση ανοίγει διαφορετικό πορτοφόλι. Εισήγαγε αυτή με την οποία συζεύχθηκε το πορτοφόλι.</string>
     <string name="hardware__passphrase_paired_header">Βρέθηκαν &lt;accent&gt;κεφάλαια κωδικής φράσης&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Συζεύχθηκε &lt;accent&gt;πορτοφόλι κωδικής φράσης&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Το Bitkit βρήκε κεφάλαια πίσω από μια κωδική φράση και τα πρόσθεσε στο υπόλοιπο του πορτοφολιού σου.</string>
     <string name="hardware__passphrase_paired_text_empty">Δεν βρέθηκαν ακόμη κεφάλαια πίσω από αυτήν την κωδική φράση. Τα κεφάλαια που λαμβάνεις σε αυτήν θα εμφανίζονται στο υπόλοιπο του πορτοφολιού σου.</string>
     <string name="hardware__passphrase_sign_text">Εισήγαγε την κωδική φράση αυτού του πορτοφολιού, ώστε η συσκευή υλικού σου να υπογράψει τη συναλλαγή.</string>

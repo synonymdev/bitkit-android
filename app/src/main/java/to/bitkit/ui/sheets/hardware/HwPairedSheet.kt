@@ -69,6 +69,13 @@ fun HwPairedSheet(
     )
 }
 
+/** "Funds found" only when there are funds: an empty passphrase wallet is just paired. */
+@StringRes
+internal fun passphrasePairedHeaderRes(balanceSats: ULong): Int = when (balanceSats) {
+    0uL -> R.string.hardware__passphrase_paired_header_empty
+    else -> R.string.hardware__passphrase_paired_header
+}
+
 /** The found-funds copy only when there are funds: an empty wallet gets copy that does not claim any were found. */
 @StringRes
 internal fun pairedTextRes(isPassphraseWallet: Boolean, balanceSats: ULong): Int = when {

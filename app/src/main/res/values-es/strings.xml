@@ -1415,6 +1415,7 @@
     <string name="hardware__passphrase_header">Introduzca la &lt;accent&gt;frase de acceso&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Esa frase de acceso abre otro monedero. Introduzca la que usó al vincular este monedero.</string>
     <string name="hardware__passphrase_paired_header">&lt;accent&gt;Fondos encontrados&lt;/accent&gt; con frase de acceso</string>
+    <string name="hardware__passphrase_paired_header_empty">&lt;accent&gt;Billetera vinculada&lt;/accent&gt; con frase de acceso</string>
     <string name="hardware__passphrase_paired_text">Bitkit encontró fondos protegidos por una frase de acceso y los añadió al saldo de su monedero.</string>
     <string name="hardware__passphrase_paired_text_empty">Aún no se encontraron fondos protegidos por esta frase de acceso. Los fondos que reciba en ella aparecerán en el saldo de su billetera.</string>
     <string name="hardware__passphrase_sign_text">Introduzca la frase de acceso de este monedero para que su dispositivo de hardware pueda firmar la transacción.</string>

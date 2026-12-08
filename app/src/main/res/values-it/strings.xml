@@ -1421,6 +1421,7 @@
     <string name="hardware__passphrase_header">Inserisci la &lt;accent&gt;passphrase&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Questa passphrase apre un wallet diverso. Inserisci quella con cui hai associato questo wallet.</string>
     <string name="hardware__passphrase_paired_header">Passphrase: &lt;accent&gt;fondi trovati&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Passphrase: &lt;accent&gt;wallet associato&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trovato fondi protetti da passphrase e li ha aggiunti al saldo del tuo wallet.</string>
     <string name="hardware__passphrase_paired_text_empty">Nessun fondo trovato per ora con questa passphrase. I fondi che ricevi appariranno nel saldo del tuo wallet.</string>
     <string name="hardware__passphrase_sign_text">Inserisci la passphrase di questo wallet affinché il tuo dispositivo hardware possa firmare la transazione.</string>

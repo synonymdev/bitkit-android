@@ -1419,6 +1419,7 @@
     <string name="hardware__passphrase_header">Introdueix la &lt;accent&gt;frase de pas&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Aquesta frase de pas obre una cartera diferent. Introdueix la que vas fer servir per vincular aquesta cartera.</string>
     <string name="hardware__passphrase_paired_header">Fons amb frase de pas &lt;accent&gt;trobats&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Cartera amb frase de pas &lt;accent&gt;vinculada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trobat fons protegits amb una frase de pas i els ha afegit al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_paired_text_empty">Encara no s\'han trobat fons protegits amb aquesta frase de pas. Els fons que hi rebis es mostraran al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_sign_text">Introdueix la frase de pas d\'aquesta cartera perquè el teu dispositiu de maquinari pugui signar la transacció.</string>

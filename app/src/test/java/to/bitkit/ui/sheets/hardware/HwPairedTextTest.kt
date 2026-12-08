@@ -23,4 +23,10 @@ class HwPairedTextTest {
             pairedTextRes(isPassphraseWallet = true, balanceSats = 0uL),
         )
     }
+
+    @Test
+    fun `passphrase heading claims funds only with a balance`() {
+        assertEquals(R.string.hardware__passphrase_paired_header, passphrasePairedHeaderRes(balanceSats = 1uL))
+        assertEquals(R.string.hardware__passphrase_paired_header_empty, passphrasePairedHeaderRes(balanceSats = 0uL))
+    }
 }

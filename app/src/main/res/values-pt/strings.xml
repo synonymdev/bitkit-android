@@ -1392,6 +1392,7 @@
     <string name="hardware__passphrase_header">Introduza a &lt;accent&gt;frase de acesso&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Essa frase de acesso abre uma carteira diferente. Introduza a frase com que emparelhou esta carteira.</string>
     <string name="hardware__passphrase_paired_header">Frase de acesso: &lt;accent&gt;fundos encontrados&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Frase de acesso: &lt;accent&gt;carteira emparelhada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">A Bitkit encontrou fundos protegidos por uma frase de acesso e adicionou-os ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_paired_text_empty">Ainda não foram encontrados fundos protegidos por esta frase de acesso. Os fundos que receber aparecerão no saldo da sua carteira.</string>
     <string name="hardware__passphrase_sign_text">Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa assinar a transação.</string>

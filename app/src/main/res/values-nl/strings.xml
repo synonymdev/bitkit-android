@@ -1416,6 +1416,7 @@
     <string name="hardware__passphrase_header">Voer &lt;accent&gt;wachtwoordzin&lt;/accent&gt; in</string>
     <string name="hardware__passphrase_mismatch">Deze wachtwoordzin opent een andere wallet. Voer de wachtwoordzin in waarmee u deze wallet hebt gekoppeld.</string>
     <string name="hardware__passphrase_paired_header">Wachtwoordzin: &lt;accent&gt;geld gevonden&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Wachtwoordzin: &lt;accent&gt;wallet gekoppeld&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit heeft geld achter een wachtwoordzin gevonden en dit aan uw walletsaldo toegevoegd.</string>
     <string name="hardware__passphrase_paired_text_empty">Achter deze wachtwoordzin is nog geen geld gevonden. Geld dat u erop ontvangt, verschijnt in uw walletsaldo.</string>
     <string name="hardware__passphrase_sign_text">Voer de wachtwoordzin van deze wallet in, zodat uw hardwareapparaat de transactie kan ondertekenen.</string>
