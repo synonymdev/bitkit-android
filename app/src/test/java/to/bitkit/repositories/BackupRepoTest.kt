@@ -3302,7 +3302,7 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `metadata backup leaves out the fields that only mean something on this device`() = test {
         stubMetadataBackupReads()
-        cacheData.value = AppCacheData(
+        cacheData.value = cacheData.value.copy(
             onchainAddress = "bcrt1qaddress",
             bolt11 = "lnbcrt1invoice",
             bip21 = "bitcoin:bcrt1qaddress",
