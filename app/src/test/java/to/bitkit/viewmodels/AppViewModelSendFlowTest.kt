@@ -8432,6 +8432,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
             assertEquals(SendEffect.NavigateToAmount, awaitItem())
             assertEquals(800uL, sut.sendUiState.value.hardwareAvailableSats)
+            verify(hwWalletRepo, times(1)).maxSpendableFunding(any(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `continue again after leaving amount opens it while the exact maximum is still composing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }

@@ -405,6 +405,7 @@ class AppViewModel @Inject constructor(
 
     @Volatile
     private var scheduledScan: ScheduledScan? = null
+    private var hardwareAvailableRefresh: Job? = null
     private var pubkyAuthWaitToast: Toast? = null
 
     private val deferredScanLock = Any()
@@ -3948,7 +3949,8 @@ class AppViewModel @Inject constructor(
         }
 
         // A hardware wallet's exact maximum composes a transaction, which syncs its wallet first: several seconds
-        // per keystroke. Typing checks the cached balance instead; Continue composes the exact amount.
+        // per keystroke. Typing checks the cached balance instead. Continue composes the exact maximum before it
+        // navigates only for an amount or a payment request; with no amount it follows on the Amount screen.
         val selectedMaxSendOnchain = hardwareWalletId?.let {
             hardwareEstimatedAvailable(it, _sendUiState.value.speed)
         } ?: walletRepo.balanceState.value.maxSendOnchainSats
@@ -6459,8 +6461,12 @@ class AppViewModel @Inject constructor(
         // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
         val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL &&
             activeIncomingPaymentRequest() == null
+        val hardwareEstimate = hardwareWalletId?.takeIf { defersHardwareMax }
+            ?.let { hardwareEstimatedAvailable(it, _sendUiState.value.speed) }
+        // A zero estimate composes the exact maximum here, so Amount opens on it and needs no refresh.
+        val refreshesHardwareMax = hardwareEstimate != null && hardwareEstimate > 0uL
         val selectedMaxSendOnchain = if (hardwareWalletId != null && defersHardwareMax) {
-            hardwareEstimatedAvailable(hardwareWalletId, _sendUiState.value.speed).takeIf { it > 0uL }
+            hardwareEstimate?.takeIf { it > 0uL }
                 ?: hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
@@ -6663,8 +6669,16 @@ class AppViewModel @Inject constructor(
         )
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
-        if (hardwareWalletId != null && defersHardwareMax) {
-            refreshHardwareAvailable(hardwareWalletId, invoice.address, walletGeneration)
+        if (hardwareWalletId != null && refreshesHardwareMax) {
+            launchHardwareAvailableRefresh(hardwareWalletId, invoice.address, walletGeneration)
+        }
+    }
+
+    /** Outside the scan job, so the scan ends when Amount opens and a later Continue is not taken as a duplicate. */
+    private fun launchHardwareAvailableRefresh(walletId: String, address: String, walletGeneration: Long?) {
+        hardwareAvailableRefresh?.cancel()
+        hardwareAvailableRefresh = viewModelScope.launch {
+            refreshHardwareAvailable(walletId, address, walletGeneration)
         }
     }
 
