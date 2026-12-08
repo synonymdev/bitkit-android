@@ -3,11 +3,13 @@ package to.bitkit.wear.data
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.PeerInvoice
 import java.io.File
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -15,6 +17,7 @@ import kotlin.test.assertTrue
 /** An [OwnInvoiceStore] in memory. */
 class FakeOwnInvoiceStore : OwnInvoiceStore {
     val invoices = mutableMapOf<String, ULong>()
+    override val remembered = MutableStateFlow<List<PeerInvoice>>(emptyList())
     var failure: Throwable? = null
 
     override suspend fun add(paymentHash: String, expiresAtSecs: ULong) {
