@@ -6,6 +6,7 @@ import dagger.hilt.android.HiltAndroidApp
 import to.bitkit.wear.data.ForegroundMonitor
 import to.bitkit.wear.data.ScreenMonitor
 import to.bitkit.wear.env.Env
+import to.bitkit.wear.repositories.PhoneLinkRepo
 import to.bitkit.wear.tile.TileUpdates
 import to.bitkit.wear.utils.Logger
 import javax.inject.Inject
@@ -22,6 +23,13 @@ class WearApp : Application() {
 
     @Inject
     lateinit var tileUpdates: TileUpdates
+
+    /**
+     * Injected here so the link to the phone is attached to its carrier for the whole process: the Data Layer's
+     * listener service would create it on demand, a carrier that listens by itself would not.
+     */
+    @Inject
+    lateinit var phoneLinkRepo: PhoneLinkRepo
 
     override fun onCreate() {
         if (Env.isDebug) logMainThreadBlocking()

@@ -26,6 +26,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -64,6 +65,7 @@ class WipeWalletUseCase @Inject constructor(
     private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
+    private val watchLinkRepo: Provider<WatchLinkRepo>,
 ) {
     private val wipeMutex = Mutex()
 
@@ -109,6 +111,9 @@ class WipeWalletUseCase @Inject constructor(
         step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
         step("unregister wake device") { wakeRepo.unregister() }
+        // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
+        // because the phone's wallet went.
+        step("unpair watch") { watchLinkRepo.get().forget() }
         step("unregister from FCM") { firebaseMessaging.unregister().awaitWithinTimeout() }
         step("delete Firebase installation") { firebaseInstallations.delete().awaitWithinTimeout() }
     }

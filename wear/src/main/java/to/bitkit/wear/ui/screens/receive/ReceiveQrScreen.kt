@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -20,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -27,9 +29,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButtonDefaults
@@ -37,8 +44,13 @@ import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import kotlinx.coroutines.delay
 import to.bitkit.wear.R
+import to.bitkit.wear.data.NfcState
+import to.bitkit.wear.ext.openNfcSettings
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.CenteredScreen
+import to.bitkit.wear.ui.components.NfcHint
+import to.bitkit.wear.ui.components.NfcHintState
+import to.bitkit.wear.ui.components.NfcTagEffect
 import to.bitkit.wear.ui.components.QrCode
 import to.bitkit.wear.ui.components.ScreenAwake
 import to.bitkit.wear.ui.components.SmallAmountRow
@@ -62,13 +74,60 @@ private const val HIDDEN_ALPHA = 0.4f
 /** How long the QR keeps the screen on at full brightness without a touch, before it rests. */
 internal val QR_AWAKE_LIMIT = 2.minutes
 
+/** The NFC hint's size below the QR: it fits the strip the QR leaves free on the smallest round screen. */
+private val NFC_HINT_SIZE = 20.dp
+
+/**
+ * The request the watch offers as an NFC tag, or null when it offers none: the invoice the QR shows right now, so
+ * not in ambient mode, not while the QR rests and not once paid, with NFC on and on a watch that can act as a tag.
+ * Nor while the repeat guard holds reader mode after a tap, [isReaderHeld], since no reader reaches the watch's tag
+ * meanwhile. [ReceiveUiState.nfcUri] is already null unless the wallet is ready and the invoice is current.
+ */
+internal fun receiveTagUri(
+    uiState: ReceiveUiState,
+    nfc: NfcState,
+    hasCardEmulation: Boolean,
+    isAmbient: Boolean,
+    isResting: Boolean,
+    isReaderHeld: Boolean = false,
+): String? {
+    val isQrShown = uiState.qrContent != null && uiState.paidAmount == null && !isAmbient && !isResting
+    val canOffer = isQrShown && hasCardEmulation && nfc == NfcState.On && !isReaderHeld
+    return uiState.nfcUri?.takeIf { canOffer && it.isNotBlank() }
+}
+
+/**
+ * The NFC hint below the QR: animated while the tag is offered, [isOffered]; dimmed and slashed when only NFC being
+ * off keeps the invoice on screen from being offered; hidden otherwise, as without NFC hardware, in ambient mode,
+ * while the QR rests, while the repeat guard holds reader mode, or when the tag could not be registered.
+ */
+internal fun receiveNfcHintState(
+    uiState: ReceiveUiState,
+    nfc: NfcState,
+    hasCardEmulation: Boolean,
+    isAmbient: Boolean,
+    isResting: Boolean,
+    isOffered: Boolean,
+    isReaderHeld: Boolean = false,
+): NfcHintState {
+    fun tagUri(nfc: NfcState) = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld)
+    return when {
+        nfc == NfcState.Off && tagUri(NfcState.On) != null -> NfcHintState.Disabled
+        isOffered && tagUri(nfc) != null -> NfcHintState.Active
+        else -> NfcHintState.Hidden
+    }
+}
+
 /**
  * The receive QR, as large as the round screen allows, at full brightness and with the screen kept on while it
  * shows. After [QR_AWAKE_LIMIT] without a touch it rests: the QR hides behind a dimmed icon and the screen may turn
  * off again, so a forgotten QR does not drain the battery; a tap, or waking the watch from ambient mode, shows it
  * again, as does a tap anywhere on the resting screen. Ambient mode hides it. A paid invoice turns into a check with
- * the amount and its own haptic; a tap on the check makes a new invoice. In ambient mode the check shows without
- * the amount, as the always-on screen shows no amount.
+ * the amount and its own haptic, above the button that makes a new invoice; the check itself is no button. In
+ * ambient mode the check shows without the amount and without the button, as the always-on screen shows no amount.
+ *
+ * While the QR shows, the watch also offers the invoice as an NFC tag, as the phone's Receive does, with the NFC
+ * hint below the QR: see [receiveTagUri].
  */
 @Composable
 fun ReceiveQrScreen(
@@ -93,12 +152,46 @@ fun ReceiveQrScreen(
     }
     // A watch that wakes from ambient mode shows the QR again, and so does the invoice after a paid one.
     LaunchedEffect(isAmbient, isPaid) { if (isAmbient || isPaid) isResting = false }
+    val nfc by viewModel.nfcState.collectAsStateWithLifecycle()
+    val hasCardEmulation by viewModel.hasCardEmulation.collectAsStateWithLifecycle()
+    val isReaderHeld by viewModel.isReaderHeld.collectAsStateWithLifecycle()
+    // The watch may have slept past the invoice's expiry: the view model reads the clock when the screen is back.
+    LifecycleResumeEffect(viewModel) {
+        viewModel.onShow()
+        onPauseOrDispose {}
+    }
+    LaunchedEffect(isAmbient) { if (!isAmbient) viewModel.onShow() }
+    // The outcome of an earlier payment waits until this screen is left, so it never covers the QR.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onShownChange(true)
+        onStopOrDispose { viewModel.onShownChange(false) }
+    }
+    var isTagOffered by remember { mutableStateOf(false) }
+    NfcTagEffect(
+        uri = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld),
+        isCurrent = viewModel::isTagCurrent,
+        onOfferChange = { isTagOffered = it },
+    )
+    val context = LocalContext.current
     ReceiveQrContent(
         uiState = uiState,
         isAmbient = isAmbient,
         isResting = isResting,
+        nfcHint = receiveNfcHintState(
+            uiState = uiState,
+            nfc = nfc,
+            hasCardEmulation = hasCardEmulation,
+            isAmbient = isAmbient,
+            isResting = isResting,
+            isOffered = isTagOffered,
+            isReaderHeld = isReaderHeld,
+        ),
+        onNfcSettingsClick = context::openNfcSettings,
         onQrTouch = { touches++ },
-        onShowClick = { isResting = false },
+        onShowClick = {
+            isResting = false
+            viewModel.onShow()
+        },
         onRefreshClick = viewModel::onRefreshClick,
         modifier = modifier
     )
@@ -111,8 +204,10 @@ internal fun ReceiveQrContent(
     onRefreshClick: () -> Unit,
     modifier: Modifier = Modifier,
     isResting: Boolean = false,
+    nfcHint: NfcHintState = NfcHintState.Hidden,
     onQrTouch: () -> Unit = {},
     onShowClick: () -> Unit = {},
+    onNfcSettingsClick: () -> Unit = {},
 ) {
     val qrContent = uiState.qrContent
     val paidAmount = uiState.paidAmount
@@ -124,7 +219,13 @@ internal fun ReceiveQrContent(
         )
         qrContent != null && isAmbient -> Hidden(modifier = modifier)
         qrContent != null && isResting -> Hidden(onClick = onShowClick, modifier = modifier)
-        qrContent != null -> Qr(content = qrContent, onTouch = onQrTouch, modifier = modifier)
+        qrContent != null -> Qr(
+            content = qrContent,
+            nfcHint = nfcHint,
+            onTouch = onQrTouch,
+            onNfcSettingsClick = onNfcSettingsClick,
+            modifier = modifier
+        )
         uiState.isError -> Error(onRetryClick = onRefreshClick, modifier = modifier)
         else -> CenteredScreen(
             overlay = { BezelLoading() },
@@ -138,7 +239,9 @@ internal fun ReceiveQrContent(
 @Composable
 private fun Qr(
     content: String,
+    nfcHint: NfcHintState,
     onTouch: () -> Unit,
+    onNfcSettingsClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val currentOnTouch by rememberUpdatedState(onTouch)
@@ -155,12 +258,30 @@ private fun Qr(
                 }
             }
     ) {
+        val screenSize = minOf(maxWidth, maxHeight)
+        val qrSize = screenSize * QR_SIZE_FRACTION
         QrCode(
             content = content,
             contentDescription = stringResource(R.string.receive__title),
             modifier = Modifier
-                .size(minOf(maxWidth, maxHeight) * QR_SIZE_FRACTION)
+                .size(qrSize)
                 .testTag("WatchReceiveQr")
+        )
+        // Centred in the strip between the QR's square, quiet zone included, and the bottom of the screen. The
+        // disabled hint's touch area ends at the screen's edge below it; above it reaches into the QR's square, by
+        // about its quiet zone on the smallest screen, where a touch does nothing else.
+        val strip = (screenSize - qrSize) / 2
+        NfcHint(
+            state = nfcHint,
+            onDisabledClick = onNfcSettingsClick,
+            size = NFC_HINT_SIZE,
+            disabledTouchBelow = (strip - NFC_HINT_SIZE) / 2,
+            activeDescription = stringResource(R.string.receive__nfc_hint),
+            activeTag = "WatchReceiveNfc",
+            disabledTag = "WatchReceiveNfcOff",
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .offset(y = -(strip - NFC_HINT_SIZE) / 2)
         )
     }
 }
@@ -199,12 +320,15 @@ private fun Paid(
     modifier: Modifier = Modifier,
 ) {
     val isDimmed = amount == null
-    CenteredScreen(modifier = modifier) {
+    CenteredScreen(
+        edgeButton = amount?.let { { NewInvoiceButton(onClick) } },
+        modifier = modifier
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
-                .clickableAlpha(onClickLabel = stringResource(R.string.receive__new), onClick = onClick)
+                .semantics(mergeDescendants = true) {}
                 .testTag("WatchReceivePaid")
         ) {
             Icon(
@@ -215,6 +339,17 @@ private fun Paid(
             )
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
         }
+    }
+}
+
+@Composable
+private fun NewInvoiceButton(onClick: () -> Unit) {
+    EdgeButton(
+        onClick = onClick,
+        buttonSize = EdgeButtonSize.Small,
+        modifier = Modifier.testTag("WatchReceiveNew")
+    ) {
+        Text(text = stringResource(R.string.receive__new), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -252,6 +387,32 @@ private fun Preview() {
             uiState = ReceiveUiState(qrContent = PREVIEW_INVOICE),
             isAmbient = false,
             onRefreshClick = {},
+        )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewNfc() {
+    WearPreview {
+        ReceiveQrContent(
+            uiState = ReceiveUiState(qrContent = PREVIEW_INVOICE),
+            isAmbient = false,
+            onRefreshClick = {},
+            nfcHint = NfcHintState.Active,
+        )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewNfcOff() {
+    WearPreview {
+        ReceiveQrContent(
+            uiState = ReceiveUiState(qrContent = PREVIEW_INVOICE),
+            isAmbient = false,
+            onRefreshClick = {},
+            nfcHint = NfcHintState.Disabled,
         )
     }
 }

@@ -1,0 +1,23 @@
+<journey name="wear pair same wallet">
+  <description>
+    A watch that already holds the phone's wallet pairs by proving it: the same code on both screens, no warning
+    about sending the wallet, and the watch stays on its wallet. Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket. The watch holds the phone's
+    wallet and is not paired: run pair-receive-wallet.xml, then pair-unpair-from-phone.xml. Watch: on the Balance
+    page. Phone: on Home.
+  </description>
+  <actions>
+    <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
+    <action>Tap Pair phone (tag "WatchSettingsPair") and verify "WatchPairWaiting" is listed</action>
+    <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
+    <action>Verify the watch lists "WatchPairCode" with the same six digits and "WatchPairPhone" with the phone's model name</action>
+    <action>Verify the phone does not list "PairedWatchSendsWallet"</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") and verify "PairedWatchPairWaiting" is listed and no PIN pad (tag "N1"): nothing is sent, so nothing is asked</action>
+    <action>On the watch, tap Match (tag "WatchPairConfirm")</action>
+    <action>Wait up to 10 s until the phone lists "PairedWatchPairDone"</action>
+    <action>Wait up to 5 s until the watch lists "WatchSettingsPaired": the Pair screen closed by itself</action>
+    <action>Verify "WatchSettingsPairedName" reads the phone's model name</action>
+  </actions>
+</journey>

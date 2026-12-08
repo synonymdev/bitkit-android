@@ -9,6 +9,9 @@ below are still needed to verify that pending work resumes.
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. It is mirrored on iOS. Deleted contact screens must not remain in Back history.
 
+`delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
+the Contact deleted toast, then Contacts. It is mirrored on iOS.
+
 Private contact payments have no setting: they stay on while a Pubky profile exists, and the app turns
 them back on when it comes to the foreground. Only sign-out, profile deletion and wallet wipe turn
 private sharing off. The same applies on iOS.

@@ -28,6 +28,12 @@ internal data class LocalSparkSettings(val configBase64: String, val chainUrl: S
 
 @Suppress("ConstPropertyName", "KotlinConstantConditions", "SimplifyBooleanWithConstants")
 internal object Env {
+    /**
+     * Whether the phone offers pairing with a Wear OS watch. Off on mainnet for as long as the watch app is: two live
+     * Spark instances on one seed are not safe until the real-time sync server is on (#2152).
+     */
+    val isWatchLinkEnabled: Boolean get() = network != Network.BITCOIN
+
     val isUsdtEnabled: Boolean get() = (network == Network.BITCOIN || isDebug) &&
         usdtRpcUrl != null && usdtBundlerUrl.isNotBlank()
     val usdtBundlerUrl: String get() = BuildConfig.USDT_BUNDLER_URL
@@ -54,18 +60,8 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
-    /** Blocktank's nodes, used when its API, which is going away, can't be reached. */
-    val blocktankFallbackPeers
-        get() = listOf(
-            "039b8b4dd1d88c2c5db374290cda397a8f5d79f312d6ea5d5bfdfc7c6ff363eae3@34.65.111.104:9735",
-            "03816141f1dce7782ec32b66a300783b1d436b19777e7c686ed00115bd4b88ff4b@34.65.191.64:9735",
-            "02a371038863605300d0b3fc9de0cf5ccb57728b7f8906535709a831b16e311187@34.65.127.202:9735",
-        ).takeIf { network == Network.BITCOIN }.orEmpty()
-
     val isDebug = BuildConfig.DEBUG
 
-    /** Basic auth (`user:password`) for Blocktank's regtest routes, set only in debug builds. */
-    val blocktankRegtestAuth: String? get() = BuildConfig.BLOCKTANK_REGTEST_AUTH.takeIf { isDebug && it.isNotBlank() }
     const val isE2eTest = BuildConfig.E2E
     val e2eBackend = BuildConfig.E2E_BACKEND.lowercase()
     val isLocalE2eBackend = isE2eTest && e2eBackend == "local"
@@ -99,7 +95,6 @@ internal object Env {
 
     const val fxRateRefreshInterval = 2 * 60 * 1000L // 2 minutes in millis
     const val fxRateStaleThreshold = 10 * 60 * 1000L // 10 minutes in millis
-    const val lspOrdersRefreshInterval = 2 * 60 * 1000L // 2 minutes in millis
 
     const val FILE_PROVIDER_AUTHORITY = "${BuildConfig.APPLICATION_ID}.fileprovider"
     const val SUPPORT_EMAIL = "support@synonym.to"

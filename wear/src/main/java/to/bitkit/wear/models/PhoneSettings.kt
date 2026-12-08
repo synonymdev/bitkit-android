@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
 import to.bitkit.wear.utils.AppError
 
 /**
@@ -41,6 +42,12 @@ data class PhoneSettings(
     val quickPay: QuickPayLimits?,
 )
 
+/** A settings backup as read: its [settings], and when the phone wrote it, by its clock, when the backup says. */
+data class PhoneSettingsBackup(
+    val settings: PhoneSettings,
+    val createdAtMs: Long?,
+)
+
 sealed class PhoneSettingsError(message: String, cause: Throwable? = null) : AppError(message, cause) {
     /** The backup is not the JSON envelope the phone writes. */
     class Unreadable(cause: Throwable? = null) : PhoneSettingsError("The settings backup cannot be read", cause)
@@ -63,7 +70,10 @@ object PhoneSettingsParser {
     private val json = Json { isLenient = true }
 
     /** Fails with a [PhoneSettingsError]. */
-    fun parse(bytes: ByteArray): PhoneSettings {
+    fun parse(bytes: ByteArray): PhoneSettings = parseBackup(bytes).settings
+
+    /** [parse] with the backup's own time, the envelope's `createdAt`. Fails with a [PhoneSettingsError]. */
+    fun parseBackup(bytes: ByteArray): PhoneSettingsBackup {
         if (bytes.size > MAX_BYTES) throw PhoneSettingsError.Unreadable()
         val root = runCatching { json.parseToJsonElement(bytes.decodeToString()) as JsonObject }
             .getOrElse { throw PhoneSettingsError.Unreadable(it) }
@@ -74,18 +84,43 @@ object PhoneSettingsParser {
         if (version > SCHEMA_VERSION) throw PhoneSettingsError.NewerSchema(version)
         if (version < 1) throw PhoneSettingsError.Unreadable()
         val settings = root["settings"] as? JsonObject ?: throw PhoneSettingsError.Unreadable()
-        return PhoneSettings(
+        val adopted = PhoneSettings(
             primaryDisplay = settings["primaryDisplay"].enumOrNull<PrimaryDisplay>(),
             displayUnit = settings["displayUnit"].enumOrNull<BitcoinDisplayUnit>(),
             selectedCurrency = settings["selectedCurrency"].stringOrNull()?.takeIf { CURRENCY_CODE.matches(it) },
             quickPay = quickPay(settings),
         )
+        val createdAtMs = (root["createdAt"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+        return PhoneSettingsBackup(adopted, createdAtMs)
     }
+
+    /**
+     * The same settings as the paired phone pushes them over the link, held to the same rules as a backup: a value
+     * that is not one the phone can have is dropped, and QuickPay values outside the phone's sliders turn it off.
+     */
+    @Suppress("LongParameterList")
+    fun fromPush(
+        primaryDisplay: String?,
+        displayUnit: String?,
+        selectedCurrency: String?,
+        isQuickPayEnabled: Boolean,
+        quickPayAmount: Int,
+        quickPayDailyLimitMultiplier: Int,
+    ): PhoneSettings = PhoneSettings(
+        primaryDisplay = primaryDisplay?.let { JsonPrimitive(it).enumOrNull<PrimaryDisplay>() },
+        displayUnit = displayUnit?.let { JsonPrimitive(it).enumOrNull<BitcoinDisplayUnit>() },
+        selectedCurrency = selectedCurrency?.takeIf { CURRENCY_CODE.matches(it) },
+        quickPay = quickPay(isQuickPayEnabled, quickPayAmount, quickPayDailyLimitMultiplier),
+    )
 
     private fun quickPay(settings: JsonObject): QuickPayLimits? {
         val isEnabled = (settings["isQuickPayEnabled"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
         val amountUsd = settings["quickPayAmount"].intOrNull()
         val multiplier = settings["quickPayDailyLimitMultiplier"].intOrNull()
+        return quickPay(isEnabled, amountUsd, multiplier)
+    }
+
+    private fun quickPay(isEnabled: Boolean?, amountUsd: Int?, multiplier: Int?): QuickPayLimits? {
         if (isEnabled == null || amountUsd == null || multiplier == null) return null
         if (amountUsd !in 1..QuickPayLimits.MAX_AMOUNT_USD) return null
         if (multiplier !in 1..QuickPayLimits.MAX_DAILY_MULTIPLIER) return null

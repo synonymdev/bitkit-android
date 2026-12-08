@@ -1,6 +1,7 @@
 <journey name="wear nfc required">
   <description>
-    The watch app requires NFC hardware (`android.hardware.nfc`, required), so Play offers it only to watches with NFC.
+    The watch app requires NFC hardware (`android.hardware.nfc`, required), so Play offers it only to watches with NFC,
+    and does not require host card emulation (`android.hardware.nfc.hce`), so a watch without it is not filtered out.
     `uses-feature` is a store filter, not an install check, so the app still installs on the NFC-less emulators.
     `dumpsys package` does not list required features, so the check reads the installed APK with `aapt2` from the
     newest SDK build tools installed (journeys/wear/README.md › NFC sets `AAPT2`). Emulator and physical watch.
@@ -12,6 +13,6 @@
     <action>Run `adb pull "$(adb shell pm path to.bitkit.dev | grep base.apk | sed 's/package://')" base.apk`</action>
     <action>Run `"$AAPT2" dump badging base.apk | grep uses-feature` and verify it lists `android.hardware.nfc`</action>
     <action>Verify the same output lists `android.hardware.type.watch`</action>
-    <action>Run `"$AAPT2" dump badging base.apk | grep -c nfc.hce` and verify it prints 0: host card emulation is not required yet</action>
+    <action>Run `"$AAPT2" dump badging base.apk | grep nfc.hce` and verify its one line starts with `uses-feature-not-required`: host card emulation, which the receive tag uses, is declared but not required</action>
   </actions>
 </journey>

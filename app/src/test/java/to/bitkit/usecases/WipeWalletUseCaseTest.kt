@@ -39,6 +39,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -81,6 +82,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val paykitSdkService = PaykitSdkService(mock(), keychain, mock(), settingsStore = mock()) { mock() }
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
+    private val watchLinkRepo = mock<WatchLinkRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -132,6 +134,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             paykitSdkService = paykitSdkService,
             connectionRecovery = connectionRecoveryFixture(settingsStore),
             wakeRepo = wakeRepo,
+            watchLinkRepo = Provider { watchLinkRepo },
         )
     }
 
@@ -164,6 +167,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo,
             migrationService,
             wakeRepo,
+            watchLinkRepo,
             firebaseMessaging,
             firebaseInstallations,
         )
@@ -175,6 +179,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(privatePaykitRepo).closeAndClear()
         inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(firebaseMessaging).unregister()
         inOrder.verify(firebaseInstallations).delete()
         inOrder.verify(lightningRepo).wipeStorage(0)

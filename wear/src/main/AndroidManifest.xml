@@ -8,7 +8,13 @@
         android:name="android.hardware.nfc"
         android:required="true"
         tools:ignore="UnnecessaryRequiredFeature" />
+    <!-- Offering the receive invoice as a tag needs host card emulation; a watch without it still pays by tap. -->
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
 
+    <!-- NFC payments: the repeat guard after a tapped tag and offering the receive invoice as a tag. -->
+    <uses-permission android:name="android.permission.NFC" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
@@ -53,10 +59,15 @@
             tools:ignore="MissingClass"
             tools:node="remove" />
 
+        <!--
+            singleTask, as the phone's MainActivity: a payment link or a tapped tag always reaches the one running
+            activity in its own task (onNewIntent), also when its sender starts it without NEW_TASK, as Android's
+            NFC dispatch does. The empty task affinity is what Wear OS asks of an activity for its Recents.
+        -->
         <activity
             android:name=".ui.MainActivity"
             android:exported="true"
-            android:launchMode="singleTop"
+            android:launchMode="singleTask"
             android:taskAffinity=""
             android:theme="@style/Theme.Wear.Splash">
             <intent-filter>
@@ -84,7 +95,70 @@
                 <data android:scheme="lnurlp" />
                 <data android:scheme="spark" />
             </intent-filter>
+            <!-- The paired phone opens the Pair screen with this link; LaunchRequest reads it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+
+                <data
+                    android:host="pair"
+                    android:scheme="bitkitwear" />
+            </intent-filter>
+            <!-- A tapped NFC tag whose first record is a payment link, also while the app is not in front; the
+                 same schemes as above. LaunchRequest reads it as the phone reads a tag. Android lowercases a
+                 tag record's scheme before it matches, so the uppercase entries only ever match an intent that
+                 another app or adb sends. -->
+            <intent-filter>
+                <action android:name="android.nfc.action.NDEF_DISCOVERED" />
+
+                <category android:name="android.intent.category.DEFAULT" />
+
+                <data android:scheme="bitcoin" />
+                <data
+                    android:scheme="BITCOIN"
+                    tools:ignore="AppLinkUrlError" />
+                <data android:scheme="lightning" />
+                <data
+                    android:scheme="LIGHTNING"
+                    tools:ignore="AppLinkUrlError" />
+                <data android:scheme="lnurl" />
+                <data android:scheme="lnurlp" />
+                <data android:scheme="spark" />
+            </intent-filter>
         </activity>
+
+        <!--
+            Receives the paired phone's messages and state over the Wear Data Layer, also while the app is closed.
+            Play services binds it, so it is exported; everything it receives is authenticated by the link itself.
+        -->
+        <service
+            android:name=".link.LinkListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+
+                <data
+                    android:host="*"
+                    android:pathPrefix="/bitkit/v1"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
+
+        <!-- Offers the receive invoice as an NFC tag while the receive QR shows; only the NFC stack may bind it. -->
+        <service
+            android:name=".nfc.NdefTagService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/ndef_tag_service" />
+        </service>
 
         <!-- The balance tile; only the system's tile host may bind it. -->
         <service

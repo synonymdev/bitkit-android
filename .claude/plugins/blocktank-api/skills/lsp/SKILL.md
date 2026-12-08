@@ -11,7 +11,7 @@ version: 0.1.0
 
 Blocktank was Bitkit's Lightning Service Provider (LSP). It no longer opens channels: on staging, creating an order, opening a paid order, creating a CJIT entry and the gift routes return 404, and `POST /regtest/channel/close` fails (500 `Worker method closeChannelByFundingTx not found`). What staging still serves, and this skill covers, is service info, lookups of existing orders and CJIT entries, and the regtest chain and payment tools. Spending balances now come from Spark, which this skill does not cover.
 
-All requests and responses use JSON. Staging's `/regtest/*` routes need basic auth: set `BLOCKTANK_REGTEST_AUTH=user:password` and the script sends it; without it they return `401`. Other routes need no authentication. Debug builds of the app send the same value from Settings > Blocktank Regtest when `BLOCKTANK_REGTEST_AUTH` is set at build time (environment variable, Gradle property or `local.properties`); release builds never carry it.
+All requests and responses use JSON. Staging's `/regtest/*` routes need basic auth: set `BLOCKTANK_REGTEST_AUTH=user:password` and the script sends it; without it they return `401`. Other routes need no authentication.
 
 ## Configuration
 

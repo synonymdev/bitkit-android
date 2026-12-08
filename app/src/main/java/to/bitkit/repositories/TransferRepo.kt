@@ -3,9 +3,6 @@ package to.bitkit.repositories
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.AddressType
-import com.synonym.bitkitcore.BtOpenChannelState
-import com.synonym.bitkitcore.BtOrderState2
-import com.synonym.bitkitcore.IBtOrder
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.SortDirection
 import kotlinx.coroutines.CoroutineDispatcher
@@ -23,7 +20,6 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.entities.TransferEntity
 import to.bitkit.di.BgDispatcher
-import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
 import to.bitkit.ext.channelId
 import to.bitkit.ext.latestSpendingTxid
@@ -37,7 +33,6 @@ import to.bitkit.services.CoreService
 import to.bitkit.utils.BlockTimeHelpers
 import to.bitkit.utils.Logger
 import java.util.UUID
-import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -55,8 +50,6 @@ class TransferRepo @Inject constructor(
     private val clock: Clock,
     private val sparkExitTip: SparkExitTip = SparkExitTip(),
 ) {
-    private val lastOrdersFetchMs = AtomicLong(0L)
-
     val activeTransfers: Flow<List<TransferEntity>> = transferDao.getActiveTransfers()
 
     /** The countdown of a force close or, without one, a Spark exit, whose heights are read on Spark's chain. */
@@ -200,10 +193,10 @@ class TransferRepo @Inject constructor(
         if (toSpending.isEmpty()) return
 
         val hasMissingChannel = toSpending.any { transfer ->
-            transfer.channelId != null && channels.none { it.channelId == transfer.channelId }
+            transfer.lspOrderId == null && transfer.channelId != null &&
+                channels.none { it.channelId == transfer.channelId }
         }
         val closedChannelIds = if (hasMissingChannel) loadClosedChannelIds() else emptySet()
-        fetchOrdersAwaitingEvidence(toSpending, channels, closedChannelIds)
 
         for (transfer in toSpending) {
             val channelId = resolveChannelIdForTransfer(transfer, channels)
@@ -211,80 +204,30 @@ class TransferRepo @Inject constructor(
             val channel = channelId?.let { channels.find { c -> c.channelId == it } }
 
             when {
+                transfer.lspOrderId != null && channel?.isChannelReady == false -> Unit
+
+                transfer.lspOrderId != null -> {
+                    markSettled(transfer.id)
+                    Logger.info(
+                        "Settled transfer '${transfer.id}' for Blocktank order '${transfer.lspOrderId}'",
+                        context = TAG,
+                    )
+                }
+
                 channel?.isChannelReady == true -> {
                     markSettled(transfer.id)
                     Logger.debug("Channel $channelId ready, settled transfer: ${transfer.id}", context = TAG)
                 }
 
-                channelId != null -> settleIfChannelClosed(transfer, channelId, closedChannelIds)
-
-                transfer.lspOrderId != null -> settleIfOrderWithoutChannel(transfer, transfer.lspOrderId)
+                channelId != null && channelId in closedChannelIds -> {
+                    markSettled(transfer.id)
+                    Logger.info(
+                        "Settled transfer '${transfer.id}' for closed channel '$channelId' found in closed channels",
+                        context = TAG,
+                    )
+                }
             }
         }
-    }
-
-    private suspend fun fetchOrdersAwaitingEvidence(
-        toSpending: List<TransferEntity>,
-        channels: List<ChannelDetails>,
-        closedChannelIds: Set<String>,
-    ) {
-        val orderIds = toSpending.mapNotNull { transfer ->
-            val orderId = transfer.lspOrderId ?: return@mapNotNull null
-            val channelId = resolveChannelIdForTransfer(transfer, channels)
-            if (channelId != null) {
-                val isChannelReady = channels.any { it.channelId == channelId && it.isChannelReady }
-                if (channelId in closedChannelIds || isChannelReady) return@mapNotNull null
-            }
-            val cached = blocktankRepo.getOrder(orderId, refresh = false).getOrNull()
-            if (cached != null && (cached.state2 == BtOrderState2.EXPIRED || cached.hasClosedChannel())) {
-                return@mapNotNull null
-            }
-            orderId
-        }.distinct()
-        if (orderIds.isEmpty()) return
-
-        val nowMs = clock.now().toEpochMilliseconds()
-        val lastFetchMs = lastOrdersFetchMs.get()
-        if (nowMs - lastFetchMs in 0L until Env.lspOrdersRefreshInterval) return
-        if (!lastOrdersFetchMs.compareAndSet(lastFetchMs, nowMs)) return
-
-        blocktankRepo.fetchOrders(orderIds).onSuccess { fetched ->
-            Logger.debug("Fetched '${fetched.size}' of '${orderIds.size}' orders for active transfers", context = TAG)
-        }
-    }
-
-    private suspend fun settleIfChannelClosed(
-        transfer: TransferEntity,
-        channelId: String,
-        closedChannelIds: Set<String>,
-    ) {
-        if (channelId in closedChannelIds) {
-            markSettled(transfer.id)
-            Logger.info(
-                "Settled transfer '${transfer.id}' for closed channel '$channelId' found in closed channels",
-                context = TAG,
-            )
-            return
-        }
-
-        val orderId = transfer.lspOrderId ?: return
-        val order = blocktankRepo.getOrder(orderId, refresh = false).getOrNull() ?: return
-        if (!order.hasClosedChannel()) return
-
-        markSettled(transfer.id)
-        Logger.info(
-            "Settled transfer '${transfer.id}' for channel '$channelId' closed in order '$orderId'",
-            context = TAG,
-        )
-    }
-
-    /** Blocktank no longer opens channels, so an order without a channel by now never gets one. */
-    private suspend fun settleIfOrderWithoutChannel(transfer: TransferEntity, orderId: String) {
-        val order = blocktankRepo.getOrder(orderId, refresh = false).getOrNull() ?: return
-        if (order.channel != null && !order.hasClosedChannel()) return
-
-        markSettled(transfer.id)
-        Logger.info("Settled transfer '${transfer.id}' for order '$orderId' with no open channel", context = TAG)
     }
 
     private suspend fun loadClosedChannelIds(): Set<String> = runSuspendCatching {
@@ -453,7 +396,7 @@ class TransferRepo @Inject constructor(
         transfer.channelId?.let { return it }
 
         val orderFundingTxId = transfer.lspOrderId?.let { orderId ->
-            blocktankRepo.getOrder(orderId, refresh = false).getOrNull()
+            blocktankRepo.getOrder(orderId).getOrNull()
                 ?.channel
                 ?.fundingTx
                 ?.id
@@ -529,9 +472,4 @@ class TransferRepo @Inject constructor(
 @Singleton
 class SparkExitTip @Inject constructor() {
     val height = MutableStateFlow<UInt?>(null)
-}
-
-private fun IBtOrder.hasClosedChannel(): Boolean {
-    val channel = channel ?: return false
-    return channel.state == BtOpenChannelState.CLOSED || channel.closingTxId != null || channel.close != null
 }

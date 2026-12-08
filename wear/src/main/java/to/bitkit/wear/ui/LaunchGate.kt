@@ -1,0 +1,51 @@
+package to.bitkit.wear.ui
+
+import to.bitkit.wear.data.SendMonitor
+import to.bitkit.wear.nfc.NfcTapFilter
+import to.bitkit.wear.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Decides what an intent's request may open, for the whole process: the repeat of a tap and anything that arrives
+ * while a send is under way open nothing. It is asked before a request reaches a screen and holds no activity's
+ * state, so it decides the same whichever activity instance Android handed the intent to.
+ */
+@Singleton
+class LaunchGate @Inject constructor(
+    private val tapFilter: NfcTapFilter,
+    private val sendMonitor: SendMonitor,
+) {
+    companion object {
+        private const val TAG = "LaunchGate"
+    }
+
+    /** Whether a send is under way anywhere in the process. */
+    val isSending: Boolean get() = sendMonitor.isSending.value
+
+    /**
+     * What to show for [request], read from an intent, or null for nothing. For a tapped tag, [isTap], a request
+     * that is no [LaunchRequest.Send] becomes the tag's refusal, and a repeat of the last tap, told by the request
+     * or else by [tapData], the tag's first record, is dropped.
+     */
+    fun admit(request: LaunchRequest?, isTap: Boolean = false, tapData: String? = null): LaunchRequest? {
+        val asked = if (isTap) request as? LaunchRequest.Send ?: LaunchRequest.TagRefused else request
+        if (isTap) {
+            val tapped = (asked as? LaunchRequest.Send)?.input ?: tapData.orEmpty()
+            // The filter hears of every tap, also one dropped below, so its repeats stay dropped afterwards.
+            if (!tapFilter.isNew(tapped)) {
+                Logger.debug("Dropped a repeat of an NFC tap", context = TAG)
+                return null
+            }
+            if (asked is LaunchRequest.TagRefused) {
+                Logger.info("Refused an NFC tag without a payment request the watch takes", context = TAG)
+            }
+        }
+        if (asked == null) return null
+        if (isSending) {
+            Logger.info("Dropped launch request '${asked::class.simpleName}' during a send", context = TAG)
+            return null
+        }
+        return asked
+    }
+}

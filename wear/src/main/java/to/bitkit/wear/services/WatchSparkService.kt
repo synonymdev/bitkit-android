@@ -254,12 +254,15 @@ class WatchSparkService @Inject constructor(
      * Disconnects the SDK as one step that its caller cannot cancel, after waiting up to [SEND_GRACE] for a send that
      * holds the connection ([holdSend]) or runs in the SDK ([send]). A listener that cannot be removed does not stop
      * the disconnect. When the disconnect itself fails, it throws and the SDK stays referenced, so the next
-     * [disconnect] reaches it again; a listener already removed is not removed twice.
+     * [disconnect] reaches it again; a listener already removed is not removed twice. [isKept] is asked once that
+     * wait is over, under the lock a connect takes too: when it holds, the SDK stays connected, as for a payment that
+     * started to settle meanwhile. Returns whether nothing is left connected.
      */
-    suspend fun disconnect() = withContext(NonCancellable) {
+    suspend fun disconnect(isKept: () -> Boolean = { false }): Boolean = withContext(NonCancellable) {
         withTimeoutOrNull(SEND_GRACE) { runningSends.first { it == 0 } }
         mutex.withLock {
-            val current = sdk ?: return@withLock
+            val current = sdk ?: return@withLock true
+            if (isKept()) return@withLock false
             listenerId?.let { id ->
                 runSuspendCatching { current.removeEventListener(id) }
                     .onSuccess { listenerId = null }
@@ -270,6 +273,7 @@ class WatchSparkService @Inject constructor(
             listenerId = null
             sendKeySecret = null
             Logger.info("Disconnected Spark wallet", context = TAG)
+            true
         }
     }
 

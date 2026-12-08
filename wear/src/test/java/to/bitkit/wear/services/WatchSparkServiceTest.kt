@@ -178,6 +178,20 @@ class WatchSparkServiceTest {
         assertTrue(isSent)
     }
 
+    @Test
+    fun `a disconnect its caller keeps after the send wait leaves the sdk connected`() = runTest {
+        val sut = WatchSparkService(mock<Context>(), FakeBip39())
+        val sdk = connectedSdk()
+        sut.connectWith(assertNotNull(sut.wipeToken())) { sdk }
+
+        assertFalse(sut.disconnect(isKept = { true }))
+        verify(sdk, never()).disconnect()
+
+        assertTrue(sut.disconnect(isKept = { false }))
+        verify(sdk).disconnect()
+        assertTrue(sut.disconnect(isKept = { true }))
+    }
+
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a disconnect waits for a running send, but no longer than its grace`() = runTest {

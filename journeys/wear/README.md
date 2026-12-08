@@ -21,8 +21,9 @@ What `android layout` misses on the watch, verified on the API 37 emulator:
   text node at the same `center`. A chip below the screen edge is not listed until the screen scrolls.
 - **The keyboard.** The Wear OS keyboard is a full-screen window that `android layout` does not show. It lists the
   app's screen underneath, so a tap you aim at a tag lands on a key instead. See [Typing](#typing).
-- **Screens with `FLAG_SECURE`.** The word and passphrase screens come out black in a screenshot and a screen
-  recording. `android layout` still lists their tags, so check them there.
+- **Screens with `FLAG_SECURE`.** The word, passphrase and Pair screens block screenshots and screen recordings in
+  release builds only, as on the phone; debug builds capture them. Never capture the word or passphrase screens with
+  a recovery phrase on them.
 
 ## Emulators
 
@@ -112,7 +113,7 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `offline-keeps-last-balance.xml` | hosted | yes |
 | `background-disconnects-spark.xml` | hosted | yes |
 | `nfc-hint-states.xml` | hosted, physical watch only | yes |
-| `screenshot-blocked.xml` | none | no |
+| `nfc-pay-background.xml` | local | yes, 2 000 sats |
 | `receive-qr.xml` | local | no |
 | `receive-qr-rests.xml` | local | no |
 | `receive-paid.xml` | local | no, it funds the wallet with 50 000 sats |
@@ -123,6 +124,13 @@ the command line. Run `receive-paid.xml` first: it funds the wallet the send jou
 | `send-insufficient.xml` | local | yes, less than 10 000 000 sats |
 | `send-own-invoice-guard.xml` | local | yes, any balance above 0 |
 | `send-offline-error.xml` | local | yes, any balance above 0 |
+| `send-hold-invoice-pending.xml` | local | yes, 2 000 sats |
+| `send-hold-invoice-settle.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-hold-invoice-cancel.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-pending-reopen.xml` | local, right after `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-paid-reopen.xml` | local, right after `send-hold-invoice-pending.xml` or `send-pending-reopen.xml` | yes, with that journey's pending payment |
+| `send-outcome-after-restart.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment |
+| `send-outcome-before-next-send.xml` | local, within 2 minutes of `send-hold-invoice-pending.xml` | yes, with that journey's pending payment and 2 000 sats |
 | `activity-list.xml` | local | yes, after `receive-paid.xml` and `send-deeplink-bolt11.xml` |
 | `receive-paid-ambient.xml` | local | no, it funds the wallet with 1 000 sats |
 | `tile-balance.xml` | hosted or local | no |
@@ -377,6 +385,54 @@ day.
 **Never install the phone app on the watch or the watch app on the phone:** they share one application id.
 `just install` and `just wear-install` each pick a device by `ANDROID_SERIAL`; set it before every install.
 
+### Phone and watch over the debug socket
+
+The `pair-*.xml` journeys run the phone app and the watch app against each other. Two emulators cannot pair over
+the Wear Data Layer without a Google account, so debug builds can carry the same protocol over one TCP connection
+instead (Pairing › The carrier in [docs/wear.md](../../docs/wear.md)). The watch listens on port 47115 and the
+phone connects to it through the host.
+
+1. Build both apps first, one Gradle build at a time and with no emulator running if memory is short:
+   `./gradlew :app:assembleDevDebug`, then `./gradlew :wear:assembleDevDebug`.
+2. Start the phone emulator (`Bitkit_Phone_API36`) and the watch emulator (`Wear_Large_Round_API37`), and note
+   their serials as `PHONE` and `WATCH`. Never install one app on the other device: the two share an application
+   id, so `adb install` would replace the app that is there.
+3. Install each app on its own device, open each once so its files directory exists, then turn the socket on and
+   bridge the port:
+
+```bash
+adb -s $PHONE install -r app/build/outputs/bitkit/devDebug/<the universal phone apk>
+adb -s $WATCH install -r wear/build/outputs/apk/dev/debug/wear-dev-x86_64-debug.apk
+adb -s $PHONE shell run-as to.bitkit.dev touch files/wearlink-socket
+adb -s $WATCH shell run-as to.bitkit.dev touch files/wearlink-socket
+adb -s $WATCH forward tcp:47115 tcp:47115     # host port -> the watch's listener
+adb -s $PHONE reverse tcp:47115 tcp:47115     # the phone's loopback -> host port
+adb -s $PHONE shell am force-stop to.bitkit.dev
+adb -s $WATCH shell am force-stop to.bitkit.dev
+```
+
+4. Start the watch app, then the phone app. Both log `Using the debug socket link transport` (the watch under
+   `BitkitWear`, the phone in its app log). The sheet behind the phone's Settings › General › Watch then names the watch
+   "Debug socket" as ready to pair.
+
+Notes:
+
+- `adb forward` and `adb reverse` are lost when an emulator restarts; run those two lines again. `pm clear` deletes
+  the `wearlink-socket` file with the rest of the app's data, so [Fresh app](#fresh-app) needs the `touch` again
+  after the app was opened once.
+- The phone needs a wallet: create one in the app's onboarding. It needs no funds for the pairing journeys.
+- The phone needs a PIN to send its wallet to a watch (Settings › Security › PIN Code; the journeys use 1111, with
+  biometrics off). Without one that pairing ends on "Set a PIN in Bitkit first, then pair your watch."
+  (`pair-receive-wallet-no-pin.xml`). Pairing with a watch that already holds the wallet needs none.
+- The watch's code screen has one button, Match (`WatchPairConfirm`). It has no cancel button: swipe the screen
+  away (Watch gestures, swipe-to-dismiss).
+- An emulator's Keystore cannot be attested against Google's roots, so the phone's Watch sheet shows
+  `PairedWatchUnverified` when it is about to send the wallet. A release build refuses there. Google's list of
+  revoked attestation certificates is only read for a watch whose attestation was verified, so never here.
+- The socket stands in for the carrier only. Everything above it is the real protocol, with the real Keystore
+  keys of each emulator.
+- To go back to the Data Layer, delete the file on both devices and restart both apps.
+
 ### Restart
 
 The journeys restart the app with:
@@ -472,6 +528,46 @@ watch's invoices are amountless). Hand an invoice to the watch as a link, never 
 adb shell am start -a android.intent.action.VIEW -d "lightning:<invoice>" to.bitkit.dev
 ```
 
+### Hold invoices
+
+A hold invoice stays unpaid until its receiver claims or cancels it, which is how a journey makes a payment stay
+pending for as long as it needs. Alice's node makes one for a payment hash whose preimage you keep. From the
+bitkit-docker checkout that runs the local stack, the one with the `spark` script and `spark-regtest/compose.yml`
+(the same directory `./spark up` ran in, so `docker compose` finds the project):
+
+```bash
+ALICE="docker compose --profile spark exec -T spark-ldk-alice ldk-server-cli --config /local/ldk-alice.toml --base-url localhost:3536"
+PREIMAGE="$(openssl rand -hex 32)"
+HASH="$(printf %s "$PREIMAGE" | xxd -r -p | sha256sum | cut -d ' ' -f 1)"
+$ALICE bolt11-receive-for-hash "$HASH" 1000sat | jq -r .invoice     # the hold invoice of 1 000 sats
+$ALICE bolt11-claim-for-hash "$PREIMAGE" -p "$HASH"                 # claim: the payment settles
+$ALICE bolt11-fail-for-hash "$HASH"                                 # cancel: the payment fails
+```
+
+The three subcommands and their arguments are those of the `ldk-server-cli` in the stack's Alice container
+(image `bitkit-spark-ldk-server:7b61242`), checked against its help: `bolt11-receive-for-hash <PAYMENT_HASH>
+[AMOUNT]`, `bolt11-claim-for-hash <PREIMAGE> [-p <PAYMENT_HASH>]` and `bolt11-fail-for-hash <PAYMENT_HASH>`. A
+stack on another image may differ; `$ALICE --help` lists what it has.
+
+Claim or cancel only after the watch paid: before that there is nothing to claim. Each invoice takes one of the
+two, once. Keep the three values until the journey is over: a payment that is neither claimed nor cancelled stays
+pending on the watch, with its amount out of the balance, until the invoice's hold runs out.
+
+`send-hold-invoice-pending.xml` makes the pending payment, and each of the other hold invoice journeys starts from
+the payment it leaves, so run it again before each of them and hand its values on. The one chain is
+`send-pending-reopen.xml`, which leaves the payment pending: `send-paid-reopen.xml` can follow it directly.
+
+The watch reports such a payment as "Pending" (`WatchSendPending`) about 10 s after the hold to pay and shows it
+for 5 s. How it ended shows for 2 s as one element, `WatchOutcomeSent` or `WatchOutcomeFailed`, whose content-desc
+is the status and the amount, such as "Sent, ₿ 1 000"; the screen beneath is not listed meanwhile. It shows over
+whatever screen is up, except a send flow past its loading ring and the receive QR, which it waits for the wearer
+to leave. A pending result that is still on screen takes the outcome itself (`WatchSendSent`, or
+`WatchSendError`). Both are short, so read the layout at least once a second while waiting for them; the log line
+`Resolved watched payment '<id>' as 'COMPLETED'` (or `'FAILED'`) under the `BitkitWear` tag stays as evidence.
+The watch stays connected for a pending payment for up to 3 minutes after the send, also off screen; an outcome
+that arrives after the app paused shows when the app is next opened and synced, and one that was found off screen
+shows at the next open also when Android stopped the app's process in between.
+
 ## Tiles
 
 The system draws a tile, so `android layout` does not list what it shows; check it from a screenshot. Add, show and
@@ -541,8 +637,8 @@ adb shell rm /sdcard/<name>.mp4
 grep -q moov <name>.mp4 || echo "<name>.mp4 has no moov atom: record it again"
 ```
 
-The word and passphrase screens record as black frames (`FLAG_SECURE`), which is what `screenshot-blocked.xml`
-checks.
+Debug builds record every screen. Release builds record the word, passphrase and Pair screens as black frames
+(`FLAG_SECURE`); manual test 8 under [Manual tests on a physical watch](#manual-tests-on-a-physical-watch) checks it.
 
 ## On a physical watch
 
@@ -578,8 +674,8 @@ Every journey here runs on a real watch; none needs an emulator-only command.
   screen lock.
 - **Network.** An LTE watch reaches hosted regtest without Wi-Fi or the phone; one without LTE goes through Wi-Fi or
   the phone's Bluetooth proxy, which makes the first sync slower.
-- **Screenshots and screen recordings** work over adb as on the emulator, and the secure screens come out black the
-  same way.
+- **Screenshots and screen recordings** work over adb as on the emulator. In a release build the secure screens
+  come out black.
 
 ## Offline
 
@@ -600,3 +696,182 @@ build tools installed:
 ```bash
 AAPT2="$(ls -d "${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"/build-tools/*/ | sort -V | tail -n 1)aapt2"
 ```
+
+### Tags and taps
+
+The emulators read no tag and offer none, so two things stand in for a tap there:
+
+- **A tapped tag.** `nfc-pay-background.xml` sends the intent Android's tag dispatch would send, with the request as
+  its data. The real intent always carries the tag (`EXTRA_TAG`) and its message (`EXTRA_NDEF_MESSAGES`), which `adb`
+  cannot build; the app reads the message when it is there and the data otherwise, so the journey takes a path no
+  real tap takes, and only unit tests cover the message (`LaunchRequestTest`). `adb` also adds
+  `FLAG_ACTIVITY_NEW_TASK` and names the package; the NFC stack starts the activity without that flag and by the
+  filter alone, so the journey shows neither where a real tap arrives (`MainActivity` is `singleTask` for that,
+  manual tests 1e to 1h) nor Android's chooser. The filter's uppercase `BITCOIN` and `LIGHTNING` entries match
+  only such an `adb` or app intent: Android lowercases a tag record's scheme. The journey passed on the API 37
+  emulator while `MainActivity` was `singleTop`. The activity is `singleTask` now, which changes how every wear
+  journey that starts it arrives (`onNewIntent`), so the journeys must be re-run under `singleTask`.
+  Re-run under `singleTask` at `7ac718aad` on the local stack: passed, along with send-deeplink-bolt11, send-own-invoice-guard, send-offline-error, receive-qr, receive-paid, tile-balance, nfc-required and restore-background-drops-words.
+
+  ```bash
+  adb shell am start -a android.nfc.action.NDEF_DISCOVERED -d "lightning:<invoice>" to.bitkit.dev
+  ```
+
+- **The receive tag and its hint.** Without an NFC adapter the receive QR never offers its tag and shows no hint
+  (`WatchReceiveNfc` and `WatchReceiveNfcOff` are not listed). The offer's lifecycle and the hint are covered by unit
+  tests and by the `PreviewNfc` and `PreviewNfcOff` previews of `ReceiveQrScreen`; see docs/wear.md › NFC › Checked
+  where.
+
+### Manual tests on a physical watch
+
+These need a capability the journey environment lacks: an NFC radio on the watch, and a second NFC device to tap.
+Run them on a physical watch with NFC on, unlocked and on the wrist, with a dev build
+([On a physical watch](#on-a-physical-watch)) and a funded wallet on hosted regtest, and a phone with a dev build of
+the phone app on **another** wallet: the two apps do not know each other's invoices before pairing, and with the
+same wallet the phone's invoice would be the watch's own. Debug builds log the tag's offer under `BitkitWear`
+(`Started the NFC tag`, `Stopped the NFC tag`).
+
+1. **Tap pays from the background.** On the phone open Receive with an amount of 1 000 sats, so that it offers its
+   NFC tag. On the watch leave Bitkit (press the crown) and keep the screen on. Hold the watch to the back of the
+   phone.
+   - Expected: Bitkit opens on the watch on the review with "1 000" and the hold to pay; nothing is paid before the
+     hold. Holding pays, and the phone shows the payment as received.
+   - 1a. Keep the watch on the phone for 10 s after the review shows: the review stays, and no second review or
+     chooser opens.
+   - 1b. With Bitkit open on the Balance page instead of in the background: the same review opens.
+   - 1c. With the watch's screen off, hold it to the phone for 5 s: nothing opens, as Android reads no tag with
+     the screen off. Wake the screen with the watch still on the phone: the review opens once, without lifting the
+     watch and tapping again.
+   - 1d. A printed or written NFC tag with one URI record `lightning:<invoice>` gives the same result as 1.
+   - 1e. One activity, one task: after 1 and again after 1b, run
+     `adb shell dumpsys activity activities | grep -c 'Hist.*to.bitkit.wear.ui.MainActivity'`. Expected: it prints
+     1, and the watch's Recents show Bitkit once: the tap reached the running activity and made no second one.
+   - 1f. Tap again during Sending: start a payment as in 1 with a second tag at hand (another invoice). Lift the
+     watch off the phone when the review shows and wait 3 s, so the watch reads tags again, then hold to pay and
+     tap the second tag while the bolt and ring show. Expected: the sending screen stays and ends on "Sent", and
+     no second review opens; the log lists "Dropped launch request 'Send' during a send", unless the tap came
+     while the watch still held off repeats of the first tag, when Android sends nothing and nothing is logged.
+     If "Sent" shows before the second tap, run it again. Lifting and tapping the second tag after the flow
+     closed opens its review.
+   - 1g. Tap with Bitkit open from the launcher: open Bitkit from the launcher, open a payment link from the
+     phone or `adb` so a review shows, then tap a tag with another invoice. Expected: the tag's review replaces
+     the first in the same activity; Recents shows Bitkit once, and nothing of the first link is paid.
+   - 1h. A link from another app's task, where the watch has an app that opens a `lightning:` link without a new
+     task, as a notes or browser app that shows links; skip it otherwise, since `adb` always adds a new task.
+     With Bitkit running, open the link from that app. Expected: the review opens in Bitkit's own task, and
+     Recents shows Bitkit once.
+   - 1i. A tag the watch refuses: write `bitcoin:<address>?req-foo=1` as one URI record to a tag and tap it.
+     Expected: "Not supported" with OK (`WatchTagRefused`), once, however long the watch stays on the tag; OK
+     returns to Home.
+2. **QuickPay on a tap.** With QuickPay on in the phone settings the watch imported and an amount within its limit
+   (the private settings wallet, see [Phone settings on VSS](#phone-settings-on-vss)), repeat 1 with a tag of
+   another wallet.
+   - Expected: the send goes out without the review and ends on "Sent"; the log lists "Skipped the hold to pay
+     under QuickPay".
+3. **Offline tap.** Turn the watch's Wi-Fi and Bluetooth off, wait for the offline icon on the Balance page, then
+   tap as in 1.
+   - Expected: "Can't pay offline" with OK; nothing is paid when the network returns.
+4. **The phone pays the watch's receive QR.** On the watch open Receive and the QR. On the phone open Send and its
+   NFC scanner, and hold the phone to the watch.
+   - Expected: below the QR the NFC hint animates (`WatchReceiveNfc`); the phone reads the watch's invoice and
+     opens its amount entry (the invoice is amountless); after the phone pays, the watch shows the check with the
+     amount.
+   - 4a. The hint is clear of the QR's white square, and the phone's camera still scans the QR.
+   - 4b. `adb shell svc nfc disable`: the hint turns dimmed and slashed (`WatchReceiveNfcOff`), the phone reads
+     nothing, and a tap on the hint opens the NFC settings. Run `adb shell svc nfc enable` and swipe back from the
+     NFC settings to the QR: the hint animates again and the phone reads the invoice.
+   - 4c. Leave the QR showing until the watch's screen is off, and wait until the invoice expired (1 h; the log's
+     "Showing invoice" line dates it). Wake the watch, and open Bitkit if the watch face shows: it returns on the
+     receive screen. Expected: the loading ring, then a new QR, or the QR-hidden icon that shows the new QR on a
+     tap (a screen that went off without ambient mode keeps the QR resting); the log lists a second "Showing
+     invoice" with another invoice; the phone's scanner never reads the old one.
+5. **The tag stops with the QR.** With the QR showing, check with the phone's scanner that each of these ends the
+   tag (the phone reads nothing, and the log lists "Stopped the NFC tag"): swiping back to the Receive page;
+   pressing the crown; covering the watch until it goes ambient; waiting 2 min until the QR rests; after a payment,
+   while the check shows.
+   - Expected: nothing is read in any of them, and tapping the resting screen, waking the watch or tapping the
+     check for a new invoice brings the tag back with the QR.
+   - 5a. A tag tapped on the QR: with the QR showing, tap the watch on a payment tag as in 1. Expected: the review
+     opens above Home in place of the QR, and the log lists "Stopped the NFC tag"; the phone's scanner reads
+     nothing from the watch while the review shows.
+   - 5b. Recreation: with the QR showing, change the watch's font size or language in its settings and return.
+     Expected: the same QR shows, the log lists "Stopped the NFC tag" and then "Started the NFC tag" once each,
+     and the phone reads the invoice again.
+6. **The watch's own tag.** Read the invoice of the watch's receive QR from the log
+   ([Reading the receive invoice](#reading-the-receive-invoice)), write `lightning:<invoice>` as one URI record to a
+   blank NFC tag with any tag-writing app on the phone, and tap the watch on that tag.
+   - Expected: "Can't pay own invoice" with OK, and no hold to pay.
+7. **TalkBack says how a pending payment ended.** Its setup is not this section's: it needs the local `./spark`
+   stack, for Alice's hold invoice ([Hold invoices](#hold-invoices)), with the watch's wallet funded on it, and no
+   phone and no NFC, so the emulator works too. It is a manual test only because the journey environment cannot
+   hear TalkBack: turn TalkBack on and run `send-hold-invoice-pending.xml` by hand twice. The first time claim the
+   payment while "Pending" still shows, the second time after it closed, from the Balance page.
+   - Expected: the first time TalkBack says "Sent" as the line changes; the second time it says "Sent, ₿ 1 000"
+     once as the check appears, and nothing of the screen beneath can be focused meanwhile. Cancelling in place of
+     claiming gives "Payment failed" and "Payment failed, ₿ 1 000". Not run yet.
+8. **Release builds block screenshots.** It needs a release build, which is built for ARM only, so a physical watch:
+   install a release-signed build, tap Restore, then 12, and take a screenshot of the word entry screen. Swipe back
+   and take another.
+   - Expected: the first is entirely black, and `android layout` still lists `RestoreWordInput`; the second shows
+     "How many words?". The Pair screen's code is black the same way. A debug build captures all three.
+
+## Manual tests for pairing
+
+These need capabilities the journey environment lacks: a watch paired with the phone over the Wear Data Layer,
+which needs the companion app and a Google account, and a watch with a hardware Keystore. Run them with a phone
+and a physical Wear OS watch that are paired in the system, both with builds of the same flavor signed with the
+same key. Tests 1 to 8 use dev builds without the `wearlink-socket` file; tests 3a and 9 need release-signed
+builds (`assembleDevRelease` of both apps with a local keystore).
+
+1. **Discovery.** With the watch connected and Bitkit installed on it, open Settings › General › Watch on the phone.
+   - Expected: the line names the watch as ready to pair and Pair is enabled.
+   - 1a. With Bitkit not installed on the watch: the line asks to install Bitkit on it and Pair is disabled.
+   - 1b. With the watch out of Bluetooth range but online over Wi-Fi: the line says the watch is not reachable and
+     to keep it nearby with Bluetooth on, never to install Bitkit, and Pair is disabled. Note whether the Data
+     Layer reports the node at all.
+   - 1c. Open the sheet with the watch disconnected, then connect it: within a few seconds the line names it as
+     ready, without reopening the sheet.
+2. **Pair two holders of one wallet.** Restore the phone's wallet on the watch by typing the phrase. Tap Pair on
+   the phone.
+   - Expected: the watch app comes to the front on its Pair screen by itself; both screens show the same six
+     digits; after Match on the watch and Pair on the phone both say paired; the phone shows the watch's name, "holds
+     your full wallet" and its key's verdict.
+   - 2a. Note the verdict (StrongBox, secure hardware or not verified) per watch model.
+   - 2b. With the watch app closed before tapping Pair: it opens on the Pair screen.
+3. **Set a watch up from the phone.** Remove the wallet from the watch. Tap From phone on the watch, then Pair on
+   the phone. Set a PIN on the phone first.
+   - Expected: the phone warns that pairing sends the recovery phrase; Pair asks for the PIN; the watch opens Home
+     with the phone's balance after its first sync.
+   - 3a. Release-signed builds on a watch with a locked bootloader: the same, and the phone's Watch screen shows
+     the key verified in StrongBox or secure hardware. This is the only check of the attestation on real hardware.
+   - 3b. Dev builds on a watch emulator connected to a physical phone, or any watch with an unlocked bootloader,
+     with a release-signed phone build: the phone says the watch's secure hardware could not be verified and that
+     the wallet was not sent, and the watch stays without a wallet.
+   - 3c. Cancel the PIN: nothing is sent and the watch keeps waiting.
+   - 3d. Release-signed builds, the phone in airplane mode with Bluetooth back on: the phone says it could not
+     check the watch's secure hardware and to connect to the internet, and the watch stays without a wallet.
+     Online again, the same pairing sends the wallet.
+   - 3e. Without a PIN on the phone: the phone says to set a PIN in Bitkit first, and nothing is sent.
+   - 3f. Tap Pair on the phone and Cancel at once, three times in a row: the watch's Pair screen does not open by
+     itself with a code nobody confirms, and a fourth try is not refused with "Too many attempts".
+4. **Different wallet.** Restore another wallet on the watch and pair: both say "different wallet".
+5. **Erase a watch that is away.** Paired, close the watch app and lock the watch. On the phone tap Unpair and
+   Erase Watch.
+   - Expected: within seconds the watch's wallet is gone; opening the app shows Wallet removed; the phone's row
+     reads Not paired.
+   - 5a. With the watch switched off: the phone shows the pending removal; switch the watch on and it erases
+     itself once it reconnects, without the app being opened.
+   - 5b. Tap Stop Waiting before switching the watch on: the phone forgets the watch, and the watch still erases
+     itself when it reconnects.
+   - 5c. Force-stop the watch app the moment the phone's erase is confirmed (`adb shell am force-stop`): at its
+     next launch the watch shows Wallet removed. The phone never reads "Not paired" while the watch still holds
+     its wallet; it may keep showing the erase as waiting, which Stop Waiting ends.
+6. **Settings push.** Paired, turn QuickPay off on the phone with the watch connected.
+   - Expected: a small invoice on the watch asks for the hold within seconds; the phone shows the watch's settings
+     as up to date.
+   - 6a. With the watch out of range: the phone shows "Settings not on watch yet"; back in range the watch follows
+     without either app being opened.
+7. **Unpair from each side**, and removing the wallet on the watch: the other side shows not paired each time.
+8. **Wipe the phone's wallet** (Settings › Reset): the watch shows not paired and keeps its wallet.
+9. **Release build has no socket.** With the `wearlink-socket` file created by hand in a release-signed build's
+   data (rooted device or emulator): the app still uses the Data Layer, and nothing listens on port 47115.
