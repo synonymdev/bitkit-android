@@ -182,6 +182,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val coreService = mock<to.bitkit.services.CoreService>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val identityRestorationSettled = MutableStateFlow(false)
     private val paykitSdkService = mock<PaykitSdkService>()
     private val privatePaykitRepo = mock<PrivatePaykitRepo>()
     private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
@@ -303,6 +304,7 @@ class BackupRepoTest : BaseUnitTest() {
 
         whenever { vssBackupClient.listKeys() }.thenReturn(Result.success(emptyList()))
         whenever(pubkyRepo.hasIdentityForBackup()).thenReturn(false)
+        whenever(pubkyRepo.identityRestorationSettled).thenReturn(identityRestorationSettled)
         whenever { sparkRepo.exitBackup() }.thenReturn(Result.success(null))
         whenever { sparkRepo.restoreExitBackup(any(), any()) }.thenReturn(Result.success(Unit))
         whenever { sparkRepo.mergeRemoteExitBackup(anyOrNull()) }.thenReturn(Result.success(Unit))
@@ -1142,6 +1144,44 @@ class BackupRepoTest : BaseUnitTest() {
         verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), payload.capture())
         val backup = json.decodeFromString<WalletBackupV1>(payload.firstValue.decodeToString())
         assertEquals("fresh-sdk-state", backup.paykitSdkBackupState)
+    }
+
+    @Test
+    fun `wallet backup keeps the stored paykit state once the stored identity cannot sign in`() = test {
+        whenever(pubkyRepo.hasIdentityForBackup()).thenReturn(true)
+        identityRestorationSettled.value = true
+        val stored = WalletBackupV1(createdAt = 1, transfers = emptyList(), paykitSdkBackupState = "stored-sdk-state")
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.WALLET.name,
+                    value = json.encodeToString(stored).toByteArray(),
+                    version = 1,
+                ),
+            ),
+        )
+        whenever(privatePaykitRepo.backupSnapshot()).thenReturn(
+            Result.failure(PaykitException.Identity("invalid_session", "restore")),
+        )
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val payload = argumentCaptor<ByteArray>()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), payload.capture())
+        val backup = json.decodeFromString<WalletBackupV1>(payload.firstValue.decodeToString())
+        assertEquals("stored-sdk-state", backup.paykitSdkBackupState)
+    }
+
+    @Test
+    fun `wallet backup keeps no paykit state when none is stored and the identity cannot sign in`() = test {
+        whenever(pubkyRepo.hasIdentityForBackup()).thenReturn(true)
+        identityRestorationSettled.value = true
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val payload = argumentCaptor<ByteArray>()
+        verify(vssBackupClient).putObject(eq(BackupCategory.WALLET.name), payload.capture())
+        assertNull(json.decodeFromString<WalletBackupV1>(payload.firstValue.decodeToString()).paykitSdkBackupState)
     }
 
     @Test

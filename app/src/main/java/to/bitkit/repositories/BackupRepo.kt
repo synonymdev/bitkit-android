@@ -79,6 +79,7 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
 import to.bitkit.env.Env
 import to.bitkit.ext.formatPlural
+import to.bitkit.ext.isPaykitIdentityError
 import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -1562,6 +1563,23 @@ class BackupRepo @Inject constructor(
         }
     }
 
+    private suspend fun paykitBackupSnapshot(privateRepo: PrivatePaykitRepo): PrivatePaykitBackupSnapshot {
+        val sdkVersion = paykitSdkService.backupStateVersion.value
+        val snapshot = privateRepo.backupSnapshot()
+        snapshot.getOrNull()?.takeIf { it.state != null }?.let { return it }
+        val failure = snapshot.exceptionOrNull()
+        if (failure != null && !failure.isPaykitIdentityError()) throw failure
+        val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentityForBackup() }
+            .getOrElse { throw BackupIdentityUnavailable(it) }
+        if (!hasIdentity) return snapshot.getOrThrow()
+        if (!pubkyRepo.identityRestorationSettled.value) throw BackupIdentityUnavailable(failure)
+        val stored = vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
+        val storedState = stored?.let {
+            json.decodeFromString<WalletBackupV1>(it.decodeToString()).paykitSdkBackupState
+        }
+        return PrivatePaykitBackupSnapshot(storedState, sdkVersion)
+    }
+
     private suspend fun captureWalletBackupDataBytes(sdkGeneration: Long): ByteArray {
         check(!keychain.hasPendingWalletRestore()) {
             "Wallet backup restore is incomplete"
@@ -1569,12 +1587,7 @@ class BackupRepo @Inject constructor(
         lateinit var transfers: List<TransferEntity>
         val privateRepo = privatePaykitRepo.get()
         val privateVersion = privateRepo.backupStateVersion.value
-        val paykitSdkBackupState = privateRepo.backupSnapshot().getOrThrow()
-        if (paykitSdkBackupState.state == null) {
-            val hasIdentity = runSuspendCatching { pubkyRepo.hasIdentityForBackup() }
-                .getOrElse { throw BackupIdentityUnavailable(it) }
-            if (hasIdentity) throw BackupIdentityUnavailable()
-        }
+        val paykitSdkBackupState = paykitBackupSnapshot(privateRepo)
         val reservationRepo = privatePaykitAddressReservationRepo.get()
         val reservationVersion = reservationRepo.backupStateVersion.value
         val privateReservations = reservationRepo.backupSnapshot().getOrThrow()

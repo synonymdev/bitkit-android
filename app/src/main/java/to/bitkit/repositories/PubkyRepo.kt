@@ -348,6 +348,14 @@ class PubkyRepo @Inject constructor(
     private val _sessionRestorationNeedsUpdate = MutableStateFlow(false)
     val sessionRestorationNeedsUpdate: StateFlow<Boolean> = _sessionRestorationNeedsUpdate.asStateFlow()
 
+    private val _identityRestorationSettled = MutableStateFlow(false)
+
+    /**
+     * Set once restoring the stored identity has ended without signing in and without a retry of a temporary error
+     * pending. Wallet backups then keep the stored Paykit state instead of waiting for the identity.
+     */
+    val identityRestorationSettled: StateFlow<Boolean> = _identityRestorationSettled.asStateFlow()
+
     private val _restorationNeedsUpdate = MutableStateFlow(false)
 
     /** Stays set after the one-time prompt, so Profile can show why retrying does not help. */
@@ -749,6 +757,7 @@ class PubkyRepo @Inject constructor(
             }.onFailure {
                 Logger.error("Failed to initialize paykit", it, context = TAG)
                 deferredRestoreGeneration = signInGeneration.get().takeIf { _ -> it.isPaykitTemporarilyUnavailable() }
+                _identityRestorationSettled.update { _ -> !it.isPaykitTemporarilyUnavailable() }
                 if (notifyFailure && it.isPaykitIdentityError() && hasSavedSession()) {
                     _sessionRestorationFailed.update { true }
                 }
@@ -793,6 +802,9 @@ class PubkyRepo @Inject constructor(
                 }
             }
             deferredRestoreGeneration = signInGeneration.get().takeIf { result == InitResult.RestorationDeferred }
+            _identityRestorationSettled.update {
+                result !is InitResult.Restored && result != InitResult.RestorationDeferred
+            }
             initializationReady.complete(Unit)
             return result is InitResult.Restored
         } finally {
