@@ -1,6 +1,6 @@
 package to.bitkit.viewmodels
 
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -85,7 +85,8 @@ data class BackupCategoryUiState(
     val disableRetry: Boolean = false,
 )
 
-@Immutable
+// Stable, not immutable: BackupItemStatus holds a plain Set.
+@Stable
 data class BackupStatusUiState(
     val categories: ImmutableList<BackupCategoryUiState> = persistentListOf(),
 )

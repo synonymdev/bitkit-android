@@ -29,9 +29,12 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -72,7 +75,8 @@ private const val LOADING_ICON_ALPHA = 0.4f
  * flow by itself ([onClose]). The amount entry shows only for an input that names no amount. Offline before the
  * send starts, the flow ends on a refusal of its own. While a send is under way the screen stays on and cannot be
  * left ([onBusyChange]). In ambient mode a step with an amount hides behind a
- * dimmed bolt, as no amount shows on the always-on screen.
+ * dimmed bolt, as no amount shows on the always-on screen; a pending or unknown result stays readable there, without
+ * its amount.
  */
 @Composable
 fun SendScreen(
@@ -101,10 +105,13 @@ fun SendScreen(
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     val step = uiState.step
-    LaunchedEffect(step is SendStep.Done, step is SendStep.Failed, step is SendStep.Offline) {
+    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again.
+    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
         when (step) {
             is SendStep.Done if step.result == SendResult.Sent ->
                 haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // Softer than the other two: the payment is under way, neither done nor refused.
+            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
             is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
             else -> Unit
         }
@@ -132,17 +139,20 @@ fun TagRefusedScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.Reject) }
-    Refusal(
+    StatusScreen(
         icon = R.drawable.ic_close,
+        tint = MaterialTheme.colorScheme.error,
         text = stringResource(R.string.send__error_unsupported),
         textTag = "WatchTagRefused",
+        textStyle = MaterialTheme.typography.titleSmall,
+        amount = null,
         onCloseClick = onClose,
         modifier = modifier
     )
 }
 
 @Composable
-private fun Content(
+internal fun Content(
     uiState: SendUiState,
     isAmbient: Boolean,
     onAmountChange: (String) -> Unit,
@@ -153,7 +163,8 @@ private fun Content(
 ) {
     val step = uiState.step
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
-    if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || step is SendStep.Done)) {
+    val isSent = step is SendStep.Done && step.result == SendResult.Sent
+    if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
         return
     }
@@ -174,18 +185,9 @@ private fun Content(
             modifier = modifier
         )
         is SendStep.Sending -> Sending(isWaiting = step.isWaiting, modifier = modifier)
-        is SendStep.Done -> Done(step = step, modifier = modifier)
-        is SendStep.Failed -> Refusal(
-            icon = R.drawable.ic_close,
-            text = stringResource(step.failure.text),
-            textTag = "WatchSendError",
-            onCloseClick = onCloseClick,
-            modifier = modifier
-        )
-        SendStep.Offline -> Refusal(
-            icon = R.drawable.ic_cloud_off,
-            text = stringResource(R.string.send__error_offline),
-            textTag = "WatchSendOfflineError",
+        is SendStep.Done, is SendStep.Failed, SendStep.Offline -> Ended(
+            step = step,
+            isAmountShown = !isAmbient,
             onCloseClick = onCloseClick,
             modifier = modifier
         )
@@ -399,73 +401,88 @@ private fun Sending(
     }
 }
 
+/**
+ * How the flow ended: a result, or a refusal with the one action that closes the flow. Every end is drawn from this
+ * one place, so that a pending payment that turns sent or failed changes the line that is already there: a screen
+ * reader is told of a live region that changes, not of one that only appears.
+ */
 @Composable
-private fun Done(
-    step: SendStep.Done,
-    modifier: Modifier = Modifier,
-) {
-    CenteredScreen(modifier = modifier) {
-        when (step.result) {
-            SendResult.Sent -> {
-                StatusIcon(icon = R.drawable.ic_check, tint = Colors.Brand)
-                Text(
-                    text = stringResource(R.string.send__sent),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.testTag("WatchSendSent")
-                )
-                SmallAmountRow(amount = step.amount, amountTag = "WatchSendResultAmount")
-            }
-            SendResult.Pending -> {
-                StatusIcon(icon = R.drawable.ic_schedule, tint = Colors.White64)
-                Text(
-                    text = stringResource(R.string.send__pending),
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.testTag("WatchSendPending")
-                )
-            }
-            SendResult.Unknown -> {
-                StatusIcon(icon = R.drawable.ic_schedule, tint = Colors.White64)
-                Text(
-                    text = stringResource(R.string.send__unknown),
-                    style = MaterialTheme.typography.titleMedium,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.testTag("WatchSendUnknown")
-                )
-            }
-        }
-    }
-}
-
-/** Nothing was sent: [icon] and the one line [text], with the one action that closes the flow. */
-@Composable
-private fun Refusal(
-    @DrawableRes icon: Int,
-    text: String,
-    textTag: String,
+private fun Ended(
+    step: SendStep,
+    isAmountShown: Boolean,
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val result = (step as? SendStep.Done)?.result
+    val (icon, text, tag) = when (step) {
+        is SendStep.Done -> when (step.result) {
+            SendResult.Sent -> Triple(R.drawable.ic_check, R.string.send__sent, "WatchSendSent")
+            SendResult.Pending -> Triple(R.drawable.ic_schedule, R.string.send__pending, "WatchSendPending")
+            SendResult.Unknown -> Triple(R.drawable.ic_schedule, R.string.send__unknown, "WatchSendUnknown")
+        }
+        is SendStep.Failed -> Triple(R.drawable.ic_close, step.failure.text, "WatchSendError")
+        else -> Triple(R.drawable.ic_cloud_off, R.string.send__error_offline, "WatchSendOfflineError")
+    }
+    StatusScreen(
+        icon = icon,
+        tint = when (result) {
+            SendResult.Sent -> Colors.Brand
+            null -> MaterialTheme.colorScheme.error
+            else -> Colors.White64
+        },
+        text = stringResource(text),
+        textTag = tag,
+        textStyle = if (result == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
+        amount = (step as? SendStep.Done)?.amount.takeIf { isAmountShown && result != SendResult.Unknown },
+        onCloseClick = onCloseClick.takeIf { result == null },
+        modifier = modifier
+    )
+}
+
+/** [icon] and the one line [text], with the [amount] of a result or, for a refusal, the action that closes it. */
+@Composable
+private fun StatusScreen(
+    @DrawableRes icon: Int,
+    tint: Color,
+    text: String,
+    textTag: String,
+    textStyle: TextStyle,
+    amount: DisplayAmount?,
+    onCloseClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
     CenteredScreen(
-        edgeButton = {
-            EdgeButton(
-                onClick = onCloseClick,
-                buttonSize = EdgeButtonSize.Medium,
-                modifier = Modifier.testTag("WatchSendClose")
-            ) {
-                Text(stringResource(R.string.common__ok))
+        edgeButton = onCloseClick?.let { onClick ->
+            {
+                EdgeButton(
+                    onClick = onClick,
+                    buttonSize = EdgeButtonSize.Medium,
+                    modifier = Modifier.testTag("WatchSendClose")
+                ) {
+                    Text(stringResource(R.string.common__ok))
+                }
             }
         },
         modifier = modifier
     ) {
-        StatusIcon(icon = icon, tint = MaterialTheme.colorScheme.error)
+        StatusIcon(icon = icon, tint = tint)
         Text(
             text = text,
-            style = MaterialTheme.typography.titleSmall,
+            style = textStyle,
             textAlign = TextAlign.Center,
-            modifier = Modifier.testTag(textTag)
+            modifier = Modifier
+                .testTag(textTag)
+                .announced()
         )
+        amount?.let { SmallAmountRow(amount = it, amountTag = "WatchSendResultAmount") }
     }
 }
+
+/**
+ * Has a screen reader say the line when its text changes, as a result that nothing else would tell its wearer: a
+ * pending payment that turns sent or failed changes the screen under them without a touch.
+ */
+private fun Modifier.announced(): Modifier = semantics { liveRegion = LiveRegionMode.Polite }
 
 @Composable
 private fun StatusIcon(
@@ -595,6 +612,21 @@ private fun PreviewSent() {
     WearPreview {
         Content(
             uiState = SendUiState(step = SendStep.Done(SendResult.Sent, PreviewBitcoin)),
+            isAmbient = false,
+            onAmountChange = {},
+            onAmountConfirm = {},
+            onHoldComplete = {},
+            onCloseClick = {},
+        )
+    }
+}
+
+@WearPreviewDevices
+@Composable
+private fun PreviewPending() {
+    WearPreview {
+        Content(
+            uiState = SendUiState(step = SendStep.Done(SendResult.Pending, PreviewBitcoin)),
             isAmbient = false,
             onAmountChange = {},
             onAmountConfirm = {},

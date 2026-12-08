@@ -1,9 +1,11 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -252,6 +254,30 @@ class ActivityServiceTest : BaseUnitTest() {
                 tags = listOf("later-edit")
                 kotlin.test.assertFalse(sut.restoreSentOnchainTags(ACTIVITY_ID, WALLET_ID))
                 kotlin.test.assertEquals(listOf("later-edit"), tags)
+            }
+        }
+    }
+
+    @Test
+    fun `the activity backup snapshot reads the default wallet's activities, tags and closed channels`() = test {
+        ServiceQueue.CORE.background {
+            val getActivities = binding.methods.single { it.name.startsWith("getActivities-") }
+            val getAllTags = binding.getMethod("getAllActivitiesTags")
+            val getChannels = binding.getMethod("getAllClosedChannels", SortDirection::class.java)
+            val wallet = WalletScope.default
+            val own = ActivityTags(walletId = wallet, activityId = ACTIVITY_ID, tags = listOf("coffee"))
+            val hardware = ActivityTags(walletId = "hardware-wallet", activityId = ACTIVITY_ID, tags = listOf("cold"))
+            mockStatic(binding).use { native ->
+                val noFilters = arrayOfNulls<Any>(8)
+                native.`when`<Any?> { getActivities.invoke(null, wallet, *noFilters) }.thenReturn(listOf(activity()))
+                native.`when`<Any?> { getAllTags.invoke(null) }.thenReturn(listOf(own, hardware))
+                native.`when`<Any?> { getChannels.invoke(null, SortDirection.ASC) }.thenReturn(emptyList<Any>())
+
+                val snapshot = sut.backupSnapshot()
+
+                assertEquals(listOf<Activity>(activity()), snapshot.activities)
+                assertEquals(listOf(own), snapshot.activityTags)
+                assertTrue(snapshot.closedChannels.isEmpty())
             }
         }
     }

@@ -75,7 +75,8 @@ settings by reading the phone's backup (see Settings sync).
 - `repositories`: `WalletRepo` (wallet state and balance, restore, start, lock, background and network handling,
   wipe and its recovery at launch), `PaymentsRepo` (receive, read an input, price, send, recent payments; see
   Payments), `CurrencyRepo` (Blocktank rates and the unit shown first), `SettingsSyncRepo` (the import of the
-  phone's settings) and `QuickPayRepo` (whether a send may skip the hold to pay).
+  phone's settings), `QuickPayRepo` (whether a send may skip the hold to pay) and `SendOutcomeRepo` (how a
+  payment reported as pending or unknown ended; see Pending payments).
 - `data`: `SettingsStore` (display settings, what was imported from the phone and the wipe's notes, with
   `WipeMarker` for the note itself), `OwnInvoiceStore` (the invoices this wallet created, in the settings file),
   `QuickPaySpendStore` (the day's QuickPay spend, in the settings file), the rates
@@ -145,7 +146,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   start ends in the error with its retry (`WatchHomeError`, `WatchHomeRetry`). Once a sync of this session has
   reached Spark, losing the network, or a later sync that does not reach Spark, keeps the last balance with a small
   no-network icon (`WatchHomeOffline`, no text). `NetworkMonitor` counts a network as online only once the system
-  validated that it reaches the internet. When it reports the network back and the app is on screen, the wallet
+  validated that it reaches the internet. A sync that reaches Spark while `NetworkMonitor` reports no network, as
+  over the local stack's `adb reverse` ports, which airplane mode leaves up, ends offline too, with its balance:
+  the wallet is ready only with a network, whatever it was when the network went (ready, paused, locked or
+  starting). When it reports the network back and the app is on screen, the wallet
   syncs again under the loading ring. A wallet that stays offline although the watch has a network tries again by
   itself while the app is on screen: after 5 s, then 15 s, then every 60 s, starting over once a sync succeeds. A
   tap on the offline icon tries at once. The error does not retry by itself; the wearer taps retry.
@@ -161,9 +165,18 @@ On-screen copy stays short: a title or one line of at most about six words per s
   background: not the network coming back, not an unlock, not a retry. A start asked for there is put off, and a
   start that the app left while it ran is disconnected and put off too. Returning to the app connects and syncs
   again under the loading ring, over the last balance. Returning within the 10 s only cancels the wait; a
-  disconnect that already began always finishes, and the wallet then connects again. When Spark cannot be
+  disconnect that already began always finishes, and the wallet then connects again. The wallet stops being ready
+  before that disconnect starts (it reads as connecting until it is paused), so an app that returns while Spark is
+  still disconnecting, as for a tapped tag, prices and sends nothing on it and shows the loading ring. When Spark cannot be
   disconnected, the app keeps hold of it so the next lock, pause or wipe tries again: each of them disconnects
-  whatever the wallet's status says, as does a start that finds the watch locked. Ambient mode is not the
+  whatever the wallet's status says, as does a start that finds the watch locked. One thing puts the pause off: a
+  payment sent from this watch that is still settling keeps Spark connected for up to 3 minutes after the send, and
+  the 10 s count from when it settled or that time ran out (see Pending payments). A send still running
+  when that count ends is waited for to its end, which its own time limits bound, since it can come back pending and
+  start to settle; the count then runs again. The disconnect checks once more, after its own wait for a send: a send
+  that is running or settling by then, as one a tag began meanwhile, keeps Spark connected and the count starts
+  over. A lock never waits for it.
+  Ambient mode is not the
   background: the app stays on screen and connected. `AmbientMonitor` carries it from the activity to what runs
   outside the screens: in ambient mode the phone's settings are not imported and no send goes out under QuickPay.
 - **Receive.** The Receive page is one large round QR button (`WatchReceiveOpen`); it has no amount entry. It opens
@@ -246,18 +259,33 @@ On-screen copy stays short: a title or one line of at most about six words per s
     offers "Pay" as a custom accessibility action, picked from the actions menu, and as its long click (a double
     tap and hold); both only while the hold is enabled. `SendReviewTest` checks the three; the actions menu of
     TalkBack on a watch has not been tried on a device. The Receive button reads "Receive".
-  - Ambient: the amount entry, the review and the result are replaced by a dimmed bolt (`WatchSendHidden`), so
-    the always-on screen shows no amount; the hold starts over when the watch wakes.
-  - Sending: the loading ring, with "Waiting for network" after 3 s. The screen stays on and the flow cannot be
-    swiped away or left with Back while the send runs.
+  - Ambient: the amount entry, the review and a sent result are replaced by a dimmed bolt (`WatchSendHidden`), so
+    the always-on screen shows no amount; the hold starts over when the watch wakes. A pending or unknown result
+    stays readable there, its icon and word without the amount (`SendResultTest`).
+  - Sending: the loading ring. "Waiting for network" (`WatchSendWaiting`) shows only for a wait that is the
+    network's, from 3 s into the send: while the sync that comes before the send is still trying to reach Spark,
+    and while the wallet is offline (`WalletStatus.Offline`), as when the network drops after that sync. With the
+    wallet online and the payment handed to Spark the ring shows alone, also while a hold invoice settles. The
+    screen stays on and the flow cannot be swiped away or left with Back while the send runs.
   - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s. A payment that
-    did not settle in time, or one that was already under way, from the watch or the phone, shows a clock and
-    "Pending"; an outcome Spark could not report shows "Check activity", never a failure; both close after 3 s. The
-    amount is the one Spark paid. A request that was not sent because another send still holds the wallet shows
-    "Wallet busy" as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending",
-    since that call may still pay. A refusal or a failure shows a cross, one line of at most four words and
-    an OK button (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or
-    unreadable invoice and an own invoice end there before any hold.
+    did not settle within 10 s, as on the phone, or one that was already under way, from the watch or the phone,
+    shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One
+    found already under way is watched for its outcome from then on (`SendOutcomeRepo.watch`), as nothing may have
+    noted it yet: the phone made it, or the process that sent it ended first. An
+    outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
+    arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
+    or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
+    ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
+    gone, the outcome is
+    left to the outcome overlay, as a later one is (see Pending payments). The result and failure line is one
+    element that is a polite live region, and the switch changes its text, so it is designed to be said by a screen
+    reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is
+    a manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
+    the one Spark paid. A request that was not sent because another send still holds the wallet shows "Wallet busy"
+    as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending", since that
+    call may still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button
+    (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable
+    invoice and an own invoice end there before any hold.
 - **Activity.** The Activity page lists the newest 20 payments from Spark's local list: a direction icon (or a
   clock for pending, a cross for failed), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
   An amount too long for one line, as with eight decimals on a small screen, takes a second line.
@@ -312,12 +340,82 @@ in any other state.
   a minute ends as an unknown outcome, and nothing else is sent until Spark returns that call: another request is
   refused as busy (`SendError.Busy`, "Wallet busy"), since nothing of it went out, and the same request (the same
   invoice, or a transfer to the same Spark wallet) is reported as under way (`SendError.InFlight`, "Pending"). The result then waits
-  up to a minute for the payment to settle and reports it as pending after that. A lock, a pause or a wipe waits up to 10 s for a send before it
+  up to 10 s for the payment to settle (`PaymentsRepo.SETTLE_TIMEOUT`, the phone's time) and reports it as pending
+  after that; the payment goes on settling (see Pending payments). A lock, a pause or a wipe waits up to 10 s for a send before it
   disconnects, from the moment the send is noted until Spark returns its call; a wallet that is disconnected before
-  Spark got the call, or wiped before the note was written, sent nothing: "Wallet not ready", and no note stays. The send screen keeps the screen on, so the app stays on screen and connected while it waits.
-  **Known gap:** a wearer who leaves the app during that wait pauses the wallet 10 s later (see Background); the
-  settlement is then not seen and the send reports pending after the minute, although it may have completed. The
-  activity list shows the real state once the app is back.
+  Spark got the call, or wiped before the note was written, sent nothing, and no note stays. A hold that finds
+  the wallet not ready like this does not end on an error: the flow returns to the review with the hold off under
+  the loading ring, the wallet is started again, and the hold comes back when it is ready (or the flow ends on
+  "Can't pay offline" when it is offline). "Wallet not ready" (`WatchSendError`) is left for a request that cannot
+  be read or priced. The send screen keeps the screen on, so the app stays on screen and connected while it waits.
+- **Pending payments.** A payment can stay pending for long: a hold invoice settles when its receiver decides,
+  after seconds or days, and a route can be slow. Spark takes the amount and the fee out of the balance while the
+  payment is pending and puts them back when it fails.
+  - Followed after the result. A payment the watch reported as pending or unknown is remembered by its id in
+    `UncertainSendStore` (the settings file, so the wipe clears it; the newest 20, each for 30 days), with what
+    QuickPay counted for it. `SendOutcomeRepo` learns how it ended when Spark shows it completed or failed: by
+    the SDK's payment event while the app is open, or by Spark's list, which is compared after every sync and
+    whenever the wallet becomes ready. The list is what covers a reopen: the SDK's first sync after a reconnect
+    updates it without an event. With the outcome the wallet syncs once more and loads its balance
+    (`WalletRepo.syncBalance`): Spark's stored balance gives a failed payment's amount back only with its next
+    sync, after the event. The outcome is written beside the payment's id and stays there until the wearer
+    was shown it; only then is the payment forgotten. So an outcome found while the app was off screen, in
+    ambient mode or behind another screen is still told when Android stops the process first: the next run reads
+    it from the file, with no wallet connected. Its QuickPay count is taken out when the outcome is found, once.
+    A wallet that is being wiped or is gone has nothing remembered and nothing told. Only payments this watch
+    sent or reported are followed. One exception: a send that timed out before it reached Spark is followed
+    under its idempotency key, which the phone derives too for the same invoice, so when the phone then pays
+    that invoice the watch tells it as sent. That is true of the invoice the wearer tried to pay.
+  - A retry tells once. A send that goes out again under the id of a watched payment, as a retry of one whose
+    outcome was unknown, and ends sent or failed within its own 10 s shows that on its own result. The watched
+    payment is resolved with that outcome (`SendOutcomeRepo.settle`), which the send screen takes out once its
+    wearer read it (the result shown, the activity resumed, not ambient, unlocked); a wearer who left during the
+    retry is told by the overlay on return. QuickPay keeps one count for the one payment when both attempts were
+    counted on the same day: the earlier attempt's, with the retry's taken out, or none when it failed. A retry on
+    a later day keeps its own count, as that day's cap is the one that applies, and so does a pending one, whose
+    watched entry then follows the later day.
+  - Told once. The outcome shows for 2 s, with a haptic: a check in Brand orange for sent (`WatchOutcomeSent`)
+    or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
+    (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
+    the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
+    on screen, its activity resumed (`ScreenMonitor`, which follows a leave at once, where the app's foreground
+    state stops about 0.7 s later), out of ambient mode and with the watch unlocked (the lock screen covers the app
+    without stopping it): until then it waits, and one that was cut short shows again in full. Only an
+    outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
+    takes the outcome in place of the overlay while it is on screen. There is no system notification and nothing
+    runs in the background, so an outcome that arrives while the app is closed is told at the next open.
+  - Never over a payment. The overlay does not cover a screen where it could be taken for something else
+    (`SendMonitor.isOutcomeHeld`): a send flow with its amount entry, review and hold, send or result, and the
+    receive QR with its paid check, which a payer may be scanning. It waits until that screen is left. A send
+    flow in turn waits at its start, under the loading ring and before it reads its request, until the wearer
+    was shown every outcome known by then (`SendOutcomeRepo.awaitTold`, which compares Spark's list first), and
+    the overlay may show over that ring. So the end of an earlier payment always comes before the next one's
+    review or result, also under QuickPay, which pays only after it: a cross for a payment known to have failed
+    by then does not follow the check of the retry that paid. A wallet that stopped being ready during that wait
+    is waited for again before the request is read. An outcome that arrives once the flow is past its start
+    waits for the flow to close, so an earlier payment that ends in those seconds is told after the new result.
+  - Screen readers. The overlay is one element whose description is the status and the amount, such as "Sent,
+    ₿ 1 000" (`send__outcome_description`), and a pane with that title, which is designed to have TalkBack say
+    it when it appears (a live region is announced only on an element that was already there); the haptic alone
+    would tell a blind wearer nothing. While it shows, the screen beneath is taken out of the accessibility
+    tree, so its buttons cannot be reached or run unseen. `SendOutcomeOverlayTest` checks the description and
+    the pane title; that TalkBack on a watch says it, and says it once, is a manual test, not tried yet.
+  - Connected while it settles. Spark stays connected for a payment it took from this watch until the payment
+    settles, for 3 minutes after the send at most (`SendOutcomeRepo.SETTLE_HOLD`), also when the wearer leaves
+    the app; the SDK itself checks a Lightning payment for about that long. After that the usual 10 s pause
+    applies. It is held only for a payment sent from this watch in this run of the app, never for one the list
+    merely shows pending. A lock of the watch still disconnects at once, for the wallet's safety, and the outcome
+    is then found at the next unlock. Android may also stop the app's process in the background before the hold
+    ends; the next open finds the outcome all the same, from Spark's list when the payment ended after the
+    process did, and from the settings file when it ended before.
+  - Asked before the review. Pricing reads Spark's list as it is on the watch for the invoice's payment hash: an
+    invoice this wallet is paying ends on "Pending" with that payment's amount, and one it paid on "Already
+    paid", with no review, no hold and no QuickPay count. The list is not synced for it, so a payment the phone
+    started moments ago is still caught where it always was, by the sync before the send.
+  - QuickPay. A QuickPay payment that was reported as pending or unknown stays in the day's count, and is taken
+    out when Spark later shows it failed (see QuickPay).
+  - **Known gap:** a payment whose outcome is unknown and that never reached Spark is never listed, so nothing is
+    told about it; it is forgotten after 30 days, and its QuickPay count stays.
 - **LNURL.** LNURL-pay and Lightning addresses are covered by unit tests only: the local stack's LNURL server serves
   only addresses its own wallets registered, so no journey pays one.
 - **Paying once.** An invoice is sent under an idempotency key derived from the wallet seed, the payment hash and
@@ -434,8 +532,9 @@ or a count that cannot be read.
   again when it did not go out, as when the wearer turned out to have looked away meanwhile, and when it failed
   (`PaymentsRepo.send`), and when the send flow was closed while QuickPay was decided. It stays counted when it
   was paid, when it is still pending, when its outcome is unknown and when the send ended in an error the watch
-  does not know. The phone goes on to take out a pending payment that fails later, from its ledger; the watch keeps no
-  ledger, so that one stays counted, and so does a payment the app was closed during. The count can only run ahead
+  does not know. As on the phone, a payment reported as pending or unknown that fails later is taken out then:
+  its count is remembered with the payment (see Pending payments) and released when Spark shows it failed, also
+  when that is found at the next open. A payment the app was closed during, before any result, stays counted. The count can only run ahead
   of what was paid, never behind. The day is the watch's local date; a date earlier than the one last counted
   starts no new count, so setting the watch's clock back frees nothing.
 - **Known gap: a change on the phone takes an import to arrive.** QuickPay turned off or lowered on the phone
@@ -790,7 +889,11 @@ The watch holds the full recovery phrase and passphrase, because Breez needs the
   unlock while the app is on screen. The system does not announce every lock, so the app reads the lock state when the
   screen turns off, a few seconds later, whenever the app comes on screen and whenever its window regains focus. A
   lock that happens while the screen is already off is noticed at the next of these moments. A lock that lands while
-  the wallet is starting wins: the start ends locked and disconnected, never ready.
+  the wallet is starting wins: the start ends locked and disconnected, never ready. The wallet reads locked from
+  before that disconnect starts, as a pause stops it being ready before its own, so nothing is priced or sent on a
+  wallet that is going away while Spark takes its seconds to disconnect, and it is marked locked again once the
+  disconnect is over: a start that an unlock began meanwhile, which found Spark still connected, is not left
+  ready on a disconnected wallet, and the unlock then starts the wallet fresh.
 - **Plaintext in memory.** The store encodes and decrypts through byte arrays that it zeroes after use. The phrase
   and passphrase themselves are JVM strings, which Compose text input, bitkit-core and Breez all require; they cannot
   be zeroed and live until garbage collection. The restore screens keep the words only in their view model, never in

@@ -1,12 +1,16 @@
 package to.bitkit.data.backup
 
+import com.synonym.vssclient.ConditionalKeyValue
+import com.synonym.vssclient.ConditionalWriteException
 import com.synonym.vssclient.KeyVersion
+import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.vssDelete
 import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
+import com.synonym.vssclient.vssPutConditional
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.TimeoutCancellationException
@@ -19,9 +23,11 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -39,6 +45,8 @@ internal suspend fun VssBackupClient.ensureSetupForUpload() {
     if (error is TimeoutCancellationException) throw BackupClientSetupTimeout(error)
     result.getOrThrow()
 }
+
+class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
 class VssBackupClient @Inject constructor(
@@ -137,6 +145,103 @@ class VssBackupClient @Inject constructor(
         }
     }
 
+    /**
+     * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
+     * the meantime is never replaced unseen. Each try reads the stored copy and, unless it is still at [seenVersion]
+     * (the version this device last wrote or merged), hands it to [merge] to fold into local state first; then it
+     * stores what [build] returns over that copy's version. A copy stored in between starts the next try. A copy this
+     * build cannot read or decode is written over, so it never blocks the upload. Returns the version stored.
+     */
+    suspend fun putMerged(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ): Result<Long> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                putMergedAdmitted(key, seenVersion, merge, build)
+            }
+        }.onFailure {
+            Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
+        }
+    }
+
+    private suspend fun putMergedAdmitted(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ): Long {
+        repeat(MERGE_ATTEMPTS) { attempt ->
+            val stored = readStored(key)
+            val value = stored?.value
+            val isOwnCopy = value != null && isSeen(key, value)
+            val isNew = stored != null && (stored.version != seenVersion || stored.version == LEGACY_VERSION)
+            if (value != null && !isOwnCopy && isNew) {
+                runSuspendCatching { merge(value).also { markSeen(key, value) } }.onFailure {
+                    if (it !is IllegalArgumentException) throw it
+                    Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
+                }
+            }
+            val item = ConditionalKeyValue(key = key, value = build(), expectedVersion = stored?.version ?: 0)
+            markSeen(key, item.value)
+            try {
+                val version = vssPutConditional(listOf(item)).single().version
+                Logger.verbose("VSS 'putMerged' success for '$key' at version: '$version'", context = TAG)
+                return version
+            } catch (_: ConditionalWriteException.Conflict) {
+                Logger.debug(
+                    "Retrying VSS 'putMerged' for '$key' after a concurrent write '${attempt + 1}'",
+                    context = TAG,
+                )
+            }
+        }
+        throw VssMergeConflict(key)
+    }
+
+    private suspend fun readStored(key: String): StoredCopy? = try {
+        vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
+    } catch (_: VssException.GetException) {
+        // The version to replace is listed before a second read, so a copy another device writes meanwhile is either
+        // read and merged or makes the conditional write conflict, never replaced unread.
+        val listed = vssListKeys(prefix = key).firstOrNull { it.key == key }?.version
+        try {
+            vssGet(key = key)?.let { StoredCopy(it.version, it.value) }
+        } catch (e: VssException.GetException) {
+            Logger.warn("Replacing stored '$key' that this build cannot read", e, context = TAG)
+            listed?.let { StoredCopy(it, value = null) }
+        }
+    }
+
+    private val seenLock = Any()
+    private var seenGeneration: Long? = null
+    private val seenDigests = mutableMapOf<String, MutableSet<String>>()
+
+    /** The copies seen under the current wallet owner; a new owner starts with none. */
+    private fun <T> withSeen(block: (MutableMap<String, MutableSet<String>>) -> T): T = synchronized(seenLock) {
+        val generation = coordinator.owners.value?.generation
+        if (generation != null && generation != seenGeneration) {
+            seenDigests.clear()
+            seenGeneration = generation
+        }
+        block(seenDigests)
+    }
+
+    /** Whether [value] is a copy of [key] this device wrote, merged or restored since setup, so merging it again
+     * would only undo what changed here since. */
+    fun isSeen(key: String, value: ByteArray) = withSeen { it[key]?.contains(digest(value)) == true }
+
+    fun clearSeen() = withSeen { it.clear() }
+
+    fun markSeen(key: String, value: ByteArray) {
+        withSeen { it.getOrPut(key) { mutableSetOf() }.add(digest(value)) }
+    }
+
+    private fun digest(value: ByteArray) = MessageDigest.getInstance("SHA-256").digest(value).toHex()
+
+    private class StoredCopy(val version: Long, val value: ByteArray?)
+
     suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
         Logger.verbose("VSS 'getObject' call for '$key'", context = TAG)
         runSuspendCatching {
@@ -207,5 +312,12 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
+        private const val MERGE_ATTEMPTS = 5
+
+        /**
+         * The version an unconditional write resets a key to. An app version from before conditional writes stores
+         * that way, so a copy at this version may hold another device's data even when this device last saw it.
+         */
+        internal const val LEGACY_VERSION = 1L
     }
 }
