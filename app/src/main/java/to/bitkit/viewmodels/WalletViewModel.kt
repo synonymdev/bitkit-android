@@ -745,7 +745,7 @@ class WalletViewModel @Inject constructor(
         launchStart(walletIndex)
     }
 
-    private fun launchStart(walletIndex: Int = 0) {
+    private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
         if (!walletExists) return
         synchronized(startLock) {
             if (isStarting) {
@@ -778,12 +778,12 @@ class WalletViewModel @Inject constructor(
                     isStarting = false
                     isStartQueued.also { isStartQueued = false }
                 }
-                onStartEnded(walletIndex, result, isQueued)
+                onStartEnded(walletIndex, result, isQueued, isYieldRelaunch)
             }
         }
     }
 
-    private fun onStartEnded(walletIndex: Int, result: Result<Unit>?, isQueued: Boolean) {
+    private fun onStartEnded(walletIndex: Int, result: Result<Unit>?, isQueued: Boolean, isYieldRelaunch: Boolean) {
         // Null when the start waits for the network or was cancelled.
         val error = (result ?: return).exceptionOrNull()
         when {
@@ -796,7 +796,7 @@ class WalletViewModel @Inject constructor(
 
             // A start that yielded to a background stop runs again on the next foreground, or now when that
             // foreground came while it still ran.
-            error is NodeStartYieldedToStopError -> if (isQueued && !isStopRequested) launchStart(walletIndex)
+            error is NodeStartYieldedToStopError -> relaunchYieldedStart(walletIndex, isQueued, isYieldRelaunch)
             error is RecoveryModeError || error is WipeInProgressError ||
                 error is ConnectionRecoveryOwnerChanged -> Unit
 
@@ -897,6 +897,14 @@ class WalletViewModel @Inject constructor(
                 if (pubkySwapsRouteRepo.isEnabled) pubkySwapsRouteRepo.resumeUnfinishedSwaps()
                 // checkForOrphanedChannelMonitorRecovery()
             }
+    }
+
+    private fun relaunchYieldedStart(walletIndex: Int, isQueued: Boolean, isYieldRelaunch: Boolean) {
+        // In the background the next foreground starts the node.
+        if (isStopRequested) return
+        // In the foreground the stop was not this app leaving the screen, so the node starts again: once on its
+        // own, and again only for a foreground start asked for meanwhile.
+        if (isQueued || !isYieldRelaunch) launchStart(walletIndex, isYieldRelaunch = true)
     }
 
     private var openedReceivePresentationId: String? = null

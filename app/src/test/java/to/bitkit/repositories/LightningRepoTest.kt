@@ -1194,6 +1194,131 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start told to keep pending stops does not start the node when a stop is deferred during its build`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred, like the keep-alive service's, leaves no pending job to see
+    @Test
+    fun `a start told to keep pending stops yields to a direct stop requested while it waits for the lock`() = test {
+        stubNodeForRestart()
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+
+        val heldStop = async { sut.stop() }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        val directStop = async { sut.stop() }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        assertTrue(heldStop.await().isSuccess)
+        assertTrue(directStop.await().isSuccess)
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    // Its own stop finds nothing to stop but still counts, and must not read as another stop
+    @Test
+    fun `a restart told to keep pending stops starts a node that was already stopped`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        sut.stop()
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, never()) { stop() }
+    }
+
+    @Test
+    fun `a start told to keep pending stops does not rebuild after a graph reset once a stop is deferred`() = test {
+        stubNodeForRestart()
+        whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenAnswer {
+            sut.stopDebounced()
+            false
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred leaves no pending job, so the retry sees it by the count of stops
+    @Test
+    fun `start skips its retry when a direct stop ran during the wait before it`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start() }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a node built after an adopted one keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        var isAdopted = true
+        whenever(status.isRunning).thenAnswer { isAdopted }
+        whenever(lightningService.status).thenReturn(status)
+        whenever(lightningService.node).thenAnswer { if (isAdopted) mock<Node>() else null }
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+        whenever { lightningService.stop() }.thenAnswer { isAdopted = false }
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+
+        assertEquals(listOf(true), duringSetup)
+    }
+
+    @Test
     fun `a node built for the server the last start reached keeps the chain source reached`() = test {
         stubNodeForRestart()
         whenever(lightningService.node).thenReturn(null)

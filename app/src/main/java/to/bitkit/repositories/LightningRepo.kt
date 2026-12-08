@@ -215,7 +215,7 @@ class LightningRepo @Inject constructor(
     private val stopRequestCount = AtomicLong(0)
     private val pendingStopLock = Any()
 
-    /** The Electrum server the last node start reached, null once a start fails. */
+    /** The Electrum server the last node start reached, null while a start runs and after one fails. */
     @Volatile
     private var reachedChainSourceUrl: String? = null
     private val lifecycleMutex = Mutex()
@@ -513,8 +513,8 @@ class LightningRepo @Inject constructor(
                 if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
             }
 
+            val chainSourceUrl = chainSourceUrl(customServerUrl)
             runCatching {
-                val chainSourceUrl = chainSourceUrl(customServerUrl)
                 _lightningState.update { startingState(it, chainSourceUrl) }
 
                 // Setup if needed
@@ -551,7 +551,7 @@ class LightningRepo @Inject constructor(
 
                 if (lightningService.status?.isRunning == true) {
                     Logger.info("LDK node already running", context = TAG)
-                    return@withLock adoptRunningNode()
+                    return@withLock adoptRunningNode(chainSourceUrl)
                 }
 
                 reachedChainSourceUrl = null
@@ -617,7 +617,7 @@ class LightningRepo @Inject constructor(
 
                 if (lightningService.status?.isRunning == true) {
                     Logger.warn("Start error but LDK node is running, adopting it", e, context = TAG)
-                    return@withLock adoptRunningNode()
+                    return@withLock adoptRunningNode(chainSourceUrl)
                 }
 
                 if (shouldRetry) {
@@ -653,6 +653,8 @@ class LightningRepo @Inject constructor(
                 channelMigration = channelMigration,
                 shouldValidateGraph = shouldValidateGraph,
                 shouldCancelPendingStop = false,
+                // A stop that ran during the wait wins too, also one that was not deferred.
+                stopRequestsSeen = stopRequestsAtStart,
                 yieldsToPendingStop = true,
             )
         }
@@ -699,7 +701,8 @@ class LightningRepo @Inject constructor(
         if (lightningService.hasStoppedNode) stopLocked()
     }
 
-    private suspend fun adoptRunningNode(): Result<Unit> {
+    private suspend fun adoptRunningNode(chainSourceUrl: String? = null): Result<Unit> {
+        chainSourceUrl?.let { reachedChainSourceUrl = it }
         _lightningState.update {
             it.copy(nodeLifecycleState = NodeLifecycleState.Running, hasChainSourceConnected = true)
         }

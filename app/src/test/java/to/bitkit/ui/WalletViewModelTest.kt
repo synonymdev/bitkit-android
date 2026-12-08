@@ -924,15 +924,48 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
     }
 
+    // The keep-alive service stops the node without the app leaving the screen, and no foreground follows it
+    @Test
+    fun `a start that yields to a stop while the app is on screen runs again`() = test {
+        stubWalletExists()
+        var starts = 0
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            if (starts++ == 0) Result.failure(NodeStartYieldedToStopError(null)) else Result.success(Unit)
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+        assertNull(sut.connectionStartupError.value)
+    }
+
+    @Test
+    fun `a start that keeps yielding to stops while the app is on screen runs again once`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+    }
+
     @Test
     fun `a start that yields to a stop does not run again while the app stays in the background`() = test {
         stubWalletExists()
-        whenever(
-            lightningRepo.startAny(),
-        ).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            finishStart.await()
+            Result.failure(NodeStartYieldedToStopError(null))
+        }
 
         sut.start()
+        startEntered.await()
         sut.stop()
+        finishStart.complete(Unit)
         advanceUntilIdle()
         isOnline.value = ConnectivityState.DISCONNECTED
         runCurrent()
