@@ -147,6 +147,7 @@ class LightningRepo @Inject constructor(
     private val electrumProbeService: ElectrumProbeService,
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
+    private val nodeStopWork: NodeStopWork,
 ) : OnchainReleasing {
     private val _lightningState = MutableStateFlow(LightningState())
     val lightningState = _lightningState.asStateFlow()
@@ -437,7 +438,6 @@ class LightningRepo @Inject constructor(
             eventHandler = eventHandler,
             channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
-            shouldRetryYieldToStop = false,
         )
     }
 
@@ -459,9 +459,9 @@ class LightningRepo @Inject constructor(
         eventHandler: NodeEventHandler? = null,
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
-        shouldRetryYieldToStop: Boolean = false,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
+        isRetry: Boolean = false,
     ): Result<Unit> = withContext(bgDispatcher) {
         if (_isRecoveryMode.value) {
             return@withContext Result.failure(RecoveryModeError())
@@ -534,12 +534,21 @@ class LightningRepo @Inject constructor(
                     return@withLock Result.failure(NodeStartYieldedToStopError(null))
                 }
 
+                // The app left the screen while the retry built its node, and Android blocks a backgrounded app's
+                // network. The pending stop releases the node; a foreground that cancels that stop starts it.
+                yieldBuiltRetryToStop(isRetry, isConfigChange, initialLifecycleState)?.let { return@withLock it }
+
                 if (lightningService.status?.isRunning == true) {
                     Logger.info("LDK node already running", context = TAG)
                     return@withLock adoptRunningNode()
                 }
 
-                lightningService.start(timeout, ::onEvent)
+                _lightningState.update { it.copy(isConnectingChainSource = true) }
+                try {
+                    lightningService.start(timeout, ::onEvent)
+                } finally {
+                    _lightningState.update { it.copy(isConnectingChainSource = false) }
+                }
 
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
                 // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
@@ -614,9 +623,10 @@ class LightningRepo @Inject constructor(
 
         // Retry OUTSIDE the mutex to avoid deadlock (Kotlin Mutex is non-reentrant)
         if (shouldRetryStart) {
-            delay(2.seconds)
-            // A stop requested after this start began wins over the retry; a foreground start cancels it
-            if (shouldRetryYieldToStop && pendingStopJob.get() != null) {
+            delay(START_RETRY_DELAY)
+            // A stop requested after this start began means the app left the screen, so it wins over the retry: the
+            // retry would rebuild the node without network. A foreground start cancels that stop and starts again.
+            if (pendingStopJob.get() != null) {
                 Logger.info("Skipped start retry because a stop was requested", context = TAG)
                 return@withContext Result.failure(NodeStartYieldedToStopError(result.exceptionOrNull()))
             }
@@ -628,7 +638,8 @@ class LightningRepo @Inject constructor(
                 customRgsServerUrl = customRgsServerUrl,
                 channelMigration = channelMigration,
                 shouldValidateGraph = shouldValidateGraph,
-                shouldCancelPendingStop = !shouldRetryYieldToStop,
+                shouldCancelPendingStop = false,
+                isRetry = true,
             )
         }
 
@@ -649,6 +660,18 @@ class LightningRepo @Inject constructor(
         }
 
         result
+    }
+
+    private suspend fun yieldBuiltRetryToStop(
+        isRetry: Boolean,
+        isConfigChange: Boolean,
+        initialLifecycleState: NodeLifecycleState,
+    ): Result<Unit>? {
+        if (!isRetry || pendingStopJob.get() == null) return null
+        Logger.info("Skipped start retry because a stop was requested during setup", context = TAG)
+        if (isConfigChange) releaseUnsavedConfigNode()
+        _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
+        return Result.failure(NodeStartYieldedToStopError(null))
     }
 
     // A node that panicked stopped itself and refuses to start again, so drop it and build a new one.
@@ -869,10 +892,10 @@ class LightningRepo @Inject constructor(
      * [cancelPendingStop] to tear the node down just as the user returns — and [stop] runs
      * `NonCancellable`, so losing that race is unrecoverable.
      *
-     * Whether the stop *completes* in that window is out of scope here: on a wallet with real
-     * payment history ldk_node reliably hits its own 30s event-handling deadline, so no delay value
-     * makes the teardown fit. That also makes an avoided teardown valuable, since a user returning
-     * mid-stop waits it out before the ~8s node rebuild can start.
+     * Android blocks a backgrounded app's network about as long after it leaves the screen as this
+     * delay, and a stop that cannot reach VSS runs into ldk_node's 30s deadlines. [NodeStopWork] keeps
+     * the network open until the stop ends, so a user returning mid-stop waits for a stop of a few
+     * seconds, not for one stuck on the network.
      */
     fun stopDebounced() = synchronized(pendingStopLock) {
         val job = scope.launch {
@@ -880,6 +903,12 @@ class LightningRepo @Inject constructor(
             stop()
         }
         pendingStopJob.getAndSet(job)?.cancel()
+        nodeStopWork.schedule()
+    }
+
+    /** Waits for the stop [stopDebounced] deferred to end, also when a foreground start cancels it. */
+    suspend fun awaitPendingStop() {
+        pendingStopJob.get()?.join()
     }
 
     fun cancelPendingStop() = synchronized(pendingStopLock) { pendingStopJob.getAndSet(null)?.cancel() }
@@ -3660,7 +3689,6 @@ class LightningRepo @Inject constructor(
             startNode(
                 walletIndex = walletIndex,
                 channelMigration = channelMigration,
-                shouldRetryYieldToStop = true
             ).onFailure {
                 if (it is NodeStartYieldedToStopError) {
                     Logger.info("Deferred node restart to a requested stop", context = TAG)
@@ -3698,6 +3726,9 @@ class LightningRepo @Inject constructor(
         /** Sats a Max Lightning send keeps beyond its estimated routing fee, as routes can price slightly higher. */
         private const val MAX_SEND_FEE_BUFFER_SATS = 2uL
         private val BACKGROUND_STOP_DELAY = 5.seconds
+
+        /** Wait before the one retry of a failed start. */
+        private val START_RETRY_DELAY = 2.seconds
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds
@@ -3832,6 +3863,9 @@ data class LightningState(
     val channels: ImmutableList<ChannelDetails> = persistentListOf(),
     val balances: BalanceDetails? = null,
     val isSyncingWallet: Boolean = false,
+
+    /** Whether the node, built already, is starting: this is when it first connects to Electrum. */
+    val isConnectingChainSource: Boolean = false,
     val lastSyncError: Throwable? = null,
     val lastSuccessfulSyncAt: Long? = null,
 ) {

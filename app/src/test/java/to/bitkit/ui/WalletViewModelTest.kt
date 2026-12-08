@@ -96,6 +96,9 @@ class WalletViewModelTest : BaseUnitTest() {
     private val isRecoveryMode = MutableStateFlow(false)
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
 
+    /** Mirrors the wait before `WalletViewModel` retries a start that failed once, on a returning network. */
+    private val startRetryBackoffMs = 2_000L
+
     @Before
     fun setUp() = runBlocking {
         whenever(context.getString(any())).thenReturn("")
@@ -840,6 +843,112 @@ class WalletViewModelTest : BaseUnitTest() {
         assertTrue(canProceedWithoutRestore(RestoreState.BackupFailed(2, false), null))
         assertFalse(canProceedWithoutRestore(RestoreState.BackupFailed(2, false), false))
         assertTrue(canProceedWithoutRestore(RestoreState.Retry(2), true))
+    }
+
+    private suspend fun stubWalletExists() {
+        whenever(walletRepo.walletExists()).thenReturn(true)
+        walletState.value = walletState.value.copy(walletExists = true)
+    }
+
+    private fun verifyNodeStarts(count: Int) = verifyBlocking(lightningRepo, times(count)) {
+        start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+    }
+
+    // Regression #2220: a start still running when the user returns must not swallow that foreground's start
+    @Test
+    fun `a foreground start asked for during a start that yields to a stop runs after it`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).doSuspendableAnswer {
+            startEntered.complete(Unit)
+            finishStart.await()
+            Result.failure(NodeStartYieldedToStopError(null))
+        }
+
+        sut.start()
+        startEntered.await()
+        sut.stop()
+        sut.start()
+        finishStart.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+        assertNull(sut.connectionStartupError.value)
+    }
+
+    @Test
+    fun `a start that yields to a stop does not run again while the app stays in the background`() = test {
+        stubWalletExists()
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.failure(NodeStartYieldedToStopError(null)))
+
+        sut.start()
+        sut.stop()
+        advanceUntilIdle()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `a failed start runs again after a backoff when the network returns`() = test {
+        stubWalletExists()
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.failure(AppError("Connection failed")))
+
+        sut.start()
+        advanceUntilIdle()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceTimeBy(startRetryBackoffMs - 1)
+        runCurrent()
+        verifyNodeStarts(1)
+
+        advanceTimeBy(1)
+        runCurrent()
+        verifyNodeStarts(2)
+
+        // The second failure doubles the wait.
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceTimeBy(startRetryBackoffMs * 2 - 1)
+        runCurrent()
+        verifyNodeStarts(2)
+
+        advanceTimeBy(1)
+        runCurrent()
+        verifyNodeStarts(3)
+    }
+
+    @Test
+    fun `a failed start waits for the next foreground when the network returns in the background`() = test {
+        stubWalletExists()
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.failure(AppError("Connection failed")))
+
+        sut.start()
+        advanceUntilIdle()
+        sut.stop()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+        verifyNodeStarts(1)
+
+        sut.start()
+        advanceUntilIdle()
+        verifyNodeStarts(2)
     }
 
     @Test
