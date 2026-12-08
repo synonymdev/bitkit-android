@@ -11,6 +11,7 @@ import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.SortDirection
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -19,6 +20,7 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.OutPoint
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -52,6 +54,7 @@ class ChannelDetailViewModelTest : BaseUnitTest() {
     private val blocktankRepo = mock<BlocktankRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val closedChannelsChanged = MutableStateFlow(0L)
+    private val activitiesChanged = MutableStateFlow(0L)
 
     @Before
     fun setUp() {
@@ -61,6 +64,7 @@ class ChannelDetailViewModelTest : BaseUnitTest() {
         )
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
         whenever(lightningRepo.closedChannelsChanged).thenReturn(closedChannelsChanged)
+        whenever(activityRepo.activitiesChanged).thenReturn(activitiesChanged)
         whenever {
             activityRepo.getClosedChannels(SortDirection.DESC)
         }.thenReturn(Result.success(emptyList()))
@@ -179,6 +183,52 @@ class ChannelDetailViewModelTest : BaseUnitTest() {
 
         val state = assertIs<ChannelLoadState.Success>(sut.uiState.value.channelLoadState)
         assertEquals(CHANNEL_ID, state.channel.details.channelId)
+        assertEquals(TIMESTAMP, sut.uiState.value.txTime)
+    }
+
+    @Test
+    fun `the opening date shows once the transfer activity is saved after the channel`() = test {
+        whenever {
+            activityRepo.getActivities(walletId = null, filter = ActivityFilter.ONCHAIN, txType = PaymentType.SENT)
+        }.thenReturn(
+            Result.success(emptyList()),
+            Result.success(emptyList()),
+            Result.success(listOf(transferActivity(CHANNEL_ID))),
+        )
+        val sut = createViewModel()
+        sut.loadChannel(CHANNEL_ID)
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.txTime)
+
+        activitiesChanged.value = 1L
+        advanceUntilIdle()
+
+        assertEquals(TIMESTAMP, sut.uiState.value.txTime)
+    }
+
+    @Test
+    fun `an activity saved during the opening date lookup restarts it`() = test {
+        val firstLookup = CompletableDeferred<Unit>()
+        var lookups = 0
+        whenever {
+            activityRepo.getActivities(walletId = null, filter = ActivityFilter.ONCHAIN, txType = PaymentType.SENT)
+        }.doSuspendableAnswer {
+            lookups++
+            if (lookups == 1) {
+                firstLookup.await()
+                Result.success(emptyList())
+            } else {
+                Result.success(listOf(transferActivity(CHANNEL_ID)))
+            }
+        }
+        val sut = createViewModel()
+        sut.loadChannel(CHANNEL_ID)
+        advanceUntilIdle()
+
+        activitiesChanged.value = 1L
+        firstLookup.complete(Unit)
+        advanceUntilIdle()
+
         assertEquals(TIMESTAMP, sut.uiState.value.txTime)
     }
 

@@ -20,6 +20,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.ChannelDetails
@@ -162,8 +163,9 @@ class ChannelDetailViewModel @Inject constructor(
             .orEmpty()
     }
 
-    private fun loadTimestamp(channelId: String) {
-        if (channelId == timestampChannelId && (_uiState.value.txTime != null || timestampJob?.isActive == true)) return
+    private fun loadTimestamp(channelId: String, restart: Boolean = false) {
+        val isLoading = !restart && timestampJob?.isActive == true
+        if (channelId == timestampChannelId && (_uiState.value.txTime != null || isLoading)) return
         timestampChannelId = channelId
         timestampJob?.cancel()
         timestampJob = fetchActivityTimestamp(channelId)
@@ -190,6 +192,11 @@ class ChannelDetailViewModel @Inject constructor(
     private fun observeChannelUpdates(channelId: String) {
         observerJob?.cancel()
         observerJob = viewModelScope.launch {
+            launch {
+                activityRepo.activitiesChanged.drop(1).collect {
+                    timestampChannelId?.let { loadTimestamp(it, restart = true) }
+                }
+            }
             combine(
                 lightningRepo.lastKnownChannels,
                 blocktankRepo.blocktankState,
