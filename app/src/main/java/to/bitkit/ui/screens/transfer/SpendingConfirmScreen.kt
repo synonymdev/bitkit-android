@@ -392,5 +392,3 @@ private fun PreviewSmall() {
         Content(state = UiState(amountSats = 50_000, quote = previewQuote))
     }
 }
-
-/** Keeps the font from drawing an "x" between digits as "×", so an address reads exactly as the device shows it. */
