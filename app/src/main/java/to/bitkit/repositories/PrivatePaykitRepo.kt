@@ -446,6 +446,17 @@ class PrivatePaykitRepo @Inject constructor(
             }
         }
 
+    /** Queues a fresh list for a saved contact, superseding an empty one a failed deletion left queued. */
+    suspend fun republishSavedContactEndpoints(publicKey: String) = withContext(serializedDispatcher) {
+        runSuspendCatching {
+            val normalizedKey = normalizedPublicKey(publicKey) ?: return@runSuspendCatching
+            scheduleContactPreparation(listOf(normalizedKey), requeueActive = true)
+        }.onFailure {
+            Logger.warn("Failed to republish private Paykit endpoints for '${redacted(publicKey)}'", it, context = TAG)
+        }
+        Unit
+    }
+
     suspend fun refreshKnownSavedContactEndpoints(
         reason: String,
         forceRefreshLightning: Boolean = false,

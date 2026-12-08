@@ -425,6 +425,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     private val pubkyService = mock<PubkyService>()
+    private val privatePaykitRepo = noQueuedListRepo()
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val imageLoader = mock<ImageLoader>()
@@ -539,7 +540,7 @@ class PubkyRepoTest : BaseUnitTest() {
         httpClient = httpClient,
         clock = clock,
         profileRemovalStore = removalStore,
-        privatePaykitRepo = { noQueuedListRepo() },
+        privatePaykitRepo = { privatePaykitRepo },
     )
 
     private fun PubkyRepo.removalCoordinatorForTest(): ProfileRemovalCoordinator {
@@ -6706,6 +6707,31 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(screenCancelled.isCompleted, "The removed contact's lookup gives up its interactive read")
         assertTrue(resolve.isCompleted)
         assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `a failed withdrawal keeps the contact and republishes its list`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords()).thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, "Saved")))
+        sut.loadContacts()
+        whenever(pubkyService.removeContact(VALID_CONTACT_KEY_A))
+            .thenAnswer { throw AppError(PubkyContactError.WithdrawalFailed) }
+
+        assertSame(PubkyContactError.WithdrawalFailed, sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull())
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        verify(privatePaykitRepo).republishSavedContactEndpoints(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `a deletion refused for a subscription republishes nothing`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.removeContact(VALID_CONTACT_KEY_A))
+            .thenAnswer { throw AppError(PubkyContactError.ActiveSubscription) }
+
+        sut.removeContact(VALID_CONTACT_KEY_A)
+
+        verify(privatePaykitRepo, never()).republishSavedContactEndpoints(any())
     }
 
     @Test

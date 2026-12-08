@@ -2221,9 +2221,16 @@ class PubkyRepo @Inject constructor(
     suspend fun removeContact(publicKey: String): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
-            privatePaykitRepo.get().withQueuedPrivatePaymentList(prefixedKey) {
-                pubkyService.removeContact(prefixedKey, hasQueuedPrivateList = it)
-            }
+            runSuspendCatching {
+                privatePaykitRepo.get().withQueuedPrivatePaymentList(prefixedKey) {
+                    pubkyService.removeContact(prefixedKey, hasQueuedPrivateList = it)
+                }
+            }.onFailure {
+                // The contact stays, so republish its list over the empty one a failed withdrawal leaves queued.
+                if (!it.hasCause(PubkyContactError.ActiveSubscription)) {
+                    privatePaykitRepo.get().republishSavedContactEndpoints(prefixedKey)
+                }
+            }.getOrThrow()
             synchronized(contactsLock) { contactScreenLookups.remove(prefixedKey)?.cancel() }
             removeContactProfileOverride(prefixedKey)
             updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
