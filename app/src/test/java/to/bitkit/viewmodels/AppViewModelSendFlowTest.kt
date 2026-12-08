@@ -8339,6 +8339,41 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `continue on a hardware send opens amount before the exact maximum is composed`() = test {
+        val finishExact = CompletableDeferred<Unit>()
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer {
+                finishExact.await()
+                Result.success(48_000uL)
+            }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.addressInput)
+            val estimate = sut.sendUiState.value.hardwareAvailableSats
+            assertTrue(estimate in 1uL until 50_000uL)
+
+            finishExact.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
         stubRetainedRecord()
         whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))

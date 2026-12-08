@@ -6446,7 +6446,13 @@ class AppViewModel @Inject constructor(
             return
         }
         val hardwareWalletId = activeHardwareWalletId
-        val selectedMaxSendOnchain = if (hardwareWalletId != null) {
+        // With no amount the next screen is Amount, so it opens on the cached estimate and the exact maximum, which
+        // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
+        val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL &&
+            activeIncomingPaymentRequest() == null
+        val selectedMaxSendOnchain = if (hardwareWalletId != null && defersHardwareMax) {
+            hardwareEstimatedAvailable(hardwareWalletId, _sendUiState.value.speed)
+        } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else {
             walletRepo.balanceState.value.maxSendOnchainSats
@@ -6647,6 +6653,21 @@ class AppViewModel @Inject constructor(
         )
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        if (hardwareWalletId != null && defersHardwareMax) {
+            refreshHardwareAvailable(hardwareWalletId, invoice.address, walletGeneration)
+        }
+    }
+
+    private suspend fun refreshHardwareAvailable(walletId: String, address: String, walletGeneration: Long?) {
+        val available = hardwareMaxSpendable(walletId, address, _sendUiState.value.speed, walletGeneration)
+        _sendUiState.update {
+            if (it.hardwareWalletId != walletId || it.address != address) return@update it
+            it.copy(hardwareAvailableSats = available)
+        }
+        _sendUiState.update {
+            if (it.hardwareWalletId != walletId || it.address != address) return@update it
+            it.copy(isAmountInputValid = validateAmount(it.amount))
+        }
     }
 
     /**
