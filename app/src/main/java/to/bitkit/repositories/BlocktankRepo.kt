@@ -48,6 +48,9 @@ class BlocktankRepo @Inject constructor(
 
     private val ordersMutex = Mutex()
 
+    /** Orders the info refresh and a restore's info fallback, so neither overwrites the other's result. */
+    private val infoMutex = Mutex()
+
     /** Loads the saved orders once at start; a later restore or reset cancels it so it can't overwrite them. */
     private val startupLoad: Job = repoScope.launch { loadSavedOrders() }
 
@@ -56,14 +59,16 @@ class BlocktankRepo @Inject constructor(
     }
 
     suspend fun refreshInfo() = withContext(bgDispatcher) {
-        runCatching {
-            // Load from cache first
-            val cachedInfo = coreService.blocktank.info(refresh = false)
-            _blocktankState.update { it.copy(info = cachedInfo) }
+        runSuspendCatching {
+            infoMutex.withLock {
+                // Load from cache first
+                val cachedInfo = coreService.blocktank.info(refresh = false)
+                cachedInfo?.let { info -> _blocktankState.update { it.copy(info = info) } }
 
-            // Then refresh from server
-            val info = coreService.blocktank.info(refresh = true)
-            _blocktankState.update { it.copy(info = info) }
+                // Then refresh from server
+                val info = coreService.blocktank.info(refresh = true)
+                info?.let { fresh -> _blocktankState.update { it.copy(info = fresh) } }
+            }
 
             Logger.debug("Blocktank info refreshed", context = TAG)
         }.onFailure {
@@ -112,12 +117,20 @@ class BlocktankRepo @Inject constructor(
                 coreService.blocktank.upsertOrderList(payload.orders)
                 coreService.blocktank.upsertCjitList(payload.cjitEntries)
 
-                // The backup's info is frozen at its last upload; keep the info fetched at start.
-                _blocktankState.update {
-                    it.copy(
-                        orders = payload.orders.toImmutableList(),
-                        cjitEntries = payload.cjitEntries.toImmutableList(),
-                    )
+                // The backup's info is frozen at its last upload: it only fills an empty cache, so a failed first
+                // fetch still leaves fee rates, and never replaces info already fetched.
+                infoMutex.withLock {
+                    val storedInfo = coreService.blocktank.info(refresh = false)
+                    val info = _blocktankState.value.info ?: storedInfo ?: payload.info
+                    if (info != null && storedInfo == null) coreService.blocktank.setInfo(info)
+
+                    _blocktankState.update {
+                        it.copy(
+                            orders = payload.orders.toImmutableList(),
+                            cjitEntries = payload.cjitEntries.toImmutableList(),
+                            info = info,
+                        )
+                    }
                 }
             }.onSuccess {
                 Logger.debug("Restored ${payload.orders.size} orders, ${payload.cjitEntries.size} CJITs", TAG)

@@ -52,11 +52,21 @@ class ChannelDetailViewModel @Inject constructor(
     val uiState = _uiState.asStateFlow()
 
     private var observerJob: Job? = null
+    private var loadJob: Job? = null
+    private var timestampJob: Job? = null
     private var loadedOrder: IBtOrder? = null
     private val connectionText by lazy { context.getString(R.string.lightning__connection) }
 
-    fun loadChannel(channelId: String) = viewModelScope.launch {
-        _uiState.update { it.copy(channelLoadState = ChannelLoadState.Loading) }
+    fun loadChannel(channelId: String) {
+        loadJob?.cancel()
+        observerJob?.cancel()
+        timestampJob?.cancel()
+        loadJob = viewModelScope.launch { load(channelId) }
+    }
+
+    private suspend fun load(channelId: String) {
+        _uiState.update { it.copy(channelLoadState = ChannelLoadState.Loading, txTime = null) }
+        loadedOrder = null
 
         val closedChannels = loadClosedChannels()
         val channelUi = findChannelUi(channelId, closedChannels)
@@ -67,7 +77,7 @@ class ChannelDetailViewModel @Inject constructor(
                 title = context.getString(R.string.lightning__channel_not_found),
             )
             _uiState.update { it.copy(channelLoadState = ChannelLoadState.NotFound) }
-            return@launch
+            return
         }
 
         val resolvedChannelId = channelUi.details.channelId
@@ -83,7 +93,7 @@ class ChannelDetailViewModel @Inject constructor(
             )
         }
 
-        fetchActivityTimestamp(resolvedChannelId)
+        timestampJob = fetchActivityTimestamp(resolvedChannelId)
         observeChannelUpdates(resolvedChannelId)
     }
 

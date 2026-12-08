@@ -7,9 +7,11 @@ import com.synonym.bitkitcore.IcJitEntry
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.BlocktankBackupV1
@@ -138,12 +140,16 @@ class BlocktankRepoTest : BaseUnitTest() {
 
     @Test
     fun `resetState clears the orders but keeps the info`() = test {
+        whenever(blocktankService.orders()).thenReturn(listOf(testOrder1))
+        whenever(blocktankService.cjitEntries()).thenReturn(listOf(mock()))
         sut = createSut()
         val info = sut.blocktankState.value.info
+        assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
 
         sut.resetState()
 
         assertEquals(emptyList(), sut.blocktankState.value.orders)
+        assertEquals(emptyList(), sut.blocktankState.value.cjitEntries)
         assertEquals(info, sut.blocktankState.value.info)
     }
 
@@ -161,7 +167,53 @@ class BlocktankRepoTest : BaseUnitTest() {
         assertEquals(Unit, result.getOrThrow())
         verify(blocktankService).upsertOrderList(listOf(testOrder1))
         verify(blocktankService).upsertCjitList(listOf(entry))
+        verify(blocktankService, never()).setInfo(any())
         assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
         assertEquals(currentInfo, sut.blocktankState.value.info)
+    }
+
+    @Test
+    fun `restoreFromBackup fills an empty stored info with the newer info already loaded`() = test {
+        sut = createSut()
+        val loadedInfo = sut.blocktankState.value.info
+        whenever(blocktankService.info(refresh = false)).thenReturn(null)
+
+        sut.restoreFromBackup(
+            BlocktankBackupV1(createdAt = 0L, orders = emptyList(), cjitEntries = emptyList(), info = mock()),
+        )
+
+        verify(blocktankService).setInfo(requireNotNull(loadedInfo))
+        assertEquals(loadedInfo, sut.blocktankState.value.info)
+    }
+
+    @Test
+    fun `restoreFromBackup prefers the stored info over the backup's`() = test {
+        val storedInfo = mock<IBtInfo>()
+        whenever(blocktankService.info(refresh = false)).thenReturn(null)
+        whenever(blocktankService.info(refresh = true)).thenThrow(IllegalStateException("offline"))
+        sut = createSut()
+        whenever(blocktankService.info(refresh = false)).thenReturn(storedInfo)
+
+        sut.restoreFromBackup(
+            BlocktankBackupV1(createdAt = 0L, orders = emptyList(), cjitEntries = emptyList(), info = mock()),
+        )
+
+        verify(blocktankService, never()).setInfo(any())
+        assertEquals(storedInfo, sut.blocktankState.value.info)
+    }
+
+    @Test
+    fun `restoreFromBackup fills an empty info from the backup`() = test {
+        whenever(blocktankService.info(refresh = false)).thenReturn(null)
+        whenever(blocktankService.info(refresh = true)).thenThrow(IllegalStateException("offline"))
+        sut = createSut()
+        val info = mock<IBtInfo>()
+
+        sut.restoreFromBackup(
+            BlocktankBackupV1(createdAt = 0L, orders = emptyList(), cjitEntries = emptyList(), info = info)
+        )
+
+        verify(blocktankService).setInfo(info)
+        assertEquals(info, sut.blocktankState.value.info)
     }
 }
