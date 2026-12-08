@@ -450,6 +450,7 @@ class PrivatePaykitRepo @Inject constructor(
     suspend fun republishSavedContactEndpoints(publicKey: String) = withContext(serializedDispatcher) {
         runSuspendCatching {
             val normalizedKey = normalizedPublicKey(publicKey) ?: return@runSuspendCatching
+            if (isDeletingProfile() || isContactSharingCleanupPending()) return@runSuspendCatching
             rememberSavedContacts(listOf(normalizedKey), replacing = false)
             scheduleContactPreparation(listOf(normalizedKey), requeueActive = true)
         }.onFailure {
