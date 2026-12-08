@@ -2,6 +2,15 @@ package to.bitkit.services
 
 import android.content.Context
 import androidx.annotation.VisibleForTesting
+import com.synonym.paykit.AllowanceAccountingReconciliation
+import com.synonym.paykit.AllowanceAccountingState
+import com.synonym.paykit.AllowanceAssociationRecord
+import com.synonym.paykit.AllowanceCandidate
+import com.synonym.paykit.AllowanceFilter
+import com.synonym.paykit.AllowanceLocalRole
+import com.synonym.paykit.AllowanceRecord
+import com.synonym.paykit.AllowanceSelectionInput
+import com.synonym.paykit.AllowanceTerms
 import com.synonym.paykit.ContactRecord
 import com.synonym.paykit.ContactUpdate
 import com.synonym.paykit.EndpointSyncReport
@@ -18,7 +27,16 @@ import com.synonym.paykit.PaykitProfile
 import com.synonym.paykit.PaykitProfileRecord
 import com.synonym.paykit.PaykitSdk
 import com.synonym.paykit.PaykitSdkDefaults
+import com.synonym.paykit.PaykitStateObservation
 import com.synonym.paykit.PaymentAmountContext
+import com.synonym.paykit.PaymentAttemptDecision
+import com.synonym.paykit.PaymentAttemptRecord
+import com.synonym.paykit.PaymentConversion
+import com.synonym.paykit.PaymentDeadline
+import com.synonym.paykit.PaymentExecutionChecks
+import com.synonym.paykit.PaymentOccurrence
+import com.synonym.paykit.PaymentOccurrenceRecord
+import com.synonym.paykit.PaymentOutcomeReport
 import com.synonym.paykit.PaymentPayload
 import com.synonym.paykit.PaymentProofSubmission
 import com.synonym.paykit.PaymentReference
@@ -26,12 +44,15 @@ import com.synonym.paykit.PaymentRequestAmount
 import com.synonym.paykit.PaymentRequestFilter
 import com.synonym.paykit.PaymentRequestLifecycleState
 import com.synonym.paykit.PaymentRequestLocalRole
+import com.synonym.paykit.PaymentRequestRead
 import com.synonym.paykit.PaymentRequestRecord
 import com.synonym.paykit.PaymentRequestRecurrence
+import com.synonym.paykit.PaymentRequestScope
 import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PaymentTarget
 import com.synonym.paykit.PrivateContactPaymentResolution
 import com.synonym.paykit.PrivateJsonObject
+import com.synonym.paykit.PrivateMessageSchedulingSnapshot
 import com.synonym.paykit.PrivatePaymentEndpointCandidate
 import com.synonym.paykit.PrivatePaymentEndpointReservationCancellation
 import com.synonym.paykit.PrivatePaymentEndpointSelectionRequest
@@ -49,6 +70,8 @@ import com.synonym.paykit.PubkyClientConfig
 import com.synonym.paykit.PubkyIdentityCapability
 import com.synonym.paykit.PubkyLocalSecretKey
 import com.synonym.paykit.PubkyProfile
+import com.synonym.paykit.PubkyProfileSnapshot
+import com.synonym.paykit.PubkyProfileUpdate
 import com.synonym.paykit.PubkySessionAccess
 import com.synonym.paykit.PubkySessionBootstrap
 import com.synonym.paykit.PubkySessionBootstrapResult
@@ -56,12 +79,17 @@ import com.synonym.paykit.PublicContactPaymentResolution
 import com.synonym.paykit.PublicPaymentEndpointCandidate
 import com.synonym.paykit.PublicPaymentEndpointSelectionRequest
 import com.synonym.paykit.PublicReceivingDetail
+import com.synonym.paykit.ReceiptAmount
+import com.synonym.paykit.ReceiptDraft
+import com.synonym.paykit.ReceiptIssuanceView
 import com.synonym.paykit.SdkPaymentAdapter
 import com.synonym.paykit.SdkPubkySessionProvider
 import com.synonym.paykit.defaultConfig
 import com.synonym.paykit.defaultPubkyClientConfig
 import com.synonym.paykit.parsePubkyAuthUrl
 import com.synonym.paykit.paykitAuthorizerSessionCapabilities
+import com.synonym.paykit.paymentProofEventLen
+import com.synonym.paykit.pubkyAppProfileSessionCapabilities
 import com.synonym.paykit.pubkyPublicKeyFromSecret
 import com.synonym.paykit.pubkySecretKeyFromBip39Mnemonic
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -71,6 +99,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -86,6 +115,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.Network
+import to.bitkit.BuildConfig
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.data.PubkyStore
 import to.bitkit.data.SettingsStore
@@ -105,19 +135,24 @@ import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.PaykitBillingPeriod
-import to.bitkit.repositories.PaykitIssuerInterop
+import to.bitkit.repositories.PaykitPaymentRequestError
+import to.bitkit.repositories.PaykitReceiptCandidate
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 
 data class PaykitPreparedPrivateContactPayment(
     val resolution: PaykitPrivateContactPaymentResolution,
@@ -135,6 +170,8 @@ data class PaykitPublicContactPaymentResolution(
     val payableEndpoints: List<PaykitResolvedPaymentEndpoint>,
 )
 
+internal class PublicEndpointSync(val report: EndpointSyncReport, val epoch: Long)
+
 data class PaykitResolvedPaymentEndpoint(
     val appId: String,
     val identifier: String,
@@ -143,11 +180,14 @@ data class PaykitResolvedPaymentEndpoint(
 
 data class PaykitPaymentRequestProposalTerms(
     val amountValue: String,
+    val amountAsset: String,
     val paymentReference: String,
     val proposalExpiresAt: String,
     val acceptedPaymentEndpointIdentifiers: List<String>,
     val metadataJson: String,
     val recurrence: PaykitPaymentRequestRecurrenceTerms? = null,
+    val conversion: PaymentConversion? = null,
+    val paymentDeadline: PaymentDeadline? = null,
 )
 
 data class PaykitPaymentRequestRecurrenceTerms(
@@ -221,7 +261,6 @@ private class PaykitPublicReadSlots(slots: Int) {
 }
 
 @Singleton
-@Suppress("TooManyFunctions", "LargeClass")
 class PaykitSdkService @Inject constructor(
     @ApplicationContext private val context: Context,
     private val keychain: Keychain,
@@ -249,6 +288,7 @@ class PaykitSdkService @Inject constructor(
     private var lastIdentityRepublishAt = 0L
     private val handleMutex = Mutex()
     private val operationLock = PaykitSdkOperationLock()
+    private val publicEndpointEpoch = AtomicLong()
     private val publicReadSlots = PaykitPublicReadSlots(PUBLIC_READ_PERMITS)
     private val bulkReadPermits = Semaphore(BULK_READ_PERMITS)
     private val setupMutex = Mutex()
@@ -260,13 +300,15 @@ class PaykitSdkService @Inject constructor(
     private var sdk: PaykitSdk? = null
 
     @Volatile
-    private var runtimeGeneration = 0L
+    internal var runtimeGeneration = 0L
+        private set
 
     private var cachedPaykitKey: PaykitKeyGeneration? = null
     private var cachedBackupState: PaykitBackupStateSnapshot? = null
     private val _backupStateVersion = MutableStateFlow(0L)
     val backupStateVersion: StateFlow<Long> = _backupStateVersion.asStateFlow()
     private val _isPaymentSubmissionActive = MutableStateFlow(false)
+    private val paymentReviews = mutableSetOf<Any>()
     val isPaymentSubmissionActive: StateFlow<Boolean> = _isPaymentSubmissionActive.asStateFlow()
 
     private var sdkFactory: () -> PaykitSdk = {
@@ -278,7 +320,6 @@ class PaykitSdkService @Inject constructor(
         )
     }
 
-    @Suppress("LongParameterList")
     internal constructor(
         context: Context,
         keychain: Keychain,
@@ -307,6 +348,12 @@ class PaykitSdkService @Inject constructor(
         _isPaymentSubmissionActive.update { active }
     }
 
+    fun beginPaymentReview(): () -> Unit {
+        val review = Any()
+        synchronized(paymentReviews) { paymentReviews.add(review) }
+        return { synchronized(paymentReviews) { paymentReviews.remove(review) } }
+    }
+
     suspend fun initializeAndImportSession(secret: String): Result<PubkySessionBootstrapResult> {
         var imported: Result<PubkySessionBootstrapResult>? = null
         initialize {
@@ -315,7 +362,6 @@ class PaykitSdkService @Inject constructor(
         return imported ?: runSuspendCatching { importSession(secret) }
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private suspend fun initialize(activate: suspend () -> Unit) {
         setupMutex.withLock {
             if (isSetup.isCompleted && !setupFailed) return
@@ -424,10 +470,18 @@ class PaykitSdkService @Inject constructor(
         }
     }
 
-    suspend fun hasPrivatePaymentAccess(): Boolean {
+    // Setup must determine capability even during payment review, but can yield its queue position.
+    suspend fun hasPrivatePaymentAccess(): Boolean = readPrivatePaymentAccess(Priority.Background) {}
+
+    internal suspend fun hasPrivatePaymentAccess(priority: Priority): Boolean =
+        readPrivatePaymentAccess(priority) { checkRefreshAdmission(priority) }
+
+    private suspend fun readPrivatePaymentAccess(priority: Priority, checkAdmission: () -> Unit): Boolean {
         isSetup.await()
-        return operationLock.withLock {
+        return operationLock.withLock(priority) {
+            checkAdmission()
             withPaykitKey {
+                checkAdmission()
                 completeSdkCall { it.identityStatus() }?.capability == PubkyIdentityCapability.PRIVATE_LINK_CAPABLE
             }
         }
@@ -529,7 +583,7 @@ class PaykitSdkService @Inject constructor(
         approvedClientId: String,
         secretKeyHex: String,
     ) {
-        isSetup.await()
+        ensurePlatformSetup()
         return operationLock.withLock {
             approvalBootstrap(authUrl, approvedClientId).approveAuth(
                 authUrl = authUrl,
@@ -546,10 +600,10 @@ class PaykitSdkService @Inject constructor(
         secretKeyHex: String,
         claim: PubkyAuthCompanionClaim,
     ) {
-        isSetup.await()
+        val requestedClaim = PubkyAuthRequest.parseBitkitClaim(authUrl, expectedCapabilities).getOrThrow()
+            ?: throw PubkyAuthRequestError.MissingBitkitClaim
+        if (requestedClaim.includesPaykitAccess) isSetup.await() else ensurePlatformSetup()
         return operationLock.withLock {
-            val requestedClaim = PubkyAuthRequest.parseBitkitClaim(authUrl, expectedCapabilities).getOrThrow()
-                ?: throw PubkyAuthRequestError.MissingBitkitClaim
             require(
                 claim.queryParameter == PubkyAuthClaim.QUERY_PARAMETER && claim.claimType == requestedClaim.wireValue
             ) {
@@ -576,11 +630,19 @@ class PaykitSdkService @Inject constructor(
     suspend fun fetchFile(uri: String, maxBytes: ULong): ByteArray =
         publicRead { it.fetchPubkyFileBounded(uri, maxBytes) } ?: throw PubkyFileNotFoundError()
 
-    suspend fun publishPaykitProfile(profile: PaykitProfile): PaykitProfileRecord {
+    suspend fun listPublicDirectoryPage(uri: String, cursor: String?, limit: UShort): List<String> =
+        publicRead(PaykitReadLane.Bulk, 5.seconds) { it.listPubkyDirectoryPage(uri, cursor, limit) }
+
+    suspend fun fetchPublicFile(uri: String, maxBytes: ULong): ByteArray =
+        publicRead(PaykitReadLane.Bulk, 5.seconds) { it.fetchPubkyFileBounded(uri, maxBytes) }
+            ?: throw PubkyFileNotFoundError()
+
+    suspend fun publishPaykitProfile(profile: PaykitProfile, expectedIdentity: String): PaykitProfileRecord {
         isSetup.await()
-        return operationLock.withLock {
+        return operationLock.withLock(Priority.Interactive) {
             withPaykitKey { handle ->
                 val publicKey = requireNotNull(completeSdkCall { handle.identityStatus() }?.publicKey)
+                requireProfileIdentity(publicKey, expectedIdentity)
                 val current = handle.fetchPaykitProfile(publicKey)
                 completeSdkCall {
                     handle.publishPaykitProfile(profile, current?.revision).also { notifyBackupStateChanged() }
@@ -622,6 +684,46 @@ class PaykitSdkService @Inject constructor(
     suspend fun fetchPubkyProfile(publicKey: String): PubkyProfile? =
         publicRead { it.fetchPubkyProfile(publicKey) }?.profile
 
+    suspend fun fetchPubkyProfileWithRevision(publicKey: String): PubkyProfileSnapshot? =
+        publicRead { it.fetchPubkyProfileWithRevision(publicKey) }
+
+    suspend fun fetchPaykitProfile(publicKey: String): PaykitProfileRecord? =
+        publicRead { it.fetchPaykitProfile(publicKey) }
+
+    suspend fun publishPubkyProfile(
+        update: PubkyProfileUpdate,
+        expectedRevision: String?,
+        expectedIdentity: String,
+    ): PubkyProfileSnapshot {
+        isSetup.await()
+        return operationLock.withLock(Priority.Interactive) {
+            requireProfileIdentity(currentIdentity(), expectedIdentity)
+            completeSdkCall { handle().publishPubkyProfile(update, expectedRevision) }
+        }
+    }
+
+    suspend fun deletePubkyProfile(expectedRevision: String, expectedIdentity: String) {
+        isSetup.await()
+        operationLock.withLock {
+            requireProfileIdentity(currentIdentity(), expectedIdentity)
+            completeSdkCall { handle().deletePubkyProfile(expectedRevision) }
+        }
+    }
+
+    suspend fun uploadPubkyAppAvatar(bytes: ByteArray, contentType: String, expectedIdentity: String): String {
+        isSetup.await()
+        return operationLock.withLock {
+            requireProfileIdentity(currentIdentity(), expectedIdentity)
+            completeSdkCall { handle().uploadPubkyAppAvatar(bytes, contentType) }
+        }
+    }
+
+    private suspend fun currentIdentity(): String? = completeSdkCall { handle().identityStatus() }?.publicKey
+
+    private fun requireProfileIdentity(current: String?, expectedIdentity: String) {
+        if (!PubkyPublicKeyFormat.matches(current, expectedIdentity)) throw PubkyProfileIdentityChangedError()
+    }
+
     suspend fun fetchPubkyFollows(publicKey: String): List<String> =
         publicRead { it.fetchPubkyFollows(publicKey, maxEntries = 10_000u) }
 
@@ -644,7 +746,6 @@ class PaykitSdkService @Inject constructor(
      * under, right before it, so no session can be installed between the checks and the write. A save whose
      * [isStillCurrent] returns false writes nothing and fails with [PubkyContactError.SignInChanged].
      */
-    @Suppress("LongParameterList")
     suspend fun saveContact(
         publicKey: String,
         label: String?,
@@ -697,6 +798,31 @@ class PaykitSdkService @Inject constructor(
                 completeSdkCall { handle.saveContactsAndUnblockPeers(updates) }
             }
         }
+    }
+
+    suspend fun importShopContacts(
+        publicKeys: List<String>,
+        expectedIdentity: String,
+        isStillCurrent: () -> Boolean,
+    ): List<ContactRecord> {
+        if (publicKeys.isEmpty()) return emptyList()
+        isSetup.await()
+        val generation = runtimeGeneration
+        var imported: List<ContactRecord>?
+        do {
+            isPaymentSubmissionActive.first { !it }
+            imported = operationLock.withLock(Priority.Background) {
+                if (runtimeGeneration != generation || !isStillCurrent()) throw PubkyContactError.SignInChanged
+                if (isPaymentSubmissionActive.value) return@withLock null
+                withStateRevisionTracking { handle ->
+                    currentCoroutineContext().ensureActive()
+                    if (!isStillCurrent()) throw PubkyContactError.SignInChanged
+                    if (isPaymentSubmissionActive.value) return@withStateRevisionTracking null
+                    completeSdkCall { handle.importContacts(expectedIdentity, publicKeys) }
+                }
+            }
+        } while (imported == null)
+        return imported
     }
 
     suspend fun removeContact(publicKey: String): ContactRecord? {
@@ -763,24 +889,50 @@ class PaykitSdkService @Inject constructor(
 
     suspend fun syncPaykitApp(privatePaymentsEnabled: Boolean) = syncPaykitApp(privatePaymentsEnabled, Priority.Ordered)
 
-    internal suspend fun syncPaykitApp(privatePaymentsEnabled: Boolean, priority: Priority) {
+    internal suspend fun syncPaykitApp(privatePaymentsEnabled: Boolean?, priority: Priority) {
+        syncPaykitApp(privatePaymentsEnabled, priority) { true }
+    }
+
+    internal suspend fun syncPaykitApp(
+        privatePaymentsEnabled: Boolean?,
+        priority: Priority,
+        canSync: suspend () -> Boolean,
+    ): Boolean {
         isSetup.await()
-        operationLock.withLock(priority) {
+        return operationLock.withLock(priority) {
             withStateRevisionTracking { handle ->
+                if (!canSync()) return@withStateRevisionTracking false
                 val capabilities = appCapabilities(completeSdkCall { handle.identityStatus() })
+                val privateSharing = privatePaymentsEnabled ?: settingsStore.data.first().sharesPrivatePaykitEndpoints
+                if (!canSync()) return@withStateRevisionTracking false
                 completeSdkCall {
                     handle.publishPaykitApp(
                         displayName = "Bitkit",
                         capabilities = capabilities.copy(
-                            privatePayments = capabilities.privatePayments && privatePaymentsEnabled
+                            privatePayments = capabilities.privatePayments && privateSharing
                         ),
                     )
                 }
+                true
             }
         }
     }
 
-    suspend fun syncPublicEndpoints(endpoints: List<Endpoint>): EndpointSyncReport {
+    suspend fun syncPublicEndpoints(endpoints: List<Endpoint>): EndpointSyncReport =
+        checkNotNull(syncPublicEndpoints(endpoints) { true })
+
+    internal suspend fun syncPublicEndpoints(
+        endpoints: List<Endpoint>,
+        canPublish: suspend () -> Boolean,
+    ): EndpointSyncReport? = syncPublicEndpointsWithEpoch(endpoints, canPublish, reusable = null)?.report
+
+    internal fun publicEndpointSyncEpoch(): Long = publicEndpointEpoch.get()
+
+    internal suspend fun syncPublicEndpointsWithEpoch(
+        endpoints: List<Endpoint>,
+        canPublish: suspend () -> Boolean,
+        reusable: PublicEndpointSync?,
+    ): PublicEndpointSync? {
         isSetup.await()
         val priority = if (endpoints.isEmpty()) {
             PaykitSdkOperationLock.Priority.Ordered
@@ -788,28 +940,55 @@ class PaykitSdkService @Inject constructor(
             PaykitSdkOperationLock.Priority.Background
         }
         return operationLock.withLock(priority) {
+            if (reusable != null && reusable.epoch == publicEndpointSyncEpoch()) {
+                if (!canPublish()) return@withLock null
+                Logger.debug("Reused overlapping public endpoint sync", context = TAG)
+                return@withLock reusable
+            }
             withStateRevisionTracking { handle ->
-                completeSdkCall {
+                if (!canPublish()) return@withStateRevisionTracking null
+                // Direct withdrawals use this same lock. An uncertain write invalidates earlier success too.
+                val epoch = publicEndpointEpoch.incrementAndGet()
+                val report = completeSdkCall {
                     handle.syncPublicEndpointsWithReceivingDetails(endpoints.map { it.toPublicReceivingDetail() })
                 }
+                PublicEndpointSync(report, epoch)
             }
         }
     }
 
-    fun requiredCapabilities(): String = paykitAuthorizerSessionCapabilities()
+    /**
+     * Scope for sessions Bitkit creates: Paykit plus the shared pubky.app profile and its avatar.
+     * Restoring a saved session still checks only the Paykit scope, so sessions from older builds keep working.
+     */
+    fun requiredCapabilities(): String =
+        "${paykitAuthorizerSessionCapabilities()},${pubkyAppProfileSessionCapabilities()}"
 
     suspend fun syncPrivatePaymentListsWithReservations(
         updates: List<PrivatePaymentListReservationUpdateInput>,
         clearUnlistedLinkedPeers: Boolean,
+    ): PrivatePaymentListDeliveryReport = syncPrivatePaymentListsWithReservations(
+        updates,
+        clearUnlistedLinkedPeers,
+        deferDuringPayment = false,
+    )
+
+    internal suspend fun syncPrivatePaymentListsWithReservations(
+        updates: List<PrivatePaymentListReservationUpdateInput>,
+        clearUnlistedLinkedPeers: Boolean,
+        deferDuringPayment: Boolean,
     ): PrivatePaymentListDeliveryReport {
         isSetup.await()
-        val priority = if (clearUnlistedLinkedPeers || updates.any { it.reservations.isEmpty() }) {
+        val withdraws = clearUnlistedLinkedPeers || updates.any { it.reservations.isEmpty() }
+        val priority = if (withdraws) {
             PaykitSdkOperationLock.Priority.Ordered
         } else {
             PaykitSdkOperationLock.Priority.Background
         }
         return operationLock.withLock(priority) {
-            withStateRevisionTracking { handle ->
+            val admissionPriority = if (deferDuringPayment) priority else Priority.Ordered
+            checkRefreshAdmission(admissionPriority)
+            withStateRevisionTracking(beforeOperation = { checkRefreshAdmission(admissionPriority) }) { handle ->
                 completeSdkCall {
                     handle.syncPrivatePaymentListsWithReservationsAndProcessOutbound(
                         updates = updates,
@@ -888,8 +1067,53 @@ class PaykitSdkService @Inject constructor(
     ): List<PrivateStreamCounterpartyIntakeReport> {
         isSetup.await()
         return operationLock.withLock(priority) {
-            withStateRevisionTracking { handle ->
+            checkRefreshAdmission(priority)
+            withStateRevisionTracking(beforeOperation = { checkRefreshAdmission(priority) }) { handle ->
                 completeSdkCall { handle.receivePrivateMessagesFromLinkedPeers() }
+            }
+        }
+    }
+
+    internal suspend fun receiveAndObserveState(
+        expectedIdentity: String,
+        onReceive: (List<PrivateStreamCounterpartyIntakeReport>) -> Unit,
+    ): PaykitStateObservation {
+        isSetup.await()
+        val generation = runtimeGeneration
+        return operationLock.withLock(Priority.Background) {
+            check(runtimeGeneration == generation) { "Paykit runtime changed before inbox refresh" }
+            checkRefreshAdmission(Priority.Background)
+            withPaykitKey { handle ->
+                val key = cachedPaykitKey
+                check(key == null || PubkyPublicKeyFormat.matches(key.publicKey, expectedIdentity)) {
+                    "Paykit inbox identity changed"
+                }
+                val reports = withStateRevisionTracking(
+                    handle,
+                    beforeOperation = {
+                        operationLock.withoutLock {
+                            check(runtimeGeneration == generation && sdk === handle && cachedPaykitKey == key) {
+                                "Paykit runtime changed before inbox receive"
+                            }
+                            checkRefreshAdmission(Priority.Background)
+                        }
+                    },
+                ) { completeSdkCall { handle.receivePrivateMessagesFromLinkedPeers() } }
+                onReceive(reports)
+                operationLock.withoutLock {
+                    check(runtimeGeneration == generation && sdk === handle && cachedPaykitKey == key) {
+                        "Paykit runtime changed during inbox refresh"
+                    }
+                    checkRefreshAdmission(Priority.Background)
+                    val observation = completeSdkCall { handle.observeState() }
+                    check(PubkyPublicKeyFormat.matches(observation.publicKey, expectedIdentity)) {
+                        "Paykit observation identity changed"
+                    }
+                    key?.let {
+                        check(observation.keyGeneration == it.generation) { "Paykit observation key changed" }
+                    }
+                    observation
+                }
             }
         }
     }
@@ -922,10 +1146,10 @@ class PaykitSdkService @Inject constructor(
         var report: OutboundPrivateSendReport?
         do {
             if (deferDuringPayment) isPaymentSubmissionActive.first { !it }
-            report = operationLock.withLock(priority) {
+            report = measuredOperation("processOutboundPrivateMessages", priority) {
                 if (deferDuringPayment) {
                     check(runtimeGeneration == generation) { "Paykit runtime changed before peer delivery" }
-                    if (isPaymentSubmissionActive.value) return@withLock null
+                    if (isPaymentSubmissionActive.value) return@measuredOperation null
                 }
                 withStateRevisionTracking { handle ->
                     if (expectedIdentity != null) {
@@ -935,7 +1159,9 @@ class PaykitSdkService @Inject constructor(
                         }
                     }
                     if (deferDuringPayment && isPaymentSubmissionActive.value) return@withStateRevisionTracking null
-                    completeSdkCall { handle.processOutboundPrivateMessages(counterparty) }
+                    completeSdkCall {
+                        handle.processOutboundPrivateMessages(counterparty)
+                    }
                 }
             }
         } while (report == null)
@@ -950,13 +1176,89 @@ class PaykitSdkService @Inject constructor(
     ): List<OutboundPrivateCounterpartySendReport> {
         isSetup.await()
         return operationLock.withLock(priority) {
-            withStateRevisionTracking { handle ->
+            checkRefreshAdmission(priority)
+            withStateRevisionTracking(beforeOperation = { checkRefreshAdmission(priority) }) { handle ->
                 completeSdkCall { handle.processPendingPrivateMessages() }
             }
         }
     }
 
+    /**
+     * Prepares, stores and queues a receipt; repeating it with the same Receipt ID resumes the same issuance. Fails
+     * when the SDK no longer holds [expectedIdentity], the identity whose requests and payments produced [candidate].
+     */
+    internal suspend fun issueReceipt(
+        candidate: PaykitReceiptCandidate,
+        expectedIdentity: String,
+        priority: Priority = Priority.Background,
+    ): ReceiptIssuanceView {
+        isSetup.await()
+        return measuredOperation("issueReceipt", priority) {
+            withStateRevisionTracking { handle ->
+                val identity = completeSdkCall { handle.identityStatus() }?.publicKey
+                check(PubkyPublicKeyFormat.matches(identity, expectedIdentity)) { "Receipt identity changed" }
+                val draft = ReceiptDraft(
+                    receiptId = candidate.receiptId,
+                    paymentReference = PaymentReference(candidate.paymentReference),
+                    paymentRequestId = candidate.paymentRequestId,
+                    billingPeriod = candidate.billingPeriod,
+                    paymentEndpointIdentifier = candidate.paymentEndpointIdentifier,
+                    amount = ReceiptAmount(
+                        value = candidate.receive.amount.value,
+                        asset = candidate.receive.amount.asset.code,
+                    ),
+                    metadata = PrivateJsonObject(candidate.metadataJson),
+                )
+                completeSdkCall { handle.issueReceipt(candidate.counterparty, draft) }
+            }
+        }
+    }
+
+    internal suspend fun issuedReceipts(priority: Priority = Priority.Background): List<ReceiptIssuanceView> {
+        isSetup.await()
+        return measuredOperation("issuedReceipts", priority) {
+            withPaykitKey { handle -> completeSdkCall { handle.issuedReceipts() } }
+        }
+    }
+
     suspend fun paymentRequests(): List<PaymentRequestRecord> = allPaymentRequests().filter(::isBitkitPaymentRequest)
+
+    suspend fun readPaymentRequests(counterparty: String, expectedIdentity: String? = null): PaymentRequestRead {
+        isSetup.await()
+        return measuredOperation("readPaymentRequests") {
+            withPaykitKey { handle ->
+                val read = retryContendedRead { handle.readPaymentRequests(counterparty, expectedIdentity) }
+                read.copy(paymentRequests = read.paymentRequests.filter(::isBitkitPaymentRequest))
+            }
+        }
+    }
+
+    /** Refreshes display projections only; payment authority remains with the action APIs. */
+    internal suspend fun observeState(
+        expectedIdentity: String,
+        priority: Priority = Priority.Background,
+    ): PaykitStateObservation {
+        isSetup.await()
+        val generation = runtimeGeneration
+        return operationLock.withLock(priority) {
+            check(runtimeGeneration == generation) { "Paykit runtime changed before observation" }
+            checkRefreshAdmission(priority)
+            withPaykitKey { handle ->
+                checkRefreshAdmission(priority)
+                val observation = completeSdkCall { handle.observeState() }
+                check(PubkyPublicKeyFormat.matches(observation.publicKey, expectedIdentity)) {
+                    "Paykit observation identity changed"
+                }
+                cachedPaykitKey?.let {
+                    check(
+                        PubkyPublicKeyFormat.matches(observation.publicKey, it.publicKey) &&
+                            observation.keyGeneration == it.generation,
+                    ) { "Paykit observation key changed" }
+                }
+                observation
+            }
+        }
+    }
 
     suspend fun allPaymentRequests(expectedIdentity: String? = null): List<PaymentRequestRecord> =
         allPaymentRequests(expectedIdentity, Priority.Ordered)
@@ -966,14 +1268,17 @@ class PaykitSdkService @Inject constructor(
         priority: Priority,
     ): List<PaymentRequestRecord> {
         isSetup.await()
-        return operationLock.withLock(priority) {
+        return measuredOperation("allPaymentRequests", priority) {
+            checkRefreshAdmission(priority)
             withPaykitKey { handle ->
+                checkRefreshAdmission(priority)
                 if (expectedIdentity != null) {
                     val identity = completeSdkCall { handle.identityStatus() }?.publicKey
                     check(PubkyPublicKeyFormat.matches(identity, expectedIdentity)) {
                         "Payment Request identity changed"
                     }
                 }
+                checkRefreshAdmission(priority)
                 completeSdkCall {
                     handle.listPaymentRequests(
                         PaymentRequestFilter(
@@ -993,8 +1298,14 @@ class PaykitSdkService @Inject constructor(
 
     internal suspend fun identityStatus(priority: Priority): IdentityStatus? {
         isSetup.await()
-        return operationLock.withLock(priority) {
-            withPaykitKey { completeSdkCall { it.identityStatus() } }
+        return measuredOperation("identityStatus", priority) {
+            checkRefreshAdmission(priority)
+            withPaykitKey { handle ->
+                retryContendedRead {
+                    checkRefreshAdmission(priority)
+                    handle.identityStatus()
+                }
+            }
         }
     }
 
@@ -1025,7 +1336,7 @@ class PaykitSdkService @Inject constructor(
                         PubkyPublicKeyFormat.matches(identityStatus.publicKey, expectedIdentity)
                 ) { "Paykit identity changed before proposing the payment request" }
                 val terms = PaymentRequestTerms(
-                    amount = PaymentRequestAmount(proposal.amountValue, PaykitIssuerInterop.BITCOIN_ASSET),
+                    amount = PaymentRequestAmount(proposal.amountValue, proposal.amountAsset),
                     paymentReference = PaymentReference(proposal.paymentReference),
                     proposalExpiresAt = proposal.proposalExpiresAt,
                     recurrence = proposal.recurrence?.let {
@@ -1040,8 +1351,8 @@ class PaykitSdkService @Inject constructor(
                     acceptedPaymentEndpointIdentifiers = proposal.acceptedPaymentEndpointIdentifiers,
                     paymentEndpoints = null,
                     requiredAppId = "bitkit",
-                    conversion = null,
-                    paymentDeadline = null,
+                    conversion = proposal.conversion,
+                    paymentDeadline = proposal.paymentDeadline,
                     metadata = PrivateJsonObject(proposal.metadataJson),
                 )
                 completeSdkCall { handle.proposePaymentRequest(counterparty, terms) }
@@ -1052,35 +1363,40 @@ class PaykitSdkService @Inject constructor(
     suspend fun acceptPaymentRequest(
         counterparty: String,
         paymentRequestId: String,
+        expectedProposalStreamItemId: ULong,
     ): PaymentRequestRecord {
         isSetup.await()
-        return operationLock.withLock(Priority.Interactive) {
+        return measuredOperation("acceptPaymentRequest", Priority.Interactive) {
             withStateRevisionTracking { handle ->
-                completeSdkCall { handle.claimAndAcceptPaymentRequest(counterparty, paymentRequestId) }
+                completeSdkCall {
+                    handle.claimAndAcceptPaymentRequest(counterparty, paymentRequestId, expectedProposalStreamItemId)
+                }
             }
         }
     }
 
     suspend fun claimPaymentRequestForExecution(counterparty: String, paymentRequestId: String): PaymentRequestRecord {
         isSetup.await()
-        return operationLock.withLock(Priority.Interactive) {
+        return measuredOperation("claimPaymentRequestForExecution", Priority.Interactive) {
             withStateRevisionTracking {
                 completeSdkCall { it.claimPaymentRequestForExecution(counterparty, paymentRequestId) }
             }
         }
     }
 
-    @Suppress("LongParameterList")
-    suspend fun submitPaymentProof(
+    internal suspend fun submitPaymentProof(
         counterparty: String,
         paymentRequestId: String,
         paymentAppId: String,
         paymentEndpointIdentifier: String,
         proofJson: String,
         billingPeriod: PaykitBillingPeriod? = null,
+        conversionQuoteId: String? = null,
+        allowanceId: String? = null,
+        priority: Priority = Priority.Ordered,
     ): PaymentRequestRecord {
         isSetup.await()
-        return operationLock.withLock {
+        return measuredOperation("submitPaymentProof", priority) {
             withStateRevisionTracking { handle ->
                 completeSdkCall {
                     handle.submitPaymentProof(
@@ -1090,12 +1406,194 @@ class PaykitSdkService @Inject constructor(
                             billingPeriod = billingPeriod?.sdkValue,
                             paymentAppId = paymentAppId,
                             paymentEndpointIdentifier = paymentEndpointIdentifier,
-                            allowanceId = null,
-                            conversionQuoteId = null,
+                            allowanceId = allowanceId,
+                            conversionQuoteId = conversionQuoteId,
                             proof = PrivateJsonObject(proofJson),
                         ),
                     )
                 }
+            }
+        }
+    }
+
+    /**
+     * Byte length of the Payment Proof Event Message [submitPaymentProof] would queue for these values. The SDK builds
+     * it with the code it queues with, so a payer can check it against [MAX_MESSAGE_BYTES] before paying.
+     */
+    fun paymentProofEventLength(
+        paymentReference: String,
+        paymentAppId: String,
+        paymentEndpointIdentifier: String,
+        proofJson: String,
+        billingPeriod: PaykitBillingPeriod? = null,
+        conversionQuoteId: String? = null,
+        allowanceId: String? = null,
+    ): UInt = PaymentReference(paymentReference).use { reference ->
+        PaymentProofSubmission(
+            billingPeriod = billingPeriod?.sdkValue,
+            paymentAppId = paymentAppId,
+            paymentEndpointIdentifier = paymentEndpointIdentifier,
+            allowanceId = allowanceId,
+            conversionQuoteId = conversionQuoteId,
+            proof = PrivateJsonObject(proofJson),
+        ).use { submission ->
+            paymentProofEventLen(localAppId = "bitkit", paymentReference = reference, submission = submission)
+        }
+    }
+
+    suspend fun listAllowances(filter: AllowanceFilter): List<AllowanceRecord> {
+        isSetup.await()
+        return operationLock.withLock(Priority.Background) {
+            withPaykitKey { completeSdkCall { it.listAllowances(filter) } }
+        }
+    }
+
+    suspend fun proposeAllowance(
+        counterparty: String,
+        localRole: AllowanceLocalRole,
+        terms: AllowanceTerms,
+    ): AllowanceRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.proposeAllowance(counterparty, localRole, terms) }
+            }
+        }
+    }
+
+    suspend fun acceptAllowance(
+        counterparty: String,
+        allowanceId: String,
+        expectedProposalStreamItemId: ULong,
+        admit: suspend () -> Unit,
+    ): AllowanceRecord {
+        isSetup.await()
+        return operationLock.withLock(Priority.Interactive) {
+            withStateRevisionTracking(beforeOperation = admit) { handle ->
+                completeSdkCall { handle.acceptAllowance(counterparty, allowanceId, expectedProposalStreamItemId) }
+            }
+        }
+    }
+
+    suspend fun rejectAllowance(
+        counterparty: String,
+        allowanceId: String,
+    ): AllowanceRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.rejectAllowance(counterparty, allowanceId) }
+            }
+        }
+    }
+
+    suspend fun endAllowance(
+        counterparty: String,
+        allowanceId: String,
+    ): AllowanceRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.endAllowance(counterparty, allowanceId) }
+            }
+        }
+    }
+
+    suspend fun allowanceAccountingState(): AllowanceAccountingState? {
+        isSetup.await()
+        return operationLock.withLock {
+            withPaykitKey { completeSdkCall { it.allowanceAccountingState() } }
+        }
+    }
+
+    suspend fun reconcileAllowanceAccounting(
+        reconciliation: AllowanceAccountingReconciliation,
+    ): AllowanceAccountingState {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.reconcileAllowanceAccounting(reconciliation) }
+            }
+        }
+    }
+
+    suspend fun evaluateAllowanceCandidates(
+        scope: PaymentRequestScope,
+        trustedTime: String,
+    ): List<AllowanceCandidate> {
+        isSetup.await()
+        return operationLock.withLock {
+            withPaykitKey { completeSdkCall { it.evaluateAllowanceCandidates(scope, trustedTime) } }
+        }
+    }
+
+    /** [admit] runs under the SDK lock right before the acceptance, after any wait for the lock, and may refuse it. */
+    suspend fun acceptPaymentRequestAutomatically(
+        scope: PaymentRequestScope,
+        selection: AllowanceSelectionInput,
+        checks: PaymentExecutionChecks,
+        admit: suspend () -> Unit = {},
+    ): AllowanceAssociationRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            admit()
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.acceptPaymentRequestAutomatically(scope, selection, checks) }
+            }
+        }
+    }
+
+    suspend fun reserveAutomaticPayment(
+        occurrence: PaymentOccurrence,
+        expectedAssociationRevision: ULong,
+        checks: PaymentExecutionChecks,
+    ): PaymentAttemptDecision {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.reserveAutomaticPayment(occurrence, expectedAssociationRevision, checks) }
+            }
+        }
+    }
+
+    suspend fun reserveManualPayment(
+        occurrence: PaymentOccurrence,
+        checks: PaymentExecutionChecks,
+    ): PaymentAttemptDecision {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.reserveManualPayment(occurrence, checks) }
+            }
+        }
+    }
+
+    suspend fun beginPaymentExecution(
+        attemptId: String,
+        checks: PaymentExecutionChecks,
+    ): PaymentAttemptDecision {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.beginPaymentExecution(attemptId, checks) }
+            }
+        }
+    }
+
+    suspend fun recordPaymentOutcome(report: PaymentOutcomeReport): PaymentAttemptRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.recordPaymentOutcome(report) }
+            }
+        }
+    }
+
+    suspend fun markPaymentManualOnly(occurrence: PaymentOccurrence): PaymentOccurrenceRecord {
+        isSetup.await()
+        return operationLock.withLock {
+            withStateRevisionTracking { handle ->
+                completeSdkCall { handle.markPaymentManualOnly(occurrence) }
             }
         }
     }
@@ -1131,7 +1629,28 @@ class PaykitSdkService @Inject constructor(
     internal suspend fun linkedPeers(priority: Priority): List<LinkedPeerRecord> {
         isSetup.await()
         return operationLock.withLock(priority) {
-            withPaykitKey { completeSdkCall { it.linkedPeers() } }
+            checkRefreshAdmission(priority)
+            withPaykitKey { handle ->
+                retryContendedRead {
+                    checkRefreshAdmission(priority)
+                    handle.linkedPeers()
+                }
+            }
+        }
+    }
+
+    internal suspend fun privateMessageSchedulingSnapshot(
+        priority: Priority = Priority.Ordered,
+    ): PrivateMessageSchedulingSnapshot {
+        isSetup.await()
+        return operationLock.withLock(priority) {
+            checkRefreshAdmission(priority)
+            withPaykitKey { handle ->
+                retryContendedRead {
+                    checkRefreshAdmission(priority)
+                    handle.privateMessageSchedulingSnapshot()
+                }
+            }
         }
     }
 
@@ -1176,9 +1695,9 @@ class PaykitSdkService @Inject constructor(
     ): PaykitPreparedPrivateContactPayment {
         isSetup.await()
         val prepared = operationLock.withLock(PaykitSdkOperationLock.Priority.Interactive) {
-            withStateRevisionTracking {
+            withStateRevisionTracking { handle ->
                 completeSdkCall {
-                    it.prepareAndResolvePrivatePaymentRequest(
+                    handle.prepareAndResolvePrivatePaymentRequest(
                         counterparty,
                         paymentRequestId,
                         afterPrivatePaymentListVersion,
@@ -1202,6 +1721,18 @@ class PaykitSdkService @Inject constructor(
             result
         }
         return resolution.toPaykitPublicContactPaymentResolution()
+    }
+
+    /**
+     * Returns whether [counterparty] publishes a Paykit Noise key authorization, which a private payment path
+     * requires. Returns false only when the record is missing; any other lookup failure is thrown.
+     */
+    suspend fun hasPaykitNoiseKeyAuthorization(counterparty: String): Boolean = publicRead { handle ->
+        val hasAuthorization = runSuspendCatching { handle.paykitNoiseKeyAuthorization(counterparty) }
+            .map { true }
+            .getOrElse { if (it is PaykitException.NotFound) false else throw it }
+        check(sdk === handle) { "Paykit runtime changed while checking the Noise key authorization" }
+        hasAuthorization
     }
 
     private fun PrivateContactPaymentResolution.toPaykitPrivateContactPaymentResolution() =
@@ -1229,17 +1760,18 @@ class PaykitSdkService @Inject constructor(
             },
         )
 
-    suspend fun exportBackupState(): String {
+    internal suspend fun exportBackupState(priority: Priority = Priority.Background): PaykitSdkBackupExport {
         isSetup.await()
         val generation = runtimeGeneration
         return operationLock.withoutLock {
-            var backup: String?
+            var backup: PaykitSdkBackupExport?
             do {
-                isPaymentSubmissionActive.first { !it }
-                backup = operationLock.withLock(Priority.Background) {
+                if (priority == Priority.Background) isPaymentSubmissionActive.first { !it }
+                backup = operationLock.withLock(priority) {
                     check(runtimeGeneration == generation) { "Paykit runtime changed before backup export" }
-                    if (isPaymentSubmissionActive.value) return@withLock null
-                    withPaykitKey { completeSdkCall { it.exportBackupString() } }
+                    if (priority == Priority.Background && isPaymentSubmissionActive.value) return@withLock null
+                    val state = withPaykitKey { completeSdkCall { it.exportBackupString() } }
+                    PaykitSdkBackupExport(state, backupStateVersion.value)
                 }
             } while (backup == null)
             backup
@@ -1396,7 +1928,7 @@ class PaykitSdkService @Inject constructor(
         return PaykitAppCapabilities(
             privatePayments = hasPrivatePaymentAccess,
             paymentRequests = hasPrivatePaymentAccess,
-            receipts = false,
+            receipts = hasPrivatePaymentAccess,
             outgoingPayments = true,
         )
     }
@@ -1405,8 +1937,34 @@ class PaykitSdkService @Inject constructor(
         _backupStateVersion.update { it + 1 }
     }
 
+    private suspend fun <T> measuredOperation(
+        name: String,
+        priority: Priority = Priority.Ordered,
+        operation: suspend () -> T,
+    ): T {
+        val trace = UUID.randomUUID()
+        val started = TimeSource.Monotonic.markNow()
+        return operationLock.withLock(priority) {
+            val queue = started.elapsedNow()
+            val admitted = TimeSource.Monotonic.markNow()
+            try {
+                operation()
+            } finally {
+                if (BuildConfig.DEBUG) {
+                    Logger.debug(
+                        "Finished Paykit operation '$name' trace='$trace' " +
+                            "queue='$queue' work='${admitted.elapsedNow()}'",
+                        context = TAG,
+                    )
+                }
+            }
+        }
+    }
+
     private suspend fun <T> withPaykitKey(block: suspend (PaykitSdk) -> T): T {
+        val started = TimeSource.Monotonic.markNow()
         refreshPaykitKey()
+        if (BuildConfig.DEBUG) Logger.debug("Prepared Paykit key duration='${started.elapsedNow()}'", context = TAG)
         return runSuspendCatching { block(handle()) }
             .onFailure(::invalidatePaykitKeyIfNeeded)
             .getOrThrow()
@@ -1418,25 +1976,49 @@ class PaykitSdkService @Inject constructor(
         cachedBackupState = null
     }
 
-    private suspend fun <T> withStateRevisionTracking(block: suspend (PaykitSdk) -> T): T = withPaykitKey { handle ->
-        withPaykitBackupStateTracking(
-            readRevision = {
+    internal fun checkRefreshAdmission(priority: Priority) {
+        val reviewing = synchronized(paymentReviews) { paymentReviews.isNotEmpty() }
+        if (priority == Priority.Background && (isPaymentSubmissionActive.value || reviewing)) {
+            throw PaykitPaymentRequestError.OperationInProgress
+        }
+    }
+
+    private suspend fun <T> withStateRevisionTracking(
+        beforeOperation: suspend () -> Unit = {},
+        block: suspend (PaykitSdk) -> T,
+    ): T = withPaykitKey { handle ->
+        withStateRevisionTracking(handle, beforeOperation) { block(handle) }
+    }
+
+    private suspend fun <T> withStateRevisionTracking(
+        handle: PaykitSdk,
+        beforeOperation: suspend () -> Unit,
+        block: suspend () -> T,
+    ): T = withPaykitBackupStateTracking(
+        readRevision = {
+            val started = TimeSource.Monotonic.markNow()
+            try {
                 runSuspendCatching { completeSdkCall { handle.backupStateRevision() } }
                     .onFailure(::invalidatePaykitKeyIfNeeded)
                     .getOrThrow()
-            },
-            readStateRevision = { handle.stateRevision() },
-            readObservedSnapshot = {
-                handle.observedBackupStateRevision()?.let {
-                    PaykitBackupStateSnapshot(it.stateRevision, it.backupRevision)
+            } finally {
+                if (BuildConfig.DEBUG) {
+                    Logger.debug("Read Paykit backup revision duration='${started.elapsedNow()}'", context = TAG)
                 }
-            },
-            cachedSnapshot = cachedBackupState,
-            onSnapshot = { cachedBackupState = it },
-            onChange = ::notifyBackupStateChanged,
-        ) {
-            block(handle)
-        }
+            }
+        },
+        readStateRevision = { handle.stateRevision() },
+        readObservedSnapshot = {
+            handle.observedBackupStateRevision()?.let {
+                PaykitBackupStateSnapshot(it.stateRevision, it.backupRevision)
+            }
+        },
+        cachedSnapshot = cachedBackupState,
+        onSnapshot = { cachedBackupState = it },
+        onChange = ::notifyBackupStateChanged,
+        beforeOperation = beforeOperation,
+    ) {
+        block()
     }
 
     private suspend fun handle(): PaykitSdk = handleMutex.withLock {
@@ -1451,6 +2033,13 @@ class PaykitSdkService @Inject constructor(
         currentCoroutineContext().ensureActive()
         return result.getOrThrow()
     }
+
+    private suspend fun <T> retryContendedRead(operation: suspend () -> T): T =
+        runSuspendCatching { completeSdkCall(operation) }.getOrElse {
+            if (it !is PaykitException.SharedStateBusy) throw it
+            delay(SHARED_STATE_READ_RETRY_DELAY)
+            completeSdkCall(operation)
+        }
 
     /**
      * Runs [block] on the SDK instance without [operationLock]. [block] may only call unauthenticated public
@@ -1489,6 +2078,10 @@ class PaykitSdkService @Inject constructor(
 
     private fun bootstrap() = cachedBootstrap
 
+    private fun ensurePlatformSetup() {
+        if (!isSetup.isCompleted || setupFailed) platformInitializer()
+    }
+
     private fun approvalBootstrap(authUrl: String, approvedClientId: String): PubkySessionBootstrap {
         val requestClientId = parsePubkyAuthUrl(authUrl).clientId.orEmpty()
         return PubkySessionBootstrap.withPubkyClientConfig(
@@ -1499,6 +2092,7 @@ class PaykitSdkService @Inject constructor(
 
     private fun resetRuntime() {
         runtimeGeneration++
+        publicEndpointEpoch.incrementAndGet()
         sdk = null
         cachedPaykitKey = null
         cachedBackupState = null
@@ -1506,6 +2100,9 @@ class PaykitSdkService @Inject constructor(
 
     companion object {
         private const val TAG = "PaykitSdkService"
+
+        /** Maximum plaintext size accepted by Paykit's pubky-noise transport. */
+        const val MAX_MESSAGE_BYTES = 1000
 
         /** Minimum delay between successful identity republications. */
         private val IDENTITY_REPUBLISH_INTERVAL = 30.minutes
@@ -1518,6 +2115,9 @@ class PaykitSdkService @Inject constructor(
 
         /** Maximum time identity maintenance may delay its caller. */
         private val IDENTITY_REPUBLISH_WAIT_TIMEOUT = 5.seconds
+
+        /** Delay before the single retry of a contended shared state read. */
+        private val SHARED_STATE_READ_RETRY_DELAY = 250.milliseconds
 
         /** Maximum duration of a public payment-request capability lookup. */
         private val PAYMENT_REQUEST_DISCOVERY_TIMEOUT = 5.seconds
@@ -1559,7 +2159,8 @@ private data class PaykitKeyGeneration(val publicKey: String, val generation: UL
 
 internal data class PaykitBackupStateSnapshot(val stateRevision: String, val backupRevision: String)
 
-@Suppress("LongParameterList")
+internal data class PaykitSdkBackupExport(val state: String, val version: Long)
+
 internal suspend fun <T> withPaykitBackupStateTracking(
     readRevision: suspend () -> String,
     readStateRevision: () -> String? = { null },
@@ -1567,10 +2168,12 @@ internal suspend fun <T> withPaykitBackupStateTracking(
     cachedSnapshot: PaykitBackupStateSnapshot? = null,
     onSnapshot: (PaykitBackupStateSnapshot?) -> Unit = {},
     onChange: () -> Unit,
+    beforeOperation: suspend () -> Unit = {},
     operation: suspend () -> T,
 ): T {
     val previousRevision = cachedSnapshot?.backupRevision
         ?: runSuspendCatching { readRevision() }.getOrNull()
+    beforeOperation()
     var succeeded = false
     return try {
         operation().also { succeeded = true }
@@ -1793,3 +2396,6 @@ internal fun <T> paykitStorageCallback(code: String, operation: () -> T): T =
         if (it is PaykitException) throw it
         throw PaykitException.Storage(code = code, context = "Platform Paykit storage operation failed")
     }
+
+/** The signed-in identity changed before a profile write, so it wrote nothing. */
+class PubkyProfileIdentityChangedError : AppError("Pubky identity changed before the profile write")

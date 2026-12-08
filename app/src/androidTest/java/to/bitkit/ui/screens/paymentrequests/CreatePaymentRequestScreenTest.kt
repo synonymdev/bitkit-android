@@ -2,42 +2,51 @@
 
 package to.bitkit.ui.screens.paymentrequests
 
+import android.os.SystemClock
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.v2.createComposeRule
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.synonym.paykit.PaymentRequestLifecycleState
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Rule
 import org.junit.Test
-import to.bitkit.models.BITCOIN_SYMBOL
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
-import to.bitkit.models.USD_SYMBOL
 import to.bitkit.repositories.AmountInputHandler
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.PaykitBillingPeriod
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.repositories.PaykitPaymentRequestDeliveryStatus
 import to.bitkit.repositories.PaykitPaymentRequestDirection
 import to.bitkit.repositories.PaykitPaymentRequestDraft
 import to.bitkit.repositories.PaykitPaymentRequestTarget
+import to.bitkit.repositories.PaykitPaymentRequestTargetsStatus
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.AmountInputViewModel
+import kotlin.test.assertEquals
 import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
-import kotlin.test.assertEquals
 
 @ComposeUi
 class CreatePaymentRequestScreenTest {
@@ -63,6 +72,52 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestExpiryWeek").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestNumberPad").assertDoesNotExist()
+    }
+
+    @Test
+    fun acceptedMethodsCanBeRemovedIndependentlyAndRequireASelection() {
+        var submitted: PaykitPaymentRequestDraft? = null
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestDetailsContent(
+                    initialDraft = draft,
+                    availableMethods = persistentListOf(
+                        MethodId.P2wpkh.rawValue,
+                        MethodId.Bolt11.rawValue,
+                        MethodId.UsdtArbitrum.rawValue
+                    ),
+                    contact = PubkyProfile.placeholder(target.publicKey),
+                    isCreating = false,
+                    onBack = {},
+                    onEditAmount = {},
+                    onSend = { submitted = it },
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-savings")
+            .performScrollTo().assertIsSelected().performClick()
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").assertIsSelected()
+        composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
+        assertEquals(
+            listOf(MethodId.Bolt11.rawValue, MethodId.UsdtArbitrum.rawValue),
+            submitted?.acceptedPaymentEndpointIdentifiers
+        )
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-spending").performClick().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").assertIsSelected()
+        SystemClock.sleep(600)
+        composeTestRule.onNodeWithTag("PaymentRequestSend").performClick()
+        assertEquals(listOf(MethodId.UsdtArbitrum.rawValue), submitted?.acceptedPaymentEndpointIdentifiers)
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-usdt").performClick().assertIsNotSelected()
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsNotEnabled()
+        // Chip clicks use a 500 ms real-clock debounce, independent of the Compose test clock.
+        SystemClock.sleep(600)
+        composeTestRule.onNodeWithTag("PaymentRequestAccept-savings").performClick().assertIsSelected()
+        SystemClock.sleep(600)
+        composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsEnabled().performClick()
+        assertEquals(
+            listOf(MethodId.P2wpkh.rawValue),
+            submitted?.acceptedPaymentEndpointIdentifiers
+        )
     }
 
     @Test
@@ -95,11 +150,39 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestNumberPad").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestAmountContinue").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestNote").assertDoesNotExist()
-        composeTestRule.onAllNodesWithText(USD_SYMBOL, substring = true, useUnmergedTree = true).assertCountEquals(1)
+        val unitButton = composeTestRule.onNodeWithTag("PaymentRequestAmountUnit", useUnmergedTree = true)
+        unitButton.assert(hasAnyDescendant(hasText("BITCOIN"))).performClick()
+        unitButton.assert(hasAnyDescendant(hasText("USD")))
+        composeTestRule.runOnIdle { assertEquals(PrimaryDisplay.FIAT, currencies.primaryDisplay) }
+    }
 
-        composeTestRule.onNodeWithTag("PaymentRequestAmountUnit").performClick()
+    @Test
+    fun recipientShowsLoadingUntilDiscoveryFinishes() {
+        var status by mutableStateOf(PaykitPaymentRequestTargetsStatus.Loading)
+        composeTestRule.setContent {
+            AppThemeSurface {
+                PaymentRequestRecipientContent(
+                    targets = persistentListOf(),
+                    targetsStatus = status,
+                    contacts = persistentListOf(),
+                    onBack = {},
+                    onPaste = { "" },
+                    onSelected = {},
+                )
+            }
+        }
 
-        composeTestRule.onAllNodesWithText(BITCOIN_SYMBOL, substring = true, useUnmergedTree = true).assertCountEquals(1)
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientLoading").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientUnavailable").assertDoesNotExist()
+
+        status = PaykitPaymentRequestTargetsStatus.Failed
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientFailed").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("PaymentRequestRecipientLoading").assertDoesNotExist()
+
+        status = PaykitPaymentRequestTargetsStatus.Loaded
+        composeTestRule.onNodeWithText(
+            "Payment requests can only be sent to a saved contact with a private connection."
+        ).assertIsDisplayed()
     }
 
     @Test
@@ -109,6 +192,7 @@ class CreatePaymentRequestScreenTest {
             AppThemeSurface {
                 PaymentRequestRecipientContent(
                     targets = persistentListOf(target),
+                    targetsStatus = PaykitPaymentRequestTargetsStatus.Loaded,
                     contacts = persistentListOf(PubkyProfile.placeholder(target.publicKey)),
                     onBack = {},
                     onPaste = { target.publicKey },
@@ -214,7 +298,7 @@ class CreatePaymentRequestScreenTest {
     }
 
     private val draft = PaykitPaymentRequestDraft(
-        amountSats = 25_000uL,
+        amount = PaykitAmount(PaykitAsset.BTC, 25_000uL),
         note = "Dinner",
         expiresAt = Instant.parse("2027-01-15T09:00:00Z"),
     )
@@ -226,8 +310,8 @@ class CreatePaymentRequestScreenTest {
     private val request = PaykitPaymentRequest(
         paymentRequestId = "payment-request",
         counterparty = target.publicKey,
-        amountValue = "0.00025",
-        amountSats = draft.amountSats,
+        amount = draft.amount,
+        paymentReference = "reference",
         note = draft.note,
         createdAt = Instant.parse("2027-01-15T08:00:00Z"),
         expiresAt = Instant.DISTANT_FUTURE,

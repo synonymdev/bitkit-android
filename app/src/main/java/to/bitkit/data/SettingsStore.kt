@@ -1,6 +1,7 @@
 package to.bitkit.data
 
 import android.content.Context
+import androidx.datastore.core.DataMigration
 import androidx.datastore.core.DataStore
 import androidx.datastore.dataStore
 import androidx.datastore.preferences.core.Preferences
@@ -10,11 +11,15 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import to.bitkit.data.serializers.SettingsSerializer
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.CoinSelectionPreference
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
@@ -29,12 +34,15 @@ import javax.inject.Singleton
 private val Context.settingsDataStore: DataStore<SettingsData> by dataStore(
     fileName = "settings.json",
     serializer = SettingsSerializer,
+    produceMigrations = { listOf(PaykitSharingMigration) },
 )
 
-private val Context.localSettingsDataStore: DataStore<Preferences> by preferencesDataStore("local_settings")
+private val Context.localSettingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "local_settings",
+    produceMigrations = { listOf(PaykitUiResetMigration) },
+)
 
 @Singleton
-@Suppress("TooManyFunctions")
 class SettingsStore @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
@@ -43,6 +51,12 @@ class SettingsStore @Inject constructor(
 
     val data: Flow<SettingsData> = store.data
     val isPaykitEnabled: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
+
+    /** Only the Dev Settings switch stores a value, and it counts only while dev mode is on. */
+    val areAllowancesEnabled: Flow<Boolean> = combine(
+        store.data.map { it.isDevModeEnabled },
+        localStore.data.map { it[ALLOWANCES_ENABLED_KEY] },
+    ) { isDevModeEnabled, override -> PaykitFeatureFlags.areAllowancesEnabled(isDevModeEnabled, override) }
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false
     }
@@ -58,6 +72,8 @@ class SettingsStore @Inject constructor(
                 .copy(ignoresSwitchUnitToast = false, ignoresHideBalanceToast = false)
                 .withDefaultPaykitPaymentMethods()
                 .withRequiredNativeSegwitMonitoring()
+                .withPublicSharingDisabledForRestore()
+                .withRetiredElectrumServerReplaced()
             store.updateData { current ->
                 // The received-sheet hold is armed before the backup is read, so it has to survive the
                 // settings the backup brings with it - otherwise the replayed history raises sheets.
@@ -76,7 +92,7 @@ class SettingsStore @Inject constructor(
         }
 
     suspend fun update(transform: (SettingsData) -> SettingsData) {
-        store.updateData { transform(it).withRequiredNativeSegwitMonitoring() }
+        store.updateData { transform(it).withRequiredNativeSegwitMonitoring().withRetiredElectrumServerReplaced() }
     }
 
     suspend fun switchBalanceUnit(): BalanceUnitSwitch? {
@@ -109,6 +125,12 @@ class SettingsStore @Inject constructor(
         localStore.edit { it[PAYKIT_ENABLED_KEY] = value }
     }
 
+    suspend fun setAreAllowancesEnabled(value: Boolean) {
+        localStore.edit { it[ALLOWANCES_ENABLED_KEY] = value }
+    }
+
+    internal suspend fun isPaykitUiResetDone() = localStore.data.first()[PaykitUiResetMigration.MIGRATED_KEY] == true
+
     suspend fun setPubkyProfileSetupPending(value: Boolean) {
         localStore.edit { it[PUBKY_PROFILE_SETUP_PENDING_KEY] = value }
     }
@@ -139,8 +161,11 @@ class SettingsStore @Inject constructor(
     }
 
     suspend fun reset() {
-        store.updateData { SettingsData() }
-        localStore.edit { it.clear() }
+        store.updateData { SettingsData(hasIndependentPaykitSharing = true) }
+        localStore.edit {
+            it.clear()
+            it[PaykitUiResetMigration.MIGRATED_KEY] = true
+        }
         restoredMonitoredTypesFromBackup = false
         Logger.info("Deleted all user settings data.")
     }
@@ -148,10 +173,37 @@ class SettingsStore @Inject constructor(
     companion object {
         private const val TAG = "SettingsStore"
         private const val MAX_LAST_USED_TAGS = 10
-        private val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
+        internal val PAYKIT_ENABLED_KEY = booleanPreferencesKey("paykit_enabled")
+        private val ALLOWANCES_ENABLED_KEY = booleanPreferencesKey("allowances_enabled")
         private val PUBKY_PROFILE_SETUP_PENDING_KEY = booleanPreferencesKey("pubky_profile_setup_pending")
         private val SUBSCRIPTION_CLOCK_OFFSET_DAYS_KEY = intPreferencesKey("subscription_clock_offset_days")
     }
+}
+
+/**
+ * Shows Paykit to every wallet once, now that it is public. A stored off came from the Dev Settings switch
+ * on 2.x or 3.0.x and hid the profile and contacts. Like the Dev Settings "Enable", this only clears the flag;
+ * later Dev Settings changes stay.
+ */
+internal object PaykitUiResetMigration : DataMigration<Preferences> {
+    val MIGRATED_KEY = booleanPreferencesKey("paykit_ui_reset_v1")
+
+    override suspend fun shouldMigrate(currentData: Preferences) = currentData[MIGRATED_KEY] != true
+
+    override suspend fun migrate(currentData: Preferences): Preferences = currentData.toMutablePreferences().apply {
+        remove(SettingsStore.PAYKIT_ENABLED_KEY)
+        this[MIGRATED_KEY] = true
+    }.toPreferences()
+
+    override suspend fun cleanUp() = Unit
+}
+
+internal object PaykitSharingMigration : DataMigration<SettingsData> {
+    override suspend fun shouldMigrate(currentData: SettingsData) = !currentData.hasIndependentPaykitSharing
+
+    override suspend fun migrate(currentData: SettingsData) = currentData.withIndependentPaykitSharing()
+
+    override suspend fun cleanUp() = Unit
 }
 
 @Serializable
@@ -169,26 +221,31 @@ data class SettingsData(
     val hasSeenProfileIntro: Boolean = false,
     val hasSeenContactsIntro: Boolean = false,
     val hasConfirmedPublicPaykitEndpoints: Boolean = false,
+    val hasIndependentPaykitSharing: Boolean = false,
+    val legacyPublicAddressQuarantinePending: Boolean = false,
     val sharesPublicPaykitEndpoints: Boolean = false,
     val sharesPrivatePaykitEndpoints: Boolean = false,
     val publicPaykitCleanupPending: Boolean = false,
     val publicPaykitLightningEnabled: Boolean = true,
     val publicPaykitOnchainEnabled: Boolean = true,
+    val publicPaykitUsdtEnabled: Boolean = true,
+    val usdtPreference: UsdtPreference = UsdtPreference.UNDECIDED,
+    val hasSeenUsdtIntro: Boolean = false,
     val publicPaykitBolt11: String = "",
     val publicPaykitBolt11PaymentHash: String = "",
     val publicPaykitBolt11ExpiresAtMillis: Long = 0,
     val quickPayIntroSeen: Boolean = false,
+    val nfcIntroSeen: Boolean = false,
+    val isNearbyPaymentsEnabled: Boolean = true,
     val bgPaymentsIntroSeen: Boolean = false,
     val isQuickPayEnabled: Boolean = false,
     val quickPayAmount: Int = 5,
     val quickPayDailyLimitMultiplier: Int = 5,
-    val lightningSetupStep: Int = 0,
     val isPinEnabled: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isPinForPaymentsEnabled: Boolean = false,
     val isDevModeEnabled: Boolean = Env.isDebug,
     val disableAllToasts: Boolean = false,
-    val isSavingsSwapEnabled: Boolean = false,
     val showWidgets: Boolean = true,
     val lastUsedTags: List<String> = emptyList(),
     val enableSwipeToHideBalance: Boolean = true,
@@ -248,8 +305,30 @@ fun SettingsData.resetPin() = this.copy(
     isBiometricEnabled = false,
 )
 
-fun SettingsData.areContactPaymentsEnabled(): Boolean =
-    sharesPublicPaykitEndpoints || sharesPrivatePaykitEndpoints
+/** Whether payments must pass the PIN or biometric check before they are sent. */
+val SettingsData.requiresPaymentAuth: Boolean
+    get() = isPinEnabled && isPinForPaymentsEnabled
+
+fun SettingsData.withIndependentPaykitSharing(): SettingsData {
+    if (hasIndependentPaykitSharing) return this
+    val hadPublicState = hasPublicPaykitPublicationState()
+    return copy(
+        hasIndependentPaykitSharing = true,
+        hasConfirmedPublicPaykitEndpoints = false,
+        sharesPublicPaykitEndpoints = false,
+        publicPaykitCleanupPending = publicPaykitCleanupPending || hadPublicState,
+        legacyPublicAddressQuarantinePending = legacyPublicAddressQuarantinePending || hadPublicState,
+    )
+}
+
+fun SettingsData.withPublicSharingDisabledForRestore(): SettingsData {
+    val migrated = withIndependentPaykitSharing()
+    return migrated.copy(
+        hasConfirmedPublicPaykitEndpoints = false,
+        sharesPublicPaykitEndpoints = false,
+        publicPaykitCleanupPending = migrated.publicPaykitCleanupPending || hasPublicPaykitPublicationState(),
+    )
+}
 
 fun SettingsData.withDefaultPaykitPaymentMethods() = copy(
     publicPaykitLightningEnabled = true,
@@ -259,6 +338,28 @@ fun SettingsData.withDefaultPaykitPaymentMethods() = copy(
 fun SettingsData.withRequiredNativeSegwitMonitoring() = copy(
     addressTypesToMonitor = (addressTypesToMonitor + DEFAULT_ADDRESS_TYPE_STRING).distinct(),
 )
+
+/**
+ * Mainnet servers Bitkit used to ship as its default. Both fail TLS now (expired and self-signed certificates), so the
+ * node never starts on them. A wallet carries one only because an older build or a backup stored the default of its
+ * time, so they are replaced with the current default. Any other server, including a custom one, is kept.
+ */
+internal val RETIRED_DEFAULT_ELECTRUM_SERVERS = setOf(
+    "ssl://fulcrum.bitkit.blocktank.to:8900",
+    "ssl://35.187.18.233:8900",
+)
+
+/** Returns the current default for a retired default server URL, and [url] unchanged otherwise. */
+fun replaceRetiredElectrumServer(url: String): String {
+    if (url.trim().lowercase() !in RETIRED_DEFAULT_ELECTRUM_SERVERS) return url
+    Logger.info("Replacing retired default Electrum server '$url' with the current default", context = "SettingsStore")
+    return Env.electrumServerUrl
+}
+
+fun SettingsData.withRetiredElectrumServerReplaced(): SettingsData {
+    val replaced = replaceRetiredElectrumServer(electrumServer)
+    return if (replaced == electrumServer) this else copy(electrumServer = replaced)
+}
 
 fun SettingsData.hasPublicPaykitPublicationState(): Boolean =
     hasConfirmedPublicPaykitEndpoints ||
@@ -281,3 +382,18 @@ fun SettingsData.paykitDisabled(markPublicCleanupPending: Boolean = false) = cop
     publicPaykitBolt11PaymentHash = "",
     publicPaykitBolt11ExpiresAtMillis = 0,
 )
+
+@Serializable
+enum class UsdtPreference {
+    @SerialName("undecided")
+    UNDECIDED,
+
+    @SerialName("disabled")
+    DISABLED,
+
+    @SerialName("enabled")
+    ENABLED,
+}
+
+val SettingsData.isUsdtEnabled: Boolean
+    get() = Env.isUsdtEnabled && usdtPreference == UsdtPreference.ENABLED

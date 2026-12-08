@@ -17,19 +17,25 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.models.PROFILE_NAME_MAX_LENGTH
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
+import to.bitkit.models.takeCodePoints
+import to.bitkit.repositories.ContactPaymentSettingsRepo
+import to.bitkit.repositories.PubkyProfileChangedError
+import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.ui.utils.profileErrorDescription
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
-@Suppress("TooManyFunctions")
 @HiltViewModel
 class CreateProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "CreateProfileViewModel"
@@ -102,7 +108,7 @@ class CreateProfileViewModel @Inject constructor(
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),
-                    description = error.message,
+                    description = error.profileErrorDescription(context),
                 )
             }
     }
@@ -126,7 +132,7 @@ class CreateProfileViewModel @Inject constructor(
     }
 
     fun onNameChange(name: String) {
-        _uiState.update { it.copy(name = name) }
+        _uiState.update { it.copy(name = name.takeCodePoints(PROFILE_NAME_MAX_LENGTH)) }
     }
 
     fun onBioChange(bio: String) {
@@ -195,17 +201,36 @@ class CreateProfileViewModel @Inject constructor(
                 avatarBytes = state.avatarBytes,
             ).onSuccess {
                 _uiState.update { it.copy(isSaving = false) }
-                _effects.emit(CreateProfileEffect.CreateSuccess)
+                completeCreate()
             }.onFailure {
-                Logger.error("Failed to create identity", it, context = TAG)
                 _uiState.update { it.copy(isSaving = false) }
+                if (it is PubkyProfileTagsNotSavedError) {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.profile__edit_tags_error),
+                    )
+                    completeCreate()
+                    return@onFailure
+                }
+                Logger.error("Failed to create identity", it, context = TAG)
+                val changed = it is PubkyProfileChangedError
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.profile__create_error),
-                    description = it.message,
+                    description = if (changed) {
+                        context.getString(R.string.profile__edit_changed_error)
+                    } else {
+                        it.profileErrorDescription(context)
+                    },
                 )
+                if (changed) deriveAndCheckRemote()
             }
         }
+    }
+
+    private suspend fun completeCreate() {
+        contactPaymentSettingsRepo.enableForNewProfile()
+        _effects.emit(CreateProfileEffect.CreateSuccess)
     }
 }
 

@@ -7,7 +7,9 @@ import androidx.navigation.compose.ComposeNavigator
 import androidx.navigation.compose.composable
 import androidx.navigation.createGraph
 import androidx.navigation.navigation
+import androidx.navigation.toRoute
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -15,15 +17,22 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.ext.createChannelDetails
+import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.repositories.LightningState
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.navigateIfNotCurrent
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.utils.AppError
+import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.RestoreState
-import to.bitkit.viewmodels.TransferEffect
+import to.bitkit.viewmodels.TransferViewModel
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -139,6 +148,17 @@ class ContentViewTest {
     }
 
     @Test
+    fun `ordinary foreground errors preserve navigation while initialization and required recovery stay restricted`() {
+        val ordinary = ConnectionStartupFailure("offline", requiresRecovery = false)
+        val required = ConnectionStartupFailure("restore incomplete")
+        assertFalse(shouldPresentWalletRecovery(false, RestoreState.Initial, ordinary))
+        assertFalse(shouldPresentWalletRecovery(false, RestoreState.Settled, ordinary))
+        assertTrue(shouldPresentWalletRecovery(true, RestoreState.Initial, ordinary))
+        assertTrue(shouldPresentWalletRecovery(false, RestoreState.BackupFailed(1), ordinary))
+        assertTrue(shouldPresentWalletRecovery(false, RestoreState.Initial, required))
+    }
+
+    @Test
     fun `running wallet waits for backup and metadata restoration`() {
         val pendingRestores = listOf(
             RestoreState.InProgress.Wallet,
@@ -146,10 +166,11 @@ class ContentViewTest {
             RestoreState.BackupFailed(1),
         )
         for (restore in pendingRestores) {
+            assertTrue(shouldPresentWalletRecovery(false, restore, null))
             assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, restore, false))
         }
-        assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed, true))
-        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed, false))
+        assertFalse(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed(), true))
+        assertTrue(shouldFinishWalletInitialization(NodeLifecycleState.Running, RestoreState.Completed(), false))
     }
 
     @Test
@@ -172,39 +193,6 @@ class ContentViewTest {
         assertFalse(navigation.shouldNavigate(true, true, false, true))
         assertFalse(navigation.shouldNavigate(true, true, true, false))
         assertTrue(navigation.shouldNavigate(true, true, true, true))
-    }
-
-    @Test
-    fun `spending start route uses intro until seen`() {
-        assertEquals(Routes.SpendingIntro, transferSpendingStartRoute(hasSeenSpendingIntro = false))
-        assertEquals(Routes.SpendingAmount, transferSpendingStartRoute(hasSeenSpendingIntro = true))
-    }
-
-    @Test
-    fun `hardware spending start route keeps device id after intro`() {
-        val deviceId = "trezor-1"
-
-        assertEquals(Routes.SpendingIntroHw(deviceId), transferSpendingStartRoute(false, deviceId))
-        assertEquals(Routes.SpendingAmountHw(deviceId), transferSpendingStartRoute(true, deviceId))
-    }
-
-    @Test
-    fun `transfer effect destinations cover funding paid and hw signed`() {
-        assertEquals(Routes.SettingUp, transferEffectDestination(TransferEffect.OnSpendingFundingPaid))
-        assertEquals(Routes.SpendingHwSigned, transferEffectDestination(TransferEffect.OnHwTxSigned))
-        assertNull(transferEffectDestination(TransferEffect.OnQuoteReady))
-    }
-
-    @Test
-    fun `funding paid removes spending confirmation from the back stack`() {
-        val navController = transferNavController()
-        navController.navigateTo(Routes.SpendingConfirm)
-
-        navController.navigateForTransferEffect(TransferEffect.OnSpendingFundingPaid)
-        assertTrue(navController.currentDestination?.hasRoute<Routes.SettingUp>() == true)
-
-        navController.popBackStack()
-        assertFalse(navController.currentDestination?.hasRoute<Routes.SpendingConfirm>() == true)
     }
 
     @Test
@@ -231,7 +219,7 @@ class ContentViewTest {
     @Test
     fun `receive presentation key changes only between sheet presentations`() {
         val sheet = Sheet.Receive()
-        val samePresentation = sheet.copy(route = ReceiveRoute.Amount)
+        val samePresentation = sheet.copy(route = ReceiveRoute.EditInvoice)
         val nextPresentation = Sheet.Receive()
 
         assertEquals(receiveSheetPresentationKey(sheet), receiveSheetPresentationKey(samePresentation))
@@ -239,10 +227,46 @@ class ContentViewTest {
     }
 
     @Test
+    fun `savings transfer with only spark skips availability`() {
+        val navController = transferNavController()
+        val transferViewModel = mock<TransferViewModel>()
+
+        navController.navigateToTransferSavings(isSparkOnly = true, transferViewModel = transferViewModel)
+
+        verify(transferViewModel).beginSavingsTransfer()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.SavingsConfirm>() == true)
+        assertFalse(navController.currentBackStack.value.any { it.destination.hasRoute<Routes.SavingsAvailability>() })
+    }
+
+    @Test
+    fun `savings transfer with a channel opens availability`() {
+        val navController = transferNavController()
+        val transferViewModel = mock<TransferViewModel>()
+
+        navController.navigateToTransferSavings(isSparkOnly = false, transferViewModel = transferViewModel)
+
+        verify(transferViewModel, never()).beginSavingsTransfer()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.SavingsAvailability>() == true)
+    }
+
+    @Test
+    fun `spark only needs a running node with no open channel and a spark balance`() {
+        val running = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        val pending = createChannelDetails().copy(channelId = "pending", isChannelReady = false)
+        val open = createChannelDetails().copy(channelId = "open", isChannelReady = true)
+
+        assertTrue(isSparkOnly(running, 1_000uL))
+        assertTrue(isSparkOnly(running.copy(channels = persistentListOf(pending)), 1_000uL))
+        assertFalse(isSparkOnly(running.copy(channels = persistentListOf(open)), 1_000uL))
+        assertFalse(isSparkOnly(running, 0uL))
+        assertFalse(isSparkOnly(LightningState(), 1_000uL), "channels are unknown until the node runs")
+    }
+
+    @Test
     fun `savings transfer completion returns home and drops spending from back stack`() {
         val navController = transferNavController()
         navController.navigateTo(Routes.Spending)
-        navController.navigateToTransferSavingsAvailability()
+        navController.navigateTo(Routes.SavingsAvailability)
         navController.navigateTo(Routes.SavingsProgress)
 
         navController.navigateOnSavingsTransferExit()
@@ -254,7 +278,7 @@ class ContentViewTest {
     @Test
     fun `savings transfer exit leaves a screen opened on top of the flow alone`() {
         val navController = transferNavController()
-        navController.navigateToTransferSavingsAvailability()
+        navController.navigateTo(Routes.SavingsAvailability)
         navController.navigateTo(Routes.SavingsProgress)
         navController.navigateTo(Routes.Settings)
 
@@ -267,7 +291,7 @@ class ContentViewTest {
     fun `savings transfer exit does nothing once the transfer flow is gone`() {
         val navController = transferNavController()
         navController.navigateTo(Routes.Spending)
-        navController.navigateToTransferSavingsAvailability()
+        navController.navigateTo(Routes.SavingsAvailability)
         navController.navigateTo(Routes.SavingsProgress)
         navController.navigateOnSavingsTransferExit()
         navController.navigateTo(Routes.Settings)
@@ -278,17 +302,68 @@ class ContentViewTest {
     }
 
     @Test
-    fun `savings transfer exit leaves a later transfer to spending alone`() {
+    fun `savings transfer exit leaves a later transfer screen alone`() {
         val navController = transferNavController()
-        navController.navigateToTransferSavingsAvailability()
+        navController.navigateTo(Routes.SavingsAvailability)
         navController.navigateTo(Routes.SavingsProgress)
         navController.navigateOnSavingsTransferExit()
         navController.navigateTo(Routes.Spending)
-        navController.navigateTo(Routes.SpendingConfirm)
+        navController.navigateTo(Routes.Funding)
 
         navController.navigateOnSavingsTransferExit()
 
-        assertTrue(navController.currentDestination?.hasRoute<Routes.SpendingConfirm>() == true)
+        assertTrue(navController.currentDestination?.hasRoute<Routes.Funding>() == true)
+    }
+
+    @Test
+    fun `spending start route uses intro until seen`() {
+        assertEquals(Routes.SpendingIntro, transferSpendingStartRoute(hasSeenSpendingIntro = false))
+        assertEquals(Routes.SparkFundingNav, transferSpendingStartRoute(hasSeenSpendingIntro = true))
+    }
+
+    @Test
+    fun `hardware spending start route keeps the wallet id after intro`() {
+        val walletId = "trezor-1"
+
+        assertEquals(Routes.SpendingIntroHw(walletId), transferSpendingStartRoute(false, walletId))
+        assertEquals(Routes.SpendingAmountHw(walletId), transferSpendingStartRoute(true, walletId))
+    }
+
+    @Test
+    fun `funding hardware row opens the funded wallet transfer or pairing without a wallet`() {
+        assertNull(fundingHardwareRoute(emptyList(), hasSeenSpendingIntro = true))
+        val wallets = listOf(HwWalletBalance("empty", 0uL), HwWalletBalance("funded", 5_000uL))
+
+        assertEquals(Routes.SpendingAmountHw("funded"), fundingHardwareRoute(wallets, hasSeenSpendingIntro = true))
+        assertEquals(Routes.SpendingIntroHw("funded"), fundingHardwareRoute(wallets, hasSeenSpendingIntro = false))
+        val unfunded = wallets.take(1)
+        assertEquals(Routes.SpendingAmountHw("empty"), fundingHardwareRoute(unfunded, hasSeenSpendingIntro = true))
+    }
+
+    @Test
+    fun `setting up removes spending confirmation from the back stack`() {
+        val navController = transferNavController()
+        navController.navigateTo(Routes.SparkFundingNav)
+        navController.navigateTo(Routes.SpendingConfirm)
+
+        navController.navigateToSettingUp()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.SettingUp>() == true)
+
+        navController.popBackStack()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.SpendingAmount>() == true)
+    }
+
+    @Test
+    fun `transfer banner opens the deposit's progress and back returns home`() {
+        val navController = transferNavController()
+
+        navController.navigateToTransferProgress("txid")
+        val entry = navController.currentBackStackEntry!!
+        assertTrue(entry.destination.hasRoute<Routes.SettingUp>())
+        assertEquals("txid", entry.toRoute<Routes.SettingUp>().txid)
+
+        navController.popBackStack()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.Home>() == true)
     }
 
     private fun transferNavController(): NavHostController =
@@ -300,7 +375,12 @@ class ContentViewTest {
                 composable<Routes.Settings> {}
                 navigation<Routes.TransferRoot>(startDestination = Routes.SavingsAvailability) {
                     composable<Routes.SavingsAvailability> {}
+                    composable<Routes.SavingsConfirm> {}
                     composable<Routes.SavingsProgress> {}
+                    composable<Routes.Funding> {}
+                }
+                navigation<Routes.SparkFundingNav>(startDestination = Routes.SpendingAmount) {
+                    composable<Routes.SpendingAmount> {}
                     composable<Routes.SpendingConfirm> {}
                     composable<Routes.SettingUp> {}
                 }

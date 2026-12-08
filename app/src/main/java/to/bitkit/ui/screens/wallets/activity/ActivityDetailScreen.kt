@@ -22,7 +22,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -33,6 +32,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -99,7 +99,6 @@ import to.bitkit.ui.utils.uiDateText
 import to.bitkit.viewmodels.ActivityDetailViewModel
 import to.bitkit.viewmodels.ActivityListViewModel
 
-@Suppress("CyclomaticComplexMethod")
 @Composable
 fun ActivityDetailScreen(
     listViewModel: ActivityListViewModel,
@@ -186,13 +185,22 @@ fun ActivityDetailScreen(
                 val tags by detailViewModel.tags.collectAsStateWithLifecycle()
                 val contacts by listViewModel.contacts.collectAsStateWithLifecycle()
                 val boostSheetVisible by detailViewModel.boostSheetVisible.collectAsStateWithLifecycle()
+                val pendingBoost = remember(item, detailViewModel) {
+                    (item as? Activity.Onchain)?.let(detailViewModel::observePendingBoost)
+                }
+                val hasPendingBoost = pendingBoost?.collectAsStateWithLifecycle(initialValue = false)?.value == true
                 var showAddTagSheet by remember { mutableStateOf(false) }
                 var isCpfpChild by remember { mutableStateOf(false) }
+                var isSparkWithdrawal by remember { mutableStateOf(false) }
                 var boostTxDoesExist by remember { mutableStateOf<ImmutableMap<String, Boolean>>(persistentMapOf()) }
 
                 LaunchedEffect(item) {
                     if (item is Activity.Onchain) {
                         isCpfpChild = detailViewModel.isCpfpChildTransaction(item.v1.txId)
+                        isSparkWithdrawal = detailViewModel.isSparkWithdrawal(
+                            item.v1.txId,
+                            isSent = item.v1.txType == PaymentType.SENT,
+                        )
                         boostTxDoesExist = if (item.v1.boostTxIds.isNotEmpty()) {
                             detailViewModel.getBoostTxDoesExist(item.v1.boostTxIds)
                         } else {
@@ -200,6 +208,7 @@ fun ActivityDetailScreen(
                         }
                     } else {
                         isCpfpChild = false
+                        isSparkWithdrawal = false
                         boostTxDoesExist = persistentMapOf()
                     }
                 }
@@ -211,7 +220,7 @@ fun ActivityDetailScreen(
                     }
                 }
 
-                val context = LocalContext.current
+                val resources = LocalResources.current
                 val assignedContact = if (isPaykitEnabled) assignedContactProfile(item, contacts) else null
                 val blocktankInfo by blocktankViewModel?.info?.collectAsStateWithLifecycle() ?: remember {
                     mutableStateOf(null)
@@ -223,10 +232,9 @@ fun ActivityDetailScreen(
                 ) {
                     AppTopBar(
                         titleText = stringResource(
-                            if (isCpfpChild) {
-                                R.string.wallet__activity_boost_fee
-                            } else {
-                                item.getScreenTitleRes()
+                            when {
+                                isCpfpChild -> R.string.wallet__activity_boost_fee
+                                else -> item.getScreenTitleRes()
                             }
                         ),
                         onBackClick = onBackClick,
@@ -241,11 +249,13 @@ fun ActivityDetailScreen(
                         onAssignClick = { onAssignContactClick(item.rawId()) },
                         onDetachClick = { detailViewModel.detachContact() },
                         onClickBoost = detailViewModel::onClickBoost,
+                        hasPendingBoost = hasPendingBoost,
                         onExploreClick = onExploreClick,
                         onChannelClick = onChannelClick,
                         detailViewModel = detailViewModel,
                         isCpfpChild = isCpfpChild,
                         isHardware = uiState.isHardwareActivity,
+                        isSparkWithdrawal = isSparkWithdrawal,
                         showContactActions = isPaykitEnabled &&
                             (!uiState.isHardwareActivity || assignedContact != null),
                         boostTxDoesExist = boostTxDoesExist,
@@ -276,8 +286,8 @@ fun ActivityDetailScreen(
                             onSuccess = {
                                 app.toast(
                                     type = Toast.ToastType.SUCCESS,
-                                    title = context.getString(R.string.wallet__boost_success_title),
-                                    description = context.getString(R.string.wallet__boost_success_msg),
+                                    title = resources.getString(R.string.wallet__boost_success_title),
+                                    description = resources.getString(R.string.wallet__boost_success_msg),
                                     testTag = "BoostSuccessToast"
                                 )
                                 listViewModel.resync()
@@ -286,24 +296,33 @@ fun ActivityDetailScreen(
                             onFailure = {
                                 app.toast(
                                     type = Toast.ToastType.ERROR,
-                                    title = context.getString(R.string.wallet__boost_error_title),
-                                    description = context.getString(R.string.wallet__boost_error_msg),
+                                    title = resources.getString(R.string.wallet__boost_error_title),
+                                    description = resources.getString(R.string.wallet__boost_error_msg),
                                     testTag = "BoostFailureToast"
+                                )
+                                detailViewModel.onDismissBoostSheet()
+                            },
+                            onPending = {
+                                app.toast(
+                                    type = Toast.ToastType.WARNING,
+                                    title = resources.getString(R.string.wallet__boost_pending_title),
+                                    description = resources.getString(R.string.wallet__boost_pending_msg),
+                                    testTag = "BoostPendingToast"
                                 )
                                 detailViewModel.onDismissBoostSheet()
                             },
                             onMaxFee = {
                                 app.toast(
                                     type = Toast.ToastType.ERROR,
-                                    title = context.getString(R.string.wallet__send_fee_error),
-                                    description = context.getString(R.string.wallet__send_fee_error_max)
+                                    title = resources.getString(R.string.wallet__send_fee_error),
+                                    description = resources.getString(R.string.wallet__send_fee_error_max)
                                 )
                             },
                             onMinFee = {
                                 app.toast(
                                     type = Toast.ToastType.ERROR,
-                                    title = context.getString(R.string.wallet__send_fee_error),
-                                    description = context.getString(R.string.wallet__send_fee_error_min)
+                                    title = resources.getString(R.string.wallet__send_fee_error),
+                                    description = resources.getString(R.string.wallet__send_fee_error_min)
                                 )
                             }
                         )
@@ -314,8 +333,8 @@ fun ActivityDetailScreen(
     }
 }
 
-@Suppress("CyclomaticComplexMethod")
 @Composable
+@Suppress("CyclomaticComplexMethod")
 private fun ActivityDetailContent(
     item: Activity,
     assignedContact: PubkyProfile?,
@@ -330,11 +349,13 @@ private fun ActivityDetailContent(
     detailViewModel: ActivityDetailViewModel? = null,
     isCpfpChild: Boolean = false,
     isHardware: Boolean = false,
+    isSparkWithdrawal: Boolean = false,
     showContactActions: Boolean = true,
     boostTxDoesExist: ImmutableMap<String, Boolean> = persistentMapOf(),
     onCopy: (String) -> Unit,
     hideBalance: Boolean = false,
     feeRates: FeeRates? = null,
+    hasPendingBoost: Boolean = false,
 ) {
     val isLightning = item is Activity.Lightning
     val isSent = item.isSent()
@@ -667,13 +688,14 @@ private fun ActivityDetailContent(
                         }
                     }
                 }
-                val shouldEnable = shouldEnableBoostButton(item, isCpfpChild, isHardware, boostTxDoesExist)
+                val shouldEnable = !isSparkWithdrawal &&
+                    shouldEnableBoostButton(item, isCpfpChild, isHardware, boostTxDoesExist, hasPendingBoost)
                 PrimaryButton(
                     text = stringResource(
-                        if (hasCompletedBoost) {
-                            R.string.wallet__activity_boosted
-                        } else {
-                            R.string.wallet__activity_boost
+                        when {
+                            hasPendingBoost && shouldEnable -> R.string.wallet__boost_pending_title
+                            hasCompletedBoost -> R.string.wallet__activity_boosted
+                            else -> R.string.wallet__activity_boost
                         }
                     ),
                     size = ButtonSize.Small,
@@ -691,8 +713,8 @@ private fun ActivityDetailContent(
                         .weight(1f)
                         .testTag(
                             when {
-                                hasCompletedBoost -> "BoostedButton"
                                 shouldEnable -> "BoostButton"
+                                hasCompletedBoost -> "BoostedButton"
                                 else -> "BoostDisabled"
                             }
                         )
@@ -1039,18 +1061,18 @@ private fun PreviewSheetSmallScreen() {
     }
 }
 
-@ReadOnlyComposable
-@Composable
-private fun shouldEnableBoostButton(
+internal fun shouldEnableBoostButton(
     item: Activity,
     isCpfpChild: Boolean,
     isHardware: Boolean,
     boostTxDoesExist: ImmutableMap<String, Boolean>,
+    hasPendingBoost: Boolean,
 ): Boolean {
     if (isHardware) return false
     if (item !is Activity.Onchain) return false
 
     val activity = item.v1
+    if (hasPendingBoost && activity.txType == PaymentType.SENT) return true
 
     // Check all disable conditions
     val shouldDisable = isCpfpChild || !activity.doesExist || activity.confirmed ||
@@ -1062,8 +1084,6 @@ private fun shouldEnableBoostButton(
     return !activity.isTransfer && activity.value > 0uL
 }
 
-@ReadOnlyComposable
-@Composable
 private fun isBoostCompleted(
     activity: OnchainActivity,
     boostTxDoesExist: ImmutableMap<String, Boolean>,

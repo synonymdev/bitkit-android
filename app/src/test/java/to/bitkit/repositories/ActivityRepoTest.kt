@@ -11,8 +11,15 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.currentTime
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.PaymentDetails
@@ -22,11 +29,12 @@ import org.mockito.kotlin.argThat
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
-import org.mockito.kotlin.wheneverBlocking
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
@@ -34,6 +42,7 @@ import to.bitkit.ext.create
 import to.bitkit.ext.createChannelDetails
 import to.bitkit.ext.mock
 import to.bitkit.models.ActivityBackupV1
+import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
 import to.bitkit.services.HwSnapshotResult
@@ -46,9 +55,9 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
-@Suppress("LargeClass")
-@OptIn(ExperimentalTime::class)
+@OptIn(ExperimentalTime::class, ExperimentalCoroutinesApi::class)
 class ActivityRepoTest : BaseUnitTest() {
 
     private val coreService = mock<CoreService>()
@@ -89,7 +98,6 @@ class ActivityRepoTest : BaseUnitTest() {
         feeRate = 10uL,
     )
 
-    @Suppress("LongParameterList")
     private fun createOnchainActivity(
         walletId: String = baseOnchainActivity.walletId,
         id: String = baseOnchainActivity.id,
@@ -157,20 +165,151 @@ class ActivityRepoTest : BaseUnitTest() {
         )
     }
 
+    @Test
+    fun `RBF publishes only a complete replacement and resolves stale rows across repeated boosts`() = test {
+        val original = createOnchainActivity(id = "a", txId = "tx-a", walletId = WalletScope.default)
+        val replacement = createOnchainActivity(id = "b", txId = "tx-b", walletId = WalletScope.default)
+        val latest = createOnchainActivity(id = "c", txId = "tx-c", walletId = WalletScope.default)
+        val published = CompletableDeferred<Unit>()
+        whenever(coreService.activity.publishRbfBoost("tx-a", "tx-b")).doSuspendableAnswer {
+            published.await()
+            replacement
+        }
+        val tagsBefore = sut.activityTagsChanged.value
+        val pending = async { sut.publishRbfBoost("tx-a", "tx-b") }
+        assertEquals(original, sut.resolvePublishedRbfActivity(original))
+        assertFalse(sut.isLocalRbfBoost("tx-a"))
+        assertEquals(tagsBefore, sut.activityTagsChanged.value)
+        published.complete(Unit)
+        assertTrue(pending.await().isSuccess)
+        assertEquals(replacement, sut.resolvePublishedRbfActivity(original))
+        assertTrue(sut.isLocalRbfBoost("tx-a"))
+        assertTrue(sut.activityTagsChanged.value > tagsBefore)
+        whenever(coreService.activity.publishRbfBoost("tx-b", "tx-c")).thenReturn(latest)
+        sut.publishRbfBoost("tx-b", "tx-c").getOrThrow()
+        sut.publishRbfBoost("tx-a", "tx-b").getOrThrow()
+        assertEquals(latest, sut.resolvePublishedRbfActivity(original))
+        assertEquals(latest, sut.resolvePublishedRbfActivity(replacement))
+        val foreign = original.copy(v1 = original.v1.copy(walletId = "hardware"))
+        assertEquals(foreign, sut.resolvePublishedRbfActivity(foreign))
+        sut.resetState()
+        assertEquals(original, sut.resolvePublishedRbfActivity(original))
+        assertFalse(sut.isLocalRbfBoost("tx-a"))
+    }
+
+    @Test
+    fun `confirmed original is not redirected to its evicted replacement`() = test {
+        val replacement = createOnchainActivity(id = "b", txId = "tx-b", walletId = WalletScope.default)
+        whenever(coreService.activity.publishRbfBoost("tx-a", "tx-b")).thenReturn(replacement)
+        sut.publishRbfBoost("tx-a", "tx-b").getOrThrow()
+        val confirmedOriginal = createOnchainActivity(
+            id = "a",
+            txId = "tx-a",
+            walletId = WalletScope.default,
+            confirmed = true,
+        )
+        assertEquals(confirmedOriginal, sut.resolvePublishedRbfActivity(confirmedOriginal))
+    }
+
+    @Test
+    fun `wallet reset rejects completion from the old RBF publication`() = test {
+        val published = CompletableDeferred<Unit>()
+        val replacement = createOnchainActivity(txId = "tx-b", walletId = WalletScope.default)
+        whenever(coreService.activity.publishRbfBoost("tx-a", "tx-b")).doSuspendableAnswer {
+            published.await()
+            replacement
+        }
+        val pending = async { sut.publishRbfBoost("tx-a", "tx-b") }
+        sut.resetState()
+        published.complete(Unit)
+        assertTrue(pending.await().isFailure)
+        assertFalse(sut.isLocalRbfBoost("tx-a"))
+    }
+
+    @Test
+    fun `failed or cancelled RBF publication never publishes a replacement route`() = test {
+        val original = createOnchainActivity(txId = "tx-a", walletId = WalletScope.default)
+        whenever(coreService.activity.publishRbfBoost("tx-a", "tx-b"))
+            .thenThrow(IllegalStateException("storage failed"), CancellationException("cancelled"))
+        val before = sut.activitiesChanged.value
+        assertTrue(sut.publishRbfBoost("tx-a", "tx-b").isFailure)
+        assertEquals(before, sut.activitiesChanged.value)
+        assertEquals(original, sut.resolvePublishedRbfActivity(original))
+        assertFalse(sut.isLocalRbfBoost("tx-a"))
+        assertFailsWith<CancellationException> { sut.publishRbfBoost("tx-a", "tx-b") }
+        assertEquals(before, sut.activitiesChanged.value)
+    }
+
+    @Test
+    fun `observed hardware payment completes only after original Sent activity is durable`() = test {
+        val txid = "ab".repeat(32)
+        val wallet = "original-hardware-wallet"
+        val original = baseOnchainActivity.copy(walletId = wallet, txId = txid)
+        whenever(coreService.activity.restoreSentOnchainTags(txid, wallet)).thenReturn(false)
+        whenever(coreService.activity.getOnchainActivityByTxId(txid, wallet))
+            .thenReturn(null)
+            .thenReturn(original.copy(walletId = "different-wallet"))
+            .thenReturn(original)
+        val before = sut.activitiesChanged.value
+
+        assertTrue(
+            sut.completeObservedHardwarePayment(
+                wallet,
+                txid,
+                original.address,
+                original.value,
+                original.fee,
+                original.feeRate
+            ).isFailure
+        )
+        assertEquals(before, sut.activitiesChanged.value)
+        assertTrue(
+            sut.completeObservedHardwarePayment(
+                wallet,
+                txid,
+                original.address,
+                original.value,
+                original.fee,
+                original.feeRate
+            ).isFailure
+        )
+        assertEquals(before, sut.activitiesChanged.value)
+        sut.completeObservedHardwarePayment(
+            wallet,
+            txid,
+            original.address,
+            original.value,
+            original.fee,
+            original.feeRate
+        ).getOrThrow()
+        assertTrue(sut.activitiesChanged.value > before)
+        verify(coreService.activity).restoreSentOnchainTags(txid, wallet)
+        verify(coreService.activity, times(3)).createSentOnchainActivityFromSendResult(
+            txid,
+            original.address,
+            original.value,
+            original.fee,
+            original.feeRate,
+            false,
+            null,
+            wallet,
+        )
+    }
+
     private fun setupSyncActivitiesMocks(
         cacheData: AppCacheData,
     ) {
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
-        wheneverBlocking { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
-        wheneverBlocking {
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
+        whenever {
             coreService.activity.syncLdkNodePaymentsToActivities(
                 any(),
                 eq(false),
                 any()
             )
         }.thenReturn(Unit)
-        wheneverBlocking { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
-        wheneverBlocking { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
+        whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
+        whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
     }
 
     @Test
@@ -191,21 +330,184 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `simultaneous activity syncs share one operation and its failure`() = test {
+        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
+        val failure = IllegalStateException("Node unavailable")
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val calls = List(256) { async { sut.syncActivities() } }
+        runCurrent()
+        assertTrue(sut.isSyncingLdkNodePayments.value)
+        verify(lightningRepo, times(1)).getPayments()
+        response.complete(Result.failure(failure))
+        assertTrue(calls.awaitAll().all { it.exceptionOrNull() === failure })
+        assertFalse(sut.isSyncingLdkNodePayments.value)
+        sut.syncActivities()
+        verify(lightningRepo, times(2)).getPayments()
+    }
+
+    @Test
+    fun `cancelled and timed out waiters cannot reset the active sync`() = test {
+        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val owner = async { sut.syncActivities() }
+        runCurrent()
+        val cancelled = async { sut.syncActivities() }
+        val waiting = async { sut.syncActivities() }
+        runCurrent()
+        cancelled.cancel()
+        advanceTimeBy(40_001)
+        runCurrent()
+        assertTrue(waiting.await().isFailure)
+        assertTrue(sut.isSyncingLdkNodePayments.value)
+        val later = async { sut.syncActivities() }
+        runCurrent()
+        verify(lightningRepo, times(1)).getPayments()
+        owner.cancel()
+        runCurrent()
+        assertTrue(owner.isCancelled)
+        assertFalse(later.isCancelled)
+        val interrupted = later.await().exceptionOrNull()
+        assertTrue(interrupted is AppError)
+        assertTrue(interrupted.cause is CancellationException)
+        assertFalse(sut.isSyncingLdkNodePayments.value)
+        response.complete(Result.failure(IllegalStateException("Unavailable")))
+        sut.syncActivities()
+        verify(lightningRepo, times(2)).getPayments()
+    }
+
+    @Test
+    fun `successful overlap stays reserved through transfer updates`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val transfers = CompletableDeferred<Result<Unit>>()
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { transfers.await() }
+        val owner = async { sut.syncActivities() }
+        runCurrent()
+        val waiting = List(16) { async { sut.syncActivities() } }
+        runCurrent()
+        assertFalse(owner.isCompleted)
+        assertTrue(waiting.none { it.isCompleted })
+        assertTrue(sut.isSyncingLdkNodePayments.value)
+        verify(lightningRepo, times(1)).getPayments()
+        transfers.complete(Result.success(Unit))
+        assertTrue(owner.await().isSuccess)
+        assertTrue(waiting.awaitAll().all { it.isSuccess })
+        assertFalse(sut.isSyncingLdkNodePayments.value)
+        assertTrue(sut.syncActivities().isSuccess)
+        verify(lightningRepo, times(2)).getPayments()
+    }
+
+    @Test
+    fun `fresh callers import payments added after the active snapshot`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val transfers = CompletableDeferred<Result<Unit>>()
+        whenever(transferRepo.syncTransferStates()).doSuspendableAnswer { transfers.await() }
+        val owner = async { sut.syncActivities() }
+        runCurrent()
+        val newPayments = listOf(testPaymentDetails)
+        val paymentResponse = CompletableDeferred<Result<List<PaymentDetails>>>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { paymentResponse.await() }
+        val fresh = List(16) { async { sut.syncActivities(requireFresh = true) } }
+        runCurrent()
+        assertTrue(fresh.none { it.isCompleted })
+        verify(lightningRepo, times(1)).getPayments()
+        transfers.complete(Result.success(Unit))
+        assertTrue(owner.await().isSuccess)
+        runCurrent()
+        assertTrue(fresh.none { it.isCompleted })
+        paymentResponse.complete(Result.success(newPayments))
+        assertTrue(fresh.awaitAll().all { it.isSuccess })
+        verify(coreService.activity).syncLdkNodePaymentsToActivities(eq(newPayments), eq(false), any())
+        verify(lightningRepo, times(2)).getPayments()
+        assertFalse(sut.isSyncingLdkNodePayments.value)
+    }
+
+    @Test
+    fun `fresh callers retry after cancelled or failed refreshes`() = test {
+        setupSyncActivitiesMocks(AppCacheData())
+        val responses = ArrayDeque<CompletableDeferred<Result<List<PaymentDetails>>>>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { responses.removeFirst().await() }
+        listOf(true, false).forEachIndexed { index, cancelOwner ->
+            val response = CompletableDeferred<Result<List<PaymentDetails>>>()
+            val nextResponse = CompletableDeferred<Result<List<PaymentDetails>>>()
+            responses.addLast(response)
+            responses.addLast(nextResponse)
+            val owner = async { sut.syncActivities() }
+            runCurrent()
+            val fresh = async { sut.syncActivities(requireFresh = true) }
+            runCurrent()
+            assertFalse(fresh.isCompleted)
+
+            if (cancelOwner) owner.cancel() else response.complete(Result.failure(AppError("Unavailable")))
+            runCurrent()
+            assertFalse(fresh.isCompleted)
+            val payments = listOf(testPaymentDetails)
+            nextResponse.complete(Result.success(payments))
+            assertTrue(fresh.await().isSuccess)
+            if (cancelOwner) assertTrue(owner.isCancelled) else assertTrue(owner.await().isFailure)
+            verify(lightningRepo, times(2 * (index + 1))).getPayments()
+            verify(coreService.activity, times(index + 1)).syncLdkNodePaymentsToActivities(
+                eq(payments),
+                eq(false),
+                any(),
+            )
+            assertFalse(sut.isSyncingLdkNodePayments.value)
+        }
+    }
+
+    @Test
+    fun `recordRbfBoost passes scoped identifiers and rate to core without rewriting the original`() = test {
+        val original = createOnchainActivity(walletId = "trezor:test").v1
+        whenever(clock.now()).thenReturn(Instant.fromEpochSeconds(200))
+
+        val result = sut.recordRbfBoost(original, "replacement-tx", 25uL)
+
+        assertTrue(result.isSuccess)
+        verify(coreService.activity).recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId)
+        verify(coreService.activity, never()).update(any(), any())
+        assertEquals(200_000L, sut.activitiesChanged.value)
+        assertEquals(200_000L, sut.activityTagsChanged.value)
+    }
+
+    @Test
+    fun `recordRbfBoost propagates storage failure without notifying observers`() = test {
+        val original = createOnchainActivity().v1
+        val failure = AppError(message = "storage unavailable")
+        whenever(coreService.activity.recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId))
+            .thenAnswer { throw failure }
+
+        val result = sut.recordRbfBoost(original, "replacement-tx", 25uL)
+
+        assertEquals(failure, result.exceptionOrNull())
+        assertEquals(0L, sut.activitiesChanged.value)
+        assertEquals(0L, sut.activityTagsChanged.value)
+    }
+
+    @Test
+    fun `recordRbfBoost preserves coroutine cancellation`() = test {
+        val original = createOnchainActivity().v1
+        whenever(coreService.activity.recordRbfBoost(original.id, "replacement-tx", 25uL, original.walletId))
+            .thenThrow(CancellationException("cancelled"))
+
+        assertFailsWith<CancellationException> { sut.recordRbfBoost(original, "replacement-tx", 25uL) }
+        assertEquals(0L, sut.activitiesChanged.value)
+    }
+
+    @Test
     fun `syncActivities success flow`() = test {
         val payments = listOf(testPaymentDetails)
-        wheneverBlocking { lightningRepo.getPayments() }.thenReturn(Result.success(payments))
-        wheneverBlocking {
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(payments))
+        whenever {
             coreService.activity.getActivity(any<String>(), eq(WalletScope.default))
         }.thenReturn(null)
-        wheneverBlocking {
+        whenever {
             coreService.activity.syncLdkNodePaymentsToActivities(
                 any<List<PaymentDetails>>(),
                 any<Boolean>(),
                 any<Map<String, String>>()
             )
         }.thenReturn(Unit)
-        wheneverBlocking { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
-        wheneverBlocking { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
+        whenever { transferRepo.syncTransferStates() }.thenReturn(Result.success(Unit))
+        whenever { coreService.activity.allPossibleTags() }.thenReturn(emptyList())
 
         val result = sut.syncActivities()
 
@@ -218,7 +520,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `syncActivities handles lightningRepo failure`() = test {
         val exception = Exception("Lightning repo failed")
-        wheneverBlocking { lightningRepo.getPayments() }.thenReturn(Result.failure(exception))
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.failure(exception))
 
         val result = sut.syncActivities()
 
@@ -231,7 +533,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `findActivityByPaymentId returns failure when activity not found after sync`() = test {
         val paymentId = "payment123"
 
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = any(),
@@ -245,8 +547,8 @@ class ActivityRepoTest : BaseUnitTest() {
             )
         }.thenReturn(emptyList())
 
-        wheneverBlocking { lightningRepo.sync() }.thenReturn(Result.success(Unit))
-        wheneverBlocking { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
+        whenever { lightningRepo.sync() }.thenReturn(Result.success(Unit))
+        whenever { lightningRepo.getPayments() }.thenReturn(Result.success(emptyList()))
 
         val result = sut.findActivityByPaymentId(
             paymentHashOrTxId = paymentId,
@@ -261,7 +563,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `getActivities returns activities successfully`() = test {
         val activities = listOf(testActivity)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = WalletScope.default,
                 filter = ActivityFilter.ALL,
@@ -293,7 +595,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `getActivity returns activity when found`() = test {
         val activityId = "activity123"
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(testActivity)
 
@@ -429,7 +731,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `getActivity returns null when not found`() = test {
         val activityId = "activity123"
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(null)
 
@@ -593,6 +895,55 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `failed contact assignment preserves manual detachment`() = test {
+        val activity = createOnchainActivity(id = "detached", txId = "detached-tx")
+        whenever(coreService.activity.getActivity("detached-tx", WalletScope.default)).thenReturn(activity)
+        whenever(coreService.activity.update(eq(activity.v1.id), any()))
+            .thenThrow(RuntimeException("Core write failed"))
+        val result = sut.setContact("new-contact", "detached-tx", syncLdkPayments = false)
+        assertTrue(result.isFailure)
+        verify(cacheStore, never()).setActivityContactDetached(any(), any(), eq(false))
+    }
+
+    @Test
+    fun `contact retry completes detachment cleanup and replacement after partial write`() = test {
+        val contact = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        var original = createOnchainActivity(id = "original", txId = "original-tx", doesExist = false)
+        val replacement = createOnchainActivity(
+            id = "replacement",
+            txId = "replacement-tx",
+            boostTxIds = listOf("original-tx")
+        )
+        whenever(coreService.activity.getActivity("original-tx", WalletScope.default)).thenAnswer { original }
+        whenever(coreService.activity.update(eq("original"), any())).doSuspendableAnswer {
+            original = it.getArgument(1)
+            Unit
+        }
+        whenever(
+            coreService.activity.get(
+                any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+            )
+        )
+            .thenAnswer { listOf(original, replacement) }
+        var failCleanup = true
+        whenever(cacheStore.setActivityContactDetached("original", WalletScope.default, false)).doSuspendableAnswer {
+            if (failCleanup) {
+                failCleanup = false
+                error("detachment marker write failed")
+            }
+            Unit
+        }
+        assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isFailure)
+        assertEquals(contact, original.v1.contact)
+        assertTrue(sut.setContact(contact, "original-tx", syncLdkPayments = false).isSuccess)
+        verify(cacheStore, times(2)).setActivityContactDetached("original", WalletScope.default, false)
+        verify(
+            coreService.activity
+        ).update(eq("replacement"), argThat { this is Activity.Onchain && v1.contact == contact })
+    }
+
+    @Test
     fun `setContact propagates contact to replacement transaction`() = test {
         val contactPublicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
         val replacedTxId = "replaced_tx_id"
@@ -650,7 +1001,7 @@ class ActivityRepoTest : BaseUnitTest() {
         val activityId = "activity123"
         val cacheData = AppCacheData(deletedActivities = emptyList())
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
-        wheneverBlocking { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
+        whenever { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
 
         val result = sut.updateActivity(activityId, testActivity)
 
@@ -675,7 +1026,7 @@ class ActivityRepoTest : BaseUnitTest() {
         val activityId = "activity123"
         val cacheData = AppCacheData(deletedActivities = listOf(activityId))
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
-        wheneverBlocking { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
+        whenever { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
 
         val result = sut.updateActivity(activityId, testActivity, forceUpdate = true)
 
@@ -692,19 +1043,19 @@ class ActivityRepoTest : BaseUnitTest() {
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
 
         // Mock update for the new activity
-        wheneverBlocking { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
+        whenever { coreService.activity.update(activityId, testActivity) }.thenReturn(Unit)
         // Mock getActivity to return the new activity (for addTagsToActivity check)
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(testActivity)
         // Mock tags retrieval from the old activity
-        wheneverBlocking {
+        whenever {
             coreService.activity.tags(activityToDeleteId, WalletScope.default)
         }.thenReturn(tagsMock)
         // Mock tags retrieval from the new activity (should be empty so all tags are considered new)
-        wheneverBlocking { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(emptyList())
+        whenever { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(emptyList())
         // Mock appendTags to add tags to the new activity
-        wheneverBlocking {
+        whenever {
             coreService.activity.appendTags(activityId, tagsMock, WalletScope.default)
         }.thenReturn(Result.success(Unit))
 
@@ -726,7 +1077,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `deleteActivity deletes successfully`() = test {
         val activityId = "activity123"
-        wheneverBlocking { coreService.activity.delete(activityId, WalletScope.default) }.thenReturn(true)
+        whenever { coreService.activity.delete(activityId, WalletScope.default) }.thenReturn(true)
         whenever { cacheStore.addActivityToDeletedList(activityId, WalletScope.default) }.thenReturn(Unit)
 
         val result = sut.deleteActivity(activityId)
@@ -739,7 +1090,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `deleteActivity fails when service returns false`() = test {
         val activityId = "activity123"
-        wheneverBlocking { coreService.activity.delete(activityId, WalletScope.default) }.thenReturn(false)
+        whenever { coreService.activity.delete(activityId, WalletScope.default) }.thenReturn(false)
 
         val result = sut.deleteActivity(activityId)
 
@@ -751,7 +1102,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `insertActivity inserts successfully when not deleted`() = test {
         val cacheData = AppCacheData(deletedActivities = emptyList())
         whenever(cacheStore.data).thenReturn(flowOf(cacheData))
-        wheneverBlocking { coreService.activity.insert(testActivity) }.thenReturn(Unit)
+        whenever { coreService.activity.insert(testActivity) }.thenReturn(Unit)
 
         val result = sut.insertActivity(testActivity)
 
@@ -788,8 +1139,8 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `insertActivityFromCjit returns true when newly inserted`() = test {
         val channel = createChannelDetails()
         val id = channel.fundingTxo?.txid.orEmpty()
-        wheneverBlocking { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(null)
-        wheneverBlocking { coreService.activity.insert(any()) }.thenReturn(Unit)
+        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(null)
+        whenever { coreService.activity.insert(any()) }.thenReturn(Unit)
 
         val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
 
@@ -802,7 +1153,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `insertActivityFromCjit returns false when activity already exists`() = test {
         val channel = createChannelDetails()
         val id = channel.fundingTxo?.txid.orEmpty()
-        wheneverBlocking { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(testActivity)
+        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(testActivity)
 
         val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
 
@@ -828,11 +1179,11 @@ class ActivityRepoTest : BaseUnitTest() {
         val newTags = listOf("tag2", "tag3", "tag4", "") // tag2 exists, empty string should be filtered
         val expectedNewTags = listOf("tag3", "tag4")
 
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(testActivity)
-        wheneverBlocking { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(existingTags)
-        wheneverBlocking {
+        whenever { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(existingTags)
+        whenever {
             coreService.activity.appendTags(
                 activityId,
                 expectedNewTags,
@@ -849,7 +1200,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `addTagsToActivity fails when activity not found`() = test {
         val activityId = "activity123"
-        wheneverBlocking { coreService.activity.getActivity(activityId, WalletScope.default) }.thenReturn(null)
+        whenever { coreService.activity.getActivity(activityId, WalletScope.default) }.thenReturn(null)
 
         val result = sut.addTagsToActivity(activityId, listOf("tag1"))
 
@@ -862,10 +1213,10 @@ class ActivityRepoTest : BaseUnitTest() {
         val existingTags = listOf("tag1", "tag2")
         val duplicateTags = listOf("tag1", "tag2", "")
 
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(testActivity)
-        wheneverBlocking { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(existingTags)
+        whenever { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(existingTags)
 
         val result = sut.addTagsToActivity(activityId, duplicateTags)
 
@@ -902,10 +1253,10 @@ class ActivityRepoTest : BaseUnitTest() {
         val activityId = "activity123"
         val tagsToRemove = listOf("tag1", "tag2")
 
-        wheneverBlocking {
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(testActivity)
-        wheneverBlocking {
+        whenever {
             coreService.activity.dropTags(activityId, tagsToRemove, WalletScope.default)
         }.thenReturn(Unit)
 
@@ -918,7 +1269,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `removeTagsFromActivity fails when activity not found`() = test {
         val activityId = "activity123"
-        wheneverBlocking { coreService.activity.getActivity(activityId, WalletScope.default) }.thenReturn(null)
+        whenever { coreService.activity.getActivity(activityId, WalletScope.default) }.thenReturn(null)
 
         val result = sut.removeTagsFromActivity(activityId, listOf("tag1"))
 
@@ -929,7 +1280,7 @@ class ActivityRepoTest : BaseUnitTest() {
     fun `getActivityTags returns tags successfully`() = test {
         val activityId = "activity123"
         val tags = listOf("tag1", "tag2", "tag3")
-        wheneverBlocking { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(tags)
+        whenever { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(tags)
 
         val result = sut.getActivityTags(activityId)
 
@@ -940,7 +1291,7 @@ class ActivityRepoTest : BaseUnitTest() {
     @Test
     fun `getAllAvailableTags returns all tags successfully`() = test {
         val allTags = listOf("tag1", "tag2", "tag3", "tag4")
-        wheneverBlocking { coreService.activity.allPossibleTags() }.thenReturn(allTags)
+        whenever { coreService.activity.allPossibleTags() }.thenReturn(allTags)
 
         val result = sut.getAllAvailableTags()
 
@@ -1049,6 +1400,104 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup adds the other device's activities and tags without replacing local ones`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        val missing = createOnchainActivity(id = "missing", txId = "missing-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags())
+            .thenReturn(listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))))
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val storedTags = ActivityTags(own.v1.walletId, "own", listOf("food", "rent"))
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own, missing),
+            activityTags = listOf(storedTags),
+            closedChannels = emptyList(),
+        )
+
+        val result = sut.mergeStoredBackup(stored)
+
+        assertTrue(result.getOrThrow())
+        verify(coreService.activity).insertMissing(listOf(missing))
+        verify(coreService.activity).upsertTags(listOf(storedTags))
+    }
+
+    @Test
+    fun `mergeStoredBackup changes nothing when the stored backup holds nothing new`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags())
+            .thenReturn(listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))))
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))),
+            closedChannels = emptyList(),
+        )
+
+        assertEquals(false, sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity, never()).upsertList(any())
+    }
+
+    @Test
+    fun `mergeStoredBackup skips tags of activities this device does not hold`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "deleted-here", listOf("rent"))),
+            closedChannels = emptyList(),
+        )
+
+        assertEquals(false, sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity, never()).upsertTags(any())
+    }
+
+    @Test
+    fun `mergeStoredBackup moves tags of a transaction held here under another id onto it`() = test {
+        val own = createOnchainActivity(id = "payment-id", txId = "shared-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(createOnchainActivity(id = "shared-tx", txId = "shared-tx")),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "shared-tx", listOf("rent"))),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).insertMissing(emptyList())
+        verify(coreService.activity).upsertTags(listOf(ActivityTags(own.v1.walletId, "payment-id", listOf("rent"))))
+    }
+
+    @Test
+    fun `mergeStoredBackup hands the other device's note to the core queue`() = test {
+        val storedV1 = mock<LightningActivity> {
+            on { id } doReturn "activity1"
+            on { walletId } doReturn "wallet0"
+            on { message } doReturn "lunch"
+        }
+        stubActivities(listOf(testActivity))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredNoteIfEmpty("activity1", "wallet0", "lunch")).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(mock<Activity.Lightning> { on { v1 } doReturn storedV1 }),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredNoteIfEmpty("activity1", "wallet0", "lunch")
+    }
+
+    @Test
     fun `restoreFromBackup applies every slice and signals tag changes`() = test {
         val tagsBefore = sut.activityTagsChanged.value
 
@@ -1059,6 +1508,85 @@ class ActivityRepoTest : BaseUnitTest() {
         verify(coreService.activity).upsertTags(listOf(backupTags))
         verify(coreService.activity).upsertClosedChannelList(listOf(backupClosedChannel))
         assertTrue(sut.activityTagsChanged.value > tagsBefore)
+    }
+
+    @Test
+    fun `restoreFromBackup replaces the synced row of a restored on-chain transaction`() = test {
+        val synced = createOnchainActivity(id = "ldk-payment-id", txId = "txid", feeRate = 1u).v1
+        val restored = createOnchainActivity(id = "txid", txId = "txid", feeRate = 3u)
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", restored.v1.walletId)).thenReturn(synced)
+        whenever(coreService.activity.tags(synced.id, synced.walletId)).thenReturn(listOf("synced-tag"))
+        whenever(coreService.activity.delete(synced.id, synced.walletId)).thenReturn(true)
+        whenever(coreService.activity.appendTags(any(), any(), any())).thenReturn(Result.success(Unit))
+
+        val result = sut.restoreFromBackup(backupPayload().copy(activities = listOf(restored)))
+
+        assertTrue(result.isSuccess)
+        inOrder(coreService.activity) {
+            verify(coreService.activity).upsertList(listOf(restored))
+            verify(coreService.activity).appendTags("txid", listOf("synced-tag"), synced.walletId)
+            verify(coreService.activity).delete(synced.id, synced.walletId)
+        }
+    }
+
+    @Test
+    fun `restoreFromBackup does not wait for a sync blocked on node start`() = test {
+        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val sync = async { sut.syncActivities() }
+        runCurrent()
+
+        val result = sut.restoreFromBackup(backupPayload().copy(activities = listOf(createOnchainActivity())))
+
+        assertTrue(result.isSuccess)
+        assertEquals(0L, currentTime)
+        assertTrue(sync.isActive)
+        sync.cancel()
+    }
+
+    @Test
+    fun `restoreFromBackup waits for a sync while the node runs`() = test {
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        val response = CompletableDeferred<Result<List<PaymentDetails>>>()
+        whenever(lightningRepo.getPayments()).doSuspendableAnswer { response.await() }
+        val sync = async { sut.syncActivities() }
+        runCurrent()
+
+        val payload = backupPayload().copy(activities = listOf(createOnchainActivity()))
+        val restore = async { sut.restoreFromBackup(payload) }
+        runCurrent()
+
+        assertFalse(restore.isCompleted)
+        verify(coreService.activity, never()).upsertList(any())
+        response.complete(Result.success(emptyList()))
+        sync.await()
+        assertTrue(restore.await().isSuccess)
+    }
+
+    @Test
+    fun `restoreFromBackup keeps the synced row when saving the restored rows fails`() = test {
+        val synced = createOnchainActivity(id = "ldk-payment-id", txId = "txid").v1
+        val restored = createOnchainActivity(id = "txid", txId = "txid")
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", restored.v1.walletId)).thenReturn(synced)
+        whenever(coreService.activity.upsertList(any())).thenThrow(RuntimeException("upsert failed"))
+
+        val result = sut.restoreFromBackup(backupPayload().copy(activities = listOf(restored)))
+
+        assertTrue(result.isFailure)
+        verify(coreService.activity, never()).delete(any(), any())
+    }
+
+    @Test
+    fun `restoreFromBackup keeps a synced row that already has the restored id`() = test {
+        val restored = createOnchainActivity(id = "ldk-payment-id", txId = "txid")
+        whenever(coreService.activity.getOnchainActivityByTxId("txid", restored.v1.walletId)).thenReturn(restored.v1)
+
+        val result = sut.restoreFromBackup(backupPayload().copy(activities = listOf(restored)))
+
+        assertTrue(result.isSuccess)
+        verify(coreService.activity, never()).delete(any(), any())
+        verify(coreService.activity).upsertList(listOf(restored))
     }
 
     @Test
@@ -1152,6 +1680,22 @@ class ActivityRepoTest : BaseUnitTest() {
         closedChannels = listOf(backupClosedChannel),
     )
 
+    private suspend fun stubActivities(activities: List<Activity>) {
+        whenever {
+            coreService.activity.get(
+                walletId = anyOrNull(),
+                filter = anyOrNull(),
+                txType = anyOrNull(),
+                tags = anyOrNull(),
+                search = anyOrNull(),
+                minDate = anyOrNull(),
+                maxDate = anyOrNull(),
+                limit = anyOrNull(),
+                sortDirection = anyOrNull(),
+            )
+        }.thenReturn(activities)
+    }
+
     private suspend fun stubHardwareTagLookup(activity: Activity.Onchain) {
         whenever { coreService.activity.getAllActivitiesTags() }
             .thenReturn(listOf(ActivityTags(HARDWARE_WALLET_ID, "hw-activity", listOf("cold"))))
@@ -1198,7 +1742,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
     @Test
     fun `removeAllActivities removes all activities successfully`() = test {
-        wheneverBlocking { coreService.activity.removeAll() }.thenReturn(Unit)
+        whenever { coreService.activity.removeAll() }.thenReturn(Unit)
 
         val result = sut.removeAllActivities()
 
@@ -1208,7 +1752,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
     @Test
     fun `generateTestData generates with validated count`() = test {
-        wheneverBlocking { coreService.activity.generateRandomTestData(any()) }.thenReturn(Unit)
+        whenever { coreService.activity.generateRandomTestData(any()) }.thenReturn(Unit)
 
         val result = sut.generateTestData(50)
 
@@ -1218,7 +1762,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
     @Test
     fun `generateTestData coerces count to valid range`() = test {
-        wheneverBlocking { coreService.activity.generateRandomTestData(any()) }.thenReturn(Unit)
+        whenever { coreService.activity.generateRandomTestData(any()) }.thenReturn(Unit)
 
         val result = sut.generateTestData(1500) // Over limit
 
@@ -1233,7 +1777,7 @@ class ActivityRepoTest : BaseUnitTest() {
             updatedAt = 2000u,
             activityToDelete = null
         )
-        wheneverBlocking { cacheStore.addActivityToPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { cacheStore.addActivityToPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         sut.addActivityToPendingBoost(pendingBoost)
 
@@ -1262,7 +1806,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         val cacheData = AppCacheData(pendingBoostActivities = listOf(pendingBoost))
         setupSyncActivitiesMocks(cacheData)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = eq(ActivityFilter.ONCHAIN),
@@ -1275,8 +1819,8 @@ class ActivityRepoTest : BaseUnitTest() {
                 sortDirection = anyOrNull()
             )
         }.thenReturn(listOf(existingActivity))
-        wheneverBlocking { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
-        wheneverBlocking { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
+        whenever { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         val result = sut.syncActivities()
 
@@ -1315,7 +1859,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         val cacheData = AppCacheData(pendingBoostActivities = listOf(pendingBoost))
         setupSyncActivitiesMocks(cacheData)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = eq(ActivityFilter.ONCHAIN),
@@ -1328,8 +1872,8 @@ class ActivityRepoTest : BaseUnitTest() {
                 sortDirection = anyOrNull()
             )
         }.thenReturn(listOf(existingActivity))
-        wheneverBlocking { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
-        wheneverBlocking { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
+        whenever { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         val result = sut.syncActivities()
 
@@ -1368,7 +1912,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         val cacheData = AppCacheData(pendingBoostActivities = listOf(pendingBoost))
         setupSyncActivitiesMocks(cacheData)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = eq(ActivityFilter.ONCHAIN),
@@ -1381,8 +1925,8 @@ class ActivityRepoTest : BaseUnitTest() {
                 sortDirection = anyOrNull()
             )
         }.thenReturn(listOf(existingActivity))
-        wheneverBlocking { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
-        wheneverBlocking { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
+        whenever { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         val result = sut.syncActivities()
 
@@ -1420,7 +1964,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         val cacheData = AppCacheData(pendingBoostActivities = listOf(pendingBoost))
         setupSyncActivitiesMocks(cacheData)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = eq(ActivityFilter.ONCHAIN),
@@ -1434,18 +1978,18 @@ class ActivityRepoTest : BaseUnitTest() {
             )
         }.thenReturn(listOf(existingActivity))
         val tagsToCopy = listOf("tag1", "tag2")
-        wheneverBlocking { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
-        wheneverBlocking {
+        whenever { coreService.activity.update(eq(activityId), any()) }.thenReturn(Unit)
+        whenever {
             coreService.activity.getActivity(activityId, WalletScope.default)
         }.thenReturn(existingActivity)
-        wheneverBlocking {
+        whenever {
             coreService.activity.tags(activityToDeleteId, WalletScope.default)
         }.thenReturn(tagsToCopy)
-        wheneverBlocking { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(emptyList())
-        wheneverBlocking {
+        whenever { coreService.activity.tags(activityId, WalletScope.default) }.thenReturn(emptyList())
+        whenever {
             coreService.activity.appendTags(activityId, tagsToCopy, WalletScope.default)
         }.thenReturn(Result.success(Unit))
-        wheneverBlocking { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         val result = sut.syncActivities()
 
@@ -1479,7 +2023,7 @@ class ActivityRepoTest : BaseUnitTest() {
 
         val cacheData = AppCacheData(pendingBoostActivities = listOf(pendingBoost))
         setupSyncActivitiesMocks(cacheData)
-        wheneverBlocking {
+        whenever {
             coreService.activity.get(
                 walletId = eq(WalletScope.default),
                 filter = eq(ActivityFilter.ONCHAIN),
@@ -1492,7 +2036,7 @@ class ActivityRepoTest : BaseUnitTest() {
                 sortDirection = anyOrNull()
             )
         }.thenReturn(listOf(existingActivity))
-        wheneverBlocking { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
+        whenever { cacheStore.removeActivityFromPendingBoost(pendingBoost) }.thenReturn(Unit)
 
         val result = sut.syncActivities()
 

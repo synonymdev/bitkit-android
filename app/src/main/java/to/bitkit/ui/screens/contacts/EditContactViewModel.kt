@@ -32,7 +32,6 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
-@Suppress("TooManyFunctions")
 @HiltViewModel
 class EditContactViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -197,6 +196,7 @@ class EditContactViewModel @Inject constructor(
     }
 
     fun showDeleteConfirmation() {
+        if (_uiState.value.isBusy) return
         _uiState.update { it.copy(showDeleteDialog = true) }
     }
 
@@ -207,6 +207,7 @@ class EditContactViewModel @Inject constructor(
     /** The save belongs to the Pubky sign-in it was made in, and stops quietly once that sign-in has ended. */
     fun save() {
         val state = _uiState.value
+        if (state.isBusy) return
         val signIn = pubkyRepo.currentSignIn() ?: return
         viewModelScope.launch {
             _uiState.update { it.copy(isSaving = true) }
@@ -237,8 +238,9 @@ class EditContactViewModel @Inject constructor(
     }
 
     fun deleteContact() {
+        if (_uiState.value.isBusy) return
         viewModelScope.launch {
-            _uiState.update { it.copy(showDeleteDialog = false, isSaving = true) }
+            _uiState.update { it.copy(showDeleteDialog = false, isDeleting = true) }
             pubkyRepo.removeContact(publicKey)
                 .onSuccess {
                     ToastEventBus.send(
@@ -249,14 +251,14 @@ class EditContactViewModel @Inject constructor(
                     _effects.emit(EditContactEffect.DeleteSuccess)
                 }
                 .onFailure {
-                    if (it == PubkyContactError.ActiveSubscription) {
-                        ToastEventBus.send(
-                            type = Toast.ToastType.ERROR,
-                            title = context.getString(R.string.contacts__delete_active_subscription),
-                        )
+                    val error = if (it == PubkyContactError.ActiveSubscription) {
+                        R.string.contacts__delete_active_subscription
+                    } else {
+                        R.string.contacts__delete_error
                     }
+                    ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
                     Logger.error("Failed to delete contact '$publicKey'", it, context = TAG)
-                    _uiState.update { it.copy(isSaving = false) }
+                    _uiState.update { it.copy(isDeleting = false) }
                 }
         }
     }
@@ -273,10 +275,13 @@ data class EditContactUiState(
     val isLoading: Boolean = true,
     val isMissing: Boolean = false,
     val isSaving: Boolean = false,
+    val isDeleting: Boolean = false,
     val showDeleteDialog: Boolean = false,
     val showAddLinkSheet: Boolean = false,
     val showAddTagSheet: Boolean = false,
-)
+) {
+    val isBusy: Boolean get() = isSaving || isDeleting
+}
 
 sealed interface EditContactEffect {
     data object SaveSuccess : EditContactEffect

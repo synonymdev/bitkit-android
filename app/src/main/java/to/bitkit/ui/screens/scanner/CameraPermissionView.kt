@@ -15,6 +15,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -56,8 +57,12 @@ fun CameraPermissionView(
 @Composable
 fun DeniedContent(
     onClickRetry: () -> Unit = {},
-    onClickPaste: () -> Unit = {},
+    onClickPaste: (() -> Unit)? = {},
+    description: String = stringResource(R.string.other__camera_permission_description),
+    accentColor: Color = Colors.Brand,
+    nearbySources: NearbyScanSources = NearbyScanSources.None,
 ) {
+    val readsNearby = nearbySources != NearbyScanSources.None
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -74,45 +79,62 @@ fun DeniedContent(
                 .padding(32.dp)
         ) {
             Display(
-                stringResource(R.string.other__camera_permission_title)
-                    .withAccent(accentColor = Colors.Brand),
+                stringResource(
+                    if (readsNearby) R.string.other__scan_to_pay_title else R.string.other__camera_permission_title
+                ).withAccent(accentColor = accentColor),
                 color = Colors.White,
             )
 
             VerticalSpacer(8.dp)
 
             BodyM(
-                stringResource(R.string.other__camera_permission_description),
+                if (readsNearby) stringResource(R.string.other__scan_to_pay_description) else description,
                 color = Colors.White64,
                 modifier = Modifier.fillMaxWidth(),
             )
 
             VerticalSpacer(32.dp)
 
-            PrimaryButton(
-                text = stringResource(R.string.other__camera_permission_button),
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_camera),
-                        contentDescription = null,
-                    )
-                },
-                onClick = onClickRetry,
-            )
+            if (readsNearby) {
+                NearbyEnableButtons(
+                    sources = nearbySources,
+                    leading = {
+                        EnableSourceButton(
+                            icon = R.drawable.ic_camera,
+                            contentDescription = stringResource(R.string.other__camera_permission_button),
+                            onClick = onClickRetry,
+                            testTag = "ScannerEnableCamera",
+                        )
+                    },
+                )
+            } else {
+                PrimaryButton(
+                    text = stringResource(R.string.other__camera_permission_button),
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_camera),
+                            contentDescription = null,
+                        )
+                    },
+                    onClick = onClickRetry,
+                )
+            }
         }
 
         FillHeight()
 
-        PrimaryButton(
-            text = stringResource(R.string.other__qr_paste),
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ic_clipboard_text_simple),
-                    contentDescription = null,
-                )
-            },
-            onClick = onClickPaste,
-        )
+        if (onClickPaste != null) {
+            PrimaryButton(
+                text = stringResource(R.string.other__qr_paste),
+                icon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_clipboard_text_simple),
+                        contentDescription = null,
+                    )
+                },
+                onClick = onClickPaste,
+            )
+        }
     }
 }
 

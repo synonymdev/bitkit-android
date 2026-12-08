@@ -1,9 +1,12 @@
 package to.bitkit.viewmodels
 
 import android.content.Context
+import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
@@ -24,6 +27,7 @@ import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PublicPaykitRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.test.BaseUnitTest
@@ -43,11 +47,16 @@ class SettingsViewModelTest : BaseUnitTest() {
     private val privatePaykitRepo = mock<PrivatePaykitRepo>()
     private val widgetsStore = mock<WidgetsStore>()
     private val widgetsRepo = mock<WidgetsRepo>()
+    private val usdtEnabled = MutableStateFlow(false)
+    private val usdtCanDisable = MutableStateFlow(true)
+    private val usdtPreferences: UsdtPreferencesRepo = mock {
+        on { enabled }.thenReturn(usdtEnabled)
+        on { canDisable }.thenReturn(usdtCanDisable)
+    }
     private val contactPaymentSettingsRepo = mock<ContactPaymentSettingsRepo>()
 
     private val settingsData = MutableStateFlow(SettingsData())
     private val isPaykitEnabled = MutableStateFlow(false)
-    private val contactPaymentsEnabled = MutableStateFlow(false)
     private val contacts = MutableStateFlow(
         listOf(
             PubkyProfile(
@@ -65,9 +74,8 @@ class SettingsViewModelTest : BaseUnitTest() {
     fun setUp() {
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(settingsStore.isPaykitEnabled).thenReturn(isPaykitEnabled)
+        whenever(settingsStore.areAllowancesEnabled).thenReturn(flowOf(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(MutableStateFlow(false))
-        whenever(contactPaymentSettingsRepo.isEnabled).thenReturn(contactPaymentsEnabled)
-        whenever { contactPaymentSettingsRepo.setEnabled(any()) }.thenReturn(Result.success(Unit))
         whenever { settingsStore.update(any()) }.thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -82,8 +90,8 @@ class SettingsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         whenever { publicPaykitRepo.syncPublishedEndpoints(publish = false, appSyncPriority = Priority.Interactive) }
             .thenReturn(Result.success(Unit))
-        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull()) }.thenReturn(Result.success(Unit))
-        whenever { privatePaykitRepo.disableSharingAndPruneUnsavedContactState(any<Collection<String>>()) }
+        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { privatePaykitRepo.disableSharingAndPruneUnsavedContactState(any<Collection<String>>(), anyOrNull()) }
             .thenReturn(Result.success(Unit))
         val sharingRepo = ContactPaymentSettingsRepo(
             settingsStore,
@@ -97,6 +105,17 @@ class SettingsViewModelTest : BaseUnitTest() {
         }
 
         sut = createViewModel()
+    }
+
+    @Test
+    fun `nearby payments stay off until the saved setting loads`() = test {
+        whenever(settingsStore.data).thenReturn(MutableSharedFlow())
+        val viewModel = createViewModel()
+
+        viewModel.isNearbyPaymentsEnabled.test {
+            assertFalse(awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
     }
 
     @Test
@@ -235,15 +254,6 @@ class SettingsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contact payment switch delegates to shared settings repo`() = test {
-        sut.setContactPaymentsEnabled(true)
-        advanceUntilIdle()
-
-        verify(contactPaymentSettingsRepo).setEnabled(true)
-        assertFalse(sut.isUpdatingContactPayments.value)
-    }
-
-    @Test
     fun `setting dev mode completes only after the settings write finishes`() = test {
         settingsData.value = SettingsData(isDevModeEnabled = false)
         val writeGate = CompletableDeferred<Unit>()
@@ -266,6 +276,28 @@ class SettingsViewModelTest : BaseUnitTest() {
         assertTrue(settingsData.value.isDevModeEnabled)
     }
 
+    @Test
+    fun `enabling an empty wallet rechecks the disable switch in the same Settings screen`() = test {
+        whenever(usdtPreferences.setEnabled(true)).doSuspendableAnswer {
+            usdtEnabled.value = true
+            Result.success(Unit)
+        }
+        whenever(usdtPreferences.checkCanDisable()).thenReturn(Result.success(Unit))
+        sut.canDisableUsdt.test {
+            assertFalse(awaitItem())
+            sut.refreshUsdtAvailability()
+            advanceUntilIdle()
+            expectNoEvents()
+            sut.setUsdtEnabled(true)
+            advanceUntilIdle()
+            assertTrue(awaitItem())
+            usdtCanDisable.value = false
+            advanceUntilIdle()
+            assertFalse(awaitItem())
+        }
+        verify(usdtPreferences).checkCanDisable()
+    }
+
     private fun createViewModel() = SettingsViewModel(
         context = context,
         settingsStore = settingsStore,
@@ -273,6 +305,7 @@ class SettingsViewModelTest : BaseUnitTest() {
         contactPaymentSettingsRepo = contactPaymentSettingsRepo,
         widgetsStore = widgetsStore,
         widgetsRepo = widgetsRepo,
+        usdtPreferences = usdtPreferences,
     )
 
     private class SettingsViewModelTestError(message: String) : AppError(message)

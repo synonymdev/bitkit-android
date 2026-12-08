@@ -324,12 +324,58 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `stored note fills an empty message or replaces a description hash`() {
+        assertEquals("lunch", failedSend(message = "").withStoredNote("lunch").message)
+        assertEquals("lunch", failedSend(message = "a".repeat(64)).withStoredNote("lunch").message)
+    }
+
+    @Test
+    fun `stored note keeps an invoice description and skips a description hash`() {
+        assertEquals("tea", failedSend(message = "tea").withStoredNote("lunch").message)
+        assertEquals("", failedSend(message = "").withStoredNote("b".repeat(64)).message)
+    }
+
+    @Test
     fun `missing pending message keeps the stored message`() {
         val descriptionHash = "a".repeat(64)
         val created = failedSend(message = descriptionHash)
 
         assertEquals(created, created.withPendingMessage(pendingMessage = null, description = descriptionHash))
         assertEquals(created, created.withPendingMessage(pendingMessage = " ", description = descriptionHash))
+    }
+
+    @Test
+    fun `confirmation with block time before first seen lowers timestamp to block time`() {
+        val pending = activity(id = "tx").v1.copy(timestamp = 2_000uL)
+
+        val result = pending.withConfirmation(isConfirmed = true, confirmTimestamp = 1_500uL)
+
+        assertTrue(result.confirmed)
+        assertEquals(1_500uL, result.timestamp)
+        assertEquals(1_500uL, result.confirmTimestamp)
+        assertTrue(checkNotNull(result.confirmTimestamp) >= result.timestamp)
+    }
+
+    @Test
+    fun `confirmation with block time after first seen keeps timestamp`() {
+        val pending = activity(id = "tx").v1.copy(timestamp = 2_000uL)
+
+        val result = pending.withConfirmation(isConfirmed = true, confirmTimestamp = 2_500uL)
+
+        assertTrue(result.confirmed)
+        assertEquals(2_000uL, result.timestamp)
+        assertEquals(2_500uL, result.confirmTimestamp)
+    }
+
+    @Test
+    fun `unconfirmed update keeps timestamp`() {
+        val pending = activity(id = "tx").v1.copy(timestamp = 2_000uL)
+
+        val result = pending.withConfirmation(isConfirmed = false, confirmTimestamp = null)
+
+        assertFalse(result.confirmed)
+        assertEquals(2_000uL, result.timestamp)
+        assertNull(result.confirmTimestamp)
     }
 
     private fun mergePlan(

@@ -12,8 +12,16 @@ import javax.crypto.spec.GCMParameterSpec
 class AndroidKeyStore(
     private val alias: String,
     private val password: CharArray? = null,
+    private val isStrongBoxPreferred: Boolean = true,
+    createsKeyOnInit: Boolean = true,
 ) {
-    private val type = "AndroidKeyStore"
+    companion object {
+        private const val TYPE = "AndroidKeyStore"
+
+        private fun load() = KeyStore.getInstance(TYPE).apply { load(null) }
+
+        fun containsAlias(alias: String): Boolean = load().containsAlias(alias)
+    }
 
     private val algorithm = KeyProperties.KEY_ALGORITHM_AES
     private val blockMode = KeyProperties.BLOCK_MODE_GCM
@@ -22,24 +30,24 @@ class AndroidKeyStore(
 
     private val ivLength = 12 // GCM typically uses a 12-byte IV
 
-    private val keyStore by lazy { KeyStore.getInstance(type).apply { load(null) } }
+    private val keyStore get() = load()
 
     init {
-        generateKey()
+        if (createsKeyOnInit && !keyStore.containsAlias(alias)) generateKey()
     }
 
-    private fun generateKey(alias: String = this.alias) {
-        if (!keyStore.containsAlias(alias)) {
-            try {
-                val generator = KeyGenerator.getInstance(algorithm, type)
-                generator.init(buildSpec(isStrongboxBacked = true))
-                generator.generateKey()
-            } catch (_: StrongBoxUnavailableException) {
-                val generator = KeyGenerator.getInstance(algorithm, type)
-                generator.init(buildSpec(isStrongboxBacked = false))
-                generator.generateKey()
-            }
+    private fun generateKey() {
+        try {
+            generate(isStrongboxBacked = isStrongBoxPreferred)
+        } catch (_: StrongBoxUnavailableException) {
+            generate(isStrongboxBacked = false)
         }
+    }
+
+    private fun generate(isStrongboxBacked: Boolean) {
+        val generator = KeyGenerator.getInstance(algorithm, TYPE)
+        generator.init(buildSpec(isStrongboxBacked))
+        generator.generateKey()
     }
 
     private fun buildSpec(isStrongboxBacked: Boolean): KeyGenParameterSpec {
@@ -56,7 +64,7 @@ class AndroidKeyStore(
 
     @Synchronized
     fun encrypt(data: ByteArray): ByteArray {
-        val secretKey = keyStore.getKey(alias, password) as SecretKey
+        val secretKey = checkNotNull(keyStore.getKey(alias, password) as SecretKey?) { "Missing key '$alias'" }
 
         val cipher = Cipher.getInstance(transformation).apply { init(Cipher.ENCRYPT_MODE, secretKey) }
         val ciphertext = cipher.doFinal(data)
@@ -70,7 +78,7 @@ class AndroidKeyStore(
 
     @Synchronized
     fun decrypt(data: ByteArray): ByteArray {
-        val secretKey = keyStore.getKey(alias, password) as SecretKey
+        val secretKey = checkNotNull(keyStore.getKey(alias, password) as SecretKey?) { "Missing key '$alias'" }
 
         // Extract the IV from the beginning of the blob
         val iv = data.sliceArray(0 until ivLength)
@@ -85,10 +93,19 @@ class AndroidKeyStore(
 
     @Synchronized
     fun resetEncryptionKey() {
-        if (keyStore.containsAlias(alias)) {
-            keyStore.deleteEntry(alias)
-        }
+        keyStore.deleteEntry(alias)
         generateKey()
+    }
+
+    /** Replaces the key if a lookup error reads it as missing, so call it only where no stored value needs the key. */
+    @Synchronized
+    fun createKeyIfMissing() {
+        if (keyStore.getKey(alias, password) == null) generateKey()
+    }
+
+    @Synchronized
+    fun deleteKey() {
+        keyStore.deleteEntry(alias)
     }
 
     @Synchronized

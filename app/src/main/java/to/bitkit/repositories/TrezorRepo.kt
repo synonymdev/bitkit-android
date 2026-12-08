@@ -11,6 +11,7 @@ import com.synonym.bitkitcore.ComposeParams
 import com.synonym.bitkitcore.ComposeResult
 import com.synonym.bitkitcore.EventListener
 import com.synonym.bitkitcore.SingleAddressInfoResult
+import com.synonym.bitkitcore.TransactionDetail
 import com.synonym.bitkitcore.TransactionHistoryResult
 import com.synonym.bitkitcore.TrezorAddressResponse
 import com.synonym.bitkitcore.TrezorCoinType
@@ -74,6 +75,7 @@ import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isReplacedBy
 import to.bitkit.models.matches
+import to.bitkit.models.storedAccountKey
 import to.bitkit.models.toAccountDerivationPath
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
@@ -99,7 +101,6 @@ import kotlin.time.Instant
 import com.synonym.bitkitcore.Network as BitkitCoreNetwork
 
 @OptIn(ExperimentalTime::class)
-@Suppress("TooManyFunctions", "LongParameterList", "LargeClass")
 @Singleton
 class TrezorRepo @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -449,6 +450,18 @@ class TrezorRepo @Inject constructor(
         }
     }
 
+    suspend fun getTransactionDetail(
+        extendedKey: String,
+        txid: String,
+        network: BitkitCoreNetwork,
+        scriptType: AccountType,
+    ): Result<TransactionDetail> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            awaitSetup()
+            trezorService.getTransactionDetail(extendedKey, currentElectrumUrl(), txid, network, scriptType)
+        }
+    }
+
     suspend fun getTransactionHistory(
         extendedKey: String,
         network: BitkitCoreNetwork = Env.network.toCoreNetwork(),
@@ -504,7 +517,6 @@ class TrezorRepo @Inject constructor(
         }
     }
 
-    @Suppress("LongParameterList")
     suspend fun composeTransaction(
         extendedKey: String,
         outputs: List<ComposeOutput>,
@@ -533,7 +545,6 @@ class TrezorRepo @Inject constructor(
     }
 
     /** Composes from a public account key without opening a hardware-device session. */
-    @Suppress("LongParameterList")
     suspend fun composeTransactionOffline(
         extendedKey: String,
         outputs: List<ComposeOutput>,
@@ -559,7 +570,6 @@ class TrezorRepo @Inject constructor(
         }
     }
 
-    @Suppress("LongParameterList")
     private suspend fun composeTransaction(
         extendedKey: String,
         outputs: List<ComposeOutput>,
@@ -608,6 +618,25 @@ class TrezorRepo @Inject constructor(
                 serializedTx = serializedTx,
                 electrumUrl = currentElectrumUrl(),
                 paymentDeadlineAt = paymentDeadlineAt,
+            )
+        }.onFailure {
+            Logger.error("Trezor broadcastRawTx failed", it, context = TAG)
+            _state.update { s -> s.copy(error = trezorErrorMessage(it)) }
+        }
+    }
+
+    suspend fun broadcastRawTxAtBoundary(
+        serializedTx: String,
+        paymentDeadlineAt: Instant?,
+        beforeNativeBroadcast: suspend () -> Unit,
+    ): Result<String> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            awaitSetup()
+            trezorService.broadcastRawTxAtBoundary(
+                serializedTx,
+                currentElectrumUrl(),
+                paymentDeadlineAt,
+                beforeNativeBroadcast
             )
         }.onFailure {
             Logger.error("Trezor broadcastRawTx failed", it, context = TAG)
@@ -1288,7 +1317,7 @@ class TrezorRepo @Inject constructor(
                     path = path,
                     coin = coin,
                     showOnTrezor = false,
-                ).xpub
+                ).storedAccountKey(addressType)
             }
             if (result.isSuccess) {
                 return XpubFetchResult(xpub = result.getOrThrow())

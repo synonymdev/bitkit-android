@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -27,16 +26,18 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -50,11 +51,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Devices.NEXUS_5
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.ChannelDetails
 import to.bitkit.R
@@ -64,22 +68,26 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
+import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
-import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.QrCodeImage
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.TertiaryButton
+import to.bitkit.ui.components.Text13Up
 import to.bitkit.ui.components.Tooltip
 import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.components.rememberQrBitmap
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.wallets.activity.components.CustomTabRowWithSpacing
+import to.bitkit.ui.screens.wallets.usdt.UsdtDepositReceiveScreen
 import to.bitkit.ui.shared.effects.SetMaxBrightness
+import to.bitkit.ui.shared.effects.offerPaymentNearby
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.shared.util.shareQrCode
@@ -87,29 +95,34 @@ import to.bitkit.ui.shared.util.shareText
 import to.bitkit.ui.theme.AppShapes
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.utils.withAccent
 
-@Suppress("CyclomaticComplexMethod")
+/** The spacing the screen keeps above its bottom button. */
+private val BUTTON_TOP_SPACING = 24.dp
+
 @OptIn(FlowPreview::class)
 @Composable
+@Suppress("CyclomaticComplexMethod")
 fun ReceiveQrScreen(
-    cjitInvoice: String?,
     walletState: WalletState,
     lightningState: LightningState,
     onClickEditInvoice: (ReceiveTab) -> Unit,
-    onClickReceiveCjit: () -> Unit,
-    onClickHardwareEditInvoice: () -> Unit = { onClickEditInvoice(ReceiveTab.HARDWARE) },
     modifier: Modifier = Modifier,
+    onClickHardwareEditInvoice: () -> Unit = { onClickEditInvoice(ReceiveTab.HARDWARE) },
     initialTab: ReceiveTab? = null,
+    onClose: () -> Unit = {},
+    onBlockingChange: (Boolean) -> Unit = {},
+    onUsdtSelected: (Boolean) -> Unit = {},
     hardwareWalletId: String? = null,
     /** Vendor name shown on the hardware tab, e.g. "Trezor" or "Jade". */
     hardwareTabLabel: String? = null,
     hardwareReceiveState: HwReceiveUiState = HwReceiveUiState(),
     onLoadHardwareAddress: (String) -> Unit = {},
     onRetryHardwareAddress: () -> Unit = {},
+    onRetryInvoice: () -> Unit = {},
     onVerifyHardwareAddress: () -> Unit = {},
     showPaymentRequestContacts: Boolean = false,
     onClickPaymentRequestContacts: () -> Unit = {},
+    canReceiveWithSpark: Boolean = false,
 ) {
     SetMaxBrightness()
 
@@ -122,8 +135,9 @@ fun ReceiveQrScreen(
         hasReadyChannels,
         readyInboundLiquiditySats,
         walletState.bip21AmountSats,
+        canReceiveWithSpark,
     ) {
-        ReceiveLiquidityDecision.canCreateLightningInvoice(
+        canReceiveWithSpark || ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels = hasReadyChannels,
             inboundCapacitySats = readyInboundLiquiditySats,
             invoiceAmountSats = walletState.bip21AmountSats,
@@ -132,16 +146,20 @@ fun ReceiveQrScreen(
 
     var showDetails by remember { mutableStateOf(false) }
 
-    val visibleTabs = remember(canCreateLightningInvoice, cjitInvoice, hardwareWalletId) {
+    val usdtEnabled by appViewModel?.isUsdtEnabled?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(false) }
+    val visibleTabs = remember(canCreateLightningInvoice, hardwareWalletId, usdtEnabled) {
         buildList {
             if (hardwareWalletId != null) {
                 add(ReceiveTab.HARDWARE)
             }
             add(ReceiveTab.SAVINGS)
-            if (canCreateLightningInvoice && cjitInvoice.isNullOrEmpty()) {
+            // Without a usable Spark wallet or channel there is no Lightning invoice, so Auto and Spending hide.
+            if (canCreateLightningInvoice) {
                 add(ReceiveTab.AUTO)
+                add(ReceiveTab.SPENDING)
             }
-            add(ReceiveTab.SPENDING)
+            if (usdtEnabled) add(ReceiveTab.USDT)
         }.toImmutableList()
     }
     val defaultTab = remember(visibleTabs, initialTab) {
@@ -153,32 +171,35 @@ fun ReceiveQrScreen(
         walletState.bip21,
         walletState.bolt11,
         walletState.onchainAddress,
-        cjitInvoice,
         lightningState.nodeLifecycleState,
         hardwareReceiveState.address,
         walletState.bip21AmountSats,
         walletState.bip21Description,
+        walletState.isReceiveInvoiceUpdating,
     ) {
         visibleTabs.associateWith { tab ->
             getInvoiceForTab(
                 tab = tab,
                 bip21 = walletState.bip21,
                 bolt11 = walletState.bolt11,
-                cjitInvoice = cjitInvoice,
                 isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
                 canCreateLightningInvoice = canCreateLightningInvoice,
                 onchainAddress = walletState.onchainAddress,
                 hardwareAddress = hardwareReceiveState.address?.address.orEmpty(),
                 hardwareAmountSats = walletState.bip21AmountSats,
                 hardwareMessage = walletState.bip21Description,
+                isReceiveInvoiceUpdating = walletState.isReceiveInvoiceUpdating,
             )
         }
     }
 
-    // LazyRow state with snap behavior
+    // LazyRow state with snap behavior; the pages wrap each end with a copy of the tab at the other end
     val scope = rememberCoroutineScope()
+    val receivePages = remember(visibleTabs) {
+        (listOf(visibleTabs.last()) + visibleTabs + visibleTabs.first()).toImmutableList()
+    }
     val lazyListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = visibleTabs.indexOf(defaultTab).coerceAtLeast(0),
+        initialFirstVisibleItemIndex = visibleTabs.pageIndexOf(defaultTab),
     )
 
     val snapBehavior = rememberSnapFlingBehavior(
@@ -202,22 +223,24 @@ fun ReceiveQrScreen(
             appliedInitialTab = requestedTab
             requestedTab?.let {
                 selectedTab = it
-                lazyListState.scrollToItem(visibleTabs.indexOf(it))
+                lazyListState.scrollToItem(visibleTabs.pageIndexOf(it))
                 return@LaunchedEffect
             }
         }
         if (selectedTab !in visibleTabs) {
             val fallbackTab = visibleTabs.defaultReceiveTab()
             selectedTab = fallbackTab
-            lazyListState.scrollToItem(visibleTabs.indexOf(fallbackTab).coerceAtLeast(0))
+            lazyListState.scrollToItem(visibleTabs.pageIndexOf(fallbackTab))
         }
     }
 
-    LaunchedEffect(canCreateLightningInvoice, cjitInvoice, initialTab) {
-        if (initialTab == ReceiveTab.HARDWARE) return@LaunchedEffect
-        if (!canCreateLightningInvoice && cjitInvoice.isNullOrEmpty()) {
+    LaunchedEffect(canCreateLightningInvoice, initialTab) {
+        if (initialTab == ReceiveTab.HARDWARE || initialTab == ReceiveTab.USDT || selectedTab == ReceiveTab.USDT) {
+            return@LaunchedEffect
+        }
+        if (!canCreateLightningInvoice) {
             selectedTab = ReceiveTab.SAVINGS
-            lazyListState.scrollToItem(visibleTabs.indexOf(ReceiveTab.SAVINGS).coerceAtLeast(0))
+            lazyListState.scrollToItem(visibleTabs.pageIndexOf(ReceiveTab.SAVINGS))
         }
     }
 
@@ -225,10 +248,23 @@ fun ReceiveQrScreen(
         snapshotFlow { lazyListState.firstVisibleItemIndex }
             .distinctUntilChanged()
             .collect { index ->
-                if (index < visibleTabs.size && index > -1) {
-                    val tab = visibleTabs[index]
-                    selectedTab = tab
+                val tab = visibleTabs.getOrNull(index - 1) ?: return@collect
+                if (selectedTab != ReceiveTab.USDT) selectedTab = tab
+            }
+    }
+
+    // Swap a settled wrap page for the tab it shows, so a swipe past either end slides on to the other end
+    LaunchedEffect(lazyListState, visibleTabs) {
+        snapshotFlow { lazyListState.isScrollInProgress }
+            .filter { !it }
+            .collect {
+                val tab = when (lazyListState.firstVisibleItemIndex) {
+                    0 -> visibleTabs.last()
+                    visibleTabs.size + 1 -> visibleTabs.first()
+                    else -> return@collect
                 }
+                selectedTab = tab
+                lazyListState.scrollToItem(visibleTabs.pageIndexOf(tab))
             }
     }
 
@@ -239,30 +275,19 @@ fun ReceiveQrScreen(
     }
 
     // Jump to AUTO tab without animation when it becomes available before the user picks a tab
-    LaunchedEffect(canCreateLightningInvoice, cjitInvoice) {
+    LaunchedEffect(canCreateLightningInvoice) {
         val shouldAutoSwitch = shouldAutoSwitchToAuto(
             selectedTab = selectedTab,
             hasUserSelectedTab = hasUserSelectedTab,
             canCreateLightningInvoice = canCreateLightningInvoice,
-            cjitInvoice = cjitInvoice,
             initialTab = initialTab,
         )
         if (!shouldAutoSwitch) return@LaunchedEffect
-        val autoIndex = visibleTabs.indexOf(ReceiveTab.AUTO)
-        if (autoIndex == -1 || lazyListState.firstVisibleItemIndex == autoIndex) return@LaunchedEffect
-        lazyListState.scrollToItem(autoIndex)
+        if (ReceiveTab.AUTO !in visibleTabs) return@LaunchedEffect
+        val autoPage = visibleTabs.pageIndexOf(ReceiveTab.AUTO)
+        if (lazyListState.firstVisibleItemIndex == autoPage) return@LaunchedEffect
+        lazyListState.scrollToItem(autoPage)
         selectedTab = ReceiveTab.AUTO
-    }
-
-    // Auto-switch to Spending tab when CJIT is not null
-    LaunchedEffect(cjitInvoice) {
-        if (cjitInvoice != null) {
-            val spendingIndex = visibleTabs.indexOf(ReceiveTab.SPENDING)
-            if (spendingIndex != -1) {
-                lazyListState.animateScrollToItem(spendingIndex)
-                selectedTab = ReceiveTab.SPENDING
-            }
-        }
     }
 
     LaunchedEffect(selectedTab, hardwareWalletId) {
@@ -272,10 +297,54 @@ fun ReceiveQrScreen(
         }
     }
 
-    val showingCjitOnboarding = remember(lightningState, cjitInvoice, canCreateLightningInvoice) {
-        !canCreateLightningInvoice &&
-            lightningState.nodeLifecycleState.isRunning() &&
-            cjitInvoice.isNullOrEmpty()
+    fun selectReceiveTab(tab: ReceiveTab) {
+        val wrapsToFirst = selectedTab == visibleTabs.last() && tab == visibleTabs.first()
+        selectedTab = tab
+        hasUserSelectedTab = true
+        scope.launch {
+            // The pager composes again when leaving USDT; let it lay out before sliding
+            repeat(2) { withFrameNanos {} }
+            lazyListState.animateScrollToItem(if (wrapsToFirst) visibleTabs.size + 1 else visibleTabs.pageIndexOf(tab))
+        }
+    }
+
+    DisposableEffect(selectedTab) {
+        onUsdtSelected(selectedTab == ReceiveTab.USDT)
+        onDispose { onUsdtSelected(false) }
+    }
+
+    val tabLabels = remember(hardwareTabLabel) {
+        hardwareTabLabel?.let { persistentMapOf(ReceiveTab.HARDWARE to it) } ?: persistentMapOf()
+    }
+
+    val canTapToPay = offerPaymentNearby(
+        nearbyReceiveRequest(
+            tab = selectedTab,
+            request = invoicesByTab[selectedTab],
+            hasInvoiceError = walletState.hasReceiveInvoiceError,
+            isUpdating = walletState.isReceiveInvoiceUpdating,
+        ),
+        isUpdating = walletState.isReceiveInvoiceUpdating && selectedTab.usesLightningInvoice(),
+    )
+
+    if (selectedTab == ReceiveTab.USDT) {
+        Column(
+            modifier = modifier.fillMaxSize().background(
+                Colors.Gray7
+            ).navigationBarsPadding()
+        ) {
+            UsdtDepositReceiveScreen(
+                viewModel = hiltViewModel(),
+                tabs = visibleTabs,
+                tabLabels = tabLabels,
+                onSelectTab = ::selectReceiveTab,
+                onBack = onClose,
+                onBlockingChange = onBlockingChange,
+                onContacts = onClickPaymentRequestContacts.takeIf { showPaymentRequestContacts },
+            )
+            VerticalSpacer(16.dp)
+        }
+        return
     }
 
     Column(
@@ -312,17 +381,20 @@ fun ReceiveQrScreen(
             CustomTabRowWithSpacing(
                 tabs = visibleTabs,
                 currentTabIndex = visibleTabs.indexOf(selectedTab),
-                labelOverrides = remember(hardwareTabLabel) {
-                    hardwareTabLabel?.let { persistentMapOf(ReceiveTab.HARDWARE to it) } ?: persistentMapOf()
-                },
+                labelOverrides = tabLabels,
                 onTabChange = { tab ->
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    val newIndex = visibleTabs.indexOf(tab)
+                    val newIndex = visibleTabs.pageIndexOf(tab)
                     hasUserSelectedTab = true
                     selectedTab = tab
                     showDetails = false
                     scope.launch {
-                        lazyListState.animateScrollToItem(newIndex)
+                        // USDT replaces the pager at once; land it on the USDT page so the next swipe starts there
+                        if (tab == ReceiveTab.USDT) {
+                            lazyListState.scrollToItem(newIndex)
+                        } else {
+                            lazyListState.animateScrollToItem(newIndex)
+                        }
                     }
                 },
                 modifier = Modifier.padding(horizontal = 16.dp)
@@ -342,9 +414,15 @@ fun ReceiveQrScreen(
                     .fillMaxWidth()
             ) {
                 itemsIndexed(
-                    items = visibleTabs,
-                    key = { _, tab -> tab.name }
+                    items = receivePages,
+                    key = { index, tab -> receivePageKey(index, tab, visibleTabs.size) }
                 ) { _, tab ->
+                    val displayMode = getReceiveInvoiceDisplayMode(
+                        tab = tab,
+                        hasInvoiceError = walletState.hasReceiveInvoiceError,
+                        isUpdating = walletState.isReceiveInvoiceUpdating,
+                        showDetails = showDetails,
+                    )
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
@@ -352,12 +430,6 @@ fun ReceiveQrScreen(
                             .fillParentMaxHeight()
                     ) {
                         when {
-                            showingCjitOnboarding && tab == ReceiveTab.SPENDING -> {
-                                CjitOnBoardingView(
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
                             tab == ReceiveTab.HARDWARE && hardwareReceiveState.address == null -> {
                                 HardwareAddressLoadingView(
                                     isLoading = hardwareReceiveState.isLoadingAddress,
@@ -367,11 +439,18 @@ fun ReceiveQrScreen(
                                 )
                             }
 
-                            showDetails -> {
+                            displayMode == ReceiveInvoiceDisplayMode.ERROR -> {
+                                ReceiveInvoiceErrorView(
+                                    onRetry = onRetryInvoice,
+                                    onEdit = { onClickEditInvoice(tab) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            displayMode == ReceiveInvoiceDisplayMode.DETAILS -> {
                                 ReceiveDetailsView(
                                     tab = tab,
                                     walletState = walletState,
-                                    cjitInvoice = cjitInvoice,
                                     isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
                                     onClickEditInvoice = { onClickEditInvoice(tab) },
                                     onClickHardwareEditInvoice = onClickHardwareEditInvoice,
@@ -395,29 +474,30 @@ fun ReceiveQrScreen(
                                     else -> invoice
                                 }
 
-                                ReceiveQrView(
-                                    uri = invoice,
-                                    copyText = copyText,
-                                    qrLogoPainter = painterResource(getQrLogoResource(tab)),
-                                    onClickEditInvoice = if (tab == ReceiveTab.HARDWARE) {
-                                        onClickHardwareEditInvoice
-                                    } else {
-                                        { onClickEditInvoice(tab) }
-                                    },
-                                    tab = tab,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                key(displayMode, invoice) {
+                                    ReceiveQrView(
+                                        uri = invoice,
+                                        copyText = copyText,
+                                        qrLogoPainter = painterResource(getQrLogoResource(tab)),
+                                        onClickEditInvoice = if (tab == ReceiveTab.HARDWARE) {
+                                            onClickHardwareEditInvoice
+                                        } else {
+                                            { onClickEditInvoice(tab) }
+                                        },
+                                        accentColor = tab.accentColor,
+                                        showsTapToPay = canTapToPay,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
 
-            VerticalSpacer(24.dp)
+            VerticalSpacer(BUTTON_TOP_SPACING)
 
-            val showCjitButton = showingCjitOnboarding && selectedTab == ReceiveTab.SPENDING
             val buttonVariant = when {
-                showCjitButton -> BottomButtonVariant.CJIT
                 showDetails -> BottomButtonVariant.SHOW_QR
                 else -> BottomButtonVariant.SHOW_DETAILS
             }
@@ -426,25 +506,6 @@ fun ReceiveQrScreen(
                 label = "ReceiveBottomButtonCrossfade",
             ) { variant ->
                 when (variant) {
-                    BottomButtonVariant.CJIT -> PrimaryButton(
-                        text = stringResource(R.string.wallet__receive__cjit),
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_lightning_alt),
-                                tint = Colors.Purple,
-                                contentDescription = null,
-                            )
-                        },
-                        onClick = {
-                            onClickReceiveCjit()
-                            showDetails = false
-                        },
-                        fullWidth = true,
-                        modifier = Modifier
-                            .padding(horizontal = 16.dp)
-                            .testTag("ShowDetails")
-                    )
-
                     BottomButtonVariant.SHOW_QR -> Column(
                         verticalArrangement = Arrangement.spacedBy(16.dp),
                         modifier = Modifier.padding(horizontal = 16.dp)
@@ -492,6 +553,14 @@ fun ReceiveQrScreen(
     }
 }
 
+private fun List<ReceiveTab>.pageIndexOf(tab: ReceiveTab): Int = indexOf(tab).coerceAtLeast(0) + 1
+
+private fun receivePageKey(index: Int, tab: ReceiveTab, tabCount: Int): String = when (index) {
+    0 -> "wrap-start-${tab.name}"
+    tabCount + 1 -> "wrap-end-${tab.name}"
+    else -> tab.name
+}
+
 private fun List<ReceiveTab>.defaultReceiveTab(): ReceiveTab {
     return if (contains(ReceiveTab.AUTO)) ReceiveTab.AUTO else ReceiveTab.SAVINGS
 }
@@ -500,25 +569,28 @@ internal fun shouldAutoSwitchToAuto(
     selectedTab: ReceiveTab,
     hasUserSelectedTab: Boolean,
     canCreateLightningInvoice: Boolean,
-    cjitInvoice: String?,
     initialTab: ReceiveTab?,
 ): Boolean {
     if (initialTab != null || hasUserSelectedTab) return false
     if (selectedTab == ReceiveTab.AUTO) return false
-    return canCreateLightningInvoice && cjitInvoice.isNullOrEmpty()
+    return canCreateLightningInvoice
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReceiveQrView(
+fun ReceiveQrView(
     uri: String,
     copyText: String,
-    qrLogoPainter: Painter,
-    onClickEditInvoice: () -> Unit,
-    tab: ReceiveTab,
+    qrLogoPainter: Painter?,
+    onClickEditInvoice: (() -> Unit)?,
+    accentColor: Color,
     modifier: Modifier = Modifier,
+    showsTapToPay: Boolean = false,
+    shareContent: String = copyText,
+    copyMessage: String = stringResource(R.string.wallet__receive_copied),
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val qrButtonTooltipState = rememberTooltipState()
     val coroutineScope = rememberCoroutineScope()
     var qrBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -530,7 +602,7 @@ private fun ReceiveQrView(
         QrCodeImage(
             content = uri,
             logoPainter = qrLogoPainter,
-            tipMessage = stringResource(R.string.wallet__receive_copied),
+            tipMessage = copyMessage,
             onBitmapGenerated = { bitmap -> qrBitmap = bitmap },
             testTag = "QRCode",
             copyContent = copyText,
@@ -542,33 +614,37 @@ private fun ReceiveQrView(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.Top,
         ) {
-            PrimaryButton(
-                text = stringResource(R.string.common__edit),
-                size = ButtonSize.Small,
-                onClick = onClickEditInvoice,
-                fullWidth = false,
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pencil_simple),
-                        contentDescription = null,
-                        tint = tab.accentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("SpecifyInvoiceButton")
-            )
+            if (onClickEditInvoice != null) {
+                PrimaryButton(
+                    text = stringResource(R.string.common__edit),
+                    size = ButtonSize.Small,
+                    onClick = onClickEditInvoice,
+                    fullWidth = false,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pencil_simple),
+                            contentDescription = null,
+                            tint = accentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("SpecifyInvoiceButton")
+                )
+            }
             Box(modifier = Modifier.weight(1f)) {
                 Tooltip(
-                    text = stringResource(R.string.wallet__receive_copied),
+                    text = copyMessage,
                     tooltipState = qrButtonTooltipState,
                 ) {
                     PrimaryButton(
                         text = stringResource(R.string.common__copy),
                         size = ButtonSize.Small,
+                        enabled = copyText.isNotBlank(),
                         onClick = {
                             context.setClipboardText(copyText)
+                            haptic.performHapticFeedback(HapticFeedbackType.Confirm)
                             coroutineScope.launch { qrButtonTooltipState.show() }
                         },
                         fullWidth = true,
@@ -576,7 +652,7 @@ private fun ReceiveQrView(
                             Icon(
                                 painter = painterResource(R.drawable.ic_copy),
                                 contentDescription = null,
-                                tint = tab.accentColor,
+                                tint = accentColor,
                                 modifier = Modifier.size(18.dp)
                             )
                         },
@@ -588,17 +664,18 @@ private fun ReceiveQrView(
             PrimaryButton(
                 text = stringResource(R.string.common__share),
                 size = ButtonSize.Small,
+                enabled = copyText.isNotBlank(),
                 onClick = {
                     qrBitmap?.let { bitmap ->
-                        shareQrCode(context, bitmap, copyText)
-                    } ?: shareText(context, copyText)
+                        shareQrCode(context, bitmap, shareContent)
+                    } ?: shareText(context, shareContent)
                 },
                 fullWidth = false,
                 icon = {
                     Icon(
                         painter = painterResource(R.drawable.ic_share),
                         contentDescription = null,
-                        tint = tab.accentColor,
+                        tint = accentColor,
                         modifier = Modifier.size(18.dp)
                     )
                 },
@@ -606,49 +683,30 @@ private fun ReceiveQrView(
             )
         }
         VerticalSpacer(16.dp)
+        if (showsTapToPay) {
+            TapToPayLabel()
+            VerticalSpacer(16.dp)
+        }
     }
 }
 
 @Composable
-fun CjitOnBoardingView(modifier: Modifier = Modifier) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = modifier
-            .clip(AppShapes.small)
-            .background(color = Colors.Black)
-            .padding(32.dp)
+private fun TapToPayLabel(modifier: Modifier = Modifier) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier.testTag("ReceiveTapToPay")
     ) {
-        Display(stringResource(R.string.wallet__receive_onboarding_title).withAccent(accentColor = Colors.Purple))
-        VerticalSpacer(8.dp)
-        BodyM(
-            stringResource(R.string.wallet__receive_onboarding_description),
-            color = Colors.White64,
-            modifier = Modifier.fillMaxWidth()
+        Icon(
+            painter = painterResource(R.drawable.ic_broadcast),
+            contentDescription = null,
+            tint = Colors.White64,
+            modifier = Modifier.size(16.dp)
         )
-        VerticalSpacer(32.dp)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-        ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_lightning_alt),
-                tint = Colors.Purple,
-                contentDescription = null,
-                modifier = Modifier
-                    .size(64.dp)
-                    .align(Alignment.TopCenter)
-            )
-            Icon(
-                painter = painterResource(R.drawable.arrow),
-                tint = Colors.Purple,
-                contentDescription = null,
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 32.dp)
-                    .fillMaxHeight()
-            )
-        }
+        Text13Up(
+            text = stringResource(R.string.wallet__receive_scan_or_tap),
+            color = Colors.White64,
+        )
     }
 }
 
@@ -656,13 +714,12 @@ fun CjitOnBoardingView(modifier: Modifier = Modifier) {
 private fun ReceiveDetailsView(
     tab: ReceiveTab,
     walletState: WalletState,
-    cjitInvoice: String?,
     isNodeRunning: Boolean,
     onClickEditInvoice: () -> Unit,
+    modifier: Modifier = Modifier,
     onClickHardwareEditInvoice: () -> Unit = onClickEditInvoice,
     hardwareAddress: String? = null,
     hardwareInvoice: String = "",
-    modifier: Modifier = Modifier,
 ) {
     Card(
         colors = CardDefaults.cardColors(containerColor = Colors.Black),
@@ -705,10 +762,10 @@ private fun ReceiveDetailsView(
                             testTag = "ReceiveOnchainAddress",
                         )
                     }
-                    if (cjitInvoice != null || walletState.bolt11.isNotEmpty()) {
+                    if (walletState.bolt11.isNotEmpty()) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
-                            address = cjitInvoice ?: walletState.bolt11,
+                            address = walletState.bolt11,
                             type = CopyAddressType.LIGHTNING,
                             onClickEditInvoice = onClickEditInvoice,
                             testTag = "ReceiveLightningAddress",
@@ -717,7 +774,7 @@ private fun ReceiveDetailsView(
                 }
 
                 ReceiveTab.SPENDING -> {
-                    val lightningInvoice = cjitInvoice ?: walletState.bolt11.takeIf { isNodeRunning }
+                    val lightningInvoice = walletState.bolt11.takeIf { isNodeRunning }
                     if (!lightningInvoice.isNullOrEmpty()) {
                         CopyAddressCard(
                             title = stringResource(R.string.wallet__receive_lightning_invoice),
@@ -738,6 +795,7 @@ private fun ReceiveDetailsView(
                     }
                 }
 
+                ReceiveTab.USDT -> Unit
                 ReceiveTab.HARDWARE -> {
                     hardwareAddress?.let { address ->
                         CopyAddressCard(
@@ -785,22 +843,54 @@ private fun HardwareAddressLoadingView(
     }
 }
 
-private enum class BottomButtonVariant { CJIT, SHOW_QR, SHOW_DETAILS }
+@Composable
+private fun ReceiveInvoiceErrorView(
+    onRetry: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        BodyM(text = stringResource(R.string.wallet__error_invoice_update))
+        VerticalSpacer(16.dp)
+        PrimaryButton(
+            text = stringResource(R.string.common__try_again),
+            onClick = onRetry,
+            modifier = Modifier.testTag("ReceiveInvoiceRetry")
+        )
+        VerticalSpacer(16.dp)
+        SecondaryButton(
+            text = stringResource(R.string.common__edit),
+            onClick = onEdit,
+            modifier = Modifier.testTag("SpecifyInvoiceButton")
+        )
+    }
+}
+
+private enum class BottomButtonVariant { SHOW_QR, SHOW_DETAILS }
 
 enum class CopyAddressType { ONCHAIN, LIGHTNING }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CopyAddressCard(
+fun CopyAddressCard(
     title: String,
     address: String,
     type: CopyAddressType,
-    onClickEditInvoice: () -> Unit,
+    onClickEditInvoice: (() -> Unit)?,
     body: String? = null,
     testTag: String? = null,
     accentColor: Color? = null,
+    shareContent: String = address,
+    shareQrContent: String? = null,
+    copyMessage: String = stringResource(R.string.wallet__receive_copied),
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val shareBitmap = shareQrContent?.let { rememberQrBitmap(it, 400.dp) }
 
     val tooltipState = rememberTooltipState()
     val coroutineScope = rememberCoroutineScope()
@@ -825,51 +915,59 @@ private fun CopyAddressCard(
         Row(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            PrimaryButton(
-                text = stringResource(R.string.common__edit),
-                size = ButtonSize.Small,
-                onClick = onClickEditInvoice,
-                fullWidth = false,
-                icon = {
-                    Icon(
-                        painter = painterResource(R.drawable.ic_pencil_simple),
-                        contentDescription = null,
-                        tint = buttonAccentColor,
-                        modifier = Modifier.size(18.dp)
-                    )
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("SpecifyInvoiceButton")
-            )
-            Tooltip(
-                text = stringResource(R.string.wallet__receive_copied),
-                tooltipState = tooltipState,
-            ) {
-                Box(modifier = Modifier.weight(1f)) {
-                    PrimaryButton(
-                        text = stringResource(R.string.common__copy),
-                        size = ButtonSize.Small,
-                        onClick = {
-                            context.setClipboardText(address)
-                            coroutineScope.launch { tooltipState.show() }
-                        },
-                        fullWidth = false,
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_copy),
-                                contentDescription = null,
-                                tint = buttonAccentColor,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        },
-                    )
+            if (onClickEditInvoice != null) {
+                PrimaryButton(
+                    text = stringResource(R.string.common__edit),
+                    size = ButtonSize.Small,
+                    onClick = onClickEditInvoice,
+                    fullWidth = false,
+                    icon = {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_pencil_simple),
+                            contentDescription = null,
+                            tint = buttonAccentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("SpecifyInvoiceButton")
+                )
+            }
+            Box(modifier = Modifier.weight(1f)) {
+                Tooltip(
+                    text = copyMessage,
+                    tooltipState = tooltipState
+                ) {
+                    Box {
+                        PrimaryButton(
+                            text = stringResource(R.string.common__copy),
+                            size = ButtonSize.Small,
+                            onClick = {
+                                context.setClipboardText(address)
+                                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+                                coroutineScope.launch { tooltipState.show() }
+                            },
+                            fullWidth = true,
+                            icon = {
+                                Icon(
+                                    painter = painterResource(R.drawable.ic_copy),
+                                    contentDescription = null,
+                                    tint = buttonAccentColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            },
+                        )
+                    }
                 }
             }
             PrimaryButton(
                 text = stringResource(R.string.common__share),
                 size = ButtonSize.Small,
-                onClick = { shareText(context, address) },
+                enabled = shareQrContent == null || shareBitmap != null,
+                onClick = {
+                    shareBitmap?.let { shareQrCode(context, it, shareContent) } ?: shareText(context, shareContent)
+                },
                 fullWidth = false,
                 icon = {
                     Icon(
@@ -892,7 +990,6 @@ private fun PreviewSavingsMode() {
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
-                cjitInvoice = null,
                 walletState = WalletState(
                     onchainAddress = "bcrt1qfserxgtuesul4m9zva56wzk849yf9l8rk4qy0l",
                 ),
@@ -903,7 +1000,6 @@ private fun PreviewSavingsMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SAVINGS,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -959,7 +1055,6 @@ private fun PreviewAutoMode() {
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
-                cjitInvoice = null,
                 walletState = WalletState(
                     onchainAddress = "bcrt1qfserxgtuesul4m9zva56wzk849yf9l8rk4qy0l",
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
@@ -975,7 +1070,6 @@ private fun PreviewAutoMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.AUTO,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1030,7 +1124,6 @@ private fun PreviewSpendingMode() {
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
-                cjitInvoice = null,
                 walletState = WalletState(
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
@@ -1042,7 +1135,6 @@ private fun PreviewSpendingMode() {
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
                 initialTab = ReceiveTab.SPENDING,
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1054,12 +1146,10 @@ private fun PreviewNodeNotReady() {
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
-                cjitInvoice = null,
                 walletState = WalletState(),
                 lightningState = LightningState(
                     nodeLifecycleState = NodeLifecycleState.Starting,
                 ),
-                onClickReceiveCjit = {},
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
             )
@@ -1073,14 +1163,12 @@ private fun PreviewSmall() {
     AppThemeSurface {
         BottomSheetPreview {
             ReceiveQrScreen(
-                cjitInvoice = null,
                 walletState = WalletState(),
                 lightningState = LightningState(
                     nodeLifecycleState = NodeLifecycleState.Running,
                 ),
                 onClickEditInvoice = {},
                 modifier = Modifier.sheetHeight(),
-                onClickReceiveCjit = {},
             )
         }
     }
@@ -1104,7 +1192,6 @@ private fun PreviewDetailsMode() {
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                cjitInvoice = null,
                 isNodeRunning = true,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)
@@ -1131,7 +1218,6 @@ private fun PreviewDetailsModeSpendingLoading() {
                     bolt11 = "lnbcrt500u1pn7umn7pp5x0s9lt9fwrff6rp70pz3guwnjgw97sjuv79vhx9n2ps8q6tcdehhxapqd9h8vmmfv" +
                         "djjqen0wgsyqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxqcrqvpsxq"
                 ),
-                cjitInvoice = null,
                 isNodeRunning = false,
                 onClickEditInvoice = {},
                 modifier = Modifier.weight(1f)

@@ -11,7 +11,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -69,9 +69,9 @@ class DrawerMenuWidgetsTest {
                     rootNavController = navController,
                     hasSeenWidgetsIntro = false,
                     hasSeenShopIntro = true,
+                    profileIdentityExists = flowOf(false),
                     onBeforeNavigate = {},
                     showWidgets = true,
-                    profileIdentityExists = flowOf(false),
                 )
             }
         }
@@ -102,9 +102,9 @@ class DrawerMenuWidgetsTest {
                     rootNavController = navController,
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
+                    profileIdentityExists = flowOf(false),
                     onBeforeNavigate = {},
                     showWidgets = true,
-                    profileIdentityExists = flowOf(false),
                     onOpenWidgetsHome = { openWidgetsHome.value = true },
                 )
                 if (openWidgetsHome.value) {
@@ -139,9 +139,9 @@ class DrawerMenuWidgetsTest {
                     rootNavController = navController,
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
+                    profileIdentityExists = flowOf(false),
                     onBeforeNavigate = {},
                     showWidgets = false,
-                    profileIdentityExists = flowOf(false),
                     onOpenWidgetsHome = { error("Should not request home widgets page") },
                     onOpenWidgetsSheet = { openWidgetsSheet.value = true },
                 )
@@ -179,9 +179,9 @@ class DrawerMenuWidgetsTest {
                     rootNavController = navController,
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
+                    profileIdentityExists = flowOf(true),
                     onBeforeNavigate = {},
                     showWidgets = true,
-                    profileIdentityExists = flowOf(true),
                     isPaykitEnabled = true,
                 )
             }
@@ -204,9 +204,9 @@ class DrawerMenuWidgetsTest {
                     rootNavController = navController,
                     hasSeenWidgetsIntro = true,
                     hasSeenShopIntro = true,
+                    profileIdentityExists = flowOf(true),
                     onBeforeNavigate = {},
                     showWidgets = true,
-                    profileIdentityExists = flowOf(true),
                     isPaykitEnabled = false,
                 )
             }

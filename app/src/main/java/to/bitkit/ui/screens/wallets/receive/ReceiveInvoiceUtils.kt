@@ -4,28 +4,59 @@ import to.bitkit.R
 import to.bitkit.utils.Bip21Utils
 
 /**
+ * The request Receive offers over NFC and Bluetooth for [tab]: the one its QR shows, or null while that QR is replaced
+ * by a spinner or an error. A failed update keeps the previous invoice, which must not stay payable nearby.
+ * USDT draws its own screen and offers its request itself.
+ */
+internal fun nearbyReceiveRequest(
+    tab: ReceiveTab,
+    request: String?,
+    hasInvoiceError: Boolean,
+    isUpdating: Boolean,
+): String? {
+    if (tab == ReceiveTab.USDT) return null
+    val mode = getReceiveInvoiceDisplayMode(tab, hasInvoiceError, isUpdating, showDetails = false)
+    return request.takeIf { mode == ReceiveInvoiceDisplayMode.QR }
+}
+
+internal fun getReceiveInvoiceDisplayMode(
+    tab: ReceiveTab,
+    hasInvoiceError: Boolean,
+    isUpdating: Boolean,
+    showDetails: Boolean,
+): ReceiveInvoiceDisplayMode {
+    if (tab.usesLightningInvoice()) {
+        if (isUpdating) return ReceiveInvoiceDisplayMode.LOADING
+        if (hasInvoiceError) return ReceiveInvoiceDisplayMode.ERROR
+    }
+    return if (showDetails) ReceiveInvoiceDisplayMode.DETAILS else ReceiveInvoiceDisplayMode.QR
+}
+
+/**
  * Returns the appropriate invoice/address for the selected tab.
  *
  * @param tab The selected receive tab
  * @param bip21 Full BIP21 invoice (onchain + lightning)
  * @param bolt11 Lightning invoice
- * @param cjitInvoice CJIT invoice from Blocktank (if active)
  * @param onchainAddress Pure Bitcoin address (fallback)
  * @return The invoice string to display/encode in QR
  */
-@Suppress("LongParameterList")
 fun getInvoiceForTab(
     tab: ReceiveTab,
     bip21: String,
     bolt11: String,
-    cjitInvoice: String?,
     isNodeRunning: Boolean,
     canCreateLightningInvoice: Boolean = true,
     onchainAddress: String,
     hardwareAddress: String = "",
     hardwareAmountSats: ULong? = null,
     hardwareMessage: String = "",
+    isReceiveInvoiceUpdating: Boolean = false,
 ): String {
+    if (isReceiveInvoiceUpdating && tab.usesLightningInvoice()) {
+        return ""
+    }
+
     return when (tab) {
         ReceiveTab.SAVINGS -> {
             // Return BIP21 without lightning parameter to preserve amount and other parameters
@@ -33,16 +64,19 @@ fun getInvoiceForTab(
         }
 
         ReceiveTab.AUTO -> {
-            bip21.takeIf { isNodeRunning && canCreateLightningInvoice && containsLightningParameter(bip21) }
-                ?: removeLightningFromBip21(bip21, onchainAddress)
+            if (isNodeRunning && canCreateLightningInvoice) {
+                bip21.takeIf { containsLightningParameter(it) }.orEmpty()
+            } else {
+                removeLightningFromBip21(bip21, onchainAddress)
+            }
         }
 
         ReceiveTab.SPENDING -> {
-            // Lightning only: prefer CJIT > bolt11, empty when node is not running
-            cjitInvoice?.takeIf { it.isNotEmpty() && isNodeRunning }
-                ?: bolt11.takeIf { isNodeRunning && canCreateLightningInvoice }.orEmpty()
+            // Lightning only: empty when node is not running
+            bolt11.takeIf { isNodeRunning && canCreateLightningInvoice }.orEmpty()
         }
 
+        ReceiveTab.USDT -> ""
         ReceiveTab.HARDWARE -> hardwareAddress.takeIf(String::isNotBlank)?.let { address ->
             Bip21Utils.buildBip21Url(
                 bitcoinAddress = address,
@@ -107,6 +141,9 @@ fun getQrLogoResource(tab: ReceiveTab): Int {
         ReceiveTab.SAVINGS -> R.drawable.ic_btc_circle
         ReceiveTab.AUTO -> R.drawable.ic_unified_circle
         ReceiveTab.SPENDING -> R.drawable.ic_ln_circle
+        ReceiveTab.USDT -> R.drawable.tether_circle
         ReceiveTab.HARDWARE -> R.drawable.ic_btc_circle_blue
     }
 }
+
+internal fun ReceiveTab.usesLightningInvoice(): Boolean = this == ReceiveTab.AUTO || this == ReceiveTab.SPENDING

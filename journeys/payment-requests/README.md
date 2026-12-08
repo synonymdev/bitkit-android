@@ -5,8 +5,10 @@ Cover incoming Paykit Payment Requests from a linked issuer. The issuer contract
 [`app/src/test/resources/paykit-issuer-interoperability.json`](../../app/src/test/resources/paykit-issuer-interoperability.json).
 
 `fixed-price-bitcoin.xml` verifies a USD-denominated request settled in BTC and an explicit
-same-asset rail price. The confirmation amount uses the issuer's fixed rate; the displayed fiat
-estimate uses Bitkit's own market rate. The flow stops before broadcasting. Differing rail prices,
+same-asset rail price. After preparation, confirmation opens directly with the fixed, uneditable
+payment amount, without an Amount screen in between. The amount uses
+the issuer's fixed rate; the displayed fiat estimate uses Bitkit's own market rate. The flow stops
+before broadcasting. Differing rail prices,
 fractional-satoshi Lightning payments, and dynamic quotes remain unsupported.
 
 ## Setup
@@ -25,6 +27,12 @@ Prepare that paid-address fixture separately; the journey itself sends no additi
 If the required issuer or paid-address state is unavailable, report the corresponding journey
 as blocked, not as an app failure or a pass.
 
+`public-node-lightning-endpoint.xml` requires a regtest Lightning node with announced channels
+that reach Bitkit's graph through the regtest RGS server, and an issuer that can send that node's
+bolt11 invoice without route hints as the request's only endpoint. Before running it, export the
+graph's node list from the LDK debug screen and check the payee is listed; otherwise report the
+journey as blocked.
+
 The accepted journey uses:
 
 - Payment Request ID: `71300000-0000-4000-8000-000000000001`
@@ -34,6 +42,14 @@ The accepted journey uses:
 - Endpoint payload: `{"value":"bcrt1qissuerfixture"}`, replacing the placeholder address with a valid current receive address from the issuer
 
 Rejected fixture shapes stay in unit tests because Bitkit intentionally does not present requests that fail the contract gate.
+
+`request-note-too-long.xml` checks that a request whose note does not fit one Paykit message is
+refused with "Shorten the note and try again." before anything is sent, and sends after the note is
+shortened. It uses the same two-instance setup as `request-summary.xml`.
+
+`paid-request-receipt.xml` uses the same two-instance setup as `request-summary.xml`. Its failure step installs a bitkit-docker
+`homeserver-proxy` rule that answers the requester's `PUT` requests with 503 while the payer pays, then releases it
+before Retry (bitkit-docker README, "Homeserver proxy").
 
 `success-dismissal.xml` matches iOS's journey: after paying a Lightning request, closing success
 must leave no error toast or duplicate payment; closing a later unpaid request must not send it.
@@ -45,8 +61,20 @@ existing foreground synchronization. A protocol proof changes the note-free subt
 "Proof submitted"; a nonblank note still takes precedence. This is not inferred from a chain
 payment. iOS keeps a static note/date receipt with no lifecycle subtitle, so these receipt-status
 steps do not apply there.
+The USDT history step in `request-summary.xml` requires both instances opted in, a payer funded with
+local test USDT, and two completed requests (one USD-denominated and one BTC-denominated), each paid
+in USDT with a verified receipt. Establish these using the local USDT fixture before the journey and
+record the USD request amount and each payer activity detail's rounded Payment value. The USD
+receipt matches the request amount. The BTC request's receipt retains up to six decimals and rounds
+to that Payment value (shown as less than 0.01 below one cent), not the fee-inclusive activity total.
+The two payments need not have equal amounts. iOS uses a supported 375-point device with enlarged
+Dynamic Type; Android uses 320 dp. `contact-request-
+or-pay.xml` also needs a third linked contact that publishes no payment endpoints, so the failure
+and retry steps are reproducible.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Its timing step assumes the payer has been running for about a minute: right after launch, the Paykit session restore and link refresh hold the SDK and can push the Pay step well past the budget.
+
+`contact-request-or-pay-compact.xml` uses the same setup on a 320 x 640 dp display (`adb shell wm size` and `wm density`) at font scale 1.0 and 2.0; it resets both at the end. iOS runs it on an iPhone SE simulator with accessibility Dynamic Type.
 
 `definite-pre-broadcast-retry.xml` uses the linked fixture issuer and the local regtest LNURL server. Configure its LNURL-pay metadata endpoint normally, but make its invoice callback fail the first request and succeed after it is switched back to the healthy response. Do not republish the Paykit payment list between attempts. This makes the first send fail before Lightning dispatch and proves that the same private payment details can be opened and paid on retry.
 
@@ -57,6 +85,28 @@ Outbound retries, endpoint publication, and target discovery also run on startup
 explicit refreshes, and maintenance rounds after 30 seconds, then every 60 seconds.
 Maintenance uses elapsed time, including slow requests; polling remains serialized and does not
 start catch-up rounds. Incoming messages wait for the next poll plus synchronization time.
+
+## Durable proof handoff (manual)
+
+This check needs a disposable regtest fixture with independently controlled payment acceptance,
+local storage failures, and delayed Paykit proof submission. These fault controls are not journey
+capabilities. Report it as blocked when the fixture or payment authorization is unavailable.
+
+1. Hold remote proof submission after a successful payment and verify the accepted activity and
+   exact proof are durably stored. Local completion must finish without waiting for the hold,
+   without claiming the merchant has unlocked anything. No additional payment may be dispatched.
+2. Restart before releasing the hold. Release it and verify the same proof is delivered once the
+   original identity is active, without another payment or duplicate activity.
+3. Repeat with an unknown payment outcome. It must remain unresolved, retaining the original
+   payment guard and not claiming success or allowing a fresh payment.
+4. Fail local proof storage and hold delivery. Local completion must wait for successful delivery
+   or durable retry storage; failing both must preserve the unresolved follow-up.
+5. Switch identities or sign out before delivery, then reset the wallet in a separate run. Proofs
+   must not be submitted under a different identity, and reset state must not be repopulated by a
+   delayed in-memory handoff. Use only disposable fixture data for reset.
+
+The automated repository tests exercise these boundaries without broadcasting funds. Controlled
+submission delays establish local completion isolation, not real-network linking performance.
 
 ## Accepting install
 
@@ -94,8 +144,9 @@ That run established the issuer shapes captured by the fixture: lowercase `btc`,
 - Send failure: `SendFailure` and retry action `Retry`
 - Swipe confirmation control: `GRAB`
 - Contact Detail pay action: `ContactPay`
-- Request or Pay sheet: `RequestOrPaySheet` (its Pay and Request buttons carry no tag; find them by text)
+- Request or Pay sheet: `RequestOrPaySheet`, with its Pay button `RequestOrPayPay` and Request button `RequestOrPayRequest`
 - Payment Request amount screen: `PaymentRequestAmount`
+- Below-minimum on-chain request toast: `PaymentRequestAmountTooLowToast`
 
 `android layout` can omit test tags applied to plain `Box` and `Column` containers. Use the raw UI Automator hierarchy when a documented container tag is not present in the formatted layout output.
 
@@ -162,6 +213,21 @@ An endpoint rejected as `endpoint_not_payable`, including an already-paid one-ti
 ends preparation immediately with `PaymentRequestUnavailableToast`. The request stays pending
 for manual retry, but does not automatically reopen during the current identity's app session.
 `unpayable-endpoint.xml` checks this using an address already recorded as paid by the payer.
+`minimum-onchain-amount.xml` checks requests below the on-chain minimum, including
+the boundary at 546 sats, manual retry, and preparation of a new request for 547 sats.
 Closing during preparation leaves the request pending and suppresses automatic reopening for the
 current identity's app session; Pay from the request list or details explicitly retries it.
 An unfunded wallet can verify loading followed by native rejection, not an enabled payment control.
+
+## Automatic refresh during review
+
+`automatic-presentation.xml` starts after a foreground resume and checks that each received request
+appears once. `review-refresh.xml` sends a second request while the first confirmation is open,
+then checks that the original review remains usable and the second request arrives after cancellation.
+Allow ordinary foreground polling and synchronization to finish; these steps set no arrival deadline
+and do not require an immediate refresh when review closes.
+
+The exact overlap of a saved-contact callback, message receipt, and a queued SDK operation requires
+controlled callback timing outside the journey capabilities. Repository tests cover that ordering,
+automatic forced-refresh deferral, and later polling. These journeys check the visible request and
+payment safeguards without claiming that a specific callback race occurred.

@@ -22,15 +22,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.synonym.bitkitcore.Activity
 import dev.chrisbanes.haze.hazeEffect
@@ -52,6 +52,7 @@ import to.bitkit.ui.components.TertiaryButton
 import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.components.activityListGroupedItems
@@ -137,8 +138,9 @@ private fun HardwareWalletContent(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = wallet.vendor.detailIllustrationOffsetX(), y = 92.dp)
+                    .offset(x = 117.dp, y = 92.dp)
                     .size(256.dp)
+                    .rotate(wallet.vendor.illustrationRotation())
             )
         }
 
@@ -246,11 +248,6 @@ private fun RemoveHardwareWalletButton(
             .padding(top = 8.dp)
             .testTag("RemoveHardwareWallet")
     )
-}
-
-private fun HwWalletVendor.detailIllustrationOffsetX(): Dp = when (this) {
-    HwWalletVendor.TREZOR -> 119.dp
-    HwWalletVendor.BLOCKSTREAM -> 16.dp
 }
 
 private fun previewWallet(

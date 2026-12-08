@@ -9,6 +9,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -17,15 +18,20 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.ext.isBroadcastConnectivityFailure
-import to.bitkit.ext.isDefiniteHardwarePreBroadcastFailure
+import to.bitkit.ext.isHardwareBroadcastNotSubmitted
+import to.bitkit.ext.isHardwareBroadcastRefusalForNavigation
 import to.bitkit.ext.isHwDeviceBusy
 import to.bitkit.ext.isHwFirmwareError
 import to.bitkit.ext.isHwSessionFailure
 import to.bitkit.ext.isHwUserCancellation
+import to.bitkit.ext.isJadeDeviceLocked
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.HwFundingBroadcastResult
 import to.bitkit.models.HwFundingSignedTx
@@ -35,8 +41,15 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.HwPassphraseMismatchError
 import to.bitkit.repositories.HwPassphraseRequiredError
+import to.bitkit.repositories.HwRestoreOutcome
+import to.bitkit.repositories.HwRetainOutcome
+import to.bitkit.repositories.HwRetainedSend
+import to.bitkit.repositories.HwRetainedSendReplacement
+import to.bitkit.repositories.HwRetainedSendRepo
 import to.bitkit.repositories.HwWalletMismatchError
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.PaykitPaymentProofRepo
+import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.services.CoreService
@@ -44,6 +57,7 @@ import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.HwErrorPresenter
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import to.bitkit.utils.SignedTransactionId
 import javax.inject.Inject
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.seconds
@@ -56,6 +70,8 @@ class HwSendViewModel @Inject constructor(
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val coreService: CoreService,
     private val activityRepo: ActivityRepo,
+    private val paykitPaymentProofRepo: PaykitPaymentProofRepo,
+    private val hwRetainedSendRepo: HwRetainedSendRepo,
     private val clock: Clock = Clock.System,
 ) : ViewModel() {
     private companion object {
@@ -63,6 +79,7 @@ class HwSendViewModel @Inject constructor(
         val COMPOSE_TIMEOUT = 45.seconds
         val SIGN_TIMEOUT = 120.seconds
         val BROADCAST_TIMEOUT = 120.seconds
+        val OBSERVE_TIMEOUT = 30.seconds
     }
 
     val wallets: StateFlow<ImmutableList<HwWallet>>
@@ -79,6 +96,11 @@ class HwSendViewModel @Inject constructor(
     private var signingJob: Job? = null
     private var signingAttempt = 0
     private var passphraseJob: Job? = null
+    private var retainedSendConsent: RetainedSendConsent? = null
+    private var isRetainedSendConsentEnded = false
+
+    private val isOperationInFlight: Boolean
+        get() = pendingResult.value != null || _uiState.value.isSigning || signingJob?.isActive == true
 
     fun warmUp(walletId: String) {
         hwWalletRepo.warmUpKnownDevice(walletId)
@@ -86,20 +108,61 @@ class HwSendViewModel @Inject constructor(
 
     fun signAndBroadcast(
         request: HwSendRequest,
-        prepareContactPayment: suspend () -> Boolean = { true },
+        prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean = { true },
         authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean = { true },
         onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit = {},
-        onBroadcastAttemptChanged: (Boolean) -> Unit = {},
+        beginPaymentSubmission: () -> (() -> Unit) = { {} },
     ) {
-        if (_uiState.value.isSigning || signingJob?.isActive == true) return
-        if (pendingBroadcast?.matches(request) == false) return
+        if (isOperationInFlight) return
+        // A different request ends it. Otherwise it lasts until a new transaction is signed and retained.
+        val consent = retainedSendConsent?.takeIf { request.paymentRequestId == null && it.matches(request) }
+        retainedSendConsent = consent
         signingWalletId = request.walletId
         _uiState.update { it.copy(isSigning = true) }
         val attempt = ++signingAttempt
         signingJob = viewModelScope.launch {
+            val finishSubmission = beginPaymentSubmission()
             try {
                 runCatching {
+                    if (pendingBroadcast?.blocks(request) == true) {
+                        showOperationInProgress()
+                        return@runCatching
+                    }
+                    val replacement = when (request.paymentRequestId) {
+                        null -> prepareRetainedSend(request, consent) ?: return@runCatching
+                        else -> HwRetainedSendReplacement.None
+                    }
                     var pending = pendingBroadcast?.takeIf { it.matches(request) }
+                    if (pending == null && request.paymentRequestId != null) {
+                        val restored = paykitPaymentProofRepo.retainedHardwareOnchainPayment(
+                            request.paymentRequestId,
+                            request.walletId,
+                            request.paymentIdentity,
+                            request.address,
+                            request.amountSats
+                        )
+                        if (restored != null) {
+                            pending =
+                                PendingHwSendBroadcast(
+                                    request,
+                                    restored.signedTx,
+                                    isPreparedForBroadcast = true,
+                                    hasAttemptedBroadcast = restored.hasAttemptedBroadcast,
+                                    isRefusedForNavigation = restored.isRefusedForNavigation,
+                                )
+                            pendingBroadcast = pending
+                            _uiState.update {
+                                it.copy(
+                                    hasPendingBroadcast = true,
+                                    isBroadcastUnresolved =
+                                    restored.hasAttemptedBroadcast && !restored.isRefusedForNavigation,
+                                )
+                            }
+                        }
+                    }
+                    if (pending == null && paykitPaymentProofRepo.hasRetainedHardwareOnchainPayment(request.walletId)) {
+                        throw PaykitPaymentRequestError.OperationInProgress
+                    }
                     if (pending == null && hwWalletRepo.needsPassphrase(request.walletId)) {
                         _uiState.update { it.copy(isPassphraseRequired = true) }
                         return@runCatching
@@ -111,31 +174,27 @@ class HwSendViewModel @Inject constructor(
                             amountSats = request.amountSats,
                             satsPerVByte = request.satsPerVByte,
                         )
-                        pending = PendingHwSendBroadcast(request, signedTx)
+                        pending = PendingHwSendBroadcast(request, signedTx, replacement = replacement)
                         pendingBroadcast = pending
                         _uiState.update { it.copy(hasPendingBroadcast = true) }
                     }
                     var payment = checkNotNull(pending) { "Hardware payment was not prepared" }
                     if (payment.isPreparedForBroadcast.not()) {
-                        if (!prepareContactPayment()) return@runCatching
+                        if (!prepareContactPayment(payment.signedTx)) return@runCatching
                         payment = payment.copy(isPreparedForBroadcast = true)
                         pendingBroadcast = payment
                     }
                     if (!authorizeBroadcast(payment, authorizeContactPayment, onPaymentDeadlineExpired)) {
                         return@runCatching
                     }
-                    currentCoroutineContext().ensureActive()
-                    val result = broadcast(payment, onPaymentDeadlineExpired, onBroadcastAttemptChanged)
-                        ?: return@runCatching
-                    currentCoroutineContext().ensureActive()
-                    runSuspendCatching { persistResult(request, result) }
-                        .onFailure { Logger.error("Failed to persist hardware send result", it, context = TAG) }
-                    pendingResult.update { HwSendResult(request.walletId, result.txId, request.amountSats) }
+                    val result = broadcast(payment, onPaymentDeadlineExpired) ?: return@runCatching
+                    completeSend(request, result, attempt)
                 }.onFailure {
                     if (it is CancellationException && it !is TimeoutCancellationException) throw it
-                    handleFailure(it, request.walletId)
+                    settleFailure(it, request, attempt)
                 }
             } finally {
+                finishSubmission()
                 // A cancelled job can outlive cancel() while a device call returns, and must not
                 // reset the state of a signing attempt started after it.
                 if (signingAttempt == attempt) {
@@ -146,49 +205,235 @@ class HwSendViewModel @Inject constructor(
         }
     }
 
+    private suspend fun showOperationInProgress() = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = HwErrorPresenter.userMessage(context, PaykitPaymentRequestError.OperationInProgress),
+    )
+
+    private fun clearPendingBroadcast() {
+        pendingBroadcast = null
+        _uiState.update { it.copy(hasPendingBroadcast = false) }
+    }
+
+    private suspend fun prepareRetainedSend(
+        request: HwSendRequest,
+        consent: RetainedSendConsent?,
+    ): HwRetainedSendReplacement? {
+        // Deletes nothing, so an attempt that signs nothing leaves the original guarded by its record.
+        // Bytes already signed under that decision and held in this sheet need no new warning.
+        pendingBroadcast?.takeIf { it.matches(request) && !it.hasAttemptedBroadcast }?.replacement
+            ?.takeIf { it != HwRetainedSendReplacement.None }
+            ?.let { return it }
+        // Not read here: an entry that cannot be read is overwritten at retain time, once there are new bytes.
+        if (consent != null) return HwRetainedSendReplacement.Consented
+        val record = hwRetainedSendRepo.record(request.walletId).getOrThrow()
+        if (record?.isSamePayment(request.address, request.amountSats) == true) {
+            pendingBroadcast = PendingHwSendBroadcast(
+                request,
+                record.signedTx,
+                isPreparedForBroadcast = true,
+                hasAttemptedBroadcast = true,
+            )
+            _uiState.update { it.copy(hasPendingBroadcast = true) }
+            return HwRetainedSendReplacement.None
+        }
+        if (record?.observed == false) {
+            ToastEventBus.send(
+                type = Toast.ToastType.WARNING,
+                title = context.getString(R.string.hardware__send_broadcast_uncertain_title),
+                description = context.getString(R.string.hardware__send_broadcast_uncertain_text),
+            )
+            return null
+        }
+        _uiState.update { it.copy(hasPendingBroadcast = pendingBroadcast != null) }
+        // An observed record for another payment is resolved, so these new bytes may replace it.
+        return if (record != null) HwRetainedSendReplacement.ObservedRecord else HwRetainedSendReplacement.None
+    }
+
+    private suspend fun releaseRetainedSend(walletId: String) {
+        hwRetainedSendRepo.release(walletId)
+            .onFailure { Logger.warn("Failed to release retained hardware send for '$walletId'", it, context = TAG) }
+    }
+
+    /** Returns what the restore did, or null when none ran or it failed. */
+    private suspend fun undoRetainBeforeDispatch(
+        payment: PendingHwSendBroadcast,
+        outcome: HwRetainOutcome?,
+    ): HwRestoreOutcome? = when (outcome) {
+        HwRetainOutcome.Stored -> {
+            releaseRetainedSend(payment.request.walletId)
+            null
+        }
+        is HwRetainOutcome.Replaced -> restoreRetainedSend(outcome.previous, payment.signedTx)
+        // A record from an earlier attempt still guards it, and an unreadable one has nothing to put back.
+        HwRetainOutcome.AlreadyHeld, HwRetainOutcome.ReplacedUnreadableEntry, null -> null
+    }
+
+    /** Returns what the restore did, or null when none ran or it failed. */
+    private suspend fun releaseOrRestoreRetainedSend(payment: PendingHwSendBroadcast): HwRestoreOutcome? {
+        val outcome = payment.retainOutcome
+        // The payment an older record guards is still unknown, so it comes back rather than leaving nothing.
+        if (outcome is HwRetainOutcome.Replaced) return restoreRetainedSend(outcome.previous, payment.signedTx)
+        releaseRetainedSend(payment.request.walletId)
+        return null
+    }
+
+    private suspend fun restoreRetainedSend(previous: HwRetainedSend, signedTx: HwFundingSignedTx): HwRestoreOutcome? =
+        // A failed restore only leaves the new bytes as the record, so the next attempt rebroadcasts or warns.
+        hwRetainedSendRepo.restore(previous, signedTx.serializedTx)
+            .onFailure {
+                Logger.warn("Failed to restore retained hardware send for '${previous.walletId}'", it, context = TAG)
+            }
+            .getOrNull()
+
+    private suspend fun completeSend(request: HwSendRequest, result: HwFundingBroadcastResult, attempt: Int) {
+        if (request.paymentRequestId == null) releaseRetainedSend(request.walletId)
+        if (signingAttempt != attempt) return
+        runSuspendCatching { persistResult(request, result) }
+            .onFailure { Logger.error("Failed to persist hardware send result", it, context = TAG) }
+        if (signingAttempt != attempt) return
+        pendingResult.update {
+            HwSendResult(
+                request.walletId,
+                result.txId,
+                request.amountSats,
+                request.paymentRequestId,
+                request.paymentIdentity,
+            )
+        }
+    }
+
     private suspend fun authorizeBroadcast(
         payment: PendingHwSendBroadcast,
         authorizeContactPayment: suspend (Boolean) -> Boolean,
         onPaymentDeadlineExpired: suspend (Boolean) -> Unit,
     ): Boolean {
         if (payment.request.paymentDeadlineAt?.let { clock.now() > it } == true) {
+            _uiState.update { it.copy(isBroadcastUnresolved = payment.blocksNavigation) }
             onPaymentDeadlineExpired(payment.hasAttemptedBroadcast)
             return false
         }
-        return authorizeContactPayment(payment.hasAttemptedBroadcast)
+        val authorized = authorizeContactPayment(payment.hasAttemptedBroadcast)
+        if (!authorized && payment.blocksNavigation &&
+            payment.request.paymentDeadlineAt?.let { clock.now() > it } == true
+        ) {
+            _uiState.update { it.copy(isBroadcastUnresolved = true) }
+        }
+        return authorized
     }
 
     private suspend fun broadcast(
         payment: PendingHwSendBroadcast,
         onPaymentDeadlineExpired: suspend (Boolean) -> Unit,
-        onBroadcastAttemptChanged: (Boolean) -> Unit,
     ): HwFundingBroadcastResult? {
-        val wasBroadcastUnresolved = _uiState.value.isBroadcastUnresolved
-        _uiState.update { it.copy(isBroadcastUnresolved = true) }
-        pendingBroadcast = payment.copy(hasAttemptedBroadcast = true)
-        onBroadcastAttemptChanged(true)
-        return withTimeout(BROADCAST_TIMEOUT) {
-            hwWalletRepo.broadcastFunding(payment.signedTx, payment.request.paymentDeadlineAt)
-        }.getOrElse { error ->
-            if (generateSequence(error) { it.cause }.any { it is ServiceError.PaymentDeadlineExpired }) {
-                pendingBroadcast = payment
-                onBroadcastAttemptChanged(payment.hasAttemptedBroadcast)
-                _uiState.update { it.copy(isBroadcastUnresolved = wasBroadcastUnresolved) }
-                onPaymentDeadlineExpired(payment.hasAttemptedBroadcast)
+        val request = payment.request
+        request.paymentRequestId?.let { requestId ->
+            // Protect the only signed receipt while its durable lookup is being saved as well.
+            _uiState.update { it.copy(isBroadcastUnresolved = true) }
+            val retained = runSuspendCatching {
+                paykitPaymentProofRepo.retainHardwareOnchainCandidate(
+                    requestId,
+                    request.walletId,
+                    SignedTransactionId.fromHex(payment.signedTx.serializedTx),
+                    request.paymentIdentity,
+                    request.address,
+                    request.amountSats,
+                    payment.signedTx
+                )
+            }.onFailure { Logger.warn("Failed to retain signed hardware receipt", it, context = TAG) }
+                .getOrDefault(false)
+            if (!retained) {
+                // No dispatch occurred. Keep the exact signed transaction available for a save retry;
+                // Back/cancel must not discard it while the durable Shop preparation remains started.
+                _uiState.update { it.copy(isBroadcastUnresolved = true) }
                 return null
             }
-            if (error.isDefiniteHardwarePreBroadcastFailure()) {
-                pendingBroadcast = payment
-                onBroadcastAttemptChanged(payment.hasAttemptedBroadcast)
+        }
+        _uiState.update { it.copy(isBroadcastUnresolved = true) }
+        val retainOutcome = if (request.paymentRequestId == null) retainBeforeDispatch(payment) else null
+        return withTimeout(BROADCAST_TIMEOUT) {
+            val requestId = request.paymentRequestId
+            if (requestId == null) {
+                pendingBroadcast = payment.copy(
+                    hasAttemptedBroadcast = true,
+                    isRefusedForNavigation = false,
+                    // Signing anew can give bytes identical to the held record, and those may already be out.
+                    dispatch = if (payment.hasAttemptedBroadcast || retainOutcome == HwRetainOutcome.AlreadyHeld) {
+                        HwSendDispatch.Retry
+                    } else {
+                        HwSendDispatch.FirstAttempt
+                    },
+                    retainOutcome = retainOutcome,
+                )
+                hwWalletRepo.broadcastFunding(payment.signedTx, request.paymentDeadlineAt)
+            } else {
+                hwWalletRepo.broadcastFundingAtBoundary(payment.signedTx, request.paymentDeadlineAt) {
+                    check(
+                        paykitPaymentProofRepo.markHardwareOnchainDispatch(
+                            requestId,
+                            request.walletId,
+                            SignedTransactionId.fromHex(payment.signedTx.serializedTx),
+                            request.paymentIdentity,
+                            request.address,
+                            request.amountSats,
+                        )
+                    ) { "Original hardware payment is no longer eligible for dispatch" }
+                    pendingBroadcast = payment.copy(hasAttemptedBroadcast = true, isRefusedForNavigation = false)
+                }
+            }
+        }.getOrElse { error ->
+            if (generateSequence(error) { it.cause }.any { it is ServiceError.PaymentDeadlineExpired }) {
+                val cleared = request.paymentRequestId?.let { requestId ->
+                    !payment.hasAttemptedBroadcast &&
+                        paykitPaymentProofRepo.clearHardwareOnchainCandidateBeforeDispatch(
+                            requestId, request.walletId, SignedTransactionId.fromHex(payment.signedTx.serializedTx),
+                            request.paymentIdentity, request.address, request.amountSats, payment.hasAttemptedBroadcast,
+                        )
+                } ?: !payment.hasAttemptedBroadcast
+                val unresolved = payment.hasAttemptedBroadcast || !cleared
+                val isConsentRegranted = if (request.paymentRequestId == null && !unresolved) {
+                    regrantConsentIfRestored(payment, undoRetainBeforeDispatch(payment, retainOutcome))
+                } else {
+                    false
+                }
+                pendingBroadcast = if (isConsentRegranted) null else payment.copy(hasAttemptedBroadcast = unresolved)
+                _uiState.update {
+                    it.copy(
+                        hasPendingBroadcast = pendingBroadcast != null,
+                        isBroadcastUnresolved = unresolved && !payment.isRefusedForNavigation,
+                    )
+                }
+                onPaymentDeadlineExpired(unresolved)
+                return null
             }
             throw error
         }
     }
 
+    private suspend fun retainBeforeDispatch(payment: PendingHwSendBroadcast): HwRetainOutcome {
+        val request = payment.request
+        val sendContext = currentCoroutineContext()
+        // Not cancellable, so a replacement that was written is known and is undone if the send stopped meanwhile.
+        val outcome = withContext(NonCancellable) {
+            hwRetainedSendRepo.retain(
+                request.walletId,
+                request.address,
+                request.amountSats,
+                payment.signedTx,
+                payment.replacement,
+            ).getOrThrow().also { if (!sendContext.isActive) undoRetainBeforeDispatch(payment, it) }
+        }
+        sendContext.ensureActive()
+        // The new bytes hold the record now, so a Retry refers to them. Only restoring the old record gives it back.
+        retainedSendConsent = null
+        return outcome
+    }
+
     fun submitPassphrase(
         walletId: String,
         passphrase: String,
-        onVerified: () -> Unit,
+        onReady: () -> Unit,
     ) {
         if (passphrase.isEmpty()) return
         val state = _uiState.value
@@ -203,7 +448,7 @@ class HwSendViewModel @Inject constructor(
                     .onSuccess {
                         if (!_uiState.value.isPassphraseRequired) return@onSuccess
                         _uiState.update { it.copy(isPassphraseRequired = false) }
-                        onVerified()
+                        onReady()
                     }
                     .onFailure { error ->
                         if (error is HwPassphraseMismatchError) {
@@ -224,12 +469,14 @@ class HwSendViewModel @Inject constructor(
     }
 
     fun dismissPassphrase() {
+        // The sign screen stays open, so consent stands: without it the next tap would rebroadcast the old bytes.
         passphraseJob?.cancel()
         passphraseJob = null
         _uiState.update { it.copy(isPassphraseRequired = false, isVerifyingPassphrase = false) }
     }
 
     fun cancel() {
+        endRetainedSendConsent()
         passphraseJob?.cancel()
         passphraseJob = null
         _uiState.update { it.copy(isPassphraseRequired = false, isVerifyingPassphrase = false) }
@@ -238,11 +485,43 @@ class HwSendViewModel @Inject constructor(
         signingJob?.cancel()
         signingJob = null
         signingAttempt++
-        pendingBroadcast = null
-        _uiState.update { it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = false) }
+        // A refused Shop payment may leave the sheet, but its signed operation stays guarded.
+        if (pendingBroadcast?.let { it.request.paymentRequestId != null && it.hasAttemptedBroadcast } != true) {
+            pendingBroadcast = null
+        }
+        _uiState.update {
+            it.copy(isSigning = false, isConnectingDevice = false, hasPendingBroadcast = pendingBroadcast != null)
+        }
         val walletId = signingWalletId ?: return
         signingWalletId = null
         viewModelScope.launch { hwWalletRepo.disconnectStaleSession(walletId) }
+    }
+
+    fun completeReconciledBroadcast(
+        walletId: String?,
+        txid: String?,
+        onCompleted: (HwSendResult) -> Unit = {},
+    ): Boolean {
+        val result = pendingResult.value?.takeIf {
+            it.walletId == walletId && it.txId.equals(txid, ignoreCase = true)
+        } ?: pendingBroadcast?.takeIf {
+            pendingResult.value == null && it.hasAttemptedBroadcast && it.request.paymentRequestId != null &&
+                it.request.walletId == walletId &&
+                SignedTransactionId.fromHex(it.signedTx.serializedTx).equals(txid, ignoreCase = true)
+        }?.let {
+            HwSendResult(
+                it.request.walletId, requireNotNull(txid).lowercase(), it.request.amountSats,
+                it.request.paymentRequestId, it.request.paymentIdentity
+            )
+        } ?: return false
+        // Exact observation owns completion; a late native response belongs to the old attempt.
+        signingAttempt++
+        signingJob?.cancel()
+        signingJob = null
+        _uiState.update { it.copy(isSigning = false, isConnectingDevice = false) }
+        completeBroadcast()
+        onCompleted(result)
+        return true
     }
 
     fun completeBroadcast() {
@@ -257,35 +536,103 @@ class HwSendViewModel @Inject constructor(
         }
     }
 
-    fun resolveBroadcast(walletId: String, requestId: PaykitPaymentRequestId, transactionId: String): Boolean {
-        val pending = pendingBroadcast ?: return false
-        if (!pending.hasAttemptedBroadcast) return false
-        if (pending.request.walletId != walletId || pending.request.paymentRequestId != requestId) return false
-        if (pendingResult.value != null) return true
-
-        // Reconciliation has confirmed payment. Stop retries and use the normal completion path.
-        signingJob?.cancel()
-        val attempt = ++signingAttempt
-        _uiState.update { it.copy(isSigning = true) }
-        signingJob = viewModelScope.launch {
-            try {
-                val result = HwFundingBroadcastResult(
-                    txId = transactionId,
-                    miningFeeSats = pending.signedTx.miningFeeSats,
-                    feeRate = pending.signedTx.feeRate,
-                    totalSpent = pending.signedTx.totalSpent,
-                )
-                runSuspendCatching { persistResult(pending.request, result) }
-                    .onFailure { Logger.error("Failed to persist hardware send result", it, context = TAG) }
-                pendingResult.update { HwSendResult(walletId, transactionId, pending.request.amountSats) }
-            } finally {
-                if (signingAttempt == attempt) {
-                    _uiState.update { it.copy(isSigning = false, isConnectingDevice = false) }
-                    signingJob = null
-                }
-            }
+    /**
+     * What the sign sheet should offer before any device contact. [hasIncomingRequest] is required so a Shop caller
+     * cannot skip it: Shop payments keep their own durable proofs and never read this record.
+     */
+    suspend fun retainedSendStatus(
+        address: String,
+        amountSats: ULong,
+        walletId: String,
+        hasIncomingRequest: Boolean,
+    ): HwRetainedSendStatus {
+        if (hasIncomingRequest) return HwRetainedSendStatus.None
+        if (holdsRetainedSendConsent(walletId, address, amountSats)) return HwRetainedSendStatus.None
+        val record = hwRetainedSendRepo.record(walletId).getOrElse {
+            Logger.warn("Failed to read retained hardware send for '$walletId'", it, context = TAG)
+            return HwRetainedSendStatus.Blocking
+        } ?: return HwRetainedSendStatus.None
+        val isSamePayment = record.isSamePayment(address, amountSats)
+        return when {
+            // The first payment is on the network: repeating it needs consent, and another payment needs none.
+            record.observed -> if (isSamePayment) HwRetainedSendStatus.Blocking else HwRetainedSendStatus.None
+            record.retryWasRefused || !isSamePayment -> HwRetainedSendStatus.Blocking
+            else -> HwRetainedSendStatus.Retry(record.feeRate, record.miningFeeSats)
         }
+    }
+
+    /**
+     * Signs [request] for a screen with no review of its own, such as transfer to Spending. Returns false with no
+     * device contact when a retained send needs the user's consent first: the caller shows the send review's warning,
+     * and Yes, Send calls [consentToNewSignature] then [signAndBroadcast].
+     */
+    suspend fun signUnlessRetainedSendWarns(request: HwSendRequest): Boolean {
+        val status = retainedSendStatus(
+            request.address,
+            request.amountSats,
+            request.walletId,
+            hasIncomingRequest = request.paymentRequestId != null,
+        )
+        if (status == HwRetainedSendStatus.Blocking) return false
+        signAndBroadcast(request)
         return true
+    }
+
+    /**
+     * Whether the sign button offers a retry of [request]. Contacts no device, so a reopened sheet can ask.
+     * An observed record still offers one: the review warns before a reopened send gets here, so it is this sheet's.
+     * A payment holding consent signs anew.
+     */
+    suspend fun offersRetry(request: HwSendRequest): Boolean {
+        if (request.paymentRequestId != null) return _uiState.value.hasPendingBroadcast
+        if (holdsRetainedSendConsent(request.walletId, request.address, request.amountSats)) return false
+        if (pendingBroadcast?.matches(request) == true) return true
+        val record = hwRetainedSendRepo.record(request.walletId).getOrElse {
+            Logger.warn("Failed to read retained hardware send for '${request.walletId}'", it, context = TAG)
+            return false
+        } ?: return false
+        return record.isSamePayment(request.address, request.amountSats) && (record.observed || !record.retryWasRefused)
+    }
+
+    /**
+     * Lets exactly this payment sign anew over the wallet's retained send, until a new transaction is signed and
+     * retained. Only for a user who accepted a possible second payment. Held in memory only and ended by [cancel], so a
+     * restart or leaving the sign flow requires a new warning. Deletes nothing, so an attempt that signs nothing leaves
+     * the original guarded by its record and can ask the device again. A consented payment that settles without going
+     * out and puts the old record back gets the same consent again. Does nothing while an operation is in flight.
+     */
+    fun consentToNewSignature(walletId: String, address: String, amountSats: ULong) {
+        if (isOperationInFlight) return
+        retainedSendConsent = RetainedSendConsent(walletId, address, amountSats)
+        isRetainedSendConsentEnded = false
+        if (pendingBroadcast?.request?.paymentRequestId == null) clearPendingBroadcast()
+    }
+
+    private fun endRetainedSendConsent() {
+        retainedSendConsent = null
+        isRetainedSendConsentEnded = true
+    }
+
+    /**
+     * Follows what this attempt's restore reported rather than a further read, which can fail and lose the consent
+     * while the old record is back. New bytes the watcher saw, or a failed restore, stay as the record, and a Retry
+     * refers to them.
+     */
+    private fun regrantConsentIfRestored(payment: PendingHwSendBroadcast, restoreOutcome: HwRestoreOutcome?): Boolean {
+        if (payment.replacement != HwRetainedSendReplacement.Consented) return false
+        if (restoreOutcome != HwRestoreOutcome.WroteOldRecord) return false
+        if (isRetainedSendConsentEnded) return false
+        val request = payment.request
+        retainedSendConsent = RetainedSendConsent(request.walletId, request.address, request.amountSats)
+        return true
+    }
+
+    private fun holdsRetainedSendConsent(walletId: String, address: String, amountSats: ULong): Boolean {
+        val consent = retainedSendConsent ?: return false
+        // A different payment ends the consent, so changing back warns again.
+        if (consent.walletId == walletId && consent.address == address && consent.amountSats == amountSats) return true
+        retainedSendConsent = null
+        return false
     }
 
     private suspend fun prepareSignedTransaction(
@@ -294,8 +641,7 @@ class HwSendViewModel @Inject constructor(
         amountSats: ULong,
         satsPerVByte: ULong,
     ): HwFundingSignedTx {
-        ensureConnected(walletId)
-        val funding = withTimeout(COMPOSE_TIMEOUT) {
+        suspend fun compose() = withTimeout(COMPOSE_TIMEOUT) {
             hwWalletRepo.composeFundingTransaction(
                 walletId = walletId,
                 address = address,
@@ -303,13 +649,25 @@ class HwSendViewModel @Inject constructor(
                 satsPerVByte = satsPerVByte,
             ).getOrThrow()
         }
+
+        ensureConnected(walletId)
+        val firstAttempt = runSuspendCatching { compose() }
+        val error = firstAttempt.exceptionOrNull()
+        val funding = if (error == null) {
+            firstAttempt.getOrThrow()
+        } else {
+            // A Jade logged out on the device asks for its PIN here, where the sheet can still be left.
+            if (!error.isJadeDeviceLocked()) throw error
+            ensureConnected(walletId)
+            compose()
+        }
         return sign(walletId, funding)
     }
 
     private suspend fun sign(walletId: String, funding: HwFundingTransaction): HwFundingSignedTx {
         val firstAttempt = runSuspendCatching { signWithTimeoutCleanup(walletId, funding) }
         val error = firstAttempt.exceptionOrNull() ?: return firstAttempt.getOrThrow()
-        if (!error.isHwSessionFailure()) throw error
+        if (!error.isHwSessionFailure() && !error.isJadeDeviceLocked()) throw error
 
         ensureConnected(walletId)
         return signWithTimeoutCleanup(walletId, funding)
@@ -357,13 +715,16 @@ class HwSendViewModel @Inject constructor(
                 walletId = request.walletId,
             )
         }
+        // A Core txid alone is not positive evidence for a Shop payment. Its original proof
+        // completes local activity after a fresh exact outgoing transaction observation.
+        if (request.paymentRequestId != null) return
         coreService.activity.createSentOnchainActivityFromSendResult(
             txid = result.txId,
             address = request.address,
             amount = request.amountSats,
             fee = result.miningFeeSats,
             feeRate = result.feeRate,
-            isTransfer = false,
+            isTransfer = request.isTransfer,
             channelId = null,
             walletId = request.walletId,
         )
@@ -373,13 +734,109 @@ class HwSendViewModel @Inject constructor(
         activityRepo.notifyPaymentActivityChanged()
     }
 
-    private suspend fun handleFailure(error: Throwable, walletId: String) {
-        _uiState.update { it.copy(isBroadcastUnresolved = false) }
+    private suspend fun settleFailure(error: Throwable, request: HwSendRequest, attempt: Int) {
+        val walletId = request.walletId
+        val payment = pendingBroadcast
+        val dispatch = payment?.dispatch ?: return handleFailure(error, walletId)
+        val settled = payment.copy(dispatch = null)
+        pendingBroadcast = settled
+        val txId = runCatching { SignedTransactionId.fromHex(settled.signedTx.serializedTx) }.getOrNull()
+        // A transaction already seen on the network is out, whatever the server replied, so this is a success.
+        val record = hwRetainedSendRepo.record(walletId).getOrNull()
+        if (txId != null && record?.observed == true &&
+            record.serializedTx.equals(settled.signedTx.serializedTx, ignoreCase = true)
+        ) {
+            return completeRetainedSend(settled, txId, attempt)
+        }
+        val isFirstAttempt = dispatch == HwSendDispatch.FirstAttempt
         when {
+            error.isHardwareBroadcastRefusalForNavigation() && isFirstAttempt -> {
+                regrantConsentIfRestored(settled, releaseOrRestoreRetainedSend(settled))
+                clearPendingBroadcast()
+                handleFailure(error, walletId)
+            }
+            error.isHardwareBroadcastRefusalForNavigation() -> settleRetryRefusal(error, settled, txId, attempt)
+            error.isHardwareBroadcastNotSubmitted() -> {
+                if (isFirstAttempt) {
+                    // A Retry of these bytes replaces the restored record again, under the same decision.
+                    val replacement = if (releaseOrRestoreRetainedSend(settled) != null) {
+                        settled.replacement
+                    } else {
+                        HwRetainedSendReplacement.None
+                    }
+                    pendingBroadcast = settled.copy(hasAttemptedBroadcast = false, replacement = replacement)
+                }
+                handleFailure(error, walletId)
+                if (!isFirstAttempt) pendingBroadcast = null
+            }
+            else -> {
+                pendingBroadcast = null
+                handleFailure(error, walletId, mayHaveBeenSent = true)
+            }
+        }
+    }
+
+    private suspend fun settleRetryRefusal(
+        error: Throwable,
+        payment: PendingHwSendBroadcast,
+        txId: String?,
+        attempt: Int,
+    ) {
+        val walletId = payment.request.walletId
+        hwRetainedSendRepo.markRetryRefused(walletId)
+            .onFailure { Logger.warn("Failed to mark retained hardware send for '$walletId'", it, context = TAG) }
+        if (txId != null && isTransactionObserved(walletId, txId)) {
+            completeRetainedSend(payment, txId, attempt)
+        } else {
+            handleFailure(error, walletId, mayHaveBeenSent = true)
+        }
+    }
+
+    private suspend fun completeRetainedSend(payment: PendingHwSendBroadcast, txId: String, attempt: Int) {
+        val signedTx = payment.signedTx
+        val result = HwFundingBroadcastResult(txId, signedTx.miningFeeSats, signedTx.feeRate, signedTx.totalSpent)
+        completeSend(payment.request, result, attempt)
+    }
+
+    private suspend fun isTransactionObserved(walletId: String, txId: String): Boolean =
+        withTimeoutOrNull(OBSERVE_TIMEOUT) {
+            hwWalletRepo.observeExactTransaction(walletId, txId).getOrDefault(false)
+        } == true
+
+    private suspend fun handleFailure(error: Throwable, walletId: String, mayHaveBeenSent: Boolean = false) {
+        val retainedShopPayment = pendingBroadcast?.let {
+            it.request.paymentRequestId != null && it.hasAttemptedBroadcast
+        } == true
+        // This changes navigation only: a protocol refusal never releases the durable wallet guard.
+        val refused = retainedShopPayment && error.isHardwareBroadcastRefusalForNavigation()
+        if (refused) pendingBroadcast = pendingBroadcast?.copy(isRefusedForNavigation = true)
+        if (refused) {
+            val payment = requireNotNull(pendingBroadcast)
+            val request = payment.request
+            runSuspendCatching {
+                paykitPaymentProofRepo.markHardwareRefusedForNavigation(
+                    requireNotNull(request.paymentRequestId),
+                    request.walletId,
+                    SignedTransactionId.fromHex(payment.signedTx.serializedTx),
+                    request.paymentIdentity,
+                    request.address,
+                    request.amountSats,
+                )
+            }.onFailure { Logger.warn("Failed to save hardware refusal navigation state", it, context = TAG) }
+        }
+        _uiState.update {
+            it.copy(isBroadcastUnresolved = retainedShopPayment && pendingBroadcast?.blocksNavigation == true)
+        }
+        when {
+            mayHaveBeenSent -> ToastEventBus.send(
+                type = Toast.ToastType.WARNING,
+                title = context.getString(R.string.hardware__send_broadcast_uncertain_title),
+                description = context.getString(R.string.hardware__send_broadcast_uncertain_text),
+            )
             error.isHwUserCancellation() -> {
                 Logger.info("Hardware send cancelled on device for '$walletId'", context = TAG)
             }
-            generateSequence(error) { it.cause }.any { it is HwPassphraseRequiredError } -> {
+            error.needsPassphrase() -> {
                 _uiState.update { it.copy(isPassphraseRequired = true) }
             }
             generateSequence(error) { it.cause }.any { it is HwWalletMismatchError } -> ToastEventBus.send(
@@ -408,10 +865,7 @@ class HwSendViewModel @Inject constructor(
                 description = context.getString(R.string.wallet__payment_timeout),
             )
             else -> {
-                if (pendingBroadcast?.hasAttemptedBroadcast != true) {
-                    pendingBroadcast = null
-                    _uiState.update { it.copy(hasPendingBroadcast = false) }
-                }
+                if (pendingBroadcast != null && !retainedShopPayment) clearPendingBroadcast()
                 ToastEventBus.send(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(R.string.common__error),
@@ -437,16 +891,25 @@ data class HwSendUiState(
 ) {
     /**
      * Whether the sign sheet may be dismissed. Connecting or unlocking can be abandoned, and leaving
-     * cancels it; once the device is asked to sign, or a broadcast may have gone out, it cannot.
+     * cancels it. A definite refusal may dismiss the sheet while the signed payment remains guarded.
+     * Active signing and uncertain broadcasts still prevent dismissal.
      */
     val canLeave: Boolean
         get() = (!isSigning || isConnectingDevice) && !isBroadcastUnresolved
+}
+
+sealed interface HwRetainedSendStatus {
+    data object None : HwRetainedSendStatus
+    data class Retry(val feeRate: ULong, val miningFeeSats: ULong) : HwRetainedSendStatus
+    data object Blocking : HwRetainedSendStatus
 }
 
 data class HwSendResult(
     val walletId: String,
     val txId: String,
     val amountSats: ULong,
+    val paymentRequestId: PaykitPaymentRequestId? = null,
+    val paymentIdentity: String? = null,
 )
 
 data class HwSendRequest(
@@ -455,15 +918,39 @@ data class HwSendRequest(
     val amountSats: ULong,
     val satsPerVByte: ULong,
     val tags: List<String>,
-    val paymentDeadlineAt: Instant? = null,
     val paymentRequestId: PaykitPaymentRequestId? = null,
+    val paymentIdentity: String? = null,
+    val paymentDeadlineAt: Instant? = null,
+    /** Marks the payment's activity as a transfer between the user's own balances. */
+    val isTransfer: Boolean = false,
 )
+
+private enum class HwSendDispatch { FirstAttempt, Retry }
+
+private fun Throwable.needsPassphrase() = generateSequence(this) { it.cause }.any { it is HwPassphraseRequiredError }
+
+private data class RetainedSendConsent(val walletId: String, val address: String, val amountSats: ULong) {
+    fun matches(request: HwSendRequest) =
+        // Fee is not part of it: the user approved this payee and amount, at whatever fee the review shows.
+        walletId == request.walletId && address == request.address && amountSats == request.amountSats
+}
 
 private data class PendingHwSendBroadcast(
     val request: HwSendRequest,
     val signedTx: HwFundingSignedTx,
     val isPreparedForBroadcast: Boolean = false,
     val hasAttemptedBroadcast: Boolean = false,
+    val isRefusedForNavigation: Boolean = false,
+    val dispatch: HwSendDispatch? = null,
+    val replacement: HwRetainedSendReplacement = HwRetainedSendReplacement.None,
+    val retainOutcome: HwRetainOutcome? = null,
 ) {
-    fun matches(request: HwSendRequest): Boolean = this.request == request
+    val blocksNavigation: Boolean get() = hasAttemptedBroadcast && !isRefusedForNavigation
+
+    fun blocks(request: HwSendRequest): Boolean = !matches(request) &&
+        (this.request.paymentRequestId != null || this.request.walletId == request.walletId)
+
+    fun matches(request: HwSendRequest): Boolean = this.request == request ||
+        hasAttemptedBroadcast && this.request.paymentRequestId != null &&
+        this.request.copy(satsPerVByte = request.satsPerVByte, tags = request.tags) == request
 }

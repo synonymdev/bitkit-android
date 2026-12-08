@@ -13,14 +13,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.systemGestureExclusion
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,12 +31,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
@@ -51,21 +51,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.launch
+import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val KNOB_SIZE_DP = 32
-
-/** Horizontal inset so the knob stays clear of the screen edge and its system back-gesture zone. */
-private const val SLIDER_EDGE_INSET_DP = 16
 private const val TRACK_HEIGHT_DP = 8
 private const val STEP_MARKER_WIDTH_DP = 4
 private const val STEP_MARKER_HEIGHT_DP = 16
 private const val LABEL_TOP_PADDING_DP = 4
 
-@Suppress("CyclomaticComplexMethod")
 @Composable
 fun Slider(
     value: Int,
@@ -73,6 +70,9 @@ fun Slider(
     onValueChange: (Int) -> Unit,
     modifier: Modifier = Modifier,
     formatLabel: (Int) -> String = { "$$it" },
+    activeColor: Color = Colors.Green,
+    trackColor: Color = Colors.Green32,
+    stopTestTag: ((index: Int) -> String)? = null,
 ) {
     val density = LocalDensity.current
     val coroutineScope = rememberCoroutineScope()
@@ -173,7 +173,7 @@ fun Slider(
                     val cornerRadius = density.run { 3.dp.toPx() }
 
                     drawRoundRect(
-                        color = Colors.Green32,
+                        color = trackColor,
                         topLeft = Offset(0f, trackY - trackHeight / 2),
                         size = Size(size.width, trackHeight),
                         cornerRadius = CornerRadius(cornerRadius),
@@ -181,7 +181,7 @@ fun Slider(
 
                     if (knobX > 0f) {
                         drawRoundRect(
-                            color = Colors.Green,
+                            color = activeColor,
                             topLeft = Offset(0f, trackY - trackHeight / 2),
                             size = Size(knobX, trackHeight),
                             cornerRadius = CornerRadius(cornerRadius),
@@ -249,7 +249,7 @@ fun Slider(
                         modifier = Modifier
                             .size(KNOB_SIZE_DP.dp)
                             .clip(CircleShape)
-                            .background(Colors.Green)
+                            .background(activeColor)
                     ) {
                         Box(
                             modifier = Modifier
@@ -267,6 +267,8 @@ fun Slider(
             StepSliderLabels(
                 steps = steps,
                 formatLabel = formatLabel,
+                stopTestTag = stopTestTag,
+                onStepClick = { onValueChange(steps[it]) },
             )
         }.first().measure(Constraints.fixedWidth(width))
 
@@ -303,17 +305,28 @@ private fun Modifier.stepSliderSemantics(
 private fun StepSliderLabels(
     steps: ImmutableList<Int>,
     formatLabel: (Int) -> String,
+    stopTestTag: ((index: Int) -> String)?,
+    onStepClick: (index: Int) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Layout(
         modifier = modifier,
         content = {
-            steps.forEach { step ->
+            steps.forEachIndexed { index, step ->
                 Caption13Up(
                     text = formatLabel(step),
                     color = Colors.White64,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.width(KNOB_SIZE_DP.dp)
+                    maxLines = 1,
+                    modifier = Modifier
+                        .widthIn(min = KNOB_SIZE_DP.dp)
+                        .then(
+                            stopTestTag?.let { tag ->
+                                Modifier
+                                    .clickableAlpha { onStepClick(index) }
+                                    .testTag(tag(index))
+                            } ?: Modifier
+                        )
                 )
             }
         },
@@ -336,123 +349,6 @@ private fun StepSliderLabels(
     }
 }
 
-/**
- * Continuous slider over a [min]..[max] range, styled to match [Slider] (same track and
- * knob) but without discrete steps. Used to pick a transfer amount within its allowed limits.
- */
-@Composable
-fun AmountSlider(
-    value: Long,
-    min: Long,
-    max: Long,
-    onValueChange: (Long) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val density = LocalDensity.current
-    val coroutineScope = rememberCoroutineScope()
-
-    var sliderWidth by remember { mutableIntStateOf(0) }
-    val knobPosition = remember { Animatable(0f) }
-    val span = (max - min).coerceAtLeast(1)
-
-    fun fractionFor(v: Long): Float = ((v - min).toFloat() / span).coerceIn(0f, 1f)
-
-    fun valueFor(logicalPositionPx: Float): Long {
-        if (sliderWidth == 0) return min
-        val fraction = (logicalPositionPx / sliderWidth).coerceIn(0f, 1f)
-        return (min + (fraction * span).roundToInt()).coerceIn(min, max)
-    }
-
-    // Keep the knob in sync with external value changes (and initial layout).
-    LaunchedEffect(value, sliderWidth) {
-        if (sliderWidth > 0) {
-            knobPosition.snapTo(fractionFor(value) * sliderWidth)
-        }
-    }
-
-    val widthPx = sliderWidth.toFloat()
-
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .systemGestureExclusion()
-            .padding(horizontal = SLIDER_EDGE_INSET_DP.dp)
-            .height(KNOB_SIZE_DP.dp)
-            .onGloballyPositioned { sliderWidth = it.size.width }
-    ) {
-        Canvas(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(KNOB_SIZE_DP.dp)
-                .pointerInput(sliderWidth, min, max) {
-                    detectTapGestures { offset ->
-                        val v = valueFor(offset.x)
-                        coroutineScope.launch { knobPosition.snapTo(fractionFor(v) * widthPx) }
-                        onValueChange(v)
-                    }
-                }
-        ) {
-            val trackY = center.y
-            val trackHeight = density.run { TRACK_HEIGHT_DP.dp.toPx() }
-            val cornerRadius = density.run { 3.dp.toPx() }
-
-            // Inactive track
-            drawRoundRect(
-                color = Colors.Green32,
-                topLeft = Offset(0f, trackY - trackHeight / 2),
-                size = Size(size.width, trackHeight),
-                cornerRadius = CornerRadius(cornerRadius),
-            )
-            // Active track
-            if (knobPosition.value > 0) {
-                drawRoundRect(
-                    color = Colors.Green,
-                    topLeft = Offset(0f, trackY - trackHeight / 2),
-                    size = Size(knobPosition.value, trackHeight),
-                    cornerRadius = CornerRadius(cornerRadius),
-                )
-            }
-        }
-
-        // Knob
-        Box(
-            modifier = Modifier
-                .offset {
-                    IntOffset(
-                        x = (knobPosition.value - with(density) { KNOB_SIZE_DP.dp.toPx() / 2 }).roundToInt(),
-                        y = 0,
-                    )
-                }
-                .size(KNOB_SIZE_DP.dp)
-                .pointerInput(sliderWidth, min, max) {
-                    detectHorizontalDragGestures { _, dragAmount ->
-                        coroutineScope.launch {
-                            val newPosition = (knobPosition.value + dragAmount)
-                                .coerceIn(0f, widthPx)
-                            knobPosition.snapTo(newPosition)
-                            onValueChange(valueFor(newPosition))
-                        }
-                    }
-                }
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(KNOB_SIZE_DP.dp)
-                    .clip(CircleShape)
-                    .background(Colors.Green)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(16.dp)
-                        .clip(CircleShape)
-                        .background(Colors.White)
-                        .align(Alignment.Center)
-                )
-            }
-        }
-    }
-}
-
 @Preview
 @Composable
 private fun Preview() {
@@ -462,22 +358,6 @@ private fun Preview() {
             Slider(
                 value = value,
                 steps = persistentListOf(1, 5, 10, 20, 50),
-                onValueChange = { value = it },
-            )
-        }
-    }
-}
-
-@Preview
-@Composable
-private fun PreviewUnitStops() {
-    AppThemeSurface {
-        var value by remember { mutableLongStateOf(72_000L) }
-        Column(modifier = Modifier.padding(32.dp)) {
-            AmountSlider(
-                value = value,
-                min = 50_000L,
-                max = 100_000L,
                 onValueChange = { value = it },
             )
         }

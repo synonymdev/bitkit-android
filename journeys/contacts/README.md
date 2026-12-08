@@ -9,23 +9,33 @@ below are still needed to verify that pending work resumes.
 `delete-newly-saved-contact.xml` checks deletion directly from Contact Saved and adding that
 contact again. It is mirrored on iOS. Deleted contact screens must not remain in Back history.
 
-`contact-payment-sharing.xml` checks disabling sharing and keeping it off after returning to
-Settings. The same journey is available on iOS.
+`delete-contact-from-edit.xml` checks deleting from Edit Contact: progress while the delete runs,
+the Contact deleted toast, then Contacts. It is mirrored on iOS.
 
-Network and storage fault injection are outside journey-runner capabilities. With contact sharing
-on, make one private-list withdrawal fail and let the following public endpoint or app-registry
-update fail as well. Turn off contact payments. The app must report the failure, keep the toggle off,
-and retain both cleanup jobs without republishing cleared private lists. Restore connectivity and
-foreground the app. Cleanup must finish while sharing stays off. Repeat with only the trailing
-public endpoint or app-registry update failing.
+Private contact payments have no setting: they stay on while a Pubky profile exists, and the app turns
+them back on when it comes to the foreground. Only sign-out, profile deletion and wallet wipe turn
+private sharing off. The same applies on iOS.
 
-Hold withdrawal in progress and foreground the app. It must not start another cleanup. Request
-sharing on again before withdrawal finishes: publication must wait until the earlier cleanup ends,
-then leave sharing on. Repeat while a foreground cleanup is already running.
+`contact-pay-private-link-pending.xml` checks that a saved contact that supports private payments is
+only paid privately: while only one side has saved the other, Pay shows the private-connection toast
+and opens no payment, and Pay works once both sides have saved each other. It requires two
+disposable, request-capable identities with contact payment sharing enabled.
+
+`contact-pay-font-scale-recreation.xml` checks that Pay on Contact Detail survives the activity
+recreation a font-scale change causes while payment details resolve, opens the amount screen once,
+and is still cancelled by leaving the screen. Android only: iOS does not recreate the screen on a
+Dynamic Type change. The font-scale change must land while the contact is resolving; record a run
+where the amount screen opened first as not proven.
+
+Network and storage fault injection are outside journey-runner capabilities. With private contact sharing
+on, delete the profile with one private-list withdrawal failing and the following app-registry update
+failing as well. The app must report the failure and retain cleanup without republishing cleared
+private lists. Restore connectivity and foreground the app. Cleanup must
+finish. Repeat with only the trailing app-registry update failing.
 
 Import journeys require a disposable identity with a known following list. They save local Bitkit contacts; payment sharing remains a separate step.
 
-Continue waits for public payment setup, not private linking with every imported contact.
+Continue enables private contact sharing and waits for app registration, not private linking with every imported contact.
 Private preparation runs in the background. Repeat Import All with a large following list containing
 unavailable profiles, then delete a contact while preparation is running. It must not be republished
 after deletion. Unavailable private-link lookups are retried after five minutes rather than on each refresh.
@@ -53,6 +63,8 @@ other peers must continue. Repeat with an existing unlinked peer record whose re
 authorization is absent. That stored row alone must not keep the retry running. If the same peer
 has queued outbound work, preserve delivery retries until it drains. Inspecting retry retirement
 requires an instrumented fixture.
+If that peer becomes linked while delivery is pending, drain its queue and fail intake once within
+the foreground window: intake must retry and signal readiness only after success.
 
 Hold an unrelated contact's background preparation in progress, then open a saved, linked contact
 and request or pay it. The selected contact must be eligible for its own lookup before the full
@@ -71,8 +83,8 @@ fault-injection checks do not establish staging latency or a guaranteed completi
 Hold contact synchronization before private preparation or cleanup, then save a new contact and
 start its explicit link retry. Release synchronization and verify that the contact stays saved,
 its retry retains the original priority deadline, and the older contact list does not withdraw
-its payment endpoints. On Android, hold the startup app-registry refresh; on iOS, hold public
-publication while enabling contact payments and leave Settings to save the contact.
+its payment endpoints. Hold app-registry registration while enabling private contact payments and
+leave Settings to save the contact.
 
 Repeat by removing and re-adding a contact while synchronization's cleanup is queued, then by changing identity.
 Obsolete cleanup must not cancel the new retry or remove its assignments. A deletion that stays
@@ -123,9 +135,11 @@ Hold proof reconciliation during an automatic request refresh, then background t
 it. Reconciliation must finish, but request intake and target discovery wait for resume. Explicit
 payment-completion work keeps its normal behavior. This requires controlled operation blocking.
 
-With public sharing enabled and unchanged receive endpoints, compare retained-profile startup and
+With public sharing enabled and unchanged public endpoints, compare retained-profile startup and
 Home/resume. The foreground event and initial wallet-address observation must not start duplicate
-public publication. Change the receive address while backgrounded, then resume: publish the latest
-address. An expired public invoice is refreshed on resume; explicit channel and payment updates
+public publication. Change the ordinary Receive address while backgrounded, then resume: the public
+address must stay unchanged. An expired public invoice is refreshed on resume; explicit channel and payment updates
 keep their normal publication behavior. Counting publications and controlling invoice expiry require
 an instrumented fixture, not the standard journey runner.
+
+`import-friend-count.xml` checks that the import preview count uses plural forms: "1 friend" for one follow, "N friends" otherwise, and the locale's own forms in Russian. It is mirrored on the other platform and needs disposable identities that follow one and several profiles.

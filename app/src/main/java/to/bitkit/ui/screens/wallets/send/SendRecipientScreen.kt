@@ -4,7 +4,6 @@ import android.Manifest
 import android.content.Context
 import android.net.Uri
 import android.os.Build
-import android.view.View.LAYER_TYPE_HARDWARE
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -66,12 +66,18 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.Display
-import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.RectangleButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.scanner.CameraOverlayButtonSize
+import to.bitkit.ui.screens.scanner.EnableSourceButton
+import to.bitkit.ui.screens.scanner.NearbyEnableButtons
+import to.bitkit.ui.screens.scanner.NearbyScanSources
+import to.bitkit.ui.screens.scanner.NearbyScanStatus
 import to.bitkit.ui.screens.scanner.QrCodeAnalyzer
+import to.bitkit.ui.screens.scanner.rememberNearbyScanSources
+import to.bitkit.ui.shared.effects.BluetoothState
+import to.bitkit.ui.shared.effects.NfcState
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.AppThemeSurface
@@ -98,17 +104,19 @@ fun SendRecipientScreen(
 
     // Context & lifecycle
     val context = LocalContext.current
+    val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val cameraPermissionState = rememberPermissionState(Manifest.permission.CAMERA)
+
+    val nearbySources = rememberNearbyScanSources(enabled = true) { text, isNearby ->
+        Logger.debug("Read nearby request '${text.sanitizedQrLogValue()}'", context = TAG)
+        onEvent(SendEvent.AddressContinue(text, suppressQuickPay = isNearby, isNearbyRead = true))
+    }
 
     // Camera state
     var isFlashlightOn by remember { mutableStateOf(false) }
     var isCameraInitialized by remember { mutableStateOf(false) }
-    val previewView = remember {
-        PreviewView(context).apply {
-            setLayerType(LAYER_TYPE_HARDWARE, null)
-        }
-    }
+    val previewView = remember { PreviewView(context) }
     val preview = remember { CameraPreview.Builder().build() }
     var camera by remember { mutableStateOf<Camera?>(null) }
     val executor = remember { Executors.newSingleThreadExecutor() }
@@ -124,6 +132,7 @@ fun SendRecipientScreen(
             if (event == Lifecycle.Event.ON_START) {
                 cameraPermissionState.launchPermissionRequest()
             }
+            if (event == Lifecycle.Event.ON_RESUME) app?.onSendRecipientShown()
         }
         lifecycleOwner.lifecycle.addObserver(observer)
 
@@ -138,14 +147,14 @@ fun SendRecipientScreen(
             if (result.isSuccess) {
                 val qrCode = result.getOrThrow().text ?: return@QrCodeAnalyzer
                 Logger.debug("Scanned QR code '${qrCode.sanitizedQrLogValue()}'", context = TAG)
-                onEvent(SendEvent.AddressContinue(qrCode))
+                onEvent(SendEvent.AddressContinue(qrCode, isRecipientRead = true))
             } else {
                 val error = requireNotNull(result.exceptionOrNull())
                 Logger.error("Scan failed", error, context = TAG)
                 app?.toast(
                     type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.other__qr_error_header),
-                    description = context.getString(R.string.other__qr_error_text),
+                    title = resources.getString(R.string.other__qr_error_header),
+                    description = resources.getString(R.string.other__qr_error_text),
                 )
             }
         }
@@ -179,8 +188,8 @@ fun SendRecipientScreen(
                 Logger.error("Camera initialization failed", it, context = TAG)
                 app?.toast(
                     type = Toast.ToastType.ERROR,
-                    title = context.getString(R.string.other__qr_error_header),
-                    description = context.getString(R.string.other__camera_init_error)
+                    title = resources.getString(R.string.other__qr_error_header),
+                    description = resources.getString(R.string.other__camera_init_error)
                         .replace("{message}", it.message.orEmpty())
                 )
                 isCameraInitialized = false
@@ -207,7 +216,7 @@ fun SendRecipientScreen(
     // Gallery picker launchers
     val handleGalleryScanSuccess = { qrCode: String ->
         Logger.debug("Found gallery QR code '${qrCode.sanitizedQrLogValue()}'", context = TAG)
-        onEvent(SendEvent.AddressContinue(qrCode))
+        onEvent(SendEvent.AddressContinue(qrCode, isRecipientRead = true))
     }
 
     val handleGalleryError: (Throwable) -> Unit = { app?.toast(it) }
@@ -241,6 +250,7 @@ fun SendRecipientScreen(
 
     SendRecipientContent(
         previewView = previewView,
+        nearbySources = nearbySources,
         isFlashlightOn = isFlashlightOn,
         onClickFlashlight = {
             camera?.cameraControl?.let { control ->
@@ -276,6 +286,7 @@ fun SendRecipientScreen(
 @Composable
 private fun SendRecipientContent(
     previewView: PreviewView?,
+    nearbySources: NearbyScanSources,
     isFlashlightOn: Boolean,
     onClickFlashlight: () -> Unit,
     onClickGallery: () -> Unit,
@@ -313,8 +324,15 @@ private fun SendRecipientContent(
                         onClickGallery = onClickGallery,
                         modifier = Modifier.fillMaxSize()
                     )
+                    if (nearbySources != NearbyScanSources.None) {
+                        NearbyScanStatus(
+                            sources = nearbySources,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
                 } else {
                     PermissionDenied(
+                        nearbySources = nearbySources,
                         onClickRetry = onRequestPermission,
                         modifier = Modifier
                             .fillMaxWidth()
@@ -421,6 +439,7 @@ private fun CameraPreviewWithControls(
 
 @Composable
 private fun PermissionDenied(
+    nearbySources: NearbyScanSources,
     onClickRetry: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -431,7 +450,7 @@ private fun PermissionDenied(
             .padding(32.dp)
     ) {
         Display(
-            stringResource(R.string.other__camera_permission_title)
+            stringResource(R.string.other__scan_to_pay_title)
                 .withAccent(accentColor = Colors.Brand),
             color = Colors.White
         )
@@ -439,19 +458,23 @@ private fun PermissionDenied(
         VerticalSpacer(8.dp)
 
         BodyM(
-            stringResource(R.string.other__camera_permission_description),
+            stringResource(R.string.other__scan_to_pay_description),
             color = Colors.White64,
             modifier = Modifier.fillMaxWidth()
         )
 
         VerticalSpacer(32.dp)
 
-        PrimaryButton(
-            text = stringResource(R.string.other__camera_permission_button),
-            icon = {
-                Icon(painter = painterResource(R.drawable.ic_camera), contentDescription = null)
+        NearbyEnableButtons(
+            sources = nearbySources,
+            leading = {
+                EnableSourceButton(
+                    icon = R.drawable.ic_camera,
+                    contentDescription = stringResource(R.string.other__camera_permission_button),
+                    onClick = onClickRetry,
+                    testTag = "ScannerEnableCamera",
+                )
             },
-            onClick = onClickRetry,
         )
     }
 }
@@ -498,6 +521,7 @@ private fun Preview() {
         BottomSheetPreview {
             SendRecipientContent(
                 previewView = null,
+                nearbySources = NearbyScanSources(NfcState.OFF, BluetoothState.NEEDS_PERMISSION, {}, {}),
                 isFlashlightOn = false,
                 onClickFlashlight = {},
                 onClickGallery = {},

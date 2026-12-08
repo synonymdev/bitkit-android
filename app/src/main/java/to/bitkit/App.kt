@@ -18,11 +18,14 @@ import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.env.Env
 import to.bitkit.repositories.HwWalletRepo
+import to.bitkit.repositories.SparkExitWork
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionClockOffsetSync
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
 @HiltAndroidApp
@@ -42,9 +45,16 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var subscriptionClockOffsetSync: SubscriptionClockOffsetSync
 
+    @Inject
+    lateinit var sparkExitWork: SparkExitWork
+
     /** Resolved only once the process changes foreground state, so startup does not build the wallet graph. */
     @Inject
     lateinit var hwWalletRepo: Lazy<HwWalletRepo>
+
+    /** Resolved at startup when pairing is on, so a settings change reaches the paired watch whoever made it. */
+    @Inject
+    lateinit var watchLinkRepo: Lazy<WatchLinkRepo>
 
     override val workManagerConfiguration
         get() = Configuration.Builder()
@@ -60,11 +70,13 @@ internal open class App : Application(), Configuration.Provider {
         SingletonImageLoader.setSafe { imageLoader }
         currentActivity = CurrentActivity().also { registerActivityLifecycleCallbacks(it) }
         appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_START)
+        sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
         BluetoothInit.ensureInitialized()
         pubkyAuthHandlerRegistrar.start()
         subscriptionClockOffsetSync.start()
         observeAppForeground()
+        if (Env.isWatchLinkEnabled) watchLinkRepo.get()
     }
 
     private fun observeAppForeground() {
@@ -99,11 +111,26 @@ class CurrentActivity : ActivityLifecycleCallbacks {
     var value: Activity? = null
         private set
 
+    private val startedCount = AtomicInteger(0)
+
+    /**
+     * Whether any activity is started (visible), including one paused behind a system dialog. Use this, not
+     * `ProcessLifecycleOwner`, which never initializes here: the manifest removes androidx.startup's
+     * `InitializationProvider`.
+     */
+    val hasStartedActivity: Boolean get() = startedCount.get() > 0
+
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
-    override fun onActivityStarted(activity: Activity) = run { this.value = activity }
+    override fun onActivityStarted(activity: Activity) = run {
+        startedCount.incrementAndGet()
+        this.value = activity
+    }
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
-    override fun onActivityStopped(activity: Activity) = clearIfCurrent(activity)
+    override fun onActivityStopped(activity: Activity) = run {
+        startedCount.updateAndGet { maxOf(0, it - 1) }
+        clearIfCurrent(activity)
+    }
     override fun onActivitySaveInstanceState(activity: Activity, bundle: Bundle) = Unit
     override fun onActivityDestroyed(activity: Activity) = clearIfCurrent(activity)
 

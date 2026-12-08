@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -20,6 +21,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
+import to.bitkit.models.HwFundingSignedTx
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BodySSB
@@ -30,6 +32,7 @@ import to.bitkit.ui.components.HardwareTransferIllustration
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.components.sendOpenConnectRes
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.transfer.hardware.HwPassphrasePromptSheet
@@ -46,13 +49,13 @@ private const val SEND_SIGN_VISUAL_TOP_RATIO = 0.54f
 fun HwSendSignScreen(
     walletId: String,
     sendUiState: SendUiState,
+    paymentIdentity: String?,
     satsPerVByte: ULong,
     viewModel: HwSendViewModel,
-    prepareContactPayment: suspend () -> Boolean,
+    prepareContactPayment: suspend (HwFundingSignedTx) -> Boolean,
     authorizeContactPayment: suspend (hasAttemptedBroadcast: Boolean) -> Boolean,
     onPaymentDeadlineExpired: suspend (hasAttemptedBroadcast: Boolean) -> Unit,
-    onPaymentSubmissionChange: (Boolean) -> Unit,
-    onBroadcastAttemptChange: (Boolean) -> Unit,
+    beginPaymentSubmission: () -> (() -> Unit),
     paymentDeadlineAt: Instant?,
     onBack: () -> Unit,
 ) {
@@ -67,41 +70,43 @@ fun HwSendSignScreen(
         amountSats = sendUiState.amount,
         satsPerVByte = satsPerVByte,
         tags = sendUiState.selectedTags,
-        paymentDeadlineAt = paymentDeadlineAt,
         paymentRequestId = sendUiState.incomingPaymentRequestId,
+        paymentIdentity = paymentIdentity,
+        paymentDeadlineAt = paymentDeadlineAt,
     )
 
-    val onBackRequest: () -> Unit = { if (uiState.canLeave) onBack() }
-    val signAndBroadcast: () -> Unit = {
-        viewModel.signAndBroadcast(
-            request,
-            prepareContactPayment,
-            authorizeContactPayment,
-            onPaymentDeadlineExpired,
-            onBroadcastAttemptChange,
-        )
+    val offersRetry by produceState(false, request, uiState.isSigning, uiState.hasPendingBroadcast) {
+        value = viewModel.offersRetry(request)
     }
+
+    val onBackRequest: () -> Unit = { if (uiState.canLeave) onBack() }
 
     LaunchedEffect(walletId) {
         viewModel.warmUp(walletId)
     }
-    LaunchedEffect(uiState.isSigning) {
-        onPaymentSubmissionChange(uiState.isSigning)
-    }
     DisposableEffect(viewModel) {
         onDispose {
             viewModel.cancel()
-            onPaymentSubmissionChange(false)
         }
     }
     // Without this the sheet's NavHost pops the route itself, ignoring the guard and skipping onBack
     BackHandler(onBack = onBackRequest)
 
+    val signAndBroadcast = {
+        viewModel.signAndBroadcast(
+            request,
+            prepareContactPayment,
+            authorizeContactPayment,
+            onPaymentDeadlineExpired,
+            beginPaymentSubmission,
+        )
+    }
+
     HwSendSignContent(
         amountSats = sendUiState.amount,
         address = sendUiState.address,
         isSigning = uiState.isSigning,
-        hasPendingBroadcast = uiState.hasPendingBroadcast,
+        offersRetry = offersRetry,
         vendor = vendor,
         onBack = onBackRequest,
         onOpenConnect = signAndBroadcast,
@@ -111,7 +116,11 @@ fun HwSendSignScreen(
         HwPassphrasePromptSheet(
             isVerifying = uiState.isVerifyingPassphrase,
             onSubmit = { passphrase ->
-                viewModel.submitPassphrase(walletId, passphrase, signAndBroadcast)
+                viewModel.submitPassphrase(
+                    walletId,
+                    passphrase,
+                    onReady = signAndBroadcast,
+                )
             },
             onDismiss = viewModel::dismissPassphrase,
         )
@@ -123,7 +132,7 @@ private fun HwSendSignContent(
     amountSats: ULong,
     address: String,
     isSigning: Boolean,
-    hasPendingBroadcast: Boolean,
+    offersRetry: Boolean,
     modifier: Modifier = Modifier,
     vendor: HwWalletVendor = HwWalletVendor.TREZOR,
     onBack: () -> Unit = {},
@@ -138,6 +147,7 @@ private fun HwSendSignContent(
         HardwareTransferIllustration(
             drawableRes = vendor.illustrationRes(),
             topRatio = SEND_SIGN_VISUAL_TOP_RATIO,
+            rotation = vendor.illustrationRotation(),
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -172,7 +182,7 @@ private fun HwSendSignContent(
                 FillHeight()
                 PrimaryButton(
                     text = stringResource(
-                        if (hasPendingBroadcast) R.string.common__retry else vendor.sendOpenConnectRes()
+                        if (offersRetry) R.string.common__retry else vendor.sendOpenConnectRes()
                     ),
                     enabled = !isSigning,
                     isLoading = isSigning,
@@ -194,7 +204,7 @@ private fun Preview() {
                 amountSats = 100_000u,
                 address = "bc1qexampleaddressforconfirmingonthedevice",
                 isSigning = false,
-                hasPendingBroadcast = false,
+                offersRetry = false,
                 modifier = Modifier.sheetHeight()
             )
         }

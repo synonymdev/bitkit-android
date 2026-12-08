@@ -4,16 +4,19 @@ package to.bitkit.repositories
 
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.NetworkType
+import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.ValidationResult
 import com.synonym.bitkitcore.validateBitcoinAddress
 import com.synonym.paykit.ConversionRate
 import com.synonym.paykit.IdentityStatus
 import com.synonym.paykit.LinkedPeerRecord
 import com.synonym.paykit.LinkedPeerState
+import com.synonym.paykit.OutboundPrivateCounterpartySendReport
 import com.synonym.paykit.OutboundPrivateMessageStatus
 import com.synonym.paykit.OutboundPrivateSendFailure
 import com.synonym.paykit.OutboundPrivateSendReport
 import com.synonym.paykit.PaykitException
+import com.synonym.paykit.PaykitStateObservation
 import com.synonym.paykit.PaymentConversion
 import com.synonym.paykit.PaymentDeadline
 import com.synonym.paykit.PaymentProofRecord
@@ -28,6 +31,7 @@ import com.synonym.paykit.PrivateJsonObject
 import com.synonym.paykit.PrivateOperationError
 import com.synonym.paykit.PrivateStreamCounterpartyIntakeReport
 import com.synonym.paykit.PubkyIdentityCapability
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -35,9 +39,12 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import org.junit.After
@@ -60,6 +67,11 @@ import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.FxRate
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitUsdtStateBackup
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.safe
 import to.bitkit.services.PaykitPaymentRequestProposalTerms
@@ -68,12 +80,15 @@ import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFails
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.nanoseconds
 import kotlin.time.Duration.Companion.seconds
@@ -104,7 +119,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             val endpoints: List<String>,
             val expected: ULong,
         )
-        val cases = listOf(
+        listOf(
             Case("usd", "1000", listOf(ConversionRate("btc", "0.001")), listOf("btc-lightning-bolt11"), 100_000_000uL),
             Case("usdt", "12.34", listOf(ConversionRate("btc", "0.00002")), listOf("btc-lightning-lnurl"), 24_680uL),
             Case("btc", "0.001", listOf(ConversionRate("btc", "0.5")), listOf("btc-lightning-bolt11"), 50_000uL),
@@ -132,8 +147,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 listOf("btc-regtest-p2wpkh", "btc-lightning-bolt11", "btc-lightning-lnurl"),
                 21_000uL,
             ),
-        )
-        cases.forEach {
+        ).forEach {
             val record = paymentRequestRecord(
                 amount = it.amount,
                 asset = it.asset,
@@ -142,48 +156,40 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             )
             val result = record.parseIncomingPaykitPaymentRequest(clock.now()) as PaykitPaymentRequestParseResult.Parsed
             val request = result.request
-            assertEquals(it.expected, request.amountSats)
             assertEquals(it.amount, request.amountValue)
-            assertEquals(it.asset, record.terms?.amount?.asset)
-            assertEquals(PaymentConversion.Fixed(it.rates), record.terms?.conversion)
-            assertTrue(request.acceptsPaymentAmount(it.expected))
-            assertFalse(request.acceptsPaymentAmount(it.expected.safe() + 1uL.safe()))
-            val expectedMsats = it.expected.safe() * 1000uL.safe()
-            assertTrue(request.acceptsLightningInvoiceAmountMsats(expectedMsats))
-            assertFalse(request.acceptsLightningInvoiceAmountMsats(expectedMsats.safe() + 1uL.safe()))
-        }
-    }
-
-    @Test
-    fun `fixed pricing rejects products beyond exact decimal precision`() {
-        val cases = listOf(
-            Triple("9." + "0".repeat(35) + "1", "0.00004", 36_001uL),
-            Triple("9." + "0".repeat(36) + "1", "0.00004", null),
-            Triple("9." + "0".repeat(36) + "1", "1", null),
-            Triple("0009." + "0".repeat(35) + "10", "0.0000400", 36_001uL),
-        )
-        cases.forEach { (amount, rate, expected) ->
-            val record = paymentRequestRecord(
-                amount = amount,
-                asset = "usd",
-                conversion = PaymentConversion.Fixed(listOf(ConversionRate("btc", rate))),
-                endpoints = listOf("btc-regtest-p2wpkh"),
-            )
-            val result = record.parseIncomingPaykitPaymentRequest(clock.now())
-            if (expected != null) {
-                assertEquals(expected, (result as PaykitPaymentRequestParseResult.Parsed).request.amountSats)
-            } else {
-                assertEquals(
-                    PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.UnsupportedPricing),
-                    result,
-                    "$amount * $rate",
-                )
+            for (endpoint in request.acceptedPaymentEndpointIdentifiers) {
+                val method = checkNotNull(MethodId.fromRawValue(endpoint))
+                assertEquals(it.expected, request.payment(method, clock.now()).amount.atomic)
+                assertTrue(request.acceptsPaymentAmount(it.expected, method, at = clock.now()))
+                assertFalse(request.acceptsPaymentAmount(it.expected.safe() + 1uL.safe(), method, at = clock.now()))
+                if (method == MethodId.Bolt11 || method == MethodId.Lnurl) {
+                    val msats = it.expected.safe() * 1000uL.safe()
+                    assertTrue(request.acceptsLightningInvoiceAmountMsats(msats, at = clock.now()))
+                    assertFalse(request.acceptsLightningInvoiceAmountMsats(msats.safe() + 1uL.safe(), at = clock.now()))
+                }
             }
         }
     }
 
     @Test
-    fun `fixed pricing omits unquoted cross asset rails`() {
+    fun `fixed pricing rejects requested amounts beyond currency precision`() {
+        for (amount in listOf("9.001", "9." + "0".repeat(35) + "1")) {
+            val record = paymentRequestRecord(
+                amount = amount,
+                asset = "usd",
+                conversion = PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.00004"))),
+                endpoints = listOf("btc-regtest-p2wpkh"),
+            )
+            assertEquals(
+                PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.InvalidAmount),
+                record.parseIncomingPaykitPaymentRequest(clock.now()),
+                amount,
+            )
+        }
+    }
+
+    @Test
+    fun `fixed pricing only permits quoted cross asset rails`() {
         val record = paymentRequestRecord(
             amount = "1",
             asset = "usd",
@@ -191,11 +197,9 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             endpoints = listOf("btc-lightning-bolt11", "btc-regtest-p2wpkh", "btc-regtest-p2tr"),
         )
         val result = record.parseIncomingPaykitPaymentRequest(clock.now()) as PaykitPaymentRequestParseResult.Parsed
-        assertEquals(21_000uL, result.request.amountSats)
-        assertEquals(
-            listOf("btc-regtest-p2wpkh", "btc-regtest-p2tr"),
-            result.request.acceptedPaymentEndpointIdentifiers,
-        )
+        assertEquals(21_000uL, result.request.payment(MethodId.P2wpkh, clock.now()).amount.atomic)
+        assertEquals(21_000uL, result.request.payment(MethodId.P2tr, clock.now()).amount.atomic)
+        assertFails { result.request.payment(MethodId.Bolt11, clock.now()) }
     }
 
     @Test
@@ -205,10 +209,8 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             listOf(ConversionRate("btc", "0")), listOf(ConversionRate("btc", "-1")),
             listOf(ConversionRate("btc", "1e-3")), listOf(ConversionRate("btc", " 1")),
             listOf(ConversionRate("btc", "1\n")), listOf(ConversionRate("btc", "184467440738")),
-            listOf(ConversionRate("btc", "0.000000011")),
             listOf(ConversionRate("btc", "0.123456789012345678901234567890123456789")),
             listOf(ConversionRate("btc", "1"), ConversionRate("btc", "2")),
-            listOf(ConversionRate("btc", "1"), ConversionRate("btc-lightning", "2")),
         )
         (rates.map { PaymentConversion.Fixed(it) } + PaymentConversion.PerPeriod).forEach {
             val record = paymentRequestRecord(
@@ -217,35 +219,49 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 conversion = it,
                 endpoints = listOf("btc-regtest-p2wpkh", "btc-lightning-bolt11"),
             )
-            assertEquals(
-                PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.UnsupportedPricing),
-                record.parseIncomingPaykitPaymentRequest(clock.now()),
-            )
+            val result = record.parseIncomingPaykitPaymentRequest(clock.now()) as PaykitPaymentRequestParseResult.Parsed
+            assertFails { result.request.payment(MethodId.P2wpkh, clock.now()) }
+            assertFails { result.request.payment(MethodId.Bolt11, clock.now()) }
         }
     }
 
     @Test
-    fun `conversion subscriptions remain unsupported`() {
+    fun `conversion subscriptions preserve their pricing terms`() {
         val record = paymentRequestRecord(
             conversion = PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.5"))),
             recurrence = PaymentRequestRecurrence(1u, "month", "2027-01-01T00:00:00Z", "2027-01-01T00:00:00Z", null),
         )
-        assertNull(record.toPaykitSubscription())
+        val subscription = assertNotNull(record.toPaykitSubscription())
+        assertEquals(record.terms?.conversion, subscription.pricing.conversion)
     }
 
     private val paykitSdkService = mock<PaykitSdkService>()
+    private val noCoverageRelease: () -> Unit = {}
+    private val allowanceRepo = mock<PaykitAllowanceRepo> {
+        on { beginCoverageUpdate() } doReturn noCoverageRelease
+    }
+
+    init {
+        whenever { allowanceRepo.refresh() }.thenReturn(Result.success(Unit))
+    }
     private val settingsStore = mock<SettingsStore>()
+    private val lightningRepo = mock<LightningRepo>()
     private val presentationStore = mock<PaykitPaymentRequestPresentationStore>()
     private val diagnostics = mock<PaykitPaymentRequestDiagnostics>()
     private val paymentProofStore = mock<PaykitPaymentProofStore>()
     private val proofStateVersion = MutableStateFlow(0L)
+    private val usdtStateVersion = MutableStateFlow(0L)
     private val paymentSubmissionActive = MutableStateFlow(false)
     private val paymentProofRepo = mock<PaykitPaymentProofRepo>()
+    private val usdtPayments = mock<PaykitUsdtPaymentRepo>()
     private val subscriptionNotificationScheduler = mock<PaykitSubscriptionNotificationScheduler>()
     private var schedulerOriginMillis = 0L
+
+    /** Wall-clock jump on top of scheduler time, as after a suspend, which no scheduled job sees. */
+    private var clockJumpMillis = 0L
     private val clock = object : Clock {
         override fun now(): Instant = START_TIME.plus(
-            (testDispatcher.scheduler.currentTime - schedulerOriginMillis).milliseconds,
+            (testDispatcher.scheduler.currentTime - schedulerOriginMillis + clockJumpMillis).milliseconds,
         )
     }
     private lateinit var sut: PaykitPaymentRequestRepo
@@ -258,6 +274,51 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             paymentSubmissionActive.value = it.getArgument(0)
             Unit
         }
+        doAnswer { {} }.whenever(paykitSdkService).beginPaymentReview()
+        stubMessageProcessing()
+        whenever(settingsStore.isPaykitEnabled).thenReturn(flowOf(true))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(sharesPrivatePaykitEndpoints = true)))
+        whenever(presentationStore.load(LOCAL_IDENTITY)).thenReturn(emptySet())
+        whenever(presentationStore.loadAcceptedOneTimeIds(any())).thenReturn(emptySet())
+        whenever(presentationStore.addAcceptedOneTimeId(any(), any())).thenAnswer {
+            setOf(it.getArgument<PaykitPaymentRequestId>(1))
+        }
+        whenever(presentationStore.removeAcceptedOneTimeIds(any(), any())).thenReturn(emptySet())
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever(
+            presentationStore.loadSubscriptionState(any())
+        ).thenReturn(PaykitSubscriptionPresentationState())
+        whenever(paymentProofStore.completedRequestProofKindsAwaitingSubmission(LOCAL_IDENTITY)).thenReturn(emptyMap())
+        whenever(paymentProofStore.inFlightRequestIds(LOCAL_IDENTITY)).thenReturn(emptySet())
+        whenever(paymentProofStore.backupStateVersion).thenReturn(proofStateVersion)
+        whenever(paymentProofRepo.protectedRequestIdsForSubscriptionCancellation(any(), any()))
+            .thenReturn(Result.success(emptySet()))
+        whenever(usdtPayments.verifiedReceipts(any())).thenReturn(Result.success(emptyList()))
+        whenever(usdtPayments.protectedPaymentAttempts(any())).thenReturn(Result.success(emptyList()))
+        whenever(usdtPayments.paymentRequestStateVersion).thenReturn(usdtStateVersion)
+        whenever(usdtPayments.protectedRequestIdsForSubscriptionCancellation(any(), any()))
+            .thenReturn(Result.success(emptySet()))
+        sut = PaykitPaymentRequestRepo(
+            testDispatcher,
+            paykitSdkService,
+            settingsStore,
+            presentationStore,
+            diagnostics,
+            paymentProofStore,
+            paymentProofRepo,
+            usdtPayments,
+            subscriptionNotificationScheduler,
+            clock,
+            clock,
+            lightningRepo,
+            currencyRepoWithRate(),
+            mock { on { state }.thenReturn(MutableStateFlow(UsdtWalletState())) },
+            { allowanceRepo },
+        )
+        sut.activate(LOCAL_IDENTITY)
+    }
+
+    private suspend fun stubMessageProcessing() {
         whenever(paykitSdkService.processPendingPrivateMessages()).thenReturn(emptyList())
         whenever(paykitSdkService.processOutboundPrivateMessages(any())).thenReturn(
             OutboundPrivateSendReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList()),
@@ -269,13 +330,12 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(paykitSdkService.receivePrivateMessagesFromLinkedPeers(any())).doSuspendableAnswer {
             paykitSdkService.receivePrivateMessagesFromLinkedPeers()
         }
-        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(emptyList())
-        whenever(paykitSdkService.linkedPeers()).thenReturn(emptyList())
-        whenever(paykitSdkService.identityStatus(any())).doSuspendableAnswer { paykitSdkService.identityStatus() }
-        whenever(paykitSdkService.linkedPeers(any())).doSuspendableAnswer { paykitSdkService.linkedPeers() }
-        whenever(paykitSdkService.allPaymentRequests(anyOrNull(), any())).doSuspendableAnswer {
-            paykitSdkService.allPaymentRequests(it.getArgument(0))
+        whenever(paykitSdkService.receiveAndObserveState(any(), any())).doSuspendableAnswer {
+            val reports = paykitSdkService.receivePrivateMessagesFromLinkedPeers(Priority.Background)
+            it.getArgument<(List<PrivateStreamCounterpartyIntakeReport>) -> Unit>(1)(reports)
+            paykitSdkService.observeState(it.getArgument(0), Priority.Background)
         }
+        stubRequestReads()
         whenever(paykitSdkService.processOutboundPrivateMessages(any(), any())).doSuspendableAnswer {
             paykitSdkService.processOutboundPrivateMessages(it.getArgument(0))
         }
@@ -292,9 +352,12 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         ).thenReturn(PaykitSubscriptionPresentationState())
         whenever(paymentProofStore.completedRequestProofKindsAwaitingSubmission(LOCAL_IDENTITY)).thenReturn(emptyMap())
         whenever(paymentProofStore.inFlightRequestIds(LOCAL_IDENTITY)).thenReturn(emptySet())
+        whenever(paymentProofStore.load()).thenReturn(emptyList())
         whenever(paymentProofStore.backupStateVersion).thenReturn(proofStateVersion)
         whenever(paymentProofRepo.protectedRequestIdsForSubscriptionCancellation(any(), any()))
             .thenReturn(Result.success(emptySet()))
+        whenever(usdtPayments.protectedPaymentAttempts(any())).thenReturn(Result.success(emptyList()))
+        whenever(usdtPayments.paymentRequestStateVersion).thenReturn(usdtStateVersion)
         sut = PaykitPaymentRequestRepo(
             testDispatcher,
             paykitSdkService,
@@ -303,16 +366,132 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             diagnostics,
             paymentProofStore,
             paymentProofRepo,
+            usdtPayments,
             subscriptionNotificationScheduler,
             clock,
             clock,
+            lightningRepo,
+            currencyRepoWithRate(),
+            mock { on { state }.thenReturn(MutableStateFlow(UsdtWalletState())) },
+            { allowanceRepo },
         )
         sut.activate(LOCAL_IDENTITY)
     }
 
+    private fun stubRequestReads() {
+        whenever { paykitSdkService.allPaymentRequests(anyOrNull()) }.thenReturn(emptyList())
+        whenever { paykitSdkService.linkedPeers() }.thenReturn(emptyList())
+        whenever { paykitSdkService.identityStatus(any()) }.doSuspendableAnswer { paykitSdkService.identityStatus() }
+        whenever { paykitSdkService.linkedPeers(any()) }.doSuspendableAnswer { paykitSdkService.linkedPeers() }
+        whenever { paykitSdkService.allPaymentRequests(anyOrNull(), any()) }.doSuspendableAnswer {
+            paykitSdkService.allPaymentRequests(it.getArgument(0))
+        }
+        whenever { paykitSdkService.observeState(any(), any()) }.doSuspendableAnswer {
+            val records = paykitSdkService.allPaymentRequests(it.getArgument(0))
+            PaykitStateObservation(
+                publicKey = it.getArgument(0),
+                keyGeneration = 0uL,
+                observedAt = clock.now().toString(),
+                contacts = emptyList(),
+                linkedPeers = paykitSdkService.linkedPeers(),
+                paymentRequests = records,
+                receipts = emptyList(),
+            )
+        }
+    }
+
+    private fun currencyRepoWithRate(): CurrencyRepo =
+        mock {
+            on { currencyState }.thenReturn(
+                MutableStateFlow(
+                    CurrencyState(
+                        rates = persistentListOf(
+                            FxRate(
+                                symbol = "BTCUSD",
+                                lastPrice = "100000",
+                                base = "BTC",
+                                baseName = "Bitcoin",
+                                quote = "USD",
+                                quoteName = "US Dollar",
+                                currencySymbol = "$",
+                                currencyFlag = "",
+                                lastUpdatedAt = clock.now().toEpochMilliseconds(),
+                            ),
+                        ),
+                    ),
+                ),
+            )
+        }
+
     @After
     fun tearDown() = test {
         sut.clear()
+    }
+
+    @Test
+    fun `warm request observations remain readable while refresh waits and clear on identity change`() = test {
+        for (forceFresh in listOf(false, true)) {
+            sut.activate(LOCAL_IDENTITY)
+            val record = paymentRequestRecord()
+            whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            val pending = sut.pendingRequests.value
+            val history = sut.paymentRequestHistory.value
+            assertTrue(pending.isNotEmpty())
+            val reading = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            whenever(paykitSdkService.allPaymentRequests(anyOrNull())).doSuspendableAnswer {
+                reading.complete(Unit)
+                resume.await()
+                listOf(record)
+            }
+            val refresh = async {
+                if (forceFresh) {
+                    sut.refreshAfterStateChange(PaykitPaymentRequestRefreshMode.STORED, Priority.Background)
+                } else {
+                    sut.refresh(PaykitPaymentRequestRefreshMode.STORED)
+                }
+            }
+            reading.await()
+            val started = testScheduler.currentTime
+            assertEquals(pending, sut.pendingRequests.value)
+            assertEquals(history, sut.paymentRequestHistory.value)
+            assertEquals(0L, testScheduler.currentTime - started)
+            assertFalse(refresh.isCompleted)
+            sut.activate(SECOND_IDENTITY)
+            assertTrue(sut.pendingRequests.value.isEmpty())
+            assertTrue(sut.paymentRequestHistory.value.isEmpty())
+            resume.complete(Unit)
+            refresh.await().getOrThrow()
+            assertTrue(sut.pendingRequests.value.isEmpty())
+            assertTrue(sut.paymentRequestHistory.value.isEmpty())
+        }
+    }
+
+    @Test
+    fun `failed state observation preserves warm requests and history but fails cold refresh`() = test {
+        val pending = paymentRequestRecord()
+        val rejected = paymentRequestRecord().copy(
+            paymentRequestId = "rejected",
+            state = PaymentRequestLifecycleState.REJECTED,
+        )
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(pending, rejected))
+        sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+        val requests = sut.pendingRequests.value
+        val history = sut.paymentRequestHistory.value
+        assertTrue(requests.isNotEmpty())
+        assertTrue(history.isNotEmpty())
+        val failure = PaykitException.SharedStateBusy("shared_state_busy", "Unavailable")
+        whenever(paykitSdkService.observeState(any(), any())).doSuspendableAnswer { throw failure }
+
+        assertSame(failure, sut.refresh(PaykitPaymentRequestRefreshMode.STORED).exceptionOrNull())
+        assertEquals(requests, sut.pendingRequests.value)
+        assertEquals(history, sut.paymentRequestHistory.value)
+        sut.clear()
+        sut.activate(LOCAL_IDENTITY)
+        assertSame(failure, sut.refresh(PaykitPaymentRequestRefreshMode.STORED).exceptionOrNull())
+        assertTrue(sut.pendingRequests.value.isEmpty())
+        assertTrue(sut.paymentRequestHistory.value.isEmpty())
     }
 
     @Test
@@ -335,10 +514,157 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         verify(paykitSdkService).processPendingPrivateMessages()
         verify(paykitSdkService, times(2)).receivePrivateMessagesFromLinkedPeers()
-        verify(paykitSdkService, times(3)).allPaymentRequests(LOCAL_IDENTITY, Priority.Background)
-        verify(paykitSdkService, times(3)).linkedPeers(Priority.Background)
-        verify(paykitSdkService).processPendingPrivateMessages(Priority.Ordered)
-        verify(paykitSdkService, times(2)).receivePrivateMessagesFromLinkedPeers(Priority.Ordered)
+        verify(paykitSdkService, times(3)).observeState(LOCAL_IDENTITY, Priority.Background)
+        verify(paykitSdkService, never()).allPaymentRequests(anyOrNull(), any())
+        verify(paykitSdkService, never()).linkedPeers(any())
+        verify(paykitSdkService).processPendingPrivateMessages(Priority.Background)
+        verify(paykitSdkService, times(2)).receivePrivateMessagesFromLinkedPeers(Priority.Background)
+        verify(paykitSdkService, times(2)).receiveAndObserveState(eq(LOCAL_IDENTITY), any())
+    }
+
+    @Test
+    fun `forced and non-background refresh retain separate receive and observation`() = test {
+        for (mode in listOf(PaykitPaymentRequestRefreshMode.INBOX, PaykitPaymentRequestRefreshMode.FULL)) {
+            for (priority in listOf(Priority.Background, Priority.Ordered, Priority.Interactive)) {
+                clearInvocations(paykitSdkService)
+                if (priority == Priority.Background) {
+                    sut.refreshAfterStateChange(mode, priority).getOrThrow()
+                } else {
+                    sut.refresh(mode, priority).getOrThrow()
+                }
+
+                verify(paykitSdkService).receivePrivateMessagesFromLinkedPeers(priority)
+                verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
+                verify(paykitSdkService, never()).receiveAndObserveState(any(), any())
+            }
+        }
+    }
+
+    @Test
+    fun `automatic full refresh finishes pending drain before receive observation and stops on deferral`() = test {
+        for (deferred in listOf(false, true)) {
+            clearInvocations(paykitSdkService)
+            val release = CompletableDeferred<Unit>()
+            doSuspendableAnswer {
+                release.await()
+                if (deferred) throw PaykitPaymentRequestError.OperationInProgress
+                emptyList<OutboundPrivateCounterpartySendReport>()
+            }.whenever(paykitSdkService).processPendingPrivateMessages(Priority.Background)
+            val refresh = async { sut.refresh() }
+            runCurrent()
+            verify(paykitSdkService).processPendingPrivateMessages(Priority.Background)
+            verify(paykitSdkService, never()).receiveAndObserveState(any(), any())
+            verify(paykitSdkService, never()).receivePrivateMessagesFromLinkedPeers(any())
+            verify(paykitSdkService, never()).observeState(any(), any())
+            release.complete(Unit)
+            val result = refresh.await()
+
+            if (deferred) {
+                assertSame(PaykitPaymentRequestError.OperationInProgress, result.exceptionOrNull())
+                verify(paykitSdkService, never()).receiveAndObserveState(any(), any())
+                verify(paykitSdkService, never()).receivePrivateMessagesFromLinkedPeers(any())
+                verify(paykitSdkService, never()).observeState(any(), any())
+            } else {
+                result.getOrThrow()
+                verify(paykitSdkService).receiveAndObserveState(eq(LOCAL_IDENTITY), any())
+                verify(paykitSdkService).receivePrivateMessagesFromLinkedPeers(Priority.Background)
+                verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
+            }
+        }
+    }
+
+    @Test
+    fun `deferred refresh preserves requests releases its lock and retries without skipping recovery`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+        val pending = sut.pendingRequests.value
+        var paymentActive = true
+        doSuspendableAnswer {
+            if (paymentActive) throw PaykitPaymentRequestError.OperationInProgress
+            emptyList<OutboundPrivateCounterpartySendReport>()
+        }.whenever(paykitSdkService).processPendingPrivateMessages(Priority.Background)
+        clearInvocations(paykitSdkService)
+
+        assertSame(PaykitPaymentRequestError.OperationInProgress, sut.refresh().exceptionOrNull())
+        assertEquals(pending, sut.pendingRequests.value)
+        verify(paykitSdkService, never()).receivePrivateMessagesFromLinkedPeers(any())
+        sut.refreshAfterStateChange().getOrThrow()
+        verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Ordered)
+
+        paymentActive = false
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(emptyList())
+        sut.refresh().getOrThrow()
+        assertTrue(sut.pendingRequests.value.isEmpty())
+    }
+
+    @Test
+    fun `checkpoint reload preserves refresh admission and filters local proofs on retry`() = test {
+        for (priority in listOf(null, Priority.Ordered, Priority.Background)) {
+            val record = paymentRequestRecord()
+            val other = paymentRequestRecord(id = "another-request")
+            val records = listOf(record, other)
+            val requestId = PaykitPaymentRequestId(PAYMENT_REQUEST_ID, COUNTERPARTY)
+            whenever(paymentProofStore.inFlightRequestIds(LOCAL_IDENTITY)).thenReturn(emptySet())
+            whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(records)
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            val warmRequests = sut.pendingRequests.value
+            val warmHistory = sut.paymentRequestHistory.value
+            val reading = CompletableDeferred<Unit>()
+            val resume = CompletableDeferred<Unit>()
+            var reads = 0
+            doSuspendableAnswer {
+                if (reads++ == 0) {
+                    reading.complete(Unit)
+                    resume.await()
+                }
+                records
+            }.whenever(paykitSdkService).allPaymentRequests(anyOrNull())
+            doSuspendableAnswer {
+                if (paymentSubmissionActive.value && it.getArgument<Priority>(1) == Priority.Background) {
+                    throw PaykitPaymentRequestError.OperationInProgress
+                }
+                records
+            }.whenever(paykitSdkService).allPaymentRequests(anyOrNull(), any())
+            clearInvocations(paykitSdkService)
+            val refresh = async {
+                if (priority != null) {
+                    sut.refreshAfterStateChange(PaykitPaymentRequestRefreshMode.STORED, priority)
+                } else {
+                    sut.refresh(PaykitPaymentRequestRefreshMode.STORED)
+                }
+            }
+            reading.await()
+            whenever(paymentProofStore.inFlightRequestIds(LOCAL_IDENTITY)).thenReturn(setOf(requestId))
+            proofStateVersion.value += 1
+            paymentSubmissionActive.value = true
+            resume.complete(Unit)
+
+            val result = refresh.await()
+            if (priority == Priority.Ordered) {
+                result.getOrThrow()
+                assertEquals(listOf("another-request"), sut.pendingRequests.value.map { it.paymentRequestId })
+            } else {
+                assertSame(PaykitPaymentRequestError.OperationInProgress, result.exceptionOrNull())
+                assertEquals(warmRequests, sut.pendingRequests.value)
+                assertEquals(warmHistory, sut.paymentRequestHistory.value)
+                verify(paykitSdkService, never()).linkedPeers(Priority.Background)
+            }
+            verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, priority ?: Priority.Background)
+
+            paymentSubmissionActive.value = false
+            val latest = paymentRequestRecord(id = "new-request")
+            whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(records + latest)
+            proofStateVersion.value += 1
+            clearInvocations(paykitSdkService)
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
+            assertEquals(
+                listOf("another-request", "new-request"),
+                sut.pendingRequests.value.map { it.paymentRequestId },
+            )
+            assertTrue(sut.paymentRequestHistory.value.any { it.id == requestId })
+        }
     }
 
     @Test
@@ -359,7 +685,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.refreshAfterStateChange().getOrThrow()
         verify(paykitSdkService).processPendingPrivateMessages(Priority.Ordered)
         verify(paykitSdkService).receivePrivateMessagesFromLinkedPeers(Priority.Ordered)
-        verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Ordered)
+        verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Ordered)
         verify(paykitSdkService, never()).processPendingPrivateMessages(Priority.Background)
 
         val record = paymentRequestRecord()
@@ -418,8 +744,8 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             assertEquals(2, reads)
             verify(paykitSdkService, times(if (failure == null) 2 else 1)).processPendingPrivateMessages()
             verify(paykitSdkService).receivePrivateMessagesFromLinkedPeers()
+            verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
             verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Background)
-            verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Ordered)
         }
     }
 
@@ -469,7 +795,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.refresh().getOrThrow()
         verify(paykitSdkService, times(2)).allPaymentRequests(anyOrNull())
-        verify(paykitSdkService).processPendingPrivateMessages(Priority.Ordered)
+        verify(paykitSdkService, times(2)).processPendingPrivateMessages(Priority.Background)
     }
 
     @Test
@@ -515,6 +841,66 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(failed.await().isFailure)
         retry.await().getOrThrow()
         verify(paykitSdkService, times(2)).allPaymentRequests(anyOrNull())
+    }
+
+    @Test
+    fun `usdt attempts hide payable requests until definitely released`() = test {
+        val record = paymentRequestRecord()
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        val started = PaykitUsdtAttempt(
+            "quote",
+            "wallet",
+            LOCAL_IDENTITY,
+            COUNTERPARTY,
+            requestId = requestId,
+            paymentStarted = true,
+        )
+        val completed = started.copy(proof = PaykitUsdtProof("erc20-transfer-eip712", "42161", "tx", "0", "signature"))
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        for (attempt in listOf(started, completed)) {
+            whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).thenReturn(Result.success(listOf(attempt)))
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            assertTrue(sut.pendingRequests.value.isEmpty())
+            if (attempt.proof != null) {
+                assertEquals(PaykitPaymentProofKind.Usdt, sut.paymentRequestHistory.value.single().paymentProofKind)
+            }
+        }
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).thenReturn(Result.success(emptyList()))
+        usdtStateVersion.value++
+        sut.refreshAfterStateChange(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+        assertEquals(requestId, sut.pendingRequests.value.single().id)
+    }
+
+    @Test
+    fun `refresh reloads when a usdt payment starts during request loading`() = test {
+        val record = paymentRequestRecord()
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        val reading = CompletableDeferred<Unit>()
+        val resume = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).doSuspendableAnswer {
+            if (reads++ == 0) {
+                reading.complete(Unit)
+                resume.await()
+            }
+            listOf(record)
+        }
+        val refresh = async { sut.refresh(PaykitPaymentRequestRefreshMode.STORED) }
+        reading.await()
+        val started = PaykitUsdtAttempt(
+            "quote",
+            "wallet",
+            LOCAL_IDENTITY,
+            COUNTERPARTY,
+            requestId = requestId,
+            paymentStarted = true,
+        )
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).thenReturn(Result.success(listOf(started)))
+        usdtStateVersion.value++
+        resume.complete(Unit)
+        refresh.await().getOrThrow()
+        assertTrue(sut.pendingRequests.value.isEmpty())
+        assertEquals(2, reads)
     }
 
     @Test
@@ -589,8 +975,8 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                     sut.paymentRequestHistory.value.single().lifecycleState,
                 )
             }
+            verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
             verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Background)
-            verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Ordered)
             verify(paykitSdkService, never()).processPendingPrivateMessages()
             verify(paykitSdkService, never()).receivePrivateMessagesFromLinkedPeers()
         }
@@ -624,10 +1010,10 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertTrue(sut.pendingRequests.value.isEmpty())
         verify(paykitSdkService, times(2)).linkedPeers()
-        verify(paykitSdkService).linkedPeers(Priority.Background)
-        verify(paykitSdkService).linkedPeers(Priority.Ordered)
-        verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Background)
-        verify(paykitSdkService).allPaymentRequests(LOCAL_IDENTITY, Priority.Ordered)
+        verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Background)
+        verify(paykitSdkService).observeState(LOCAL_IDENTITY, Priority.Ordered)
+        verify(paykitSdkService, never()).allPaymentRequests(anyOrNull(), any())
+        verify(paykitSdkService, never()).linkedPeers(any())
     }
 
     @Test
@@ -776,8 +1162,20 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.refresh().getOrThrow()
 
         val request = sut.pendingRequests.value.single()
-        assertEquals(100_000uL, request.amountSats)
+        assertEquals(100_000uL, request.amount.atomic)
         assertEquals(listOf(MethodId.Bolt11.rawValue), request.acceptedPaymentEndpointIdentifiers)
+    }
+
+    @Test
+    fun `requests created by a paykit server are merchant requests`() {
+        fun parse(record: PaymentRequestRecord) =
+            (record.parseIncomingPaykitPaymentRequest(START_TIME) as PaykitPaymentRequestParseResult.Parsed).request
+
+        assertFalse(parse(paymentRequestRecord()).isMerchantRequest)
+        assertTrue(parse(paymentRequestRecord().copy(proposalAppId = "paykit-server")).isMerchantRequest)
+        assertFalse(parse(paymentRequestRecord().copy(proposalAppId = "marketplace")).isMerchantRequest)
+        val outgoing = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalAppId = "paykit-server")
+        assertFalse(requireNotNull(outgoing.toPaykitPaymentRequestHistory(START_TIME)).isMerchantRequest)
     }
 
     @Test
@@ -811,6 +1209,36 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `inbox reports intake failures once before observation fails and keeps warm requests`() = test {
+        for (failure in listOf(
+            PaykitPaymentRequestError.OperationInProgress,
+            PaykitException.SharedStateBusy("shared_state_busy", "Locked"),
+        )) {
+            stubRequestReads()
+            val record = paymentRequestRecord()
+            whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            val pending = sut.pendingRequests.value
+            val intakeError = mock<PrivateOperationError> {
+                on { redactedContext() } doReturn "transport failure"
+            }
+            whenever(paykitSdkService.receivePrivateMessagesFromLinkedPeers()).thenReturn(
+                listOf(PrivateStreamCounterpartyIntakeReport(COUNTERPARTY, null, intakeError)),
+            )
+            whenever(paykitSdkService.observeState(any(), any())).doSuspendableAnswer { throw failure }
+            clearInvocations(paykitSdkService)
+
+            val result = sut.refresh(PaykitPaymentRequestRefreshMode.INBOX)
+
+            assertSame(failure, result.exceptionOrNull())
+            assertEquals(pending, sut.pendingRequests.value)
+            verify(intakeError).redactedContext()
+            verify(paykitSdkService).receiveAndObserveState(eq(LOCAL_IDENTITY), any())
+            verify(paykitSdkService).receivePrivateMessagesFromLinkedPeers()
+        }
+    }
+
+    @Test
     fun `peer intake failure does not drop received requests`() = test {
         val record = paymentRequestRecord()
         val error = mock<PrivateOperationError> {
@@ -829,6 +1257,26 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         sut.refresh().getOrThrow()
         assertEquals(record.paymentRequestId, sut.pendingRequests.value.single().paymentRequestId)
+    }
+
+    @Test
+    fun `fixed unknown denominations retain the prior bitcoin fallback without applying the rate twice`() {
+        for (asset in listOf("eur", "gbp")) {
+            val deadline = PaymentDeadline.At((clock.now() + 1.hours).toString())
+            val record = paymentRequestRecord(
+                asset = asset,
+                amount = "10",
+                conversion = PaymentConversion.Fixed(listOf(ConversionRate("btc", "0.000011"))),
+                paymentDeadline = deadline,
+                endpoints = listOf(MethodId.Bolt11.rawValue, MethodId.UsdtArbitrum.rawValue),
+            )
+            val parsed = record.parseIncomingPaykitPaymentRequest(clock.now()) as PaykitPaymentRequestParseResult.Parsed
+            assertEquals(PaykitAmount(PaykitAsset.BTC, 11_000u), parsed.request.amount)
+            assertEquals(listOf(MethodId.Bolt11.rawValue), parsed.request.acceptedPaymentEndpointIdentifiers)
+            assertEquals(parsed.request.amount, parsed.request.payment(MethodId.Bolt11, clock.now()).amount)
+            assertEquals(deadline, parsed.request.pricing.deadline)
+            assertEquals(asset, record.terms?.amount?.asset)
+        }
     }
 
     @Test
@@ -927,7 +1375,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.refresh().getOrThrow()
 
         assertEquals(listOf("millisatoshi-safe-max"), sut.pendingRequests.value.map { it.paymentRequestId })
-        assertEquals(listOf(ULong.MAX_VALUE / 1000uL), sut.pendingRequests.value.map { it.amountSats })
+        assertEquals(listOf(ULong.MAX_VALUE / 1000uL), sut.pendingRequests.value.map { it.amount.atomic })
     }
 
     @Test
@@ -935,8 +1383,8 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val request = PaykitPaymentRequest(
             paymentRequestId = PAYMENT_REQUEST_ID,
             counterparty = COUNTERPARTY,
-            amountValue = "0.000025",
-            amountSats = 2_500uL,
+            paymentReference = "test-reference",
+            amount = PaykitAmount(PaykitAsset.BTC, 2_500uL),
             expiresAt = null,
             acceptedPaymentEndpointIdentifiers = listOf(MethodId.Bolt11.rawValue),
         )
@@ -1071,6 +1519,64 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `refresh after a clock jump past expiry reports the expired proposal`() = test {
+        val record = paymentRequestRecord(expiresAt = clock.now().plus(10.seconds).toString())
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        val reported = mutableListOf<List<PaykitPaymentRequest>>()
+        backgroundScope.launch { sut.expiredProposals.collect { reported += it } }
+        runCurrent()
+
+        clockJumpMillis = 10_000
+        sut.refresh().getOrThrow()
+        runCurrent()
+
+        assertTrue(sut.pendingRequests.value.isEmpty())
+        assertEquals(listOf(listOf(request.id)), reported.map { list -> list.map { it.id } })
+    }
+
+    @Test
+    fun `refresh crossing expiry leaves the report to the expiry timer`() = test {
+        val record = paymentRequestRecord(expiresAt = clock.now().plus(10.seconds).toString())
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        val reported = mutableListOf<List<PaykitPaymentRequest>>()
+        backgroundScope.launch { sut.expiredProposals.collect { reported += it } }
+        runCurrent()
+
+        // The clock passes expiry after the refresh reads its time and before the pending list is replaced.
+        // Mockito answers with Result's unboxed value, as the compiled suspend call expects.
+        whenever(usdtPayments.verifiedReceipts(any())).thenAnswer {
+            clockJumpMillis = 10_000
+            emptyList<Any>()
+        }
+        sut.refresh().getOrThrow()
+        runCurrent()
+
+        assertTrue(sut.pendingRequests.value.isEmpty())
+        assertEquals(listOf(listOf(request.id)), reported.map { list -> list.map { it.id } })
+    }
+
+    @Test
+    fun `expiry timer reports the incoming proposal that expired`() = test {
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(
+            listOf(paymentRequestRecord(expiresAt = clock.now().plus(10.seconds).toString())),
+        )
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        val reported = mutableListOf<List<PaykitPaymentRequest>>()
+        backgroundScope.launch { sut.expiredProposals.collect { reported += it } }
+        runCurrent()
+
+        advanceTimeBy(10_000)
+        runCurrent()
+
+        assertEquals(listOf(listOf(request.id)), reported.map { list -> list.map { it.id } })
+    }
+
+    @Test
     fun `outgoing request moves to expired history exactly when it expires`() = test {
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(
             listOf(
@@ -1096,12 +1602,13 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `accept commits locally without waiting for peer delivery during payment`() = test {
-        val record = paymentRequestRecord()
+        val record = paymentRequestRecord().copy(proposalStreamItemId = 41uL)
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
         whenever(
             paykitSdkService.acceptPaymentRequest(
                 COUNTERPARTY,
                 PAYMENT_REQUEST_ID,
+                41uL,
             ),
         ).thenReturn(record)
         sut.refresh().getOrThrow()
@@ -1111,6 +1618,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.accept(sut.pendingRequests.value.single()).getOrThrow()
         runCurrent()
 
+        verify(paykitSdkService, never()).linkedPeers()
         assertTrue(sut.pendingRequests.value.isEmpty())
         assertEquals(PaymentRequestLifecycleState.ACCEPTED, sut.paymentRequestHistory.value.single().lifecycleState)
         verify(paykitSdkService, never()).processPendingPrivateMessages(any())
@@ -1128,14 +1636,110 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenReturn(listOf(record.copy(state = PaymentRequestLifecycleState.ACCEPTED)))
         sut.refresh(PaykitPaymentRequestRefreshMode.FULL, Priority.Background).getOrThrow()
         verify(paykitSdkService).processPendingPrivateMessages(Priority.Background)
-        verify(paykitSdkService, times(1)).acceptPaymentRequest(any(), any())
+        verify(paykitSdkService, times(1)).acceptPaymentRequest(COUNTERPARTY, PAYMENT_REQUEST_ID, 41uL)
+    }
+
+    @Test
+    fun `proposed acceptance rejects current sdk peer policy without a separate preflight`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        clearInvocations(paykitSdkService)
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.BLOCKED)),
+        )
+        val refusal = PaykitException.Policy("policy", "counterparty is blocked")
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).doSuspendableAnswer { throw refusal }
+
+        assertSame(refusal, sut.accept(request).exceptionOrNull())
+
+        verify(paykitSdkService, never()).linkedPeers()
+        verify(paykitSdkService).acceptPaymentRequest(
+            COUNTERPARTY,
+            PAYMENT_REQUEST_ID,
+            requireNotNull(request.proposalStreamItemId),
+        )
+        verify(presentationStore).removeAcceptedOneTimeIds(LOCAL_IDENTITY, setOf(request.id))
+        assertEquals(PaymentRequestLifecycleState.PROPOSED, sut.paymentRequestHistory.value.single().lifecycleState)
+        assertTrue(sut.ensurePaymentAllowed(request).isFailure)
+    }
+
+    @Test
+    fun `final authorization rejects a peer blocked after atomic acceptance`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any()))
+            .thenReturn(record.copy(state = PaymentRequestLifecycleState.ACCEPTED))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        sut.setPaymentSubmissionActive(true)
+        sut.accept(request).getOrThrow()
+        clearInvocations(paykitSdkService)
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.BLOCKED)),
+        )
+
+        assertEquals(PaykitPaymentRequestError.RequestUnavailable, sut.ensurePaymentAllowed(request).exceptionOrNull())
+
+        verify(paykitSdkService).linkedPeers()
+        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any(), any())
+    }
+
+    @Test
+    fun `an automatic payment is refused once its contact is blocked`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        sut.ensureAutomaticPaymentAllowed(request).getOrThrow()
+
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.BLOCKED)),
+        )
+
+        assertEquals(
+            PaykitPaymentRequestError.RequestUnavailable,
+            sut.ensureAutomaticPaymentAllowed(request).exceptionOrNull(),
+        )
+    }
+
+    @Test
+    fun `accept rejects a replacement proposal even when its terms match`() = test {
+        val original = paymentRequestRecord().copy(proposalStreamItemId = 41uL)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(original))
+        sut.refresh().getOrThrow()
+        val reviewed = sut.pendingRequests.value.single()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull()))
+            .thenReturn(listOf(original.copy(proposalStreamItemId = 42uL)))
+        sut.refresh().getOrThrow()
+
+        assertFailsWith<PaykitPaymentRequestError.RequestUnavailable> { sut.accept(reviewed).getOrThrow() }
+
+        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any(), any())
+        verify(presentationStore, never()).addAcceptedOneTimeId(any(), any())
+        assertEquals(42uL, sut.pendingRequests.value.single().proposalStreamItemId)
+    }
+
+    @Test
+    fun `accept refuses a request without its proposal stream item`() = test {
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull()))
+            .thenReturn(listOf(paymentRequestRecord().copy(proposalStreamItemId = null)))
+        sut.refresh().getOrThrow()
+
+        assertFailsWith<PaykitPaymentRequestError.RequestUnavailable> {
+            sut.accept(sut.pendingRequests.value.single()).getOrThrow()
+        }
+
+        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any(), any())
+        verify(presentationStore, never()).addAcceptedOneTimeId(any(), any())
     }
 
     @Test
     fun `deferred acceptance delivery is discarded when identity changes`() = test {
         val record = paymentRequestRecord()
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
-        whenever(paykitSdkService.acceptPaymentRequest(any(), any())).thenReturn(record)
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).thenReturn(record)
         sut.refresh().getOrThrow()
         sut.setPaymentSubmissionActive(true)
         sut.accept(sut.pendingRequests.value.single()).getOrThrow()
@@ -1145,7 +1749,58 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         runCurrent()
 
         verify(paykitSdkService, never()).processOutboundPrivateMessages(any(), any(), anyOrNull())
-        assertFalse(paymentSubmissionActive.value)
+        assertTrue(paymentSubmissionActive.value)
+        sut.setPaymentSubmissionActive(false)
+        runCurrent()
+        verify(paykitSdkService, never()).processOutboundPrivateMessages(any(), any(), anyOrNull())
+    }
+
+    @Test
+    fun `clearing requests keeps background work waiting until the payment ends`() = test {
+        sut.setPaymentSubmissionActive(true)
+        val backgroundWork = async { paymentSubmissionActive.first { !it } }
+        runCurrent()
+        sut.clear()
+        runCurrent()
+        assertTrue(paymentSubmissionActive.value)
+        assertFalse(backgroundWork.isCompleted)
+        sut.setPaymentSubmissionActive(false)
+        backgroundWork.await()
+    }
+
+    @Test
+    fun `automatic acceptance saves this install as owner before it runs and keeps the request payable here`() = test {
+        val proposed = paymentRequestRecord()
+        val accepted = proposed.copy(state = PaymentRequestLifecycleState.ACCEPTED)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        val requestId = PaykitPaymentRequestId(PAYMENT_REQUEST_ID, COUNTERPARTY)
+
+        val result = sut.acceptOnThisInstall(request) {
+            verify(presentationStore).addAcceptedOneTimeId(LOCAL_IDENTITY, requestId)
+            "accepted"
+        }
+
+        assertEquals("accepted", result.getOrThrow())
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(accepted))
+        sut.refresh().getOrThrow()
+        sut.ensurePaymentAllowed(request).getOrThrow()
+    }
+
+    @Test
+    fun `failed automatic acceptance drops this install as owner`() = test {
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(paymentRequestRecord()))
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+
+        val result = sut.acceptOnThisInstall<Unit>(request) { error("claimed by another app") }
+
+        assertTrue(result.isFailure)
+        verify(presentationStore).removeAcceptedOneTimeIds(
+            LOCAL_IDENTITY,
+            setOf(PaykitPaymentRequestId(PAYMENT_REQUEST_ID, COUNTERPARTY)),
+        )
     }
 
     @Test
@@ -1153,7 +1808,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val proposed = paymentRequestRecord()
         val accepted = proposed.copy(state = PaymentRequestLifecycleState.ACCEPTED)
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
-        whenever(paykitSdkService.acceptPaymentRequest(any(), any())).thenReturn(accepted)
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).thenReturn(accepted)
         sut.refresh().getOrThrow()
         val request = sut.pendingRequests.value.single()
         sut.accept(request).getOrThrow()
@@ -1166,11 +1821,234 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.activate(LOCAL_IDENTITY)
         sut.refresh().getOrThrow()
         sut.accept(sut.pendingRequests.value.single()).getOrThrow()
-        verify(paykitSdkService, times(1)).acceptPaymentRequest(any(), any())
+        verify(paykitSdkService, times(1)).acceptPaymentRequest(any(), any(), any())
         sut.ensurePaymentAllowed(request).getOrThrow()
 
         sut.activate(SECOND_IDENTITY)
         assertTrue(sut.ensurePaymentAllowed(request).isFailure)
+    }
+
+    @Test
+    fun `accepted request restored by a refresh during payment is never presented again automatically`() = test {
+        val proposed = paymentRequestRecord()
+        val accepted = proposed.copy(state = PaymentRequestLifecycleState.ACCEPTED)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).thenReturn(accepted)
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.markPresented(request))
+        sut.accept(request).getOrThrow()
+
+        // Refresh lands after acceptance, before the payment proof is marked started.
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(accepted))
+        sut.refreshAfterStateChange().getOrThrow()
+
+        assertEquals(request.id, sut.pendingRequests.value.single().id)
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+    }
+
+    @Test
+    fun `paid or broadcast pending request is never payable before the next refresh`() = test {
+        val record = paymentRequestRecord(state = PaymentRequestLifecycleState.ACCEPTED)
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        restoreAcceptedRequest()
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+
+        // Broadcast, proof not yet complete: the pending list still predates it.
+        val started = onchainProof(requestId).copy(paymentStarted = true)
+        setStoredProofs(started)
+        assertFalse(sut.isPending(request))
+
+        // Paid, proof awaiting submission.
+        val txid = "a".repeat(64)
+        setStoredProofs(started.copy(proofData = txid, paymentIdentifier = txid, onchainAcceptanceVerified = true))
+        assertFalse(sut.isPending(request))
+
+        // Proof submitted and cleared locally; the record leaves the actionable states.
+        setStoredProofs()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull()))
+            .thenReturn(listOf(record.copy(state = PaymentRequestLifecycleState.PROOF_SUBMITTED)))
+        sut.refreshAfterStateChange().getOrThrow()
+        assertFalse(sut.isPending(request))
+    }
+
+    @Test
+    fun `payment check right after its own unstarted proof write keeps the request payable`() = test {
+        val record = paymentRequestRecord()
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+
+        whenever(paymentProofStore.load()).thenReturn(listOf(onchainProof(requestId)))
+        proofStateVersion.value += 1
+
+        sut.syncPaymentProofs()
+        assertTrue(sut.isPending(request))
+    }
+
+    @Test
+    fun `paid usdt request is not payable before the next refresh`() = test {
+        val record = paymentRequestRecord()
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+        assertEquals(requestId, sut.automaticPendingRequests().single().id)
+
+        // The USDT transfer executed; its proof is still being delivered and the pending list predates it.
+        val executed = PaykitUsdtAttempt(
+            "quote",
+            "wallet",
+            LOCAL_IDENTITY,
+            COUNTERPARTY,
+            requestId = requestId,
+            paymentStarted = true,
+        )
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).thenReturn(Result.success(listOf(executed)))
+        usdtStateVersion.value++
+        runCurrent()
+
+        assertEquals(requestId, sut.pendingRequests.value.single().id)
+        assertFalse(sut.isPending(request))
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+    }
+
+    @Test
+    fun `restored usdt proof protects a pending request before proof reconciliation`() = test {
+        val keychain: Keychain = mock()
+        var stored: String? = null
+        whenever(keychain.loadString(any())).thenAnswer { stored }
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer { stored = it.getArgument(1) }
+        val restoredPayments = PaykitUsdtPaymentRepo(
+            testDispatcher,
+            keychain,
+            paykitSdkService,
+            paymentProofRepo,
+            mock(),
+            clock
+        )
+        whenever(usdtPayments.paymentRequestStateVersion).thenReturn(restoredPayments.paymentRequestStateVersion)
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).doSuspendableAnswer {
+            restoredPayments.protectedPaymentAttempts(LOCAL_IDENTITY)
+        }
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+
+        val attempt = PaykitUsdtAttempt(
+            "quote",
+            "wallet",
+            LOCAL_IDENTITY,
+            COUNTERPARTY,
+            requestId = request.id,
+            proof = PaykitUsdtProof(UsdtPaymentProof("42161", "transaction", "0", "signature")),
+            proofQueued = true,
+        )
+        restoredPayments.restoreBackup(PaykitUsdtStateBackup(listOf(attempt), emptyList()))
+        sut.syncPaymentProofs()
+
+        val restored = restoredPayments.backupSnapshot().attempts.single()
+        assertTrue(restored.paymentStarted)
+        assertNull(restored.proof)
+        assertFalse(restored.proofQueued)
+        assertEquals(request.id, sut.pendingRequests.value.single().id)
+        assertFalse(sut.isPending(request))
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+    }
+
+    @Test
+    fun `unread or unreadable usdt attempts keep requests from being payable`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY))
+            .thenReturn(Result.failure(IllegalStateException("unreadable")))
+        usdtStateVersion.value++
+        assertFalse(sut.isPending(request))
+        runCurrent()
+        assertFalse(sut.isPending(request))
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+
+        whenever(usdtPayments.protectedPaymentAttempts(LOCAL_IDENTITY)).thenReturn(Result.success(emptyList()))
+        sut.syncPaymentProofs()
+        assertTrue(sut.isPending(request))
+    }
+
+    @Test
+    fun `request with a started payment is not presented automatically before the next refresh`() = test {
+        val record = paymentRequestRecord()
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        assertEquals(requestId, sut.automaticPendingRequests().single().id)
+
+        setStoredProofs(onchainProof(requestId).copy(paymentStarted = true))
+
+        assertEquals(requestId, sut.pendingRequests.value.single().id)
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+    }
+
+    @Test
+    fun `unread or unreadable payment proofs keep requests from being payable`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.isPending(request))
+
+        proofStateVersion.value += 1
+        assertFalse(sut.isPending(request))
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+
+        whenever(paymentProofStore.load())
+            .thenAnswer { throw PaykitPaymentStateUnreadableError("proofs", IllegalStateException("corrupt")) }
+        proofStateVersion.value += 1
+        runCurrent()
+        assertFalse(sut.isPending(request))
+        assertTrue(sut.automaticPendingRequests().isEmpty())
+    }
+
+    @Test
+    fun `payment proofs recover after a failed read without a new proof write`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        runCurrent()
+        val request = sut.pendingRequests.value.single()
+
+        var isReadable = false
+        whenever(paymentProofStore.load()).thenAnswer {
+            if (!isReadable) throw PaykitPaymentStateUnreadableError("proofs", IllegalStateException("locked"))
+            emptyList<PendingPaykitPaymentProof>()
+        }
+        proofStateVersion.value += 1
+        runCurrent()
+        assertFalse(sut.isPending(request))
+        runCurrent()
+
+        isReadable = true
+        assertFalse(sut.isPending(request))
+        runCurrent()
+        assertTrue(sut.isPending(request))
+        assertEquals(request.id, sut.automaticPendingRequests().single().id)
     }
 
     @Test
@@ -1300,6 +2178,10 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertFalse(sut.isPending(request))
         assertTrue(sut.pendingRequests.value.isEmpty())
         assertEquals(PaykitPaymentRequestError.RequestExpired, sut.ensurePaymentAllowed(request).exceptionOrNull())
+        assertEquals(
+            PaykitPaymentRequestError.RequestExpired,
+            sut.ensureAutomaticPaymentAllowed(request).exceptionOrNull(),
+        )
         assertEquals(PaymentRequestLifecycleState.ACCEPTED, sut.paymentRequestHistory.value.single().lifecycleState)
         assertEquals(deadline, sut.paymentRequestHistory.value.single().paymentDeadlineAt)
         verify(presentationStore, never()).removeAcceptedOneTimeIds(any(), any())
@@ -1416,7 +2298,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
         sut.refresh().getOrThrow()
         assertTrue(sut.accept(sut.pendingRequests.value.single()).isFailure)
-        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any())
+        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any(), any())
 
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(accepted))
         sut.refresh().getOrThrow()
@@ -1437,7 +2319,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.activate(LOCAL_IDENTITY)
             val proposed = paymentRequestRecord()
             whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
-            doSuspendableAnswer { throw error }.whenever(paykitSdkService).acceptPaymentRequest(any(), any())
+            doSuspendableAnswer { throw error }.whenever(paykitSdkService).acceptPaymentRequest(any(), any(), any())
             sut.refresh().getOrThrow()
             val request = sut.pendingRequests.value.single()
             assertTrue(sut.accept(request).isFailure)
@@ -1460,7 +2342,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `final authorization requires durable ownership regardless of snapshot lifecycle`() = test {
         val proposed = paymentRequestRecord()
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
-        whenever(paykitSdkService.acceptPaymentRequest(any(), any()))
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any()))
             .thenReturn(proposed.copy(state = PaymentRequestLifecycleState.ACCEPTED))
         val saving = CompletableDeferred<Unit>()
         val saved = CompletableDeferred<Unit>()
@@ -1497,14 +2379,19 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             diagnostics,
             paymentProofStore,
             paymentProofRepo,
+            usdtPayments,
             subscriptionNotificationScheduler,
             clock,
             clock,
+            lightningRepo,
+            mock(),
+            mock { on { state }.thenReturn(MutableStateFlow(UsdtWalletState())) },
+            { allowanceRepo },
         )
         other.activate(LOCAL_IDENTITY)
         var record = paymentRequestRecord()
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenAnswer { listOf(record) }
-        whenever(paykitSdkService.acceptPaymentRequest(any(), any())).thenAnswer {
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).thenAnswer {
             check(record.state == PaymentRequestLifecycleState.PROPOSED)
             record = record.copy(state = PaymentRequestLifecycleState.ACCEPTED)
             record
@@ -1536,7 +2423,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val accepting = CompletableDeferred<Unit>()
         val accepted = CompletableDeferred<Unit>()
         whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(proposed))
-        whenever(paykitSdkService.acceptPaymentRequest(any(), any())).doSuspendableAnswer {
+        whenever(paykitSdkService.acceptPaymentRequest(any(), any(), any())).doSuspendableAnswer {
             accepting.complete(Unit)
             accepted.await()
             proposed.copy(state = PaymentRequestLifecycleState.ACCEPTED)
@@ -1599,6 +2486,27 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(sut.pendingRequests.value.isEmpty())
         assertEquals(PaymentRequestLifecycleState.REJECTED, sut.paymentRequestHistory.value.single().lifecycleState)
         verifyBlocking(paykitSdkService) { processPendingPrivateMessages() }
+    }
+
+    @Test
+    fun `dismissed request is not presented again when the sdk lists it as proposed again`() = test {
+        val record = paymentRequestRecord()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        whenever(paykitSdkService.rejectPaymentRequest(COUNTERPARTY, PAYMENT_REQUEST_ID)).thenReturn(record)
+        sut.refresh().getOrThrow()
+        val request = sut.pendingRequests.value.single()
+        assertTrue(sut.markPresented(request))
+
+        sut.dismiss(request).getOrThrow()
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull()))
+            .thenReturn(listOf(paymentRequestRecord(state = PaymentRequestLifecycleState.REJECTED)))
+        sut.refresh().getOrThrow()
+        assertTrue(sut.pendingRequests.value.isEmpty())
+
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        sut.refresh().getOrThrow()
+        assertEquals(request.id, sut.pendingRequests.value.single().id)
+        assertTrue(sut.automaticPendingRequests().isEmpty())
     }
 
     @Test
@@ -1675,55 +2583,194 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `proposal uses exact linked capable path and canonical bitcoin terms`() = test {
-        val target = PaykitPaymentRequestTarget(COUNTERPARTY)
-        whenever(
-            paykitSdkService.identityStatus()
-        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
-        whenever(paykitSdkService.linkedPeers()).thenReturn(
-            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED)),
+    fun `creation holds review through eligibility and targeted delivery without ending another review`() = test {
+        val activity = stubPaymentReview()
+        val record = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalOutboundMessageId = 7uL)
+        val target = stubProposal(record)
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
+        val finishIdentity = CompletableDeferred<Unit>()
+        val finishDelivery = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.identityStatus()).doSuspendableAnswer {
+            assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+                activity.checkRefreshAdmission(Priority.Background)
+            }
+            finishIdentity.await()
+            IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+        }
+        whenever(paykitSdkService.proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))).doSuspendableAnswer {
+            assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+                activity.checkRefreshAdmission(Priority.Background)
+            }
+            record
+        }
+        whenever(paykitSdkService.processOutboundPrivateMessages(COUNTERPARTY)).doSuspendableAnswer {
+            finishDelivery.await()
+            OutboundPrivateSendReport(listOf(7uL), listOf(7uL), emptyList(), emptyList(), emptyList())
+        }
+        val proposal = async { sut.propose(draft, target, listOf(COUNTERPARTY)).getOrThrow() }
+        runCurrent()
+        assertTrue(sut.isCreatingRequest.value)
+        assertFalse(activity.isPaymentSubmissionActive.value)
+        activity.checkRefreshAdmission(Priority.Ordered)
+        activity.checkRefreshAdmission(Priority.Interactive)
+        finishIdentity.complete(Unit)
+        runCurrent()
+        verify(paykitSdkService).processOutboundPrivateMessages(COUNTERPARTY, Priority.Interactive)
+        assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+            activity.checkRefreshAdmission(Priority.Background)
+        }
+        val finishOther = activity.beginPaymentReview()
+        finishDelivery.complete(Unit)
+        assertEquals(PaykitPaymentRequestDeliveryStatus.Sent, proposal.await().request.deliveryStatus)
+        assertFalse(sut.isCreatingRequest.value)
+        assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+            activity.checkRefreshAdmission(Priority.Background)
+        }
+        finishOther()
+        activity.checkRefreshAdmission(Priority.Background)
+        sut.propose(draft, target, listOf(COUNTERPARTY)).getOrThrow()
+        activity.checkRefreshAdmission(Priority.Background)
+        verify(paykitSdkService, times(2)).proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))
+        verify(paykitSdkService, never()).processPendingPrivateMessages()
+    }
+
+    @Test
+    fun `cancelled creation releases review during eligibility or delivery and permits another creation`() = test {
+        val activity = stubPaymentReview()
+        val record = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalOutboundMessageId = 7uL)
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
+        for (duringDelivery in listOf(false, true)) {
+            var block = true
+            val target = stubProposal(record)
+            if (duringDelivery) {
+                whenever(paykitSdkService.processOutboundPrivateMessages(COUNTERPARTY)).doSuspendableAnswer {
+                    if (block) awaitCancellation()
+                    OutboundPrivateSendReport(emptyList(), emptyList(), emptyList(), emptyList(), emptyList())
+                }
+            } else {
+                whenever(paykitSdkService.identityStatus()).doSuspendableAnswer {
+                    if (block) awaitCancellation()
+                    IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+                }
+            }
+            val proposal = async { sut.propose(draft, target, listOf(COUNTERPARTY)).getOrThrow() }
+            runCurrent()
+            assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+                activity.checkRefreshAdmission(Priority.Background)
+            }
+            proposal.cancel()
+            assertFailsWith<CancellationException> { proposal.await() }
+            proposal.join()
+            assertFalse(sut.isCreatingRequest.value)
+            activity.checkRefreshAdmission(Priority.Background)
+
+            block = false
+            stubProposal(record)
+            sut.propose(draft, target, listOf(COUNTERPARTY)).getOrThrow()
+            activity.checkRefreshAdmission(Priority.Background)
+        }
+    }
+
+    @Test
+    fun `creation releases review when fresh eligibility rejects the target`() = test {
+        val activity = stubPaymentReview()
+        val record = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE)
+        val target = stubProposal(record)
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
+        whenever(paykitSdkService.identityStatus()).doSuspendableAnswer {
+            assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+                activity.checkRefreshAdmission(Priority.Background)
+            }
+            IdentityStatus(SECOND_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+        }
+        assertSame(
+            PaykitPaymentRequestError.RequestUnavailable,
+            sut.propose(draft, target, listOf(COUNTERPARTY)).exceptionOrNull(),
         )
-        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(
-            true,
-        )
-        whenever(
-            paykitSdkService.proposePaymentRequest(
-                eq(COUNTERPARTY),
-                any(),
-                eq(LOCAL_IDENTITY),
-            ),
-        ).thenReturn(
-            paymentRequestRecord(
-                role = PaymentRequestLocalRole.PAYEE,
-                counterparty = COUNTERPARTY,
-            ),
-        )
+        assertFalse(sut.isCreatingRequest.value)
+        activity.checkRefreshAdmission(Priority.Background)
+        verify(paykitSdkService, never()).proposePaymentRequest(any(), any(), any())
+        doReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+            .whenever(paykitSdkService).identityStatus()
+        stubProposal(record)
+        sut.propose(draft, target, listOf(COUNTERPARTY)).getOrThrow()
+        activity.checkRefreshAdmission(Priority.Background)
+    }
+
+    @Test
+    fun `proposal too large for one message reports a note that is too long`() = test {
+        val target = stubProposal(paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE))
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
+        whenever(paykitSdkService.proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))).doSuspendableAnswer {
+            throw PaykitException.Protocol("message_too_large", "Private Application Message exceeds the limit")
+        }
+
+        val result = sut.propose(draft, target, listOf(COUNTERPARTY))
+
+        assertSame(PaykitPaymentRequestError.RequestTooLong, result.exceptionOrNull())
+        assertFalse(sut.isCreatingRequest.value)
+    }
+
+    @Test
+    fun `other proposal protocol errors are reported unchanged`() = test {
+        val target = stubProposal(paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE))
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
+        val failure = PaykitException.Protocol("protocol_error", "Link is not ready")
+        whenever(paykitSdkService.proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))).doSuspendableAnswer {
+            throw failure
+        }
+
+        val result = sut.propose(draft, target, listOf(COUNTERPARTY))
+
+        assertSame(failure, result.exceptionOrNull())
+    }
+
+    @Test
+    fun `proposal uses canonical terms and accepts available selected methods`() = test {
+        val target =
+            stubProposal(paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE, counterparty = COUNTERPARTY))
         val expiry = clock.now().plus(60.seconds)
 
-        val creation = sut.propose(
-            draft = PaykitPaymentRequestDraft(amountSats = 1uL, note = " Lunch ", expiresAt = expiry),
-            target = target,
-            savedPublicKeys = listOf(COUNTERPARTY),
-        ).getOrThrow()
-        val request = creation.request
+        val onchain = MethodId.entries.first { it.isOnchain }.rawValue
+        for ((canReceiveLightning, restriction) in listOf(false to null, true to null, true to listOf(onchain))) {
+            whenever(lightningRepo.canReceive()).thenReturn(canReceiveLightning)
+            clearInvocations(paykitSdkService)
+            val creation = sut.propose(
+                draft = PaykitPaymentRequestDraft(
+                    amount = PaykitAmount(PaykitAsset.BTC, 1uL),
+                    note = " Lunch ",
+                    expiresAt = expiry,
+                    acceptedPaymentEndpointIdentifiers = restriction,
+                ),
+                target = target,
+                savedPublicKeys = listOf(COUNTERPARTY),
+            ).getOrThrow()
+            val request = creation.request
 
-        val proposal = argumentCaptor<PaykitPaymentRequestProposalTerms>()
-        verifyBlocking(paykitSdkService) {
-            proposePaymentRequest(
-                eq(COUNTERPARTY),
-                proposal.capture(),
-                eq(LOCAL_IDENTITY),
-            )
+            val proposal = argumentCaptor<PaykitPaymentRequestProposalTerms>()
+            verifyBlocking(paykitSdkService) {
+                proposePaymentRequest(eq(COUNTERPARTY), proposal.capture(), eq(LOCAL_IDENTITY))
+            }
+            assertEquals("0.00000001", proposal.firstValue.amountValue)
+            assertTrue(proposal.firstValue.paymentReference.startsWith("bitkit-"))
+            assertEquals(expiry.toString(), proposal.firstValue.proposalExpiresAt)
+            val accepted = proposal.firstValue.acceptedPaymentEndpointIdentifiers
+            if (restriction != null) {
+                assertEquals(restriction, accepted)
+            } else {
+                assertTrue(accepted.contains(onchain))
+                assertEquals(canReceiveLightning, accepted.contains(MethodId.Bolt11.rawValue))
+                assertEquals(
+                    PublicPaykitRepo.isUsdtPaymentOptionEnabled(SettingsData(), UsdtWalletState()),
+                    accepted.contains(MethodId.UsdtArbitrum.rawValue),
+                )
+            }
+            assertEquals("{\"note\":\"Lunch\"}", proposal.firstValue.metadataJson)
+            assertEquals("Lunch", request.note)
+            assertEquals(PaykitPaymentRequestDeliveryStatus.Queued, request.deliveryStatus)
+            assertEquals(LOCAL_IDENTITY, creation.creatorIdentity)
+            assertTrue(creation.wasPublishedToActiveState)
         }
-        assertEquals("0.00000001", proposal.firstValue.amountValue)
-        assertTrue(proposal.firstValue.paymentReference.startsWith("bitkit-"))
-        assertEquals(expiry.toString(), proposal.firstValue.proposalExpiresAt)
-        assertTrue(proposal.firstValue.acceptedPaymentEndpointIdentifiers.isNotEmpty())
-        assertEquals("{\"note\":\"Lunch\"}", proposal.firstValue.metadataJson)
-        assertEquals("Lunch", request.note)
-        assertEquals(PaykitPaymentRequestDeliveryStatus.Queued, request.deliveryStatus)
-        assertEquals(LOCAL_IDENTITY, creation.creatorIdentity)
-        assertTrue(creation.wasPublishedToActiveState)
         verify(paykitSdkService).identityStatus(Priority.Interactive)
         verify(paykitSdkService).linkedPeers(Priority.Interactive)
         verify(paykitSdkService).processOutboundPrivateMessages(COUNTERPARTY, Priority.Interactive)
@@ -1747,7 +2794,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             whenever(paykitSdkService.allPaymentRequests(LOCAL_IDENTITY)).thenReturn(listOfNotNull(freshRecord))
 
             val creation = sut.propose(
-                PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds)),
+                PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds)),
                 target,
                 listOf(COUNTERPARTY),
             ).getOrThrow()
@@ -1762,6 +2809,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `proposal skips status lookup only after its durable send failure`() = test {
+        val activity = stubPaymentReview()
         val record = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalOutboundMessageId = 7uL)
         val target = stubProposal(record)
         val error = mock<PrivateOperationError> {
@@ -1784,11 +2832,13 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             clearInvocations(paykitSdkService)
 
             val creation = sut.propose(
-                PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds)),
+                PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds)),
                 target,
                 listOf(COUNTERPARTY),
             ).getOrThrow()
 
+            activity.checkRefreshAdmission(Priority.Background)
+            assertFalse(sut.isCreatingRequest.value)
             val expected = if (failedMessageId == 7uL) {
                 PaykitPaymentRequestDeliveryStatus.Queued
             } else {
@@ -1801,9 +2851,10 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `proposal remains created after status read failure and propagates status read cancellation`() = test {
+        val activity = stubPaymentReview()
         val record = paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalOutboundMessageId = 7uL)
         val target = stubProposal(record)
-        val draft = PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds))
+        val draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds))
         var cancelled = false
         whenever(paykitSdkService.allPaymentRequests(LOCAL_IDENTITY)).doSuspendableAnswer {
             if (cancelled) throw CancellationException()
@@ -1814,10 +2865,12 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(PaykitPaymentRequestDeliveryStatus.Queued, creation.request.deliveryStatus)
         assertEquals(listOf(creation.request), sut.paymentRequestHistory.value)
+        activity.checkRefreshAdmission(Priority.Background)
         cancelled = true
         assertFailsWith<CancellationException> { sut.propose(draft, target, listOf(COUNTERPARTY)) }
         verify(paykitSdkService, times(2)).proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))
         assertFalse(sut.isCreatingRequest.value)
+        activity.checkRefreshAdmission(Priority.Background)
     }
 
     @Test
@@ -1830,7 +2883,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         )
 
         val creation = sut.propose(
-            PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds)),
+            PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "Lunch", clock.now().plus(60.seconds)),
             target,
             listOf(COUNTERPARTY),
         ).getOrThrow()
@@ -1841,7 +2894,10 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `proposal revalidates and drains only the selected saved contact`() = test {
-        val target = PaykitPaymentRequestTarget(COUNTERPARTY)
+        val target =
+            stubProposal(
+                paymentRequestRecord(role = PaymentRequestLocalRole.PAYEE).copy(proposalOutboundMessageId = 7uL)
+            )
         val stalledDiscovery = CompletableDeferred<Unit>()
         val unrelatedDelivery = CompletableDeferred<Unit>()
         whenever(paykitSdkService.processPendingPrivateMessages()).doSuspendableAnswer {
@@ -1855,32 +2911,23 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(paykitSdkService.processOutboundPrivateMessages(COUNTERPARTY)).thenReturn(
             OutboundPrivateSendReport(listOf(7uL), listOf(7uL), emptyList(), emptyList(), emptyList()),
         )
-        whenever(
-            paykitSdkService.identityStatus()
-        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
         whenever(paykitSdkService.linkedPeers()).thenReturn(
             listOf(
                 linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED),
                 linkedPeer(SECOND_IDENTITY, LinkedPeerState.LINKED),
             ),
         )
-        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(
-            true,
-        )
         whenever(paykitSdkService.canReceivePaymentRequests(eq(SECOND_IDENTITY), any())).doSuspendableAnswer {
             stalledDiscovery.await()
             true
         }
-        whenever(paykitSdkService.proposePaymentRequest(any(), any(), eq(LOCAL_IDENTITY))).thenReturn(
-            paymentRequestRecord(
-                role = PaymentRequestLocalRole.PAYEE,
-                counterparty = COUNTERPARTY,
-            ).copy(proposalOutboundMessageId = 7uL),
-        )
-
         val proposal = async {
             sut.propose(
-                draft = PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds)),
+                draft = PaykitPaymentRequestDraft(
+                    PaykitAmount(PaykitAsset.BTC, 1uL),
+                    "Lunch",
+                    clock.now().plus(60.seconds)
+                ),
                 target = target,
                 savedPublicKeys = listOf(SECOND_IDENTITY, COUNTERPARTY),
             )
@@ -1902,6 +2949,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `identity switch keeps a committed proposal out of the replacement identity state`() = test {
+        val activity = stubPaymentReview()
         val target = PaykitPaymentRequestTarget(COUNTERPARTY)
         val proposalStarted = CompletableDeferred<Unit>()
         val finishProposal = CompletableDeferred<Unit>()
@@ -1923,18 +2971,27 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         val proposal = async {
             sut.propose(
-                draft = PaykitPaymentRequestDraft(1uL, "Lunch", clock.now().plus(60.seconds)),
+                draft = PaykitPaymentRequestDraft(
+                    PaykitAmount(PaykitAsset.BTC, 1uL),
+                    "Lunch",
+                    clock.now().plus(60.seconds)
+                ),
                 target = target,
                 savedPublicKeys = listOf(COUNTERPARTY),
             ).getOrThrow()
         }
         proposalStarted.await()
+        assertFailsWith<PaykitPaymentRequestError.OperationInProgress> {
+            activity.checkRefreshAdmission(Priority.Background)
+        }
         val activation = async { sut.activate(SECOND_IDENTITY) }
         runCurrent()
         finishProposal.complete(Unit)
 
         val creation = proposal.await()
         activation.await()
+        activity.checkRefreshAdmission(Priority.Background)
+        assertFalse(sut.isCreatingRequest.value)
 
         assertEquals(LOCAL_IDENTITY, creation.creatorIdentity)
         assertFalse(creation.wasPublishedToActiveState)
@@ -1978,6 +3035,274 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.eligibleTargets.value,
         )
         verifyBlocking(paykitSdkService, times(1)) { canReceivePaymentRequests(eq(COUNTERPARTY), any()) }
+    }
+
+    @Test
+    fun `recipient status is loading until discovery finds no eligible contact`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        val releasePeers = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.linkedPeers()).doSuspendableAnswer {
+            releasePeers.await()
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED))
+        }
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(false)
+
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+        val discovery = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow() }
+        runCurrent()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        releasePeers.complete(Unit)
+        discovery.await()
+
+        assertTrue(sut.eligibleTargets.value.isEmpty())
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status is failed when discovery cannot reach the link state`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers())
+            .doSuspendableAnswer { throw PaykitException.Transport("transport_error", "Offline") }
+
+        val result = sut.refreshEligibleTargets(listOf(COUNTERPARTY))
+
+        assertTrue(result.isFailure)
+        assertTrue(sut.eligibleTargets.value.isEmpty())
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status is failed when a capability lookup fails`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED)),
+        )
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any()))
+            .doSuspendableAnswer { throw PaykitException.Transport("transport_error", "Offline") }
+
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+
+        assertTrue(sut.eligibleTargets.value.isEmpty())
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status returns to loading while retrying a failed discovery`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        var isOffline = true
+        val releasePeers = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.linkedPeers()).doSuspendableAnswer {
+            if (isOffline) throw PaykitException.Transport("transport_error", "Offline")
+            releasePeers.await()
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED))
+        }
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY))
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
+        isOffline = false
+
+        val retry = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY), force = true).getOrThrow() }
+        runCurrent()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        releasePeers.complete(Unit)
+        retry.await()
+
+        assertEquals(listOf(PaykitPaymentRequestTarget(COUNTERPARTY)), sut.eligibleTargets.value)
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status stays loaded while a later discovery runs`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED)),
+        )
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        val releaseLookup = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).doSuspendableAnswer {
+            releaseLookup.await()
+            true
+        }
+
+        val refresh = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY), force = true).getOrThrow() }
+        runCurrent()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+
+        releaseLookup.complete(Unit)
+        refresh.await()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status is failed when another operation blocks the first discovery`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers())
+            .doSuspendableAnswer { throw PaykitPaymentRequestError.OperationInProgress }
+
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY))
+
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status stays loaded when another operation blocks a later discovery`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        var isBlocked = false
+        whenever(paykitSdkService.linkedPeers()).doSuspendableAnswer {
+            if (isBlocked) throw PaykitPaymentRequestError.OperationInProgress
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED))
+        }
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        isBlocked = true
+
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY), force = true)
+
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+        assertEquals(listOf(PaykitPaymentRequestTarget(COUNTERPARTY)), sut.eligibleTargets.value)
+    }
+
+    @Test
+    fun `recipient status resets to loading when the identity is cleared or changed`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers()).thenReturn(emptyList())
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+
+        sut.clear()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        sut.activate(LOCAL_IDENTITY)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+        whenever(presentationStore.load(SECOND_IDENTITY)).thenReturn(emptySet())
+        sut.activate(SECOND_IDENTITY)
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient refresh in flight across an identity change leaves the new identity loading`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        val releasePeers = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.linkedPeers()).doSuspendableAnswer {
+            releasePeers.await()
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED))
+        }
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        whenever(presentationStore.load(SECOND_IDENTITY)).thenReturn(emptySet())
+        val staleRefresh = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY)) }
+        val queuedRefresh = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY), force = true) }
+        runCurrent()
+
+        sut.activate(SECOND_IDENTITY)
+        releasePeers.complete(Unit)
+        staleRefresh.await()
+        queuedRefresh.await()
+
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+        assertTrue(sut.eligibleTargets.value.isEmpty())
+        verify(paykitSdkService, times(1)).linkedPeers()
+    }
+
+    @Test
+    fun `recipient status is failed only on the first load when saved contacts cannot be read`() = test {
+        sut.markEligibleTargetsUnknown()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
+
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        whenever(paykitSdkService.linkedPeers()).thenReturn(emptyList())
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        sut.markEligibleTargetsUnknown()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient refresh queued behind a failed one keeps loading until it finishes`() = test {
+        whenever(
+            paykitSdkService.identityStatus()
+        ).thenReturn(IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+        val releaseFirst = CompletableDeferred<Unit>()
+        val releaseSecond = CompletableDeferred<Unit>()
+        var peerReads = 0
+        whenever(paykitSdkService.linkedPeers()).doSuspendableAnswer {
+            if (++peerReads == 1) {
+                releaseFirst.await()
+                throw PaykitException.Transport("transport_error", "Offline")
+            }
+            releaseSecond.await()
+            listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED))
+        }
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        val failing = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY)) }
+        val queued = async { sut.refreshEligibleTargets(listOf(COUNTERPARTY), force = true) }
+        runCurrent()
+
+        releaseFirst.complete(Unit)
+        failing.await()
+        runCurrent()
+        assertEquals(2, peerReads)
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        releaseSecond.complete(Unit)
+        queued.await()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status is loaded with no targets only when no identity is active`() = test {
+        sut.markNoEligibleTargets()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        sut.clear()
+        sut.markNoEligibleTargets()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+        assertTrue(sut.eligibleTargets.value.isEmpty())
+    }
+
+    @Test
+    fun `recipient status shows loading again only when retrying a failed check`() = test {
+        sut.markEligibleTargetsUnknown()
+        sut.markEligibleTargetsLoading()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loading, sut.eligibleTargetsStatus.value)
+
+        sut.clear()
+        sut.markNoEligibleTargets()
+        sut.markEligibleTargetsLoading()
+        assertEquals(PaykitPaymentRequestTargetsStatus.Loaded, sut.eligibleTargetsStatus.value)
+    }
+
+    @Test
+    fun `recipient status is failed when the identity cannot be activated`() = test {
+        sut.clear()
+        whenever(presentationStore.loadSubscriptionState(any())).doSuspendableAnswer { error("storage unavailable") }
+
+        sut.activate(LOCAL_IDENTITY)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY))
+
+        assertEquals(PaykitPaymentRequestTargetsStatus.Failed, sut.eligibleTargetsStatus.value)
     }
 
     @Test
@@ -2104,6 +3429,31 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         verify(paykitSdkService).linkedPeers(Priority.Interactive)
         verify(paykitSdkService).identityStatus(Priority.Background)
         verify(paykitSdkService).linkedPeers(Priority.Background)
+    }
+
+    @Test
+    fun `deferred bulk recipient discovery preserves targets and leaves interactive refresh available`() = test {
+        val status = IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+        whenever(paykitSdkService.identityStatus()).thenReturn(status)
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(COUNTERPARTY, LinkedPeerState.LINKED)))
+        whenever(paykitSdkService.canReceivePaymentRequests(eq(COUNTERPARTY), any())).thenReturn(true)
+        sut.refreshEligibleTargets(listOf(COUNTERPARTY)).getOrThrow()
+        val targets = sut.eligibleTargets.value
+        var deferred = true
+        doSuspendableAnswer {
+            if (deferred) throw PaykitPaymentRequestError.OperationInProgress
+            status
+        }.whenever(paykitSdkService).identityStatus(Priority.Background)
+
+        assertEquals(
+            PaykitPaymentRequestError.OperationInProgress,
+            sut.refreshEligibleTargets(emptyList()).exceptionOrNull(),
+        )
+        assertEquals(targets, sut.eligibleTargets.value)
+        assertTrue(sut.refreshEligibleTarget(COUNTERPARTY).getOrThrow().isComplete)
+        deferred = false
+        sut.refreshEligibleTargets(emptyList()).getOrThrow()
+        assertTrue(sut.eligibleTargets.value.isEmpty())
     }
 
     @Test
@@ -2452,7 +3802,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertFailsWith<PaykitPaymentRequestError.RequestExpired> {
             sut.propose(
-                draft = PaykitPaymentRequestDraft(1uL, "", clock.now()),
+                draft = PaykitPaymentRequestDraft(PaykitAmount(PaykitAsset.BTC, 1uL), "", clock.now()),
                 target = target,
                 savedPublicKeys = listOf(COUNTERPARTY),
             ).getOrThrow()
@@ -2472,7 +3822,7 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             sut.accept(request).getOrThrow()
         }
         verifyBlocking(paykitSdkService, never()) {
-            acceptPaymentRequest(COUNTERPARTY, PAYMENT_REQUEST_ID)
+            acceptPaymentRequest(COUNTERPARTY, PAYMENT_REQUEST_ID, 1uL)
         }
     }
 
@@ -2487,6 +3837,12 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(!sut.isPending(request))
     }
 
+    private fun stubPaymentReview(): PaykitSdkService {
+        val activity = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { mock() }
+        doAnswer { activity.beginPaymentReview() }.whenever(paykitSdkService).beginPaymentReview()
+        return activity
+    }
+
     private suspend fun stubProposal(record: PaymentRequestRecord): PaykitPaymentRequestTarget {
         whenever(paykitSdkService.identityStatus()).thenReturn(
             IdentityStatus(LOCAL_IDENTITY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE),
@@ -2497,6 +3853,97 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         return PaykitPaymentRequestTarget(COUNTERPARTY)
     }
 
+    @Test
+    fun `refused retained hardware request remains reopenable after proof store reload`() = test {
+        restoreAcceptedRequest()
+        val record = paymentRequestRecord(
+            state = PaymentRequestLifecycleState.ACCEPTED,
+            amount = "0.00001000",
+            endpoints = listOf(MethodId.P2wpkh.rawValue),
+        )
+        whenever(paykitSdkService.allPaymentRequests(anyOrNull())).thenReturn(listOf(record))
+        val requestId = PaykitPaymentRequestId(record.paymentRequestId, record.counterparty)
+        val raw = requireNotNull(javaClass.getResourceAsStream("/hardware-signed-transaction.hex"))
+            .bufferedReader().use { it.readText().trim() }
+        val proof = PendingPaykitPaymentProof(
+            identity = LOCAL_IDENTITY,
+            requestId = requestId,
+            paymentEndpointIdentifier = MethodId.P2wpkh.rawValue,
+            paymentAppId = "bitkit",
+            kind = PaykitPaymentProofKind.Onchain,
+            paymentStarted = true,
+            paymentIdentifier = to.bitkit.utils.SignedTransactionId.fromHex(raw),
+            onchainAddress = "original-address",
+            onchainAmountSats = 1_000uL,
+            onchainWalletId = "trezor:original",
+            hardwareDispatchAttempted = true,
+            hardwareRefusedForNavigation = true,
+            hardwareSignedTransaction = raw,
+            hardwareMiningFeeSats = 1_000uL,
+            hardwareFeeRate = 2uL,
+            hardwareTotalSpent = 2_000uL,
+        )
+        var saved: String? = null
+        val keychain = mock<to.bitkit.data.keychain.Keychain>()
+        whenever(keychain.loadString(any())).thenAnswer { saved }
+        whenever(keychain.upsertString(any(), any())).doSuspendableAnswer { saved = it.getArgument(1) }
+        PaykitPaymentProofStore(keychain).save(listOf(proof))
+        val reopened = PaykitPaymentProofStore(keychain)
+        whenever(paymentProofStore.inFlightRequestIds(LOCAL_IDENTITY))
+            .thenAnswer { reopened.inFlightRequestIds(LOCAL_IDENTITY) }
+        whenever(paymentProofStore.load()).thenAnswer { reopened.load() }
+
+        sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+
+        assertEquals(requestId, sut.pendingRequests.value.single().id)
+        assertTrue(sut.pendingRequests.value.single().isPaymentInFlight)
+        assertFalse(sut.pendingRequests.value.single().canDismiss)
+        assertFalse(sut.paymentRequestHistory.value.single { it.id == requestId }.canDismiss)
+        assertTrue(sut.pendingRequests.value.single().copy(isPaymentInFlight = false).canDismiss)
+        sut.ensurePaymentAllowed(sut.pendingRequests.value.single()).getOrThrow()
+        assertEquals(listOf(proof), reopened.load())
+        assertEquals(setOf(requestId), reopened.inFlightRequestIds(LOCAL_IDENTITY))
+        assertTrue(reopened.completedRequestProofKindsAwaitingSubmission(LOCAL_IDENTITY).isEmpty())
+        assertEquals(
+            PaykitPaymentRequestError.OperationInProgress,
+            sut.dismiss(sut.pendingRequests.value.single()).exceptionOrNull(),
+        )
+        verify(paykitSdkService, never()).cancelPaymentRequest(any(), any(), anyOrNull())
+        verify(paykitSdkService, never()).rejectPaymentRequest(any(), any(), anyOrNull())
+        verify(paykitSdkService, never()).acceptPaymentRequest(any(), any(), any())
+        val guarded = listOf(
+            proof.copy(hardwareRefusedForNavigation = false),
+            proof.copy(hardwareDispatchDenied = true),
+            proof.copy(onchainAcceptanceVerified = true),
+            proof.copy(hardwareSignedTransaction = null),
+            proof.copy(paymentIdentifier = "00".repeat(32)),
+            proof.copy(onchainAmountSats = 1_001uL),
+            proof.copy(onchainWalletId = to.bitkit.models.WalletScope.default),
+        )
+        for (candidate in guarded) {
+            reopened.save(listOf(candidate))
+            proofStateVersion.value += 1
+            sut.refresh(PaykitPaymentRequestRefreshMode.STORED).getOrThrow()
+            assertTrue(sut.pendingRequests.value.isEmpty())
+            assertEquals(listOf(candidate), reopened.load())
+            assertEquals(setOf(requestId), reopened.inFlightRequestIds(LOCAL_IDENTITY))
+        }
+    }
+
+    private fun TestScope.setStoredProofs(vararg proofs: PendingPaykitPaymentProof) {
+        whenever(paymentProofStore.load()).thenReturn(proofs.toList())
+        proofStateVersion.value += 1
+        runCurrent()
+    }
+
+    private fun onchainProof(requestId: PaykitPaymentRequestId) = PendingPaykitPaymentProof(
+        identity = LOCAL_IDENTITY,
+        requestId = requestId,
+        paymentEndpointIdentifier = MethodId.P2wpkh.rawValue,
+        paymentAppId = "bitkit",
+        kind = PaykitPaymentProofKind.Onchain,
+    )
+
     private suspend fun restoreAcceptedRequest() {
         whenever(presentationStore.loadAcceptedOneTimeIds(LOCAL_IDENTITY)).thenReturn(
             setOf(PaykitPaymentRequestId(PAYMENT_REQUEST_ID, COUNTERPARTY)),
@@ -2505,7 +3952,6 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.activate(LOCAL_IDENTITY)
     }
 
-    @Suppress("LongParameterList")
     private fun paymentRequestRecord(
         id: String = PAYMENT_REQUEST_ID,
         role: PaymentRequestLocalRole? = PaymentRequestLocalRole.PAYER,
@@ -2557,6 +4003,8 @@ class PaykitPaymentRequestRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         proposalAppId = "bitkit",
         payerAppId = null,
         executionClaimAppId = null,
+        proposalRecordedAt = null,
+        acceptanceRecordedAt = null,
     )
 
     private fun linkedPeer(

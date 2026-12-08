@@ -15,9 +15,10 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -28,6 +29,8 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.serialization.Serializable
 import to.bitkit.R
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitPaymentRequest
@@ -38,7 +41,6 @@ import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.modelNameRes
 import to.bitkit.ui.navigateTo
-import to.bitkit.ui.openNotificationSettings
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestAmountScreen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestDetailsScreen
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestRecipientScreen
@@ -48,28 +50,27 @@ import to.bitkit.ui.screens.wallets.send.AddTagScreen
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.utils.ScreenDeepLinks
 import to.bitkit.ui.utils.composableWithDefaultTransitions
-import to.bitkit.ui.utils.rememberNotificationToggleClick
 import to.bitkit.ui.walletViewModel
 import to.bitkit.viewmodels.AmountInputViewModel
 import to.bitkit.viewmodels.AppViewModel
-import to.bitkit.viewmodels.SettingsViewModel
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.days
 import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalTime::class)
-@Suppress("CyclomaticComplexMethod")
 @Composable
 fun ReceiveSheet(
     appViewModel: AppViewModel,
-    navigateToExternalConnection: () -> Unit,
     walletState: WalletState,
     isOffline: Boolean,
+    presentationId: String,
     startRoute: ReceiveRoute = ReceiveRoute.QR,
+    initialTab: ReceiveTab? = null,
+    onBlockingChange: (Boolean) -> Unit = {},
+    onUsdtSelected: (Boolean) -> Unit = {},
     hardwareWalletId: String? = null,
     editInvoiceAmountViewModel: AmountInputViewModel = hiltViewModel(),
     paymentRequestAmountViewModel: AmountInputViewModel = hiltViewModel(key = "PaymentRequestAmount"),
-    settingsViewModel: SettingsViewModel = hiltViewModel(),
     hwReceiveViewModel: HwReceiveViewModel = hiltViewModel(),
 ) {
     val wallet = requireNotNull(walletViewModel)
@@ -77,23 +78,19 @@ fun ReceiveSheet(
     val rootRoute = startRoute.rootRoute()
     val currencies = LocalCurrencies.current
 
-    LaunchedEffect(Unit) { editInvoiceAmountViewModel.clearInput() }
-    val cjitSessionState = remember { ReceiveCjitSessionState() }
-    val invoiceEditState = remember { ReceiveInvoiceEditState() }
+    val invoiceEditState = rememberSaveable(saver = ReceiveInvoiceEditState.Saver) { ReceiveInvoiceEditState() }
 
     LaunchedEffect(startRoute) {
-        cjitSessionState.clear()
         navController.navigateToReceiveStart(startRoute)
     }
-    var editInvoiceSourceTab by remember { mutableStateOf(ReceiveTab.SAVINGS) }
-    var isAdditionalLiquidityAmountEntry by remember { mutableStateOf(false) }
     val lightningState: LightningState by wallet.lightningState.collectAsStateWithLifecycle()
+    val sparkState by wallet.sparkState.collectAsStateWithLifecycle()
     val paymentRequestTargets by appViewModel.eligiblePaymentRequestTargets.collectAsStateWithLifecycle()
     val paymentRequestContacts by appViewModel.pubkyContacts.collectAsStateWithLifecycle()
     var paymentRequestDraft by remember {
         mutableStateOf(
             PaykitPaymentRequestDraft(
-                amountSats = 0uL,
+                amount = PaykitAmount(PaykitAsset.BTC, 0uL),
                 note = "",
                 expiresAt = Clock.System.now() + 7.days,
             )
@@ -127,9 +124,8 @@ fun ReceiveSheet(
         }
     }
 
-    LaunchedEffect(Unit) {
-        wallet.resetPreActivityMetadataTagsForCurrentInvoice()
-        wallet.refreshReceiveState()
+    LaunchedEffect(presentationId) {
+        if (wallet.openReceive(presentationId)) editInvoiceAmountViewModel.clearInput()
     }
 
     Box(
@@ -149,41 +145,36 @@ fun ReceiveSheet(
             ) {
                 composableWithDefaultTransitions<ReceiveRoute.QR> {
                     ReceiveQrScreen(
-                        cjitInvoice = cjitSessionState.cjitInvoice,
+                        onUsdtSelected = onUsdtSelected,
                         walletState = walletState,
                         lightningState = lightningState,
-                        onClickReceiveCjit = {
-                            if (lightningState.isGeoBlocked) {
-                                navController.navigateTo(ReceiveRoute.GeoBlock)
-                            } else {
-                                isAdditionalLiquidityAmountEntry = lightningState.channels.isNotEmpty()
-                                navController.navigateTo(ReceiveRoute.Amount)
-                            }
-                        },
+                        canReceiveWithSpark = sparkState.isUsable,
                         onClickEditInvoice = {
-                            editInvoiceSourceTab = it
-                            invoiceEditState.beginSoftwareEdit(it)
+                            invoiceEditState.beginSoftwareEdit(it, walletState.bip21Description)
                             resetEditInvoiceAmount()
                             navController.navigateTo(ReceiveRoute.EditInvoice)
                         },
                         onClickHardwareEditInvoice = {
-                            editInvoiceSourceTab = ReceiveTab.HARDWARE
-                            invoiceEditState.beginHardwareEdit()
+                            invoiceEditState.beginHardwareEdit(walletState.bip21Description)
                             resetEditInvoiceAmount()
                             navController.navigateTo(ReceiveRoute.EditInvoice)
                         },
-                        initialTab = invoiceEditState.initialTab(hardwareWalletId),
+                        initialTab = invoiceEditState.initialTab(hardwareWalletId) ?: initialTab,
+                        onBlockingChange = onBlockingChange,
+                        onClose = appViewModel::hideSheet,
                         hardwareWalletId = selectedHardwareWalletId,
                         hardwareTabLabel = hardwareWallets.firstOrNull { it.id == selectedHardwareWalletId }
                             ?.let { stringResource(it.vendor.modelNameRes()) },
                         hardwareReceiveState = hwReceiveState,
                         onLoadHardwareAddress = hwReceiveViewModel::loadAddress,
                         onRetryHardwareAddress = hwReceiveViewModel::retryAddress,
+                        onRetryInvoice = { wallet.retryReceiveInvoice() },
                         onVerifyHardwareAddress = hwReceiveViewModel::verifyAddress,
                         showPaymentRequestContacts = paymentRequestTargets.isNotEmpty(),
                         onClickPaymentRequestContacts = {
                             paymentRequestDraft = paymentRequestDraft.copy(
-                                amountSats = 0uL,
+                                amount = PaykitAmount(PaykitAsset.BTC, 0uL),
+                                acceptedPaymentEndpointIdentifiers = null,
                                 note = "",
                                 expiresAt = Clock.System.now() + 7.days,
                             )
@@ -274,123 +265,21 @@ fun ReceiveSheet(
                         )
                     }
                 }
-                composableWithDefaultTransitions<ReceiveRoute.Amount> {
-                    ReceiveAmountScreen(
-                        onCjitCreated = { entry ->
-                            cjitSessionState.onCjitCreated(entry)
-                            navController.navigateTo(
-                                if (isAdditionalLiquidityAmountEntry) {
-                                    ReceiveRoute.ConfirmIncreaseInbound
-                                } else {
-                                    ReceiveRoute.Confirm
-                                }
-                            )
-                        },
-                        onBack = { navController.popBackStack() },
-                    )
-                }
-                composableWithDefaultTransitions<ReceiveRoute.GeoBlock> {
-                    LocationBlockScreen(
-                        onBackPressed = { navController.popBackStack() },
-                        navigateAdvancedSetup = navigateToExternalConnection,
-                    )
-                }
-                composableWithDefaultTransitions<ReceiveRoute.Confirm> {
-                    cjitSessionState.entryDetails?.let { entryDetails ->
-                        ReceiveConfirmScreen(
-                            entry = entryDetails,
-                            onLearnMore = { navController.navigateTo(ReceiveRoute.Liquidity) },
-                            onContinue = { invoice ->
-                                wallet.updateOnchainBip21Amount(entryDetails.receiveAmountSats.toULong())
-                                cjitSessionState.onCjitConfirmed(invoice)
-                                navController.navigateTo(
-                                    ReceiveRoute.QR
-                                ) { popUpTo(ReceiveRoute.QR) { inclusive = true } }
-                            },
-                            onBack = { navController.popBackStack() },
-                        )
-                    }
-                }
-                composableWithDefaultTransitions<ReceiveRoute.ConfirmIncreaseInbound> {
-                    cjitSessionState.entryDetails?.let { entryDetails ->
-                        ReceiveConfirmScreen(
-                            entry = entryDetails,
-                            onLearnMore = { navController.navigateTo(ReceiveRoute.LiquidityAdditional) },
-                            onContinue = { invoice ->
-                                wallet.updateOnchainBip21Amount(entryDetails.receiveAmountSats.toULong())
-                                cjitSessionState.onCjitConfirmed(invoice)
-                                navController.navigateTo(
-                                    ReceiveRoute.QR
-                                ) { popUpTo(ReceiveRoute.QR) { inclusive = true } }
-                            },
-                            isAdditional = true,
-                            onBack = { navController.popBackStack() },
-                        )
-                    }
-                }
-                composableWithDefaultTransitions<ReceiveRoute.Liquidity> {
-                    cjitSessionState.entryDetails?.let { entryDetails ->
-                        val context = LocalContext.current
-                        val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-                        val onNotificationSwitchClick = rememberNotificationToggleClick(
-                            isGranted = notificationsGranted,
-                            onPermissionResult = { granted -> settingsViewModel.setNotificationPreference(granted) },
-                            onOpenSystemSettings = { context.openNotificationSettings() },
-                        )
-
-                        ReceiveLiquidityScreen(
-                            entry = entryDetails,
-                            onContinue = { navController.popBackStack() },
-                            onBack = { navController.popBackStack() },
-                            hasNotificationPermission = notificationsGranted,
-                            onSwitchClick = onNotificationSwitchClick,
-                        )
-                    }
-                }
-                composableWithDefaultTransitions<ReceiveRoute.LiquidityAdditional> {
-                    cjitSessionState.entryDetails?.let { entryDetails ->
-                        val context = LocalContext.current
-                        val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-                        val onNotificationSwitchClick = rememberNotificationToggleClick(
-                            isGranted = notificationsGranted,
-                            onPermissionResult = { granted -> settingsViewModel.setNotificationPreference(granted) },
-                            onOpenSystemSettings = { context.openNotificationSettings() },
-                        )
-
-                        ReceiveLiquidityScreen(
-                            entry = entryDetails,
-                            onContinue = { navController.popBackStack() },
-                            isAdditional = true,
-                            onBack = { navController.popBackStack() },
-                            hasNotificationPermission = notificationsGranted,
-                            onSwitchClick = onNotificationSwitchClick,
-                        )
-                    }
-                }
                 composableWithDefaultTransitions<ReceiveRoute.EditInvoice> {
                     val walletUiState by wallet.walletState.collectAsStateWithLifecycle()
                     @Suppress("ViewModelForwarding")
                     EditInvoiceScreen(
                         amountInputViewModel = editInvoiceAmountViewModel,
-                        walletUiState = walletUiState,
-                        lightningState = lightningState,
-                        sourceTab = editInvoiceSourceTab,
+                        walletUiState = walletUiState.copy(bip21Description = invoiceEditState.note),
                         onBack = { navController.popBackStack() },
-                        updateInvoice = {
-                            if (!cjitSessionState.hasConfirmedInvoiceForAmount(it)) {
-                                cjitSessionState.clear()
-                                wallet.updateBip21Invoice(it)
-                            } else {
-                                wallet.updateOnchainBip21Amount(it)
-                            }
-                        },
+                        updateInvoice = { wallet.updateBip21Invoice(it, invoiceEditState.note) },
                         onClickAddTag = { navController.navigateTo(ReceiveRoute.AddTag) },
                         onClickTag = wallet::removeTag,
-                        onDescriptionUpdate = wallet::updateBip21Description,
+                        onDescriptionUpdate = invoiceEditState::updateNote,
                         showPaymentRequestButton = paymentRequestTargets.isNotEmpty(),
                         onClickPaymentRequest = { amountSats, note ->
                             paymentRequestDraft = PaykitPaymentRequestDraft(
-                                amountSats = amountSats,
+                                amount = PaykitAmount(PaykitAsset.BTC, amountSats),
                                 note = note,
                                 expiresAt = Clock.System.now() + 7.days,
                             )
@@ -399,17 +288,11 @@ fun ReceiveSheet(
                             isEditingPaymentRequestAmount = false
                             navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
                         },
-                        navigateReceiveConfirm = { entry ->
-                            cjitSessionState.onCjitCreated(entry)
-                            navController.navigateTo(ReceiveRoute.ConfirmIncreaseInbound)
-                        },
                         onchainOnly = invoiceEditState.isHardwareInvoice,
-                        updateOnchainInvoice = wallet::setBip21AmountSats,
-                        navigateCjitAmount = {
-                            isAdditionalLiquidityAmountEntry = true
-                            navController.navigateTo(ReceiveRoute.Amount)
+                        updateOnchainInvoice = {
+                            wallet.updateBip21Description(invoiceEditState.note)
+                            wallet.setBip21AmountSats(it)
                         },
-                        navigateGeoBlock = { navController.navigateTo(ReceiveRoute.GeoBlock) },
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.AddTag> {
@@ -445,47 +328,41 @@ fun ReceiveSheet(
 }
 
 @Stable
-internal class ReceiveCjitSessionState {
-    var cjitInvoice by mutableStateOf<String?>(null)
-        private set
-    var entryDetails by mutableStateOf<CjitEntryDetails?>(null)
-        private set
-    private var confirmedAmountSats by mutableStateOf<ULong?>(null)
-
-    fun onCjitCreated(entry: CjitEntryDetails) {
-        entryDetails = entry
-    }
-
-    fun onCjitConfirmed(invoice: String) {
-        cjitInvoice = invoice
-        confirmedAmountSats = entryDetails?.receiveAmountSats?.toULong()
-    }
-
-    fun hasConfirmedInvoiceForAmount(amountSats: ULong?): Boolean {
-        return cjitInvoice != null && confirmedAmountSats == amountSats
-    }
-
-    fun clear() {
-        cjitInvoice = null
-        entryDetails = null
-        confirmedAmountSats = null
-    }
-}
-
-@Stable
 internal class ReceiveInvoiceEditState {
     var isHardwareInvoice by mutableStateOf(false)
         private set
     private var returnTab by mutableStateOf<ReceiveTab?>(null)
 
-    fun beginSoftwareEdit(sourceTab: ReceiveTab) {
+    /** The note being typed in Edit. It reaches the request only when the edit is confirmed. */
+    var note by mutableStateOf("")
+        private set
+
+    fun beginSoftwareEdit(sourceTab: ReceiveTab, note: String = "") {
         isHardwareInvoice = false
         returnTab = sourceTab
+        this.note = note
     }
 
-    fun beginHardwareEdit() {
+    fun beginHardwareEdit(note: String = "") {
         isHardwareInvoice = true
         returnTab = ReceiveTab.HARDWARE
+        this.note = note
+    }
+
+    fun updateNote(text: String) = run { note = text }
+
+    companion object {
+        /** Keeps the edit across an activity recreation such as a dark mode or font scale change. */
+        val Saver = listSaver<ReceiveInvoiceEditState, Any?>(
+            save = { listOf(it.isHardwareInvoice, it.returnTab?.name, it.note) },
+            restore = { saved ->
+                ReceiveInvoiceEditState().apply {
+                    isHardwareInvoice = saved[0] as Boolean
+                    returnTab = (saved[1] as String?)?.let(ReceiveTab::valueOf)
+                    note = saved[2] as String
+                }
+            },
+        )
     }
 
     fun initialTab(hardwareWalletId: String?): ReceiveTab? =
@@ -517,21 +394,6 @@ sealed interface ReceiveRoute {
     data object QR : DeepLinkStart
 
     @Serializable
-    data object Amount : DeepLinkStart
-
-    @Serializable
-    data object Confirm : InternalOnly
-
-    @Serializable
-    data object ConfirmIncreaseInbound : InternalOnly
-
-    @Serializable
-    data object Liquidity : InternalOnly
-
-    @Serializable
-    data object LiquidityAdditional : InternalOnly
-
-    @Serializable
     data object EditInvoice : DeepLinkStart
 
     @Serializable
@@ -551,16 +413,11 @@ sealed interface ReceiveRoute {
     @Serializable
     data object PaymentRequestSent : InternalOnly
 
-    @Serializable
-    data object GeoBlock : DeepLinkStart
-
     companion object {
         private val DEEP_LINK_STARTS: List<DeepLinkStart> = listOf(
             QR,
-            Amount,
             EditInvoice,
             AddTag,
-            GeoBlock,
         )
 
         fun fromDeepLink(path: String): DeepLinkStart? =

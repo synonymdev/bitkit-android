@@ -16,21 +16,17 @@ sealed class ServiceError(message: String) : AppError(message) {
     class NodeNotSetup : ServiceError("Node is not setup")
     class NodeNotStarted : ServiceError("Node is not started")
     class PaymentDeadlineExpired : ServiceError("Payment deadline has expired")
+    class PaymentStoppedAtSubmission : ServiceError("Payment stopped before it was submitted")
     class MnemonicNotFound : ServiceError("Mnemonic not found")
     class VssAuthRequired : ServiceError("VSS requires LNURL-auth")
     class NodeStillRunning : ServiceError("Node is still running")
     class NodeReleaseTimeout : ServiceError("Previous node release did not finish in time")
     class InvalidNodeSigningMessage : ServiceError("Invalid node signing message")
-    class CurrencyRateUnavailable : ServiceError("Currency rate unavailable")
-    class BlocktankInfoUnavailable : ServiceError("Blocktank info not available")
-    class ChannelSizeExceedsMaximum : ServiceError("Channel size exceeds maximum")
-    class CjitQuoteInvalid : ServiceError("CJIT quote is invalid")
-    class GeoBlocked : ServiceError("Geo blocked user")
-    class GiftClaimPaymentNotReceived : ServiceError("Gift claim payment not received")
-    class NodeCapacityUnavailable : ServiceError("Additional spending capacity is unavailable")
 }
 
 class HttpError(message: String, val code: Int = 500, cause: Throwable? = null) : AppError(message, cause)
+
+class RbfOriginalConfirmed : AppError("The original transaction confirmed before its replacement")
 
 // region ldk
 class LdkError(private val inner: LdkException) : AppError("Unknown LDK error.") {
@@ -39,12 +35,13 @@ class LdkError(private val inner: LdkException) : AppError("Unknown LDK error.")
 
     override val message get() = inner.message ?: super.message
     val compactType get() = inner.compactType
+    val isKvStoreSetupFailed get() = (inner as? LdkException.Build)?.exception is BuildException.KvStoreSetupFailed
 
     sealed interface LdkException {
         val message: String?
         val compactType: String?
 
-        class Build(exception: BuildException) : LdkException {
+        class Build(val exception: BuildException) : LdkException {
             override val compactType = exception::class.simpleName
             override val message = when (exception) {
                 is BuildException.InvalidChannelMonitor -> "Invalid channel monitor."
@@ -124,6 +121,7 @@ class LdkError(private val inner: LdkException) : AppError("Unknown LDK error.")
                 is NodeException.NoSpendableOutputs -> "No spendable outputs"
                 is NodeException.TransactionAlreadyConfirmed -> "Transaction already confirmed"
                 is NodeException.TransactionNotFound -> "Transaction not found"
+                is NodeException.TransactionNotBroadcastByWallet -> "No broadcast record for this transaction"
                 is NodeException.RouteNotFound -> "Failed to find a route for fee estimation."
                 else -> exception.message
             }?.let { "LDK Node error: $it" }
@@ -141,3 +139,7 @@ fun Throwable.asNodeException(): NodeException? = when (this) {
 // endregion
 
 fun Throwable.isTxSyncTimeout(): Boolean = this is NodeException.TxSyncTimeout || cause is NodeException.TxSyncTimeout
+
+/** Whether this, or an error it wraps, is [ServiceError.PaymentStoppedAtSubmission]: nothing reached the node. */
+fun Throwable.isStoppedAtSubmission(): Boolean =
+    generateSequence(this) { it.cause }.any { it is ServiceError.PaymentStoppedAtSubmission }

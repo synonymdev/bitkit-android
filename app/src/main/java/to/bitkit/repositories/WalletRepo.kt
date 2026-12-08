@@ -15,9 +15,16 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDetails
@@ -26,6 +33,7 @@ import org.lightningdevkit.ldknode.WordCount
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Env
@@ -57,7 +65,6 @@ import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
-@Suppress("LongParameterList", "TooManyFunctions")
 @Singleton
 class WalletRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
@@ -73,6 +80,11 @@ class WalletRepo @Inject constructor(
     private val transferRepo: TransferRepo,
     private val activityRepo: ActivityRepo,
     private val hwWalletRepo: HwWalletRepo,
+    private val connectionRecovery: WalletConnectionRecovery,
+    private val sparkRepo: SparkRepo,
+    private val sparkExitRepo: SparkExitRepo,
+    private val backupRepo: BackupRepo,
+    private val invoiceParser: QuickPayInvoiceParser,
 ) {
     private val repoScope = appScope(bgDispatcher, TAG)
 
@@ -83,16 +95,28 @@ class WalletRepo @Inject constructor(
     val balanceState = _balanceState.asStateFlow()
 
     private var eventSyncJob: Job? = null
+    private val receiveStateMutex = Mutex()
+    private val receiveUpdateStatusLock = Any()
+    private var pendingReceiveUpdates = 0
+    private var pendingReceiveCacheLoads = 0
+    private var receiveCacheValidationFailed = false
+    private var pendingReceiveValidation: String? = null
+    private var committedReceiveBip21 = ""
 
     init {
         repoScope.launch {
             lightningRepo.nodeEventUpdates.collect { update ->
                 if (!walletExists()) return@collect
-                refreshBip21ForEvent(
-                    event = update.event,
-                    settledReceiveInvoice = update.settledReceiveInvoice,
-                    settledReceiveAddress = update.settledReceiveAddress,
-                )
+                runSuspendCatching {
+                    refreshBip21ForEvent(
+                        event = update.event,
+                        settledReceiveInvoice = update.settledReceiveInvoice,
+                        settledReceiveAddress = update.settledReceiveAddress,
+                    )
+                }.onFailure {
+                    validateReceiveInvoiceAfterEventFailure()
+                    Logger.error("Failed to refresh receive state for event '${update.event}'", it, context = TAG)
+                }
             }
         }
         repoScope.launch {
@@ -100,22 +124,127 @@ class WalletRepo @Inject constructor(
                 _balanceState.update { state -> state.copy(hardwareWallets = wallets.map { it.toBalance() }) }
             }
         }
+        repoScope.launch {
+            // Node start and Spark-ready skip their refresh during a restore, so it runs once the restore ends.
+            backupRepo.restoreInProgress.drop(1).filter { !it }.collect {
+                val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+                if (walletExists() && (isNodeRunning || sparkRepo.state.value.isReady)) refreshBip21()
+            }
+        }
+        repoScope.launch {
+            sparkRepo.state.map { it.isReady }.distinctUntilChanged().collect { isReady ->
+                // An address revealed before the restore reads the backup leaves an unused index behind it.
+                if (isReady && walletExists() && !backupRepo.isRestoreInProgress()) refreshBip21()
+            }
+        }
+        repoScope.launch {
+            // The read balance too, as sends use it: it can come back to the shown one while that stays the same. An
+            // exit's start or end changes what Spending counts with no balance change.
+            val spark = sparkRepo.state
+                .map { listOf(it.balanceSats, it.shownBalanceSats, it.pendingDepositSats) to it.isExiting }
+                .distinctUntilChanged()
+            // Funding reaching the exit changes what it brings to savings with no Spark balance change.
+            val exit = sparkExitRepo.state
+                .map { Triple(it.inTransferSats, it.outsideExitSats, it.record?.transferId) }
+                .distinctUntilChanged()
+            combine(spark, exit) { _, _ -> }.collect {
+                if (walletExists()) syncBalances()
+            }
+        }
+    }
+
+    private suspend fun <T> updateReceiveState(
+        beforeLock: () -> Unit = {},
+        trackPending: Boolean = true,
+        block: suspend () -> T,
+    ): T {
+        if (trackPending) changePendingReceiveUpdates(1)
+        try {
+            beforeLock()
+            return receiveStateMutex.withLock { withContext(bgDispatcher) { block() } }
+        } finally {
+            if (trackPending) changePendingReceiveUpdates(-1)
+        }
+    }
+
+    private fun changePendingReceiveUpdates(delta: Int) = synchronized(receiveUpdateStatusLock) {
+        pendingReceiveUpdates += delta
+        updateReceivePendingState()
+    }
+
+    private fun setPendingReceiveValidation(bolt11: String?) = synchronized(receiveUpdateStatusLock) {
+        pendingReceiveValidation = bolt11
+        updateReceivePendingState()
+    }
+
+    private fun changePendingReceiveCacheLoads(delta: Int) = synchronized(receiveUpdateStatusLock) {
+        pendingReceiveCacheLoads += delta
+        updateReceivePendingState()
+    }
+
+    private fun updateReceivePendingState() {
+        _walletState.update { state ->
+            val isValidatingCurrentInvoice = pendingReceiveValidation != null &&
+                state.bolt11 == pendingReceiveValidation
+            val isUpdating = pendingReceiveUpdates > 0 || pendingReceiveCacheLoads > 0 || isValidatingCurrentInvoice
+            state.copy(isReceiveInvoiceUpdating = isUpdating)
+        }
+    }
+
+    private suspend fun validateReceiveInvoiceAfterEventFailure() {
+        val failedState = _walletState.value
+        setPendingReceiveValidation(failedState.bolt11)
+        try {
+            val hasUsableInvoice = runSuspendCatching {
+                if (failedState.bolt11.isEmpty()) return@runSuspendCatching false
+                val decoded = coreService.decode(failedState.bolt11) as? Scanner.Lightning
+                decoded?.invoice?.isExpired == false
+            }.getOrDefault(false)
+            _walletState.update { current ->
+                if (current.bolt11 != failedState.bolt11) {
+                    current
+                } else {
+                    current.copy(hasReceiveInvoiceError = current.hasReceiveInvoiceError || !hasUsableInvoice)
+                }
+            }
+        } finally {
+            setPendingReceiveValidation(null)
+        }
     }
 
     fun loadFromCache() {
+        changePendingReceiveCacheLoads(1)
         repoScope.launch {
-            val cacheData = cacheStore.data.first()
-            _walletState.update {
-                it.copy(
-                    onchainAddress = cacheData.onchainAddress,
-                    bolt11 = cacheData.bolt11,
-                    bip21 = cacheData.bip21,
-                )
+            receiveStateMutex.withLock {
+                var cacheData = cacheStore.data.first()
+                cacheData.balance?.let { balance -> _balanceState.update { balance } }
+                val unavailable = runSuspendCatching {
+                    privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(cacheData.onchainAddress)
+                }.getOrElse {
+                    receiveCacheValidationFailed = true
+                    Logger.warn("Failed to validate cached receive address", it, context = TAG)
+                    return@withLock
+                }
+                if (unavailable) {
+                    cacheData = cacheData.invalidateReceiveOnchainAddress()
+                    cacheStore.update { it.invalidateReceiveOnchainAddress() }
+                }
+                committedReceiveBip21 = cacheData.bip21
+                val paymentHash = cacheData.bolt11PaymentHash.ifEmpty {
+                    cacheData.bolt11.takeIf { it.isNotEmpty() }?.let { invoiceParser.parse(it) }.orEmpty()
+                }
+                _walletState.update {
+                    it.copy(
+                        onchainAddress = cacheData.onchainAddress,
+                        bolt11 = cacheData.bolt11,
+                        bolt11PaymentHash = paymentHash,
+                        bip21 = cacheData.bip21,
+                    )
+                }
+                synchronized(receiveUpdateStatusLock) { updateReceivePendingState() }
+                receiveCacheValidationFailed = false
             }
-            cacheData.balance?.let { balance ->
-                _balanceState.update { balance }
-            }
-        }
+        }.invokeOnCompletion { changePendingReceiveCacheLoads(-1) }
     }
 
     fun walletExists(): Boolean = keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)
@@ -203,7 +332,40 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    suspend fun refreshBip21(): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun refreshReceiveState(): Result<Unit> = updateReceiveState(
+        beforeLock = { clearBip21State(clearTags = false) },
+    ) {
+        runSuspendCatching {
+            lightningRepo.syncState()
+            refreshBip21Locked().getOrThrow()
+        }.onFailure {
+            _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }
+        }
+    }
+
+    /** Creates a fresh invoice and BIP21 for the current request, keeping its amount, description and tags. */
+    suspend fun refreshBip21(): Result<Unit> = updateReceiveState(
+        beforeLock = { _walletState.update { it.copy(hasReceiveInvoiceError = false) } },
+    ) {
+        runSuspendCatching { refreshBip21Locked().getOrThrow() }.onFailure {
+            _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }
+        }
+    }
+
+    suspend fun retryReceiveInvoice(): Result<Unit> {
+        val state = _walletState.value
+        return updateReceiveState {
+            runSuspendCatching {
+                lightningRepo.syncState()
+                refreshAddressForInvoice().getOrThrow()
+                updateBip21InvoiceLocked(state.bip21AmountSats, state.bip21Description).getOrThrow()
+            }.onFailure {
+                _walletState.update { current -> current.copy(hasReceiveInvoiceError = true) }
+            }
+        }
+    }
+
+    private suspend fun refreshBip21Locked(): Result<Unit> = withContext(bgDispatcher) {
         Logger.debug("Refreshing bip21", context = TAG)
 
         // Get old payment ID and tags before refreshing (which may change payment ID)
@@ -217,9 +379,10 @@ class WalletRepo @Inject constructor(
             emptyList()
         }
 
-        clearBip21State(clearTags = false)
-        refreshAddressIfNeeded()
-        updateBip21Invoice()
+        val addressResult = refreshAddressForInvoice()
+        if (addressResult.isFailure) return@withContext addressResult
+        val invoiceResult = updateBip21InvoiceLocked()
+        if (invoiceResult.isFailure) return@withContext invoiceResult
 
         val newPaymentId = paymentId()
         val newBip21Url = _walletState.value.bip21
@@ -292,7 +455,8 @@ class WalletRepo @Inject constructor(
     fun refreshMaxSendLightning() {
         val state = lightningRepo.lightningState.value
         if (!state.nodeLifecycleState.isRunning()) return
-        _balanceState.update { it.copy(maxSendLightningSats = state.channels.totalNextOutboundHtlcLimitSats()) }
+        val maxSendSats = maxOf(state.channels.totalNextOutboundHtlcLimitSats(), sparkRepo.state.value.sendableSats)
+        _balanceState.update { it.copy(maxSendLightningSats = maxSendSats) }
     }
 
     suspend fun syncBalances() {
@@ -306,14 +470,14 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** Debounce syncs for [Event.SyncCompleted]. Rapid consecutive events are coalesced. */
-    fun debounceSyncByEvent() {
+    /** Coalesces event syncs, then runs [onActivitiesSynced] only after a successful fresh activity sync. */
+    fun debounceSyncByEvent(onActivitiesSynced: suspend () -> Unit = {}) {
         eventSyncJob?.cancel()
         eventSyncJob = repoScope.launch {
             delay(EVENT_SYNC_DEBOUNCE_MS)
             syncBalances()
             transferRepo.syncTransferStates()
-            activityRepo.syncActivities()
+            activityRepo.syncActivities(requireFresh = true).onSuccess { onActivitiesSynced() }
         }
     }
 
@@ -327,7 +491,28 @@ class WalletRepo @Inject constructor(
         event: Event,
         settledReceiveInvoice: SettledReceiveInvoice? = null,
         settledReceiveAddress: SettledReceiveAddress? = null,
-    ) = withContext(bgDispatcher) {
+    ) {
+        val trackPending = synchronized(receiveUpdateStatusLock) {
+            val cacheLoadPending = pendingReceiveCacheLoads > 0
+            if (!shouldHandleReceiveEvent(event, settledReceiveInvoice, settledReceiveAddress, cacheLoadPending)) return
+            val track = event !is Event.OnchainTransactionReceived || cacheLoadPending
+            if (track) changePendingReceiveUpdates(1)
+            track
+        }
+        try {
+            updateReceiveState(trackPending = false) {
+                refreshBip21ForEventLocked(event, settledReceiveInvoice, settledReceiveAddress)
+            }
+        } finally {
+            if (trackPending) changePendingReceiveUpdates(-1)
+        }
+    }
+
+    private suspend fun refreshBip21ForEventLocked(
+        event: Event,
+        settledReceiveInvoice: SettledReceiveInvoice?,
+        settledReceiveAddress: SettledReceiveAddress?,
+    ) {
         when (event) {
             is Event.ChannelReady,
             is Event.ChannelClosed,
@@ -339,14 +524,13 @@ class WalletRepo @Inject constructor(
             is Event.ChannelReady -> {
                 // Only refresh bolt11 if we can now receive on lightning
                 Logger.debug("refreshBip21ForEvent: $event", context = TAG)
-                if (canCreateLightningInvoice(_walletState.value.bip21AmountSats)) {
-                    lightningRepo.createInvoice(
-                        amountSats = _walletState.value.bip21AmountSats,
-                        description = _walletState.value.bip21Description,
-                    ).onSuccess { bolt11 ->
-                        setBolt11(bolt11)
-                        updateBip21Url()
-                    }
+                val state = _walletState.value
+                if (canCreateLightningInvoice(state.bip21AmountSats)) {
+                    val bolt11 = lightningRepo.createInvoice(
+                        amountSats = state.bip21AmountSats,
+                        description = state.bip21Description,
+                    ).getOrThrow()
+                    setBolt11Locked(bolt11, state.bip21AmountSats, state.bip21Description)
                 }
             }
 
@@ -354,26 +538,25 @@ class WalletRepo @Inject constructor(
                 // Clear bolt11 if we can no longer receive on lightning
                 Logger.debug("refreshBip21ForEvent: $event", context = TAG)
                 if (!canCreateLightningInvoice(_walletState.value.bip21AmountSats)) {
-                    setBolt11("")
-                    updateBip21Url()
+                    setBolt11Locked("")
                 }
             }
 
             is Event.PaymentReceived if settledReceiveInvoice != null -> {
                 val settledBolt11 = settledReceiveInvoice.bolt11
-                if (!invalidateSettledReceiveInvoice(settledBolt11)) return@withContext
+                if (!invalidateSettledReceiveInvoice(settledBolt11)) return
                 Logger.debug("Refreshing BIP21 for event '$event'", context = TAG)
                 updateBip21Url()
-                refreshAddressIfNeeded()
+                refreshAddressIfNeeded().getOrThrow()
             }
 
             is Event.PaymentReceived -> Unit
 
             is Event.OnchainTransactionReceived if settledReceiveAddress != null -> {
                 val settledAddress = settledReceiveAddress.address
-                if (!invalidateSettledReceiveAddress(settledAddress)) return@withContext
+                if (!invalidateSettledReceiveAddress(settledAddress)) return
                 Logger.debug("Refreshing BIP21 for event '$event'", context = TAG)
-                refreshReusableReceiveAddress()
+                refreshReusableReceiveAddressLocked()
             }
 
             is Event.OnchainTransactionReceived -> Unit
@@ -382,15 +565,38 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    private suspend fun refreshAddressIfNeeded() {
-        refreshReusableReceiveAddress()
+    private fun shouldHandleReceiveEvent(
+        event: Event,
+        settledReceiveInvoice: SettledReceiveInvoice?,
+        settledReceiveAddress: SettledReceiveAddress?,
+        cacheLoadPending: Boolean,
+    ): Boolean {
+        return when (event) {
+            is Event.ChannelReady, is Event.ChannelClosed -> true
+            is Event.PaymentReceived -> settledReceiveInvoice?.bolt11?.let {
+                it.isNotEmpty() && (cacheLoadPending || it == getBolt11())
+            } == true
+            is Event.OnchainTransactionReceived -> settledReceiveAddress?.address?.let {
+                it.isNotEmpty() && (cacheLoadPending || it == getOnchainAddress())
+            } == true
+            else -> false
+        }
+    }
+
+    private suspend fun refreshAddressIfNeeded(): Result<Unit> = refreshReusableReceiveAddressLocked()
+
+    private suspend fun refreshAddressForInvoice(): Result<Unit> {
+        val result = refreshAddressIfNeeded()
+        if (result.isFailure && getOnchainAddress().isNotEmpty()) return Result.success(Unit)
+        return result
     }
 
     private fun invalidateSettledReceiveInvoice(settledBolt11: String): Boolean {
         while (true) {
             val state = _walletState.value
             if (state.bolt11 != settledBolt11) return false
-            if (_walletState.compareAndSet(state, state.copy(bolt11 = "", bip21 = ""))) return true
+            val invalidated = state.copy(bolt11 = "", bolt11PaymentHash = "", bip21 = "")
+            if (_walletState.compareAndSet(state, invalidated)) return true
         }
     }
 
@@ -402,7 +608,11 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    suspend fun refreshReusableReceiveAddress(): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun refreshReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
+        refreshReusableReceiveAddressLocked()
+    }
+
+    private suspend fun refreshReusableReceiveAddressLocked(): Result<Unit> = withContext(bgDispatcher) {
         runSuspendCatching {
             refreshReusableReceiveAddressOrThrow()
             updateBip21Url()
@@ -413,48 +623,70 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun refreshReusableReceiveAddressOrThrow() {
-        val address = getOnchainAddress()
-        if (address.isEmpty()) {
-            newAddress().getOrThrow()
-        } else if (privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address)) {
-            replaceReusableOnchainAddress().getOrThrow()
-        } else {
-            val wasUsed = checkAddressUsage(address).getOrThrow()
-            if (wasUsed) {
-                replaceReusableOnchainAddress().getOrThrow()
-            }
+        val retryCache = getOnchainAddress().isEmpty() && receiveCacheValidationFailed
+        if (retryCache) changePendingReceiveCacheLoads(1)
+        try {
+            do {
+                val address = if (retryCache) cacheStore.data.first().onchainAddress else getOnchainAddress()
+                if (address.isEmpty()) {
+                    newAddress().getOrThrow()
+                } else if (privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address)) {
+                    replaceReusableOnchainAddress().getOrThrow()
+                } else {
+                    val wasUsed = checkAddressUsage(address).getOrThrow()
+                    if (wasUsed) {
+                        replaceReusableOnchainAddress().getOrThrow()
+                    } else if (retryCache) {
+                        cacheStore.update { current ->
+                            if (current.onchainAddress == address) {
+                                _walletState.update { it.copy(onchainAddress = address) }
+                            }
+                            current
+                        }
+                    }
+                }
+            } while (retryCache && getOnchainAddress().isEmpty())
+            receiveCacheValidationFailed = false
+        } finally {
+            if (retryCache) changePendingReceiveCacheLoads(-1)
         }
     }
 
-    private suspend fun updateBip21Url(
-        amountSats: ULong? = _walletState.value.bip21AmountSats,
-        message: String = _walletState.value.bip21Description,
-    ): String {
-        val address = getOnchainAddress()
-        val newBip21 = buildBip21Url(
-            bitcoinAddress = address,
-            amountSats = amountSats,
-            message = message,
-            lightningInvoice = getBolt11(),
-        )
-        setBip21(newBip21)
-
+    private suspend fun updateBip21Url(): String {
+        val state = _walletState.value
+        val newBip21 = if (state.bolt11.isNotEmpty()) {
+            val query = committedReceiveBip21.substringAfter('?', "")
+            if (query.split('&').any { it == "lightning=${state.bolt11}" }) {
+                "bitcoin:${state.onchainAddress}?$query"
+            } else {
+                ""
+            }
+        } else {
+            buildBip21Url(
+                bitcoinAddress = state.onchainAddress,
+                amountSats = state.bip21AmountSats,
+                message = state.bip21Description,
+            )
+        }
+        setBip21Locked(newBip21)
         return newBip21
     }
 
     suspend fun createWallet(bip39Passphrase: String?): Result<Unit> = withContext(bgDispatcher) {
         lightningRepo.setRecoveryMode(enabled = false)
-        runCatching {
-            val mnemonic = generateEntropyMnemonic()
-            keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
-            if (bip39Passphrase != null) {
-                keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
-            }
-            settingsStore.update {
-                it.copy(
-                    selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
-                    addressTypesToMonitor = listOf(DEFAULT_ADDRESS_TYPE_STRING),
-                )
+        runSuspendCatching {
+            connectionRecovery.withIdentityChange {
+                val mnemonic = generateEntropyMnemonic()
+                keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+                if (bip39Passphrase != null) {
+                    keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
+                }
+                settingsStore.update {
+                    it.copy(
+                        selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
+                        addressTypesToMonitor = listOf(DEFAULT_ADDRESS_TYPE_STRING),
+                    )
+                }
             }
             setWalletExistsState()
         }.onFailure {
@@ -464,16 +696,18 @@ class WalletRepo @Inject constructor(
 
     suspend fun restoreWallet(mnemonic: String, bip39Passphrase: String?): Result<Unit> = withContext(bgDispatcher) {
         lightningRepo.setRecoveryMode(enabled = false)
-        runCatching {
-            keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
-            if (bip39Passphrase != null) {
-                keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
-            }
-            settingsStore.update {
-                it.copy(
-                    selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
-                    addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS,
-                )
+        runSuspendCatching {
+            connectionRecovery.withIdentityChange {
+                keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+                if (bip39Passphrase != null) {
+                    keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
+                }
+                settingsStore.update {
+                    it.copy(
+                        selectedAddressType = DEFAULT_ADDRESS_TYPE_STRING,
+                        addressTypesToMonitor = ALL_ADDRESS_TYPE_STRINGS,
+                    )
+                }
             }
             setWalletExistsState()
         }.onFailure {
@@ -509,10 +743,10 @@ class WalletRepo @Inject constructor(
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
     }
 
-    suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
+    suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = updateReceiveState(trackPending = false) {
+        runSuspendCatching {
             if (!privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(getOnchainAddress())) {
-                return@runCatching
+                return@runSuspendCatching
             }
 
             replaceReusableOnchainAddress().getOrThrow()
@@ -532,12 +766,12 @@ class WalletRepo @Inject constructor(
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
     }
 
-    suspend fun refreshReceiveAddressAfterTypeChange(): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
+    suspend fun refreshReceiveAddressAfterTypeChange(): Result<Unit> = updateReceiveState {
+        runSuspendCatching {
             cacheStore.update { it.resetBip21() }
-            _walletState.update { it.copy(onchainAddress = "", bolt11 = "", bip21 = "") }
-            newAddress()
-            updateBip21Invoice()
+            _walletState.update { it.copy(onchainAddress = "", bolt11 = "", bolt11PaymentHash = "", bip21 = "") }
+            newAddress().getOrThrow()
+            updateBip21InvoiceLocked().getOrThrow()
             Unit
         }.onFailure {
             Logger.error("refreshReceiveAddressAfterTypeChange failed", it, context = TAG)
@@ -608,7 +842,20 @@ class WalletRepo @Inject constructor(
 
     fun getBolt11(): String = _walletState.value.bolt11
 
-    suspend fun setBolt11(bolt11: String) {
+    suspend fun setBolt11(bolt11: String) = updateReceiveState { setBolt11Locked(bolt11) }
+
+    private suspend fun setBolt11Locked(
+        bolt11: String,
+        amountSats: ULong? = _walletState.value.bip21AmountSats,
+        description: String = _walletState.value.bip21Description,
+    ) {
+        val state = _walletState.value
+        val bip21 = buildBip21Url(
+            bitcoinAddress = state.onchainAddress,
+            amountSats = amountSats,
+            message = description,
+            lightningInvoice = bolt11,
+        )
         val paymentHash = if (bolt11.isEmpty()) {
             ""
         } else {
@@ -616,12 +863,18 @@ class WalletRepo @Inject constructor(
                 .onFailure { Logger.error("Failed to parse receive invoice", it, context = TAG) }
                 .getOrDefault("")
         }
-        runSuspendCatching { cacheStore.saveBolt11(bolt11, paymentHash) }
-        _walletState.update { it.copy(bolt11 = bolt11) }
+        cacheStore.update { it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash, bip21 = bip21) }
+        committedReceiveBip21 = bip21
+        _walletState.update {
+            it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash, bip21 = bip21, hasReceiveInvoiceError = false)
+        }
     }
 
-    suspend fun setBip21(bip21: String) {
-        runCatching { cacheStore.setBip21(bip21) }
+    suspend fun setBip21(bip21: String) = updateReceiveState(trackPending = false) { setBip21Locked(bip21) }
+
+    private suspend fun setBip21Locked(bip21: String) {
+        cacheStore.setBip21(bip21)
+        committedReceiveBip21 = bip21
         _walletState.update { it.copy(bip21 = bip21) }
     }
 
@@ -641,21 +894,18 @@ class WalletRepo @Inject constructor(
 
     fun setBip21AmountSats(amount: ULong?) = _walletState.update { it.copy(bip21AmountSats = amount) }
 
-    suspend fun updateOnchainBip21Amount(amountSats: ULong?): Result<Unit> = withContext(bgDispatcher) {
-        runSuspendCatching {
-            val normalizedAmount = amountSats?.takeIf { it > 0uL }
-            setBip21AmountSats(normalizedAmount)
-            setBolt11("")
-            val newBip21 = buildBip21Url(
-                bitcoinAddress = getOnchainAddress(),
-                amountSats = normalizedAmount,
-                message = walletState.value.bip21Description,
-            )
-            setBip21(newBip21)
+    suspend fun updateOnchainBip21Amount(amountSats: ULong?): Result<Unit> {
+        val normalizedAmount = amountSats?.takeIf { it > 0uL }
+        val description = _walletState.value.bip21Description
+        return updateReceiveState(beforeLock = { setBip21AmountSats(normalizedAmount) }) {
+            runSuspendCatching { setBolt11Locked("", normalizedAmount, description) }
         }
     }
 
     fun setBip21Description(description: String) = _walletState.update { it.copy(bip21Description = description) }
+
+    /** Ends the receive request of a closed sheet, so that a later [refreshBip21] cannot reuse its amount and note. */
+    fun resetReceiveRequest() = _walletState.update { it.copy(bip21AmountSats = null, bip21Description = "") }
 
     fun clearBip21State(clearTags: Boolean = true) {
         _walletState.update {
@@ -664,6 +914,7 @@ class WalletRepo @Inject constructor(
                 selectedTags = if (clearTags) persistentListOf() else it.selectedTags,
                 bip21AmountSats = null,
                 bip21Description = "",
+                hasReceiveInvoiceError = false,
             )
         }
     }
@@ -745,8 +996,24 @@ class WalletRepo @Inject constructor(
     suspend fun updateBip21Invoice(
         amountSats: ULong? = walletState.value.bip21AmountSats,
         description: String = walletState.value.bip21Description,
+    ): Result<Unit> {
+        // An amount cleared to zero is a request for any amount, not an invoice for zero
+        val requestedAmount = amountSats?.takeIf { it > 0uL }
+        return updateReceiveState(
+            beforeLock = {
+                _walletState.update { it.copy(bip21AmountSats = requestedAmount, bip21Description = description) }
+            },
+        ) {
+            updateBip21InvoiceLocked(requestedAmount, description)
+        }
+    }
+
+    private suspend fun updateBip21InvoiceLocked(
+        amountSats: ULong? = walletState.value.bip21AmountSats,
+        description: String = walletState.value.bip21Description,
     ): Result<Unit> = withContext(bgDispatcher) {
-        runCatching {
+        _walletState.update { it.copy(hasReceiveInvoiceError = false) }
+        runSuspendCatching {
             val oldPaymentId = paymentId()
             val tagsToMigrate = if (oldPaymentId != null && oldPaymentId.isNotEmpty()) {
                 preActivityMetadataRepo
@@ -757,18 +1024,13 @@ class WalletRepo @Inject constructor(
                 emptyList()
             }
 
-            setBip21AmountSats(amountSats)
-            setBip21Description(description)
-
-            if (canCreateLightningInvoice(amountSats)) {
-                lightningRepo.createInvoice(amountSats, description).onSuccess {
-                    setBolt11(it)
-                }
+            val bolt11 = if (canCreateLightningInvoice(amountSats)) {
+                lightningRepo.createInvoice(amountSats, description).getOrThrow()
             } else {
-                setBolt11("")
+                ""
             }
-            val newBip21Url = updateBip21Url(amountSats, description)
-            setBip21(newBip21Url)
+            setBolt11Locked(bolt11, amountSats, description)
+            val newBip21Url = _walletState.value.bip21
 
             // Persist metadata with migrated tags
             val newPaymentId = paymentId()
@@ -776,15 +1038,16 @@ class WalletRepo @Inject constructor(
                 persistPreActivityMetadata(newPaymentId, tagsToMigrate, newBip21Url)
             }
         }.onFailure {
+            _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }
             Logger.error("Update BIP21 invoice error", it, context = TAG)
         }
     }
 
-    suspend fun inboundLiquiditySats(): ULong = withContext(bgDispatcher) {
-        return@withContext currentReadyChannels().calculateRemoteBalance()
-    }
+    /** Spark receives any amount without inbound liquidity, so no channel or CJIT is needed. */
+    fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
 
     private fun canCreateLightningInvoice(amountSats: ULong?): Boolean {
+        if (sparkRepo.canReceive()) return true
         val readyChannels = currentReadyChannels()
         return ReceiveLiquidityDecision.canCreateLightningInvoice(
             hasReadyChannels = readyChannels.isNotEmpty(),
@@ -825,7 +1088,10 @@ class WalletRepo @Inject constructor(
 data class WalletState(
     val onchainAddress: String = "",
     val bolt11: String = "",
+    val bolt11PaymentHash: String = "",
     val bip21: String = "",
+    val hasReceiveInvoiceError: Boolean = false,
+    val isReceiveInvoiceUpdating: Boolean = false,
     val bip21AmountSats: ULong? = null,
     val bip21Description: String = "",
     val selectedTags: ImmutableList<String> = persistentListOf(),

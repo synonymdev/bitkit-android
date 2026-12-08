@@ -20,6 +20,8 @@ import to.bitkit.models.safe
 import to.bitkit.models.toBalance
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.utils.Logger
 import to.bitkit.utils.jsonLogOf
@@ -33,6 +35,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
     private val transferRepo: TransferRepo,
     private val settingsStore: SettingsStore,
     private val hwWalletRepo: HwWalletRepo,
+    private val sparkRepo: SparkRepo,
+    private val sparkExitRepo: SparkExitRepo,
 ) {
     suspend operator fun invoke(): Result<BalanceState> = withContext(bgDispatcher) {
         runCatching {
@@ -40,32 +44,37 @@ class DeriveBalanceStateUseCase @Inject constructor(
             val channels = lightningRepo.getChannels().orEmpty()
             val activeTransfers = transferRepo.activeTransfers.first()
 
-            val paidOrdersSats = getOrderPaymentsSats(activeTransfers, channels, balanceDetails)
             val pendingChannelsSats = getPendingChannelsSats(activeTransfers, channels, balanceDetails)
 
             val toSavingsAmount = getTransferToSavingsSats(activeTransfers, channels, balanceDetails)
             val coopCloseSavingsSats = getCoopCloseTransferSats(activeTransfers, channels, balanceDetails)
             val lingeringCoopCloseSats = getLingeringCoopCloseSats(activeTransfers, channels, balanceDetails)
-            val toSpendingAmount = paidOrdersSats.safe() + pendingChannelsSats.safe()
-            val orderPaymentsOnchainToSubtract = getOrderPaymentOnchainToSubtract(
-                activeTransfers = activeTransfers,
-                currentOnchainSats = balanceDetails.totalOnchainBalanceSats,
-            )
 
-            val totalOnchainSats = balanceDetails.totalOnchainBalanceSats.safe() - orderPaymentsOnchainToSubtract.safe()
+            val totalOnchainSats = balanceDetails.totalOnchainBalanceSats
             val channelFundableBalance = getMaxChannelFundableAmount(lightningRepo.getChannelFundableBalance())
             val afterPendingChannels = balanceDetails.totalLightningBalanceSats.safe() - pendingChannelsSats.safe()
             val afterClosingChannels = afterPendingChannels.safe() - toSavingsAmount.safe()
-            val totalLightningSats = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
+            // During an exit, Spark's value outside it stays on Spark.
+            val sparkSats = sparkRepo.state.value.shownSpendingSats.safe() +
+                (sparkExitRepo.state.value.outsideExitSats ?: 0uL).safe()
+            val sparkExitSats = getSparkExitSats(activeTransfers)
+            val afterLingeringCoopClose = afterClosingChannels.safe() - lingeringCoopCloseSats.safe()
+            val totalLightningSats = afterLingeringCoopClose.safe() + sparkSats.safe()
 
             val balanceState = BalanceState(
                 totalOnchainSats = totalOnchainSats,
                 channelFundableBalance = channelFundableBalance,
                 totalLightningSats = totalLightningSats,
-                maxSendLightningSats = lightningRepo.getChannels().totalNextOutboundHtlcLimitSats(),
+                // A payment goes over one rail, so the larger of the two balances caps it; Spark keeps its fee.
+                maxSendLightningSats = maxOf(
+                    lightningRepo.getChannels().totalNextOutboundHtlcLimitSats(),
+                    sparkRepo.state.value.sendableSats,
+                ),
                 maxSendOnchainSats = getMaxSendAmount(balanceDetails),
-                balanceInTransferToSavings = toSavingsAmount.safe() - coopCloseSavingsSats.safe(),
-                balanceInTransferToSpending = toSpendingAmount,
+                balanceInTransferToSavings = (toSavingsAmount.safe() - coopCloseSavingsSats.safe()).safe() +
+                    sparkExitSats.safe(),
+                balanceInTransferToSpending = pendingChannelsSats.safe() +
+                    sparkRepo.state.value.pendingDepositSats.safe(),
                 hardwareWallets = hwWalletRepo.wallets.value.map { it.toBalance() },
             )
 
@@ -76,48 +85,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
 
             return@runCatching balanceState
         }
-    }
-
-    private suspend fun getOrderPaymentsSats(
-        transfers: List<TransferEntity>,
-        channels: List<ChannelDetails>,
-        balances: BalanceDetails,
-    ): ULong {
-        var amount = 0uL
-        val paidOrders = transfers.filter { it.type.isToSpending() && it.lspOrderId != null }
-
-        for (transfer in paidOrders) {
-            val channelId = transferRepo.resolveChannelIdForTransfer(transfer, channels)
-            val channelBalance = channelId?.let { id ->
-                balances.lightningBalances.find { it.channelId() == id }
-            }
-            if (channelBalance == null) {
-                amount = amount.safe() + transfer.amountSats.toULong().safe()
-            }
-        }
-
-        return amount
-    }
-
-    private fun getOrderPaymentOnchainToSubtract(
-        activeTransfers: List<TransferEntity>,
-        currentOnchainSats: ULong,
-    ): ULong {
-        var amount = 0uL
-        val orderPayments = activeTransfers.filter {
-            it.type.isToSpending() && it.fundingTxId != null && it.lspOrderId != null
-        }
-
-        for (transfer in orderPayments) {
-            val txTotalSats = transfer.txTotalSats?.takeIf { it > 0 }?.toULong()
-            val preTransferOnchainSats = transfer.preTransferOnchainSats?.takeIf { it > 0 }?.toULong()
-
-            if (txTotalSats != null && preTransferOnchainSats != null && currentOnchainSats >= preTransferOnchainSats) {
-                amount = amount.safe() + txTotalSats.safe()
-            }
-        }
-
-        return amount
     }
 
     private suspend fun getPendingChannelsSats(
@@ -146,7 +113,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
         balanceDetails: BalanceDetails,
     ): ULong {
         var toSavingsAmount = 0uL
-        val toSavings = transfers.filter { it.type.isToSavings() }
+        val toSavings = transfers.filter { it.type.isToSavings() && it.type != TransferType.SPARK_EXIT }
 
         for (transfer in toSavings) {
             val channelId = transferRepo.resolveChannelIdForTransfer(transfer, channels)
@@ -155,6 +122,21 @@ class DeriveBalanceStateUseCase @Inject constructor(
         }
 
         return toSavingsAmount
+    }
+
+    /**
+     * A Spark emergency exit has no channel: what it still brings to savings is in transfer until the exit settles
+     * it. The running exit's own transfer counts only that, not funding nobody paid or value savings already has.
+     */
+    private fun getSparkExitSats(transfers: List<TransferEntity>): ULong {
+        val exit = sparkExitRepo.state.value
+        return transfers
+            .filter { it.type == TransferType.SPARK_EXIT }
+            .fold(0uL) { sum, transfer ->
+                val sats = exit.inTransferSats?.takeIf { exit.record?.transferId == transfer.id }
+                    ?: transfer.amountSats.toULong()
+                sum.safe() + sats.safe()
+            }
     }
 
     private suspend fun getMaxChannelFundableAmount(fundableBalance: ULong): ULong {
@@ -180,10 +162,17 @@ class DeriveBalanceStateUseCase @Inject constructor(
         for (transfer in transfers.filter { it.type == TransferType.COOP_CLOSE }) {
             val channelId = transferRepo.resolveChannelIdForTransfer(transfer, channels)
             val channelBalance = balanceDetails.lightningBalances.find { it.channelId() == channelId }
-            amount = amount.safe() + (channelBalance?.amountSats() ?: 0uL).safe()
+            // A force close's claim, seen by LDK or by the coop close's receipt leaving the mempool, stays in transfer.
+            val isCoopClose = channelBalance?.isCoopCloseClaim() == true &&
+                (channelId == null || !transferRepo.isCloseReplaced(channelId))
+            if (isCoopClose) amount = amount.safe() + channelBalance.amountSats().safe()
         }
         return amount
     }
+
+    /** A cooperative close's output, or a close no transaction confirmed yet. */
+    private fun LightningBalance.isCoopCloseClaim() = this is LightningBalance.ClaimableOnChannelClose ||
+        (this is LightningBalance.ClaimableAwaitingConfirmations && source == BalanceSource.COOP_CLOSE)
 
     private suspend fun getLingeringCoopCloseSats(
         transfers: List<TransferEntity>,

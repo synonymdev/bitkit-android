@@ -2,8 +2,58 @@ package to.bitkit.ui.screens.wallets.receive
 
 import org.junit.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 
 class ReceiveInvoiceUtilsTest {
+
+    @Test
+    fun `pending updates keep Details on the loading view`() {
+        for (tab in listOf(ReceiveTab.AUTO, ReceiveTab.SPENDING)) {
+            assertEquals(
+                ReceiveInvoiceDisplayMode.LOADING,
+                getReceiveInvoiceDisplayMode(tab, hasInvoiceError = false, isUpdating = true, showDetails = true),
+            )
+        }
+    }
+
+    @Test
+    fun `terminal invoice failure overrides Details while retry shows loading`() {
+        assertEquals(
+            ReceiveInvoiceDisplayMode.ERROR,
+            getReceiveInvoiceDisplayMode(
+                ReceiveTab.AUTO,
+                hasInvoiceError = true,
+                isUpdating = false,
+                showDetails = true,
+            ),
+        )
+        assertEquals(
+            ReceiveInvoiceDisplayMode.LOADING,
+            getReceiveInvoiceDisplayMode(
+                ReceiveTab.AUTO,
+                hasInvoiceError = true,
+                isUpdating = true,
+                showDetails = true,
+            ),
+        )
+    }
+
+    @Test
+    fun `pending receive updates hide previous invoices on Auto and Spending`() {
+        for (tab in listOf(ReceiveTab.AUTO, ReceiveTab.SPENDING)) {
+            assertEquals(
+                "",
+                getInvoiceForTab(
+                    tab = tab,
+                    bip21 = "bitcoin:address?lightning=old-invoice",
+                    bolt11 = "old-invoice",
+                    isNodeRunning = true,
+                    onchainAddress = "address",
+                    isReceiveInvoiceUpdating = true,
+                ),
+            )
+        }
+    }
 
     @Test
     fun `getInvoiceForTab HARDWARE returns only the hardware address`() {
@@ -11,7 +61,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:software?lightning=lnbc1software",
             bolt11 = "lnbc1software",
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
@@ -26,7 +75,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:software",
             bolt11 = "",
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
@@ -43,7 +91,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.HARDWARE,
             bip21 = "bitcoin:bc1qsoftware",
             bolt11 = "",
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = "bc1qsoftware",
             hardwareAddress = "bc1qhardware",
@@ -55,7 +102,6 @@ class ReceiveInvoiceUtilsTest {
 
     private val testAddress = "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq"
     private val testBolt11 = "lnbc1500n1pn2s39xpp5wyxw0e9fvvf..."
-    private val testCjitInvoice = "lnbc2000n1pn2s39xpp5zyxw0e9fvvf..."
 
     @Test
     fun `getInvoiceForTab SAVINGS returns BIP21 without lightning parameter`() {
@@ -65,7 +111,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21WithAmount,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -81,7 +126,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -97,7 +141,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -111,7 +154,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = "",
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -127,7 +169,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SAVINGS,
             bip21 = bip21OnlyLightning,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -143,7 +184,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -159,7 +199,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = false,
             onchainAddress = testAddress
         )
@@ -168,19 +207,18 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab AUTO returns onchain BIP21 when BIP21 has no lightning even if node running`() {
+    fun `getInvoiceForTab AUTO stays loading until the unified invoice is ready`() {
         val bip21WithoutLightning = "bitcoin:$testAddress?amount=0.001&message=Test"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.AUTO,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
 
-        assertEquals(bip21WithoutLightning, result)
+        assertEquals("", result)
     }
 
     @Test
@@ -191,7 +229,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21WithoutLightning,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = false,
             onchainAddress = testAddress
         )
@@ -207,7 +244,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             canCreateLightningInvoice = false,
             onchainAddress = testAddress
@@ -224,7 +260,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.AUTO,
             bip21 = bip21LightningFirst,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -233,30 +268,13 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab SPENDING returns CJIT invoice when available and node running`() {
+    fun `getInvoiceForTab SPENDING returns bolt11 when a lightning invoice can be created`() {
         val bip21 = "bitcoin:$testAddress?lightning=$testBolt11"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = testCjitInvoice,
-            isNodeRunning = true,
-            onchainAddress = testAddress
-        )
-
-        assertEquals(testCjitInvoice, result)
-    }
-
-    @Test
-    fun `getInvoiceForTab SPENDING returns bolt11 when CJIT unavailable and lightning invoice can be created`() {
-        val bip21 = "bitcoin:$testAddress?lightning=$testBolt11"
-
-        val result = getInvoiceForTab(
-            tab = ReceiveTab.SPENDING,
-            bip21 = bip21,
-            bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             onchainAddress = testAddress
         )
@@ -272,7 +290,6 @@ class ReceiveInvoiceUtilsTest {
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = true,
             canCreateLightningInvoice = false,
             onchainAddress = testAddress
@@ -282,30 +299,13 @@ class ReceiveInvoiceUtilsTest {
     }
 
     @Test
-    fun `getInvoiceForTab SPENDING returns empty when node not running even with CJIT`() {
+    fun `getInvoiceForTab SPENDING returns empty when node not running`() {
         val bip21 = "bitcoin:$testAddress?lightning=$testBolt11"
 
         val result = getInvoiceForTab(
             tab = ReceiveTab.SPENDING,
             bip21 = bip21,
             bolt11 = testBolt11,
-            cjitInvoice = testCjitInvoice,
-            isNodeRunning = false,
-            onchainAddress = testAddress
-        )
-
-        assertEquals("", result)
-    }
-
-    @Test
-    fun `getInvoiceForTab SPENDING returns empty when node not running and no CJIT`() {
-        val bip21 = "bitcoin:$testAddress?lightning=$testBolt11"
-
-        val result = getInvoiceForTab(
-            tab = ReceiveTab.SPENDING,
-            bip21 = bip21,
-            bolt11 = testBolt11,
-            cjitInvoice = null,
             isNodeRunning = false,
             onchainAddress = testAddress
         )
@@ -340,5 +340,20 @@ class ReceiveInvoiceUtilsTest {
     @Test
     fun `getSavingsCopyText returns fallback address when bip21 is empty`() {
         assertEquals(testAddress, getSavingsCopyText("", testAddress))
+    }
+
+    @Test
+    fun `nearby offers only the request the QR shows`() {
+        val request = "bitcoin:bcrt1qold?lightning=lnbcrt1old"
+        for (tab in listOf(ReceiveTab.AUTO, ReceiveTab.SPENDING)) {
+            assertEquals(request, nearbyReceiveRequest(tab, request, hasInvoiceError = false, isUpdating = false))
+            assertNull(nearbyReceiveRequest(tab, request, hasInvoiceError = true, isUpdating = false))
+            assertNull(nearbyReceiveRequest(tab, request, hasInvoiceError = false, isUpdating = true))
+        }
+        assertEquals(
+            "bcrt1qold",
+            nearbyReceiveRequest(ReceiveTab.SAVINGS, "bcrt1qold", hasInvoiceError = true, isUpdating = true),
+        )
+        assertNull(nearbyReceiveRequest(ReceiveTab.USDT, "ethereum:0xold", hasInvoiceError = false, isUpdating = false))
     }
 }

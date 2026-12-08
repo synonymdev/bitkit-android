@@ -1,0 +1,55 @@
+package to.bitkit.wear
+
+import android.app.Application
+import android.os.StrictMode
+import dagger.hilt.android.HiltAndroidApp
+import to.bitkit.wear.data.ForegroundMonitor
+import to.bitkit.wear.data.ScreenMonitor
+import to.bitkit.wear.env.Env
+import to.bitkit.wear.repositories.PhoneLinkRepo
+import to.bitkit.wear.tile.TileUpdates
+import to.bitkit.wear.utils.Logger
+import javax.inject.Inject
+
+@HiltAndroidApp
+class WearApp : Application() {
+    /** Injected here so it follows the process lifecycle from the first activity on. */
+    @Inject
+    lateinit var foregroundMonitor: ForegroundMonitor
+
+    /** Injected here so it sees the first activity resume and every pause after. */
+    @Inject
+    lateinit var screenMonitor: ScreenMonitor
+
+    @Inject
+    lateinit var tileUpdates: TileUpdates
+
+    /**
+     * Injected here so the link to the phone is attached to its carrier for the whole process: the Data Layer's
+     * listener service would create it on demand, a carrier that listens by itself would not.
+     */
+    @Inject
+    lateinit var phoneLinkRepo: PhoneLinkRepo
+
+    override fun onCreate() {
+        if (Env.isDebug) logMainThreadBlocking()
+        super.onCreate()
+        if (Env.isDebug) Logger.init { filesDir }
+        tileUpdates.start()
+    }
+
+    /**
+     * Debug builds log every disk or network access on the main thread to logcat under `StrictMode`, so a start
+     * that blocks the main thread shows up while the journeys run.
+     */
+    private fun logMainThreadBlocking() {
+        StrictMode.setThreadPolicy(
+            StrictMode.ThreadPolicy.Builder()
+                .detectDiskReads()
+                .detectDiskWrites()
+                .detectNetwork()
+                .penaltyLog()
+                .build(),
+        )
+    }
+}

@@ -6,6 +6,7 @@ import com.synonym.bitkitcore.ComposeParams
 import com.synonym.bitkitcore.ComposeResult
 import com.synonym.bitkitcore.EventListener
 import com.synonym.bitkitcore.SingleAddressInfoResult
+import com.synonym.bitkitcore.TransactionDetail
 import com.synonym.bitkitcore.TransactionHistoryResult
 import com.synonym.bitkitcore.TrezorAddressResponse
 import com.synonym.bitkitcore.TrezorCoinType
@@ -25,6 +26,7 @@ import com.synonym.bitkitcore.onchainBroadcastRawTx
 import com.synonym.bitkitcore.onchainComposeTransaction
 import com.synonym.bitkitcore.onchainGetAccountInfo
 import com.synonym.bitkitcore.onchainGetAddressInfo
+import com.synonym.bitkitcore.onchainGetTransactionDetail
 import com.synonym.bitkitcore.onchainGetTransactionHistory
 import com.synonym.bitkitcore.onchainStartWatcher
 import com.synonym.bitkitcore.onchainStopAllWatchers
@@ -55,7 +57,6 @@ import kotlin.time.Clock
 import kotlin.time.Instant
 import com.synonym.bitkitcore.Network as BitkitCoreNetwork
 
-@Suppress("TooManyFunctions")
 @Singleton
 class TrezorService @Inject constructor(
     private val transport: TrezorTransport,
@@ -252,6 +253,32 @@ class TrezorService @Inject constructor(
             }
             onchainBroadcastRawTx(serializedTx = serializedTx, electrumUrl = electrumUrl)
         }
+    }
+
+    suspend fun broadcastRawTxAtBoundary(
+        serializedTx: String,
+        electrumUrl: String,
+        paymentDeadlineAt: Instant?,
+        beforeNativeBroadcast: suspend () -> Unit,
+    ): String = ServiceQueue.CORE.background {
+        if (paymentDeadlineAt != null && clock.now() > paymentDeadlineAt) {
+            throw ServiceError.PaymentDeadlineExpired()
+        }
+        beforeNativeBroadcast()
+        if (paymentDeadlineAt != null && clock.now() > paymentDeadlineAt) {
+            throw ServiceError.PaymentDeadlineExpired()
+        }
+        onchainBroadcastRawTx(serializedTx = serializedTx, electrumUrl = electrumUrl)
+    }
+
+    suspend fun getTransactionDetail(
+        extendedKey: String,
+        electrumUrl: String,
+        txid: String,
+        network: BitkitCoreNetwork,
+        scriptType: AccountType,
+    ): TransactionDetail = ServiceQueue.CORE.background {
+        onchainGetTransactionDetail(extendedKey, electrumUrl, txid, network, scriptType)
     }
 
     suspend fun getTransactionHistory(

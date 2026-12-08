@@ -35,6 +35,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import to.bitkit.ext.bluetoothManager
+import to.bitkit.ext.connectGattDirect
 import to.bitkit.ext.usbManager
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.TransportType
@@ -58,10 +59,10 @@ import javax.inject.Singleton
  * serial (a CP210x bridge on Jade v1, native USB CDC on Jade Plus) and Bluetooth (Nordic UART
  * Service). Every callback runs on a Rust blocking thread, so blocking here is expected.
  */
-@Suppress("LargeClass", "TooManyFunctions")
 @Singleton
 class JadeTransport @Inject constructor(
     @ApplicationContext private val context: Context,
+    private val emulatorTransport: JadeEmulatorTransport,
 ) : JadeTransportCallback {
 
     companion object {
@@ -227,7 +228,6 @@ class JadeTransport @Inject constructor(
         @Volatile var detached: Boolean = false,
     )
 
-    @Suppress("LongParameterList")
     private class BleConnection(
         val gatt: BluetoothGatt,
         @Volatile var writeCharacteristic: BluetoothGattCharacteristic? = null,
@@ -273,6 +273,7 @@ class JadeTransport @Inject constructor(
     fun isJadeUsbDevice(device: UsbDevice): Boolean = device.hwUsbId()?.vendor == HwWalletVendor.BLOCKSTREAM
 
     fun hasUsbPermission(devicePath: String): Boolean {
+        if (emulatorTransport.isEmulatorPath(devicePath)) return true
         val device = usbManager.deviceList[devicePath] ?: return false
         return usbManager.hasPermission(device)
     }
@@ -284,6 +285,7 @@ class JadeTransport @Inject constructor(
     fun disconnectDevice(path: String): JadeTransportResult = closeDevice(path)
 
     fun closeAllConnections() {
+        emulatorTransport.closeAll()
         usbConnections.keys.toList().forEach { closeUsbDevice(it) }
         bleConnections.keys.toList().forEach { disconnectBleDevice(it) }
     }
@@ -294,6 +296,7 @@ class JadeTransport @Inject constructor(
 
     override fun scanDevices(timeoutMs: UInt): List<JadeNativeDevice> {
         val devices = mutableListOf<JadeNativeDevice>()
+        devices.addAll(emulatorTransport.scanDevices())
 
         runCatching { scanUsbDevices() }
             .onSuccess {
@@ -317,17 +320,31 @@ class JadeTransport @Inject constructor(
         return devices
     }
 
-    override fun openDevice(path: String): JadeTransportResult =
-        if (path.isBlePath()) openBleDevice(path) else openUsbDevice(path)
+    override fun openDevice(path: String): JadeTransportResult = when {
+        emulatorTransport.isEmulatorPath(path) -> emulatorTransport.openDevice(path)
+        path.isBlePath() -> openBleDevice(path)
+        else -> openUsbDevice(path)
+    }
 
-    override fun closeDevice(path: String): JadeTransportResult =
-        if (path.isBlePath()) disconnectBleDevice(path) else closeUsbDevice(path)
+    override fun closeDevice(path: String): JadeTransportResult = when {
+        emulatorTransport.isEmulatorPath(path) -> emulatorTransport.closeDevice(path)
+        path.isBlePath() -> disconnectBleDevice(path)
+        else -> closeUsbDevice(path)
+    }
 
-    override fun writeChunk(path: String, data: ByteArray): JadeTransportResult =
-        if (path.isBlePath()) writeBleChunk(path, data) else writeUsbChunk(path, data)
+    override fun writeChunk(path: String, data: ByteArray): JadeTransportResult = when {
+        emulatorTransport.isEmulatorPath(path) ->
+            emulatorTransport.writeChunk(path, data).also { onEmulatorResult(path, it.errorCode) }
+        path.isBlePath() -> writeBleChunk(path, data)
+        else -> writeUsbChunk(path, data)
+    }
 
-    override fun readChunk(path: String, timeoutMs: UInt): JadeTransportReadResult =
-        if (path.isBlePath()) readBleChunk(path, timeoutMs) else readUsbChunk(path, timeoutMs)
+    override fun readChunk(path: String, timeoutMs: UInt): JadeTransportReadResult = when {
+        emulatorTransport.isEmulatorPath(path) ->
+            emulatorTransport.readChunk(path, timeoutMs).also { onEmulatorResult(path, it.errorCode) }
+        path.isBlePath() -> readBleChunk(path, timeoutMs)
+        else -> readUsbChunk(path, timeoutMs)
+    }
 
     override fun getChunkSize(path: String): UInt = when {
         path.isBlePath() -> chunkSizeForMtu(bleConnections[path]?.mtu ?: DEFAULT_ATT_MTU)
@@ -354,7 +371,6 @@ class JadeTransport @Inject constructor(
             )
         }
 
-    @Suppress("TooGenericExceptionCaught", "ReturnCount")
     private fun openUsbDevice(path: String): JadeTransportResult {
         return try {
             closeUsbDevice(path)
@@ -494,7 +510,6 @@ class JadeTransport @Inject constructor(
         connection.close()
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun closeUsbDevice(path: String): JadeTransportResult {
         val device = usbConnections.remove(path) ?: return ok()
         return try {
@@ -513,7 +528,6 @@ class JadeTransport @Inject constructor(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun readUsbChunk(path: String, timeoutMs: UInt): JadeTransportReadResult {
         val device = usbConnections[path]
             ?: return readFail("Device not open: '$path'", JadeTransportErrorCode.NOT_CONNECTED)
@@ -545,7 +559,6 @@ class JadeTransport @Inject constructor(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught")
     private fun writeUsbChunk(path: String, data: ByteArray): JadeTransportResult {
         val device = usbConnections[path]
             ?: return fail("Device not open: '$path'", JadeTransportErrorCode.NOT_CONNECTED)
@@ -622,7 +635,6 @@ class JadeTransport @Inject constructor(
         }
     }
 
-    @Suppress("ReturnCount")
     @SuppressLint("MissingPermission")
     private fun waitForBonding(device: BluetoothDevice, address: String): JadeTransportResult? {
         when (device.bondState) {
@@ -649,7 +661,6 @@ class JadeTransport @Inject constructor(
         return null
     }
 
-    @Suppress("ReturnCount")
     @SuppressLint("MissingPermission")
     private fun openBleDevice(path: String): JadeTransportResult {
         bleConnections[path]?.takeIf { it.isConnected && it.writeCharacteristic != null }?.let {
@@ -669,7 +680,8 @@ class JadeTransport @Inject constructor(
         waitForBonding(device, address)?.let { return it }
 
         val connectionLatch = CountDownLatch(1)
-        val gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
+        val gatt = device.connectGattDirect(context, gattCallback, BluetoothDevice.TRANSPORT_LE)
+            ?: return fail("BLE connection could not be opened", JadeTransportErrorCode.NOT_CONNECTED)
         bleConnections[path] = BleConnection(gatt = gatt, connectionLatch = connectionLatch)
 
         if (!connectionLatch.await(BLE_CONNECTION_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
@@ -690,7 +702,6 @@ class JadeTransport @Inject constructor(
         return ok()
     }
 
-    @Suppress("TooGenericExceptionCaught")
     @SuppressLint("MissingPermission")
     private fun disconnectBleDevice(path: String): JadeTransportResult {
         val connection = bleConnections[path] ?: return ok()
@@ -741,7 +752,6 @@ class JadeTransport @Inject constructor(
         }
     }
 
-    @Suppress("TooGenericExceptionCaught", "ReturnCount")
     @SuppressLint("MissingPermission")
     private fun writeBleChunk(path: String, data: ByteArray): JadeTransportResult {
         val connection = bleConnections[path]
@@ -941,6 +951,13 @@ class JadeTransport @Inject constructor(
             connection.writeStatus = status
             connection.writeLatch?.countDown()
         }
+    }
+
+    /** A closed emulator socket counts as the device going away, as a USB detach or BLE drop does. */
+    private fun onEmulatorResult(path: String, errorCode: JadeTransportErrorCode?) {
+        if (errorCode != JadeTransportErrorCode.DISCONNECTED) return
+        emulatorTransport.closeDevice(path)
+        emitExternalDisconnect(path)
     }
 
     private fun emitExternalDisconnect(path: String) {

@@ -30,6 +30,7 @@ import to.bitkit.models.BTC_SCALE
 import to.bitkit.models.BitcoinDisplayUnit
 import to.bitkit.models.ConvertedAmount
 import to.bitkit.models.FxRate
+import to.bitkit.models.PaykitExchangeRate
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.SATS_IN_BTC
 import to.bitkit.models.STUB_RATE
@@ -48,7 +49,6 @@ import kotlin.time.Clock
 import kotlin.time.ExperimentalTime
 
 @OptIn(ExperimentalTime::class)
-@Suppress("TooManyFunctions")
 @Singleton
 class CurrencyRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
@@ -111,21 +111,21 @@ class CurrencyRepo @Inject constructor(
             combine(
                 settingsStore.data.distinctUntilChanged(),
                 cacheStore.data.distinctUntilChanged()
-            ) { settings, cachedData ->
+            ) { settings, cachedData -> settings to cachedData }.collect { (settings, cachedData) ->
                 val selectedRate = cachedData.cachedRates.firstOrNull { rate ->
                     rate.quote == settings.selectedCurrency
                 }
-                _currencyState.value.copy(
-                    rates = cachedData.cachedRates.toImmutableList(),
-                    selectedCurrency = settings.selectedCurrency,
-                    displayUnit = settings.displayUnit,
-                    primaryDisplay = settings.primaryDisplay,
-                    currencySymbol = selectedRate?.currencySymbol ?: "$",
-                    error = null,
-                    hasStaleData = false
-                )
-            }.collect { newState ->
-                _currencyState.update { newState }
+                _currencyState.update {
+                    it.copy(
+                        rates = cachedData.cachedRates.toImmutableList(),
+                        selectedCurrency = settings.selectedCurrency,
+                        displayUnit = settings.displayUnit,
+                        primaryDisplay = settings.primaryDisplay,
+                        currencySymbol = selectedRate?.currencySymbol ?: "$",
+                        error = null,
+                        hasStaleData = false,
+                    )
+                }
             }
         }
     }
@@ -137,6 +137,7 @@ class CurrencyRepo @Inject constructor(
     private suspend fun refresh() {
         if (isRefreshing) return
         isRefreshing = true
+        _currencyState.update { it.copy(isRefreshing = true) }
         try {
             runSuspendCatching {
                 val fetchedRates = currencyService.fetchLatestRates()
@@ -160,6 +161,7 @@ class CurrencyRepo @Inject constructor(
             }
         } finally {
             isRefreshing = false
+            _currencyState.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -244,7 +246,8 @@ class CurrencyRepo @Inject constructor(
         val btcAmount = fiatValue.divide(BigDecimal.valueOf(rate.rate), BTC_SCALE, RoundingMode.HALF_UP)
         val satsDecimal = btcAmount.multiply(BigDecimal(SATS_IN_BTC))
         val roundedSats = satsDecimal.setScale(0, RoundingMode.HALF_UP)
-        roundedSats.toLong().toULong()
+        require(roundedSats.signum() >= 0) { "Negative sats for fiat '$fiatValue'" }
+        roundedSats.longValueExact().toULong()
     }
 
     fun convertFiatToSats(fiat: Double, currency: String?) = convertFiatToSats(BigDecimal.valueOf(fiat), currency)
@@ -273,7 +276,25 @@ data class CurrencyState(
     val displayUnit: BitcoinDisplayUnit = BitcoinDisplayUnit.MODERN,
     val primaryDisplay: PrimaryDisplay = PrimaryDisplay.BITCOIN,
     val lastSuccessfulRefresh: Long? = null,
+    val isRefreshing: Boolean = false,
 )
+
+/** The rate conversions use for the selected currency, its first, is finite and positive, so fiat amounts can show. */
+val CurrencyState.hasUsableRate: Boolean
+    get() = rates.firstOrNull { it.quote == selectedCurrency }?.rate?.let { it.isFinite() && it > 0.0 } == true
+
+/** Switching to fiat needs a usable rate, or every fiat amount would be missing. */
+val CurrencyState.canSwitchUnit: Boolean
+    get() = primaryDisplay == PrimaryDisplay.FIAT || hasUsableRate
+
+/** The unit amounts show in: bitcoin while fiat is selected without a usable rate, so they never go blank. */
+val CurrencyState.shownUnit: PrimaryDisplay
+    get() = if (primaryDisplay == PrimaryDisplay.FIAT && !hasUsableRate) PrimaryDisplay.BITCOIN else primaryDisplay
+
+val CurrencyState.paykitRate: PaykitExchangeRate?
+    get() = rates.firstOrNull {
+        it.quote == "USD"
+    }?.let { PaykitExchangeRate(it.lastPrice, it.lastUpdatedAt) }
 
 interface AmountInputHandler {
     fun convertSatsToFiatString(sats: Long): String

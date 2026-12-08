@@ -9,9 +9,13 @@ import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
 import com.synonym.bitkitcore.TxOutput
 import com.synonym.bitkitcore.getActivities
+import com.synonym.bitkitcore.getActivityById
+import com.synonym.bitkitcore.getActivityByTxId
 import com.synonym.bitkitcore.getTransactionDetails
 import com.synonym.bitkitcore.updateActivity
 import com.synonym.bitkitcore.upsertActivity
+import com.synonym.bitkitcore.upsertOnchainActivityPreservingFeeRate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -25,8 +29,11 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.async.ServiceQueue
@@ -397,7 +404,10 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             addressSearchLastUsedReceiveIndexes = mapOf("nativeSegwit" to 600),
         )
         whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
-            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u)),
+            listOf(
+                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u),
+                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u),
+            ),
         )
         whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 200, 200, 5u))
             .thenReturn(listOf(AddressDerivationInfo("server-address", 203)))
@@ -411,6 +421,100 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
             mapOf("nativeSegwit" to 600, "nativeSegwit:account:5" to 203),
             cacheData.value.addressSearchLastUsedReceiveIndexes,
         )
+        for (type in listOf(AddressType.P2PKH, AddressType.P2SH, AddressType.P2TR)) {
+            verify(lightningService, never()).addressInfosForType(eq(type), any(), any(), any(), any())
+        }
+        inOrder(lightningService) {
+            verify(lightningService).listOnchainWalletAccounts()
+            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 1600, 1, 0u)
+            verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 800, 200, 0u)
+            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 200, 200, 5u)
+        }
+    }
+
+    @Test
+    fun `loaded primaries retain selected type and change priority over companion receive`() = coreTest {
+        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
+            listOf(
+                OnchainWalletAccount(LdkAddressType.LEGACY, 0u),
+                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 5u),
+                OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u),
+            ),
+        )
+        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, true, 0, 200, 0u))
+            .thenReturn(listOf(AddressDerivationInfo("primary-change", 3)))
+        whenever(lightningService.addressInfosForType(AddressType.P2PKH, true, 0, 200, 0u))
+            .thenReturn(listOf(AddressDerivationInfo("legacy-change", 4)))
+        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 5u))
+            .thenReturn(listOf(AddressDerivationInfo("companion-receive", 5)))
+
+        receive("companion-receive", "legacy-change", "primary-change")
+
+        assertEquals("primary-change", (updates.single() as Activity.Onchain).v1.address)
+        assertEquals(mapOf("nativeSegwit" to 3), cacheData.value.addressSearchLastUsedChangeIndexes)
+        inOrder(lightningService) {
+            verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u)
+            verify(lightningService).addressInfosForType(AddressType.P2PKH, false, 0, 200, 0u)
+            verify(lightningService).addressInfosForType(AddressType.P2WPKH, true, 0, 200, 0u)
+        }
+        verify(lightningService, times(11)).addressInfosForType(any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `account listing failure preserves primary address discovery`() = coreTest {
+        whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw AppError("Unavailable") }
+        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u))
+            .thenReturn(listOf(AddressDerivationInfo("primary-receive", 8)))
+
+        receive("primary-receive")
+
+        assertEquals("primary-receive", (updates.single() as Activity.Onchain).v1.address)
+        assertEquals(mapOf("nativeSegwit" to 8), cacheData.value.addressSearchLastUsedReceiveIndexes)
+    }
+
+    @Test
+    fun `account listing cancellation does not fall back to derivation or write activity`() = coreTest {
+        whenever(lightningService.listOnchainWalletAccounts()).thenThrow(CancellationException("Cancelled"))
+        whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
+        val outputs = listOf(output("primary-receive"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+
+        assertFailsWith<CancellationException> { sut.handlePaymentEvent("received") }
+
+        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
+        assertTrue(updates.isEmpty())
+        assertTrue(cacheData.value.addressSearchLastUsedReceiveIndexes.isEmpty())
+        assertTrue(cacheData.value.addressSearchLastUsedChangeIndexes.isEmpty())
+    }
+
+    @Test
+    fun `empty loaded accounts skip derivation and the next search reads newly loaded accounts`() = coreTest {
+        whenever(lightningService.listOnchainWalletAccounts()).thenReturn(
+            emptyList(),
+            listOf(OnchainWalletAccount(LdkAddressType.NATIVE_SEGWIT, 0u)),
+        )
+        whenever(lightningService.addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u))
+            .thenReturn(listOf(AddressDerivationInfo("primary-receive", 8)))
+
+        receive("primary-receive")
+
+        assertEquals("Loading...", (updates.single() as Activity.Onchain).v1.address)
+        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
+
+        receive("primary-receive")
+
+        assertEquals("primary-receive", (updates.last() as Activity.Onchain).v1.address)
+        verify(lightningService, times(2)).listOnchainWalletAccounts()
+        verify(lightningService).addressInfosForType(AddressType.P2WPKH, false, 0, 200, 0u)
+    }
+
+    @Test
+    fun `current receiving address resolves without listing accounts`() = coreTest {
+        receive("wallet-address")
+
+        assertEquals("wallet-address", (updates.single() as Activity.Onchain).v1.address)
+        verify(lightningService, never()).listOnchainWalletAccounts()
+        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
     }
 
     @Test
@@ -463,6 +567,58 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
         assertEquals(BUYER, (updates.single() as Activity.Onchain).v1.contact)
     }
 
+    @Test
+    fun `payment sync skips contact discovery for an attributed activity`() = coreTest {
+        val original = onchain("wallet-address").copy(id = "stored-id", contact = BUYER)
+        rows = listOf(Activity.Onchain(original))
+        val outputs = listOf(output("wallet-address"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+
+        repeat(2) { sut.syncLdkNodePaymentsToActivities(listOf(payment())) }
+
+        assertEquals(2, updates.size)
+        assertTrue(updates.all { (it as Activity.Onchain).v1.contact == BUYER })
+        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(contacts, never()).contactsForAddresses(any())
+    }
+
+    @Test
+    fun `payment sync skips contact discovery for a manually detached activity`() = coreTest {
+        val original = onchain("wallet-address").copy(id = "stored-id")
+        rows = listOf(Activity.Onchain(original))
+        cacheData.value = cacheData.value.copy(
+            detachedActivityContacts = setOf(scopedActivityId(original.walletId, original.id)),
+        )
+        val outputs = listOf(output("wallet-address"))
+        details = mock { on { this.outputs }.thenReturn(outputs) }
+        sharedAddresses("wallet-address" to BUYER)
+
+        repeat(2) { sut.syncLdkNodePaymentsToActivities(listOf(payment())) }
+
+        assertEquals(2, updates.size)
+        assertTrue(updates.all { (it as Activity.Onchain).v1.contact == null })
+        verify(reservations, never()).contactPublicKeyForReservedAddress(any())
+        verify(contacts, never()).contactsForAddresses(any())
+    }
+
+    @Test
+    fun `repeated incoming payment sync does not fetch missing node transaction details`() = coreTest {
+        val txid = "ab".repeat(32)
+        val incoming = payment().copy(kind = PaymentKind.Onchain(txid, ConfirmationStatus.Unconfirmed))
+        whenever(lightningService.getTransactionDetails(txid, 0)).thenReturn(
+            LdkTransactionDetails(15_000, emptyList(), listOf(LdkTxOutput("", "", "request-address", 15_000, 0u))),
+        )
+
+        repeat(2) {
+            sut.syncLdkNodePaymentsToActivities(listOf(incoming))
+            rows = listOf(updates.last())
+        }
+
+        assertEquals(txid, (rows.single() as Activity.Onchain).v1.txId)
+        verify(lightningService, never()).getTransactionDetails(any(), any())
+        verify(lightningService, never()).addressInfosForType(any(), any(), any(), any(), any())
+    }
+
     private suspend fun receive(vararg addresses: String) {
         whenever(lightningService.listPayments()).thenReturn(listOf(payment()))
         sut.handleOnchainTransactionReceived(
@@ -510,6 +666,16 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
                     activityReads++
                     rows
                 }
+                native.`when`<Activity?> { getActivityById(any(), any()) }.thenAnswer { invocation ->
+                    rows.filterIsInstance<Activity.Onchain>().firstOrNull {
+                        it.v1.walletId == invocation.arguments[0] && it.v1.id == invocation.arguments[1]
+                    }
+                }
+                native.`when`<OnchainActivity?> { getActivityByTxId(any(), any()) }.thenAnswer { invocation ->
+                    rows.filterIsInstance<Activity.Onchain>().firstOrNull {
+                        it.v1.walletId == invocation.arguments[0] && it.v1.txId == invocation.arguments[1]
+                    }?.v1
+                }
                 native.`when`<TransactionDetails?> { getTransactionDetails(any(), any()) }.thenAnswer {
                     detailReads++
                     details
@@ -520,6 +686,10 @@ class ActivityServicePaykitContactsTest : BaseUnitTest() {
                 }
                 native.`when`<Unit> { upsertActivity(any()) }.thenAnswer {
                     updates.add(it.arguments[0] as Activity)
+                    null
+                }
+                native.`when`<Unit> { upsertOnchainActivityPreservingFeeRate(any()) }.thenAnswer {
+                    updates.add(Activity.Onchain(it.arguments[0] as OnchainActivity))
                     null
                 }
                 block()

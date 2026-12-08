@@ -17,6 +17,7 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,6 +34,9 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.synonym.bitkitcore.Activity
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.ui.components.BodyMSB
@@ -62,6 +66,7 @@ fun BoostTransactionSheet(
     viewModel: BoostTransactionViewModel = hiltViewModel(),
     onSuccess: () -> Unit,
     onFailure: () -> Unit,
+    onPending: () -> Unit,
     onMaxFee: () -> Unit,
     onMinFee: () -> Unit,
     onDismiss: () -> Unit,
@@ -69,41 +74,55 @@ fun BoostTransactionSheet(
 ) {
     val haptic = LocalHapticFeedback.current
 
-    // Setup activity when component is first created
-    LaunchedEffect(Unit) {
-        viewModel.setupActivity(item)
+    val dispatchEffect by rememberUpdatedState<(BoostTransactionEffects) -> Unit> { event ->
+        when (event) {
+            BoostTransactionEffects.OnBoostFailed -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onFailure()
+            }
+
+            BoostTransactionEffects.OnBoostPending -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onPending()
+            }
+
+            BoostTransactionEffects.OnBoostSuccess -> {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onSuccess()
+            }
+
+            BoostTransactionEffects.OnMaxFee -> {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onMaxFee()
+            }
+
+            BoostTransactionEffects.OnMinFee -> {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onMinFee()
+            }
+        }
     }
 
-    // Handle effects
-    LaunchedEffect(Unit) {
-        viewModel.boostTransactionEffect.collect { event ->
-            when (event) {
-                BoostTransactionEffects.OnBoostFailed -> {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onFailure()
-                }
-
-                BoostTransactionEffects.OnBoostSuccess -> {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onSuccess()
-                }
-
-                BoostTransactionEffects.OnMaxFee -> {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onMaxFee()
-                }
-
-                BoostTransactionEffects.OnMinFee -> {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    onMinFee()
-                }
+    LaunchedEffect(viewModel, item.v1.walletId, item.v1.txId) {
+        launch(start = CoroutineStart.UNDISPATCHED) {
+            viewModel.boostTransactionEffect.collect { event ->
+                if (viewModel.canDeliver(event, item)) dispatchEffect(event.effect)
             }
+        }
+        val origin = viewModel.setupActivity(item)
+        try {
+            awaitCancellation()
+        } finally {
+            viewModel.clearActivity(origin)
         }
     }
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
-    BottomSheet(onDismissRequest = onDismiss) {
+    BottomSheet(onDismissRequest = {
+        viewModel.clearActivity()
+        onDismiss()
+    }) {
         BoostTransactionContent(
             uiState = uiState,
             onClickEdit = viewModel::onClickEdit,
@@ -146,7 +165,7 @@ fun BoostTransactionContent(
         }
 
         BodyS(
-            text = stringResource(bodyText),
+            text = stringResource(if (uiState.publicationSlow) R.string.wallet__boost_pending_msg else bodyText),
             color = Colors.White64,
             modifier = Modifier.testTag(BoostTransactionTestTags.DESCRIPTION_TEXT)
         )
@@ -202,7 +221,7 @@ private fun DefaultModeContent(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .clickableAlpha { onClickEdit() }
+                .clickableAlpha(enabled = !uiState.feeLocked) { onClickEdit() }
                 .testTag(BoostTransactionTestTags.EDIT_FEE_ROW)
         ) {
             Image(
@@ -272,7 +291,7 @@ private fun DefaultModeContent(
         FillHeight(min = 16.dp)
 
         SwipeToConfirm(
-            text = stringResource(R.string.wallet__boost_swipe),
+            text = stringResource(if (uiState.feeLocked) R.string.common__retry else R.string.wallet__boost_swipe),
             color = Colors.Yellow,
             endIcon = R.drawable.ic_timer_alt_yellow,
             onConfirm = onSwipe,
@@ -303,7 +322,7 @@ private fun CustomModeContent(
                 icon = painterResource(R.drawable.ic_minus),
                 iconColor = Colors.Red,
                 backgroundColor = Colors.Red16,
-                enabled = uiState.decreaseEnabled,
+                enabled = uiState.decreaseEnabled && !uiState.feeLocked,
                 onClick = { onChangeAmount(false) },
                 contentDescription = stringResource(R.string.wallet__boost_decrease_fee),
                 modifier = Modifier.testTag(BoostTransactionTestTags.DECREASE_FEE_BUTTON)
@@ -347,7 +366,7 @@ private fun CustomModeContent(
                 icon = painterResource(R.drawable.ic_plus),
                 iconColor = Colors.Green,
                 backgroundColor = Colors.Green16,
-                enabled = uiState.increaseEnabled,
+                enabled = uiState.increaseEnabled && !uiState.feeLocked,
                 onClick = { onChangeAmount(true) },
                 contentDescription = stringResource(R.string.wallet__boost_increase_fee),
                 modifier = Modifier.testTag(BoostTransactionTestTags.INCREASE_FEE_BUTTON)
@@ -360,6 +379,7 @@ private fun CustomModeContent(
             text = stringResource(R.string.wallet__boost_recomended_button),
             fullWidth = false,
             onClick = onClickUseSuggestedFee,
+            enabled = !uiState.feeLocked,
             size = ButtonSize.Small,
             modifier = Modifier.testTag(BoostTransactionTestTags.USE_SUGGESTED_FEE_BUTTON)
         )
@@ -367,7 +387,7 @@ private fun CustomModeContent(
         FillHeight(min = 16.dp)
 
         SwipeToConfirm(
-            text = stringResource(R.string.wallet__boost_swipe),
+            text = stringResource(if (uiState.feeLocked) R.string.common__retry else R.string.wallet__boost_swipe),
             color = Colors.Yellow,
             endIcon = R.drawable.ic_timer_alt_yellow,
             onConfirm = onSwipe,
@@ -384,10 +404,10 @@ fun QuantityButton(
     icon: Painter,
     iconColor: Color,
     backgroundColor: Color,
+    modifier: Modifier = Modifier,
     enabled: Boolean = true,
     contentDescription: String,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
     val haptic = LocalHapticFeedback.current
 

@@ -51,10 +51,13 @@ import to.bitkit.ui.Routes
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.Caption13Up
+import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.ChannelStatusUi
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
+import to.bitkit.ui.components.GradientCircularProgressIndicator
 import to.bitkit.ui.components.LightningChannel
+import to.bitkit.ui.components.MoneyCaptionB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.SyncNodeView
@@ -101,13 +104,13 @@ fun LightningConnectionsScreen(
         onClickChannel = { channelUi ->
             navController.navigateTo(Routes.ChannelDetail(channelUi.details.channelId))
         },
+        onClickSpark = { navController.navigateTo(Routes.SparkDetail) },
         onRefresh = {
             viewModel.onPullToRefresh()
         },
     )
 }
 
-@Suppress("CyclomaticComplexMethod")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Content(
@@ -116,6 +119,7 @@ private fun Content(
     onClickAddConnection: () -> Unit = {},
     onClickExportLogs: () -> Unit = {},
     onClickChannel: (ChannelUi) -> Unit = {},
+    onClickSpark: () -> Unit = {},
     onRefresh: () -> Unit = {},
 ) {
     var showClosed by remember { mutableStateOf(false) }
@@ -139,7 +143,8 @@ private fun Content(
             }
         )
 
-        if (!uiState.isNodeRunning) {
+        val hasChannels = uiState.openChannels.isNotEmpty() || uiState.pendingConnections.isNotEmpty()
+        if (!uiState.isNodeRunning && !hasChannels) {
             SyncNodeView(modifier = Modifier.fillMaxSize())
             return@ScreenColumn
         }
@@ -149,7 +154,8 @@ private fun Content(
             onRefresh = onRefresh,
             modifier = Modifier.fillMaxSize()
         ) {
-            val isEmpty = uiState.openChannels.isEmpty() &&
+            val isEmpty = uiState.spark == null &&
+                uiState.openChannels.isEmpty() &&
                 uiState.pendingConnections.isEmpty() &&
                 uiState.closedChannels.isEmpty()
 
@@ -160,8 +166,12 @@ private fun Content(
                         .fillMaxSize()
                 ) {
                     VerticalSpacer(16.dp)
-                    LightningBalancesSection(uiState.localBalance, uiState.remoteBalance)
-                    HorizontalDivider(modifier = Modifier.padding(top = 16.dp))
+                    LightningBalancesSection(
+                        uiState.localBalance,
+                        uiState.remoteBalance,
+                        isReceivingUnlimited = uiState.isSparkReceiving
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(top = 12.dp))
 
                     EmptyStateContent(modifier = Modifier.weight(1f))
 
@@ -182,8 +192,17 @@ private fun Content(
                         .verticalScroll(rememberScrollState())
                 ) {
                     VerticalSpacer(16.dp)
-                    LightningBalancesSection(uiState.localBalance, uiState.remoteBalance)
-                    HorizontalDivider(modifier = Modifier.padding(top = 16.dp))
+                    LightningBalancesSection(
+                        uiState.localBalance,
+                        uiState.remoteBalance,
+                        isReceivingUnlimited = uiState.isSparkReceiving
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(top = 12.dp))
+
+                    if (!uiState.isNodeRunning) {
+                        VerticalSpacer(16.dp)
+                        SyncingRow()
+                    }
 
                     // Pending Channels Section
                     if (uiState.pendingConnections.isNotEmpty()) {
@@ -196,8 +215,8 @@ private fun Content(
                         )
                     }
 
-                    // Open Channels Section
-                    if (uiState.openChannels.isNotEmpty()) {
+                    // Open Channels Section, with Spark after the channels
+                    if (uiState.openChannels.isNotEmpty() || uiState.spark != null) {
                         VerticalSpacer(16.dp)
                         Caption13Up(stringResource(R.string.lightning__conn_open), color = Colors.White64)
                         ChannelList(
@@ -205,19 +224,7 @@ private fun Content(
                             channels = uiState.openChannels,
                             onClickChannel = onClickChannel,
                         )
-                    }
-
-                    // Closed & Failed Channels Section
-                    AnimatedVisibility(visible = showClosed && uiState.failedOrders.isNotEmpty()) {
-                        Column {
-                            VerticalSpacer(16.dp)
-                            Caption13Up(stringResource(R.string.lightning__conn_failed), color = Colors.White64)
-                            ChannelList(
-                                status = ChannelStatusUi.CLOSED,
-                                channels = uiState.failedOrders,
-                                onClickChannel = onClickChannel,
-                            )
-                        }
+                        uiState.spark?.let { SparkItem(spark = it, onClick = onClickSpark) }
                     }
 
                     // Closed Channels Section
@@ -234,7 +241,7 @@ private fun Content(
                     }
 
                     // Show/Hide Closed Channels Button
-                    if (uiState.failedOrders.isNotEmpty() || uiState.closedChannels.isNotEmpty()) {
+                    if (uiState.closedChannels.isNotEmpty()) {
                         VerticalSpacer(16.dp)
                         TertiaryButton(
                             text = stringResource(
@@ -253,21 +260,25 @@ private fun Content(
                     // Bottom Section
                     FillHeight()
                     VerticalSpacer(16.dp)
-                    SecondaryButton(
-                        text = stringResource(R.string.lightning__conn_button_export_logs),
-                        onClick = onClickExportLogs,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(LightningConnectionsTestTags.EXPORT_LOGS_BUTTON)
-                    )
-                    VerticalSpacer(16.dp)
-                    PrimaryButton(
-                        text = stringResource(R.string.lightning__conn_button_add),
-                        onClick = onClickAddConnection,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(LightningConnectionsTestTags.ADD_CONNECTION_BUTTON)
-                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        SecondaryButton(
+                            text = stringResource(R.string.lightning__conn_button_export_logs),
+                            onClick = onClickExportLogs,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(LightningConnectionsTestTags.EXPORT_LOGS_BUTTON)
+                        )
+                        PrimaryButton(
+                            text = stringResource(R.string.lightning__conn_button_add),
+                            onClick = onClickAddConnection,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag(LightningConnectionsTestTags.ADD_CONNECTION_BUTTON)
+                        )
+                    }
                     VerticalSpacer(16.dp)
                 }
             }
@@ -276,7 +287,7 @@ private fun Content(
 }
 
 @Composable
-private fun LightningBalancesSection(localBalance: ULong, remoteBalance: ULong) {
+private fun LightningBalancesSection(localBalance: ULong, remoteBalance: ULong, isReceivingUnlimited: Boolean = false) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -292,15 +303,23 @@ private fun LightningBalancesSection(localBalance: ULong, remoteBalance: ULong) 
             balance = remoteBalance,
             icon = R.drawable.ic_received,
             color = Colors.White,
+            // Spark receives without inbound liquidity, so no channel caps receiving.
+            valueText = stringResource(R.string.lightning__spark_receiving_unlimited).takeIf { isReceivingUnlimited },
         )
     }
 }
 
 @Composable
-private fun BalanceColumn(label: String, balance: ULong, @DrawableRes icon: Int, color: Color) {
+private fun BalanceColumn(
+    label: String,
+    balance: ULong,
+    @DrawableRes icon: Int,
+    color: Color,
+    valueText: String? = null,
+) {
     Column {
         Caption13Up(text = label, color = Colors.White64)
-        VerticalSpacer(8.dp)
+        VerticalSpacer(12.dp)
         Row(
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -310,7 +329,7 @@ private fun BalanceColumn(label: String, balance: ULong, @DrawableRes icon: Int,
                 tint = color,
                 modifier = Modifier.size(22.dp)
             )
-            Title(text = balance.toLong().formatToModernDisplay(), color = color)
+            Title(text = valueText ?: balance.toLong().formatToModernDisplay(), color = color)
         }
     }
 }
@@ -378,6 +397,97 @@ private fun ChannelItem(
         )
         VerticalSpacer(16.dp)
         HorizontalDivider()
+    }
+}
+
+@Composable
+private fun SparkItem(
+    spark: SparkUi,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickableAlpha { onClick() }
+            .testTag("SparkConnection")
+    ) {
+        VerticalSpacer(16.dp)
+        Row(
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            BodyMSB(
+                text = stringResource(R.string.lightning__spark_provider_value),
+                modifier = Modifier.weight(1f)
+            )
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = Colors.White64,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+        VerticalSpacer(8.dp)
+        LightningChannel(
+            capacity = spark.balanceSats.toLong(),
+            localBalance = spark.balanceSats.toLong(),
+            remoteBalance = 0L,
+            status = ChannelStatusUi.OPEN,
+            showReceiving = spark.isReceiving,
+            receivingUnlimited = spark.isReceiving,
+            isSpark = true,
+        )
+        VerticalSpacer(16.dp)
+        HorizontalDivider()
+    }
+}
+
+@Composable
+internal fun SparkTransactionRow(
+    title: String,
+    txid: String,
+    amountSats: ULong,
+    onOpenTx: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 12.dp)
+            .clickableAlpha { onOpenTx(txid) }
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            CaptionB(text = title)
+            CaptionB(
+                text = txid,
+                color = Colors.White64,
+                maxLines = 1,
+                overflow = TextOverflow.MiddleEllipsis,
+            )
+        }
+        MoneyCaptionB(
+            sats = amountSats.toLong(),
+            symbol = true,
+            modifier = Modifier.padding(start = 16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SyncingRow(modifier: Modifier = Modifier) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = modifier
+    ) {
+        GradientCircularProgressIndicator(modifier = Modifier.size(16.dp))
+        BodyM(
+            text = stringResource(R.string.settings__status__lightning_node__pending),
+            color = Colors.White64,
+        )
     }
 }
 
@@ -453,28 +563,8 @@ private fun Preview() {
                         ),
                     ),
                 ).toImmutableList(),
-                failedOrders = listOf(
-                    ChannelUi(
-                        name = "Connection 4",
-                        details = createChannelDetails().copy(
-                            channelId = "failed_order_1",
-                            channelValueSats = 200_000u,
-                            outboundCapacityMsat = 50_000_000u,
-                            inboundCapacityMsat = 150_000_000u,
-                            isChannelReady = false,
-                            isUsable = false,
-                        ),
-                    ),
-                    ChannelUi(
-                        name = "Connection 5",
-                        details = createChannelDetails().copy(
-                            channelId = "failed_order_2",
-                            channelValueSats = 100_000u,
-                            outboundCapacityMsat = 30_000_000u,
-                            inboundCapacityMsat = 70_000_000u,
-                        ),
-                    ),
-                ).toImmutableList()
+                spark = SparkUi(balanceSats = 580_000uL, isReceiving = true),
+                isSparkReceiving = true,
             )
         )
     }
@@ -485,7 +575,32 @@ private fun Preview() {
 private fun PreviewNodeNotRunning() {
     AppThemeSurface {
         Content(
-            uiState = LightningConnectionsUiState()
+            uiState = LightningConnectionsUiState(isNodeRunning = false)
+        )
+    }
+}
+
+@Preview
+@Composable
+private fun PreviewNodeSyncing() {
+    AppThemeSurface {
+        Content(
+            uiState = LightningConnectionsUiState(
+                localBalance = 300_000u,
+                remoteBalance = 700_000u,
+                isNodeRunning = false,
+                openChannels = listOf(
+                    ChannelUi(
+                        name = "Connection 1",
+                        details = createChannelDetails().copy(
+                            channelId = "channel_1",
+                            channelValueSats = 1_000_000u,
+                            outboundCapacityMsat = 300_000_000u,
+                            inboundCapacityMsat = 700_000_000u,
+                        ),
+                    ),
+                ).toImmutableList(),
+            )
         )
     }
 }

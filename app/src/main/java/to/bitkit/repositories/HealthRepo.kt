@@ -5,7 +5,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,7 +27,8 @@ class HealthRepo @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val connectivityRepo: ConnectivityRepo,
     private val lightningRepo: LightningRepo,
-    private val blocktankRepo: BlocktankRepo,
+    private val sparkRepo: SparkRepo,
+    private val sparkExitRepo: SparkExitRepo,
     private val cacheStore: CacheStore,
     private val clock: Clock,
 ) {
@@ -43,7 +43,6 @@ class HealthRepo @Inject constructor(
 
     init {
         collectState()
-        observePaidOrdersState()
         observeBackupStatus()
     }
 
@@ -54,8 +53,10 @@ class HealthRepo @Inject constructor(
             combine(
                 internetHealthState,
                 lightningRepo.lightningState,
-            ) { internetHealth, lightningState ->
-                computeHealthState(internetHealth, lightningState)
+                sparkRepo.state,
+                sparkExitRepo.state.map { it.record?.isActive == true },
+            ) { internetHealth, lightningState, sparkState, isSparkExiting ->
+                computeHealthState(internetHealth, lightningState, sparkState).copy(isSparkExiting = isSparkExiting)
             }.collect { newHealthState ->
                 updateState {
                     it.copy(
@@ -63,14 +64,20 @@ class HealthRepo @Inject constructor(
                         electrum = newHealthState.electrum,
                         node = newHealthState.node,
                         channels = newHealthState.channels,
+                        isLightningViaSpark = newHealthState.isLightningViaSpark,
+                        spark = newHealthState.spark,
+                        isSparkExiting = newHealthState.isSparkExiting,
                     )
                 }
             }
         }
     }
 
-    @Suppress("CyclomaticComplexMethod")
-    private fun computeHealthState(internetHealth: HealthState, lightningState: LightningState): AppHealthState {
+    private fun computeHealthState(
+        internetHealth: HealthState,
+        lightningState: LightningState,
+        sparkState: SparkState,
+    ): AppHealthState {
         val isOnline = internetHealth == HealthState.READY
         val nodeLifecycleState = lightningState.nodeLifecycleState
         val isSyncing = lightningState.isSyncingWallet
@@ -92,9 +99,21 @@ class HealthRepo @Inject constructor(
             else -> HealthState.ERROR
         }
 
+        val hasUsableChannels = lightningState.channels.any { it.isUsable }
+        val isLightningViaSpark = isOnline && !hasUsableChannels && sparkState.isUsable
+
         val channelsHealth = when {
             !isOnline -> HealthState.ERROR
+            isLightningViaSpark -> HealthState.READY
             else -> computeChannelsHealth(lightningState.channels)
+        }
+
+        val sparkHealth = when {
+            !sparkState.isSupported -> null
+            !isOnline -> HealthState.ERROR
+            sparkState.isReady -> HealthState.READY
+            sparkState.hasStartFailed -> HealthState.ERROR
+            else -> HealthState.PENDING
         }
 
         return AppHealthState(
@@ -102,6 +121,8 @@ class HealthRepo @Inject constructor(
             electrum = electrumHealth,
             node = nodeHealth,
             channels = channelsHealth,
+            isLightningViaSpark = isLightningViaSpark,
+            spark = sparkHealth,
         )
     }
 
@@ -119,24 +140,6 @@ class HealthRepo @Inject constructor(
         ConnectivityState.CONNECTED -> HealthState.READY
         ConnectivityState.CONNECTING -> HealthState.PENDING
         ConnectivityState.DISCONNECTED -> HealthState.ERROR
-    }
-
-    private fun observePaidOrdersState() {
-        repoScope.launch {
-            blocktankRepo.blocktankState.map { it.paidOrders }.distinctUntilChanged().collect { paidOrders ->
-                if (paidOrders.isNotEmpty()) {
-                    updateState { currentState ->
-                        // only override lightning connection to PENDING if it's currently ERROR
-                        val channelsStatus = when (currentState.channels) {
-                            HealthState.ERROR -> HealthState.PENDING
-                            else -> currentState.channels
-                        }
-
-                        currentState.copy(channels = channelsStatus)
-                    }
-                }
-            }
-        }
     }
 
     private fun observeBackupStatus() {
@@ -169,21 +172,7 @@ class HealthRepo @Inject constructor(
         _healthState.update { currentState ->
             val updatedState = update(currentState)
 
-            // Compute app health status from all individual states
-            val states = listOf(
-                updatedState.internet,
-                updatedState.electrum,
-                updatedState.node,
-                updatedState.backups,
-            )
-
-            val appStatus = when {
-                HealthState.ERROR in states -> HealthState.ERROR
-                HealthState.PENDING in states -> HealthState.PENDING
-                else -> HealthState.READY
-            }
-
-            updatedState.copy(app = appStatus)
+            updatedState.copy(app = updatedState.computeApp())
         }
     }
 }
@@ -193,8 +182,25 @@ data class AppHealthState(
     val electrum: HealthState = HealthState.READY,
     val node: HealthState = HealthState.READY,
     val channels: HealthState = HealthState.READY,
+    /** No channel is usable, so Spark carries Lightning payments. */
+    val isLightningViaSpark: Boolean = false,
+    /** Null where Spark is unsupported. */
+    val spark: HealthState? = null,
     val backups: HealthState = HealthState.READY,
+    /** A force transfer to savings runs, which App Status shows on Spark's row. */
+    val isSparkExiting: Boolean = false,
     val app: HealthState = HealthState.READY,
 ) {
     fun isOnline() = internet == HealthState.READY
+
+    /** The menu's status: red when any part fails, else yellow while any is pending; Spark counts where supported. */
+    internal fun computeApp(): HealthState {
+        val sparkState = spark?.let { if (isSparkExiting) HealthState.PENDING else it }
+        val states = listOfNotNull(internet, electrum, node, backups, sparkState)
+        return when {
+            HealthState.ERROR in states -> HealthState.ERROR
+            HealthState.PENDING in states -> HealthState.PENDING
+            else -> HealthState.READY
+        }
+    }
 }

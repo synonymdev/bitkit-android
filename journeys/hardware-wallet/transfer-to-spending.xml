@@ -1,10 +1,12 @@
 <journey name="Hardware Wallet Transfer To Spending">
   <description>
-    Drives the watch-only Transfer To Spending flow for a paired Trezor: Amount -> Sign With
-    Your Device -> Transaction Signed -> Processing Payment, then verifies the new transfer is
-    represented once in the hardware wallet's Core activity scope. Requires a paired Bridge
-    emulator whose native-segwit account holds spendable regtest funds and at least one older
-    hardware receive row with a distinct amount.
+    Drives the watch-only Transfer To Spending flow for a paired Trezor into Spark: Amount -> Sign With
+    Your Device -> Transaction Signed -> setting-up progress, then verifies the new transfer is
+    represented once in the hardware wallet's Core activity scope. Requires Spark connected on its
+    regtest, built with `ESPLORA_URL` on Spark's regtest chain through `scripts/spark-regtest-esplora.py` (without it the transfer opens the Transfer Unavailable sheet), and a paired Bridge emulator whose native-segwit account holds spendable regtest funds and
+    at least one older hardware receive row with a distinct amount. The hardware wallet syncs over Electrum, not
+    `ESPLORA_URL`, so fund the Trezor on the Electrum regtest (`./lsp`); its signed deposit then never reaches
+    Spark's chain, and the transfer stays in progress after the journey ends.
   </description>
   <actions>
     <action>
@@ -32,10 +34,10 @@
       Tap "Continue" (testTag "HardwareTransferAmountContinue") and wait for the fee estimate
     </action>
     <action>
-      Verify the sign screen opens (testTag "HardwareTransferSign"), titled "SIGN WITH YOUR DEVICE", showing the NETWORK FEES, SERVICE FEES, TO SPENDING and TOTAL cells, the Learn More and Advanced buttons, and the Trezor illustration
+      Verify the sign screen opens (testTag "HardwareTransferSign"), titled "SIGN WITH YOUR DEVICE", showing the NETWORK FEES, SERVICE FEES, TO SPENDING and TOTAL cells, the deposit address on one line under "ADDRESS (CONFIRM ON DEVICE)" (testTag "SpendingConfirmAddress"), cut with an ellipsis at its end, the Fast and Normal rows with Fast selected, and the angled Trezor illustration running behind the "Open Trezor Connect" button
     </action>
     <action>
-      Tap "Open Trezor Connect" (testTag "HardwareTransferOpenTrezorConnect") to create the Blocktank order. If its fee is higher than the estimate, verify the fee cells refresh and tap "Open Trezor Connect" again; otherwise signing starts immediately
+      Tap "Open Trezor Connect" (testTag "HardwareTransferOpenTrezorConnect"). If the fees rose since they were shown, verify a "Fees changed" toast, the fee cells refresh, and tap "Open Trezor Connect" again; otherwise signing starts immediately
     </action>
     <action>
       Approve the Recipient, Amount, Locktime, and Summary prompts on the Bridge emulator in order
@@ -44,13 +46,13 @@
       Verify the transaction signed screen appears (testTag "HardwareTransferSigned"), titled "TRANSACTION SIGNED", showing the same fee cells and the checkmark illustration
     </action>
     <action>
-      Wait for the screen to auto-forward and verify the Processing Payment / setting-up progress screen appears
+      Wait for the screen to auto-forward and verify the setting-up progress screen appears (testTag "LightningSettingUp")
     </action>
     <action>
       Tap "Continue Using Bitkit" and verify the app returns to the wallet home screen
     </action>
     <action>
-      Verify the recent activity list contains exactly one new blue hardware Transfer row with subtitle "From Savings", above the older blue received row
+      Verify the recent activity list contains exactly one new blue hardware Transfer row, above the older blue received row
     </action>
     <action>
       Tap the new blue Transfer row and verify its detail screen shows "TO SPENDING"

@@ -68,8 +68,9 @@ class ProfileViewModel @Inject constructor(
         _isSigningOut,
         _showAddTagSheet,
         _copiedPublicKey,
-    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey ->
-        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey)
+        pubkyRepo.restorationNeedsUpdate,
+    ) { showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, needsUpdate ->
+        ProfileControls(showSignOutDialog, isSigningOut, showAddTagSheet, copiedPublicKey, needsUpdate)
     }
 
     init {
@@ -92,7 +93,7 @@ class ProfileViewModel @Inject constructor(
             publicKey = pubkyRepo.publicKey.value,
             isLoading = pubkyRepo.isLoadingProfile.value || pubkyRepo.isRestoringSession.value || _isRefreshing.value,
             cachedProfile = pubkyRepo.cachedProfile.value,
-            controls = ProfileControls(),
+            controls = ProfileControls(needsUpdate = pubkyRepo.restorationNeedsUpdate.value),
         ),
     )
 
@@ -218,6 +219,7 @@ class ProfileViewModel @Inject constructor(
         isSigningOut = controls.isSigningOut,
         showAddTagSheet = controls.showAddTagSheet,
         copiedPublicKey = controls.copiedPublicKey,
+        needsUpdate = controls.needsUpdate,
     )
 
     private fun updateTags(
@@ -226,7 +228,8 @@ class ProfileViewModel @Inject constructor(
     ) {
         viewModelScope.launch {
             tagUpdateMutex.withLock {
-                val profile = pubkyRepo.profile.value ?: return@withLock
+                val editBase = pubkyRepo.profileEditBase()
+                val profile = editBase.profile ?: return@withLock
                 val tags = transform(profile.tags)
                 if (tags == profile.tags) {
                     onSuccess()
@@ -239,6 +242,7 @@ class ProfileViewModel @Inject constructor(
                     links = profile.links,
                     tags = tags,
                     imageUrl = profile.imageUrl,
+                    editBase = editBase,
                 ).onSuccess {
                     onSuccess()
                 }.onFailure {
@@ -246,7 +250,7 @@ class ProfileViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__edit_save_error),
-                        description = it.message,
+                        description = it.profileSaveErrorText(context),
                     )
                 }
             }
@@ -265,6 +269,7 @@ data class ProfileUiState(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
+    val needsUpdate: Boolean = false,
 )
 
 private data class ProfileControls(
@@ -272,6 +277,7 @@ private data class ProfileControls(
     val isSigningOut: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val copiedPublicKey: String? = null,
+    val needsUpdate: Boolean = false,
 )
 
 sealed interface ProfileEffect {

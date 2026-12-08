@@ -22,7 +22,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
-@Suppress("TooManyFunctions")
 @Singleton
 class VssBackupClientLdk @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -63,6 +62,7 @@ class VssBackupClientLdk @Inject constructor(
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = Env.lnurlAuthServerUrl,
+                        keyDomain = Env.lnurlAuthKeyDomain,
                     )
                     gate.complete(Unit)
                     Logger.info("VSS LDK client setup", context = TAG)

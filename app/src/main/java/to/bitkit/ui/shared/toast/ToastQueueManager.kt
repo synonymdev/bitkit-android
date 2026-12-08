@@ -37,19 +37,22 @@ class ToastQueueManager(private val scope: CoroutineScope) {
     private var isPaused = false
 
     /**
-     * Add toast to queue. If queue is full, drops oldest.
+     * Add toast to queue. If queue is full, drops oldest. A shown or queued loading toast returns after the new one,
+     * and a shown toast that is not interruptible stays until it hides. A queued toast is replaced by a new one with
+     * the same key, as it would have been on screen. A toast that is not interruptible and already shown or queued is
+     * not added again.
      */
     fun enqueue(toast: Toast) {
+        if (!toast.interruptible && (toast == _currentToast.value || toast in _queue.value)) return
+        val isCurrentInterruptible = _currentToast.value?.interruptible != false
+        val interruptedLoading = _currentToast.value?.takeIf { it.isLoading && isCurrentInterruptible }
         _queue.update { current ->
-            val newQueue = if (current.size >= MAX_QUEUE_SIZE) {
-                // Drop oldest (first item) when queue full
-                current.drop(1) + toast
-            } else {
-                current + toast
-            }
-            newQueue
+            val (loading, others) = current.partition { it.isLoading }
+            // Drop oldest when queue full
+            val waiting = others.filterNot { it.replaceKey != null && it.replaceKey == toast.replaceKey }
+            (waiting + toast + loading + listOfNotNull(interruptedLoading)).takeLast(MAX_QUEUE_SIZE)
         }
-        dismissCurrentToast()
+        if (isCurrentInterruptible) dismissCurrentToast()
     }
 
     /**
@@ -61,6 +64,14 @@ class ToastQueueManager(private val scope: CoroutineScope) {
         isPaused = false
         // Check if there are more toasts waiting and show next one
         showNextToastIfAvailable()
+    }
+
+    /**
+     * Hide the given toast, if shown or still queued, and leave any other toast in place.
+     */
+    fun dismiss(toast: Toast) {
+        if (_currentToast.value === toast) return dismissCurrentToast()
+        _queue.update { queue -> queue.filterNot { it === toast } }
     }
 
     /**

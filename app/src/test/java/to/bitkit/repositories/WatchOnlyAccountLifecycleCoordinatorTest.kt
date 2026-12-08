@@ -29,6 +29,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.services.LightningService
 import to.bitkit.services.WatchOnlyAccountLifecycleCoordinator
+import to.bitkit.services.WatchOnlyAccountXpubDeriver
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.LoggerLdk
 import java.util.concurrent.CountDownLatch
@@ -99,7 +100,8 @@ class WatchOnlyAccountLifecycleCoordinatorTest : BaseUnitTest() {
         assertTrue(tracked.get())
         assertTrue(storedAccounts.single().isTrackingEnabled)
         assertEquals(WatchOnlyAccountSetupState.Authorizing, storedAccounts.single().setupState)
-        assertEquals(2, loadCount.get())
+        // The authorization's read, the reconciliation's plan, and its check before loading the account.
+        assertEquals(3, loadCount.get())
         verify(node, never()).removeOnchainWalletAccount(AddressType.NATIVE_SEGWIT, 1u)
     }
 
@@ -175,6 +177,7 @@ class WatchOnlyAccountLifecycleCoordinatorTest : BaseUnitTest() {
         lightningService,
         coordinator,
         mock<WatchOnlyAccountXpubSerializer>(),
+        mock<WatchOnlyAccountXpubDeriver>(),
     )
 
     private fun account() = WatchOnlyAccountRecord(

@@ -21,9 +21,11 @@ data class WalletBackupV1(
     val createdAt: Long,
     val transfers: List<TransferEntity>,
     val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
+    val publicPaykitLegacyAddresses: List<String>? = null,
     val paykitSdkBackupState: String? = null,
     val watchOnlyAccounts: List<WatchOnlyAccountRecord>? = null,
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
+    val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
 )
 
@@ -37,11 +39,37 @@ data class MetadataBackupV1(
     val pubkyContactProfileOverrides: Map<String, PubkyProfileData>? = null,
     /** User-set hardware wallet names, keyed by wallet id. Null in envelopes written before this field. */
     val hwWalletNames: Map<String, String>? = null,
+    /**
+     * The earlier Spark exit addresses each wallet watches, keyed `{network}/wallet{n}` like the cache's
+     * `sparkExitNextFundingIndexes`. Null in envelopes written before this field.
+     */
+    val sparkExitEarlierAddresses: Map<String, List<SparkExitEarlierAddressBackupV1>>? = null,
+)
+
+/**
+ * The main wallet's tag rows of a metadata backup, as `walletId/paymentId`: a row counts once it holds a non-blank tag.
+ * Hardware wallet tags travel in the metadata backup itself and never in the activity backup, so none is held for it.
+ */
+fun List<PreActivityMetadata>.tagRowIds(): Set<String> =
+    filter { row -> row.walletId == WalletScope.default && row.tags.any { it.isNotBlank() } }
+        .mapTo(mutableSetOf()) { "${it.walletId}/${it.paymentId}" }
+
+/**
+ * An earlier Spark exit address as both apps back it up. [kind] is `keptChange` or `cancelledFunding`; a reader skips
+ * one it does not know. What the address holds is read again from the chain.
+ */
+@Serializable
+data class SparkExitEarlierAddressBackupV1(
+    val address: String,
+    val path: String,
+    val kind: String,
+    val atMillis: Long,
 )
 
 @Serializable
 data class PubkySessionBackupV1(
-    val kind: PubkySessionBackupKind,
+    /** Null when bitkit-ios wrote a kind it no longer restores, which it then encodes as `{}`. */
+    val kind: PubkySessionBackupKind? = null,
 )
 
 @Serializable
@@ -84,4 +112,16 @@ data class WidgetsBackupV1(
     val version: Int = 1,
     val createdAt: Long,
     val widgets: WidgetsData,
+)
+
+/**
+ * The Spark wallet's unilateral exit data, as the SDK exports it, kept so a wallet restored on another device can
+ * still exit on-chain while the Spark operators are unreachable.
+ */
+@Serializable
+data class SparkExitBackupV1(
+    val version: Int = 1,
+    val createdAt: Long,
+    val network: String,
+    val exitState: String,
 )

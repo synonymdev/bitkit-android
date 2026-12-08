@@ -23,6 +23,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import dagger.hilt.android.testing.HiltAndroidRule
 import dagger.hilt.android.testing.HiltAndroidTest
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -30,6 +31,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.test.annotations.ComposeUi
 import to.bitkit.ui.LocalSettingsViewModel
@@ -37,6 +39,8 @@ import to.bitkit.ui.sheets.SendRoute
 import to.bitkit.ui.sheets.navigateToCoinSelection
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.SendEvent
+import to.bitkit.viewmodels.SendFundingOption
+import to.bitkit.viewmodels.SendFundingSource
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.SettingsViewModel
@@ -53,10 +57,16 @@ class SendConfirmNavigationTest {
     val composeTestRule = createComposeRule()
 
     @Inject lateinit var settingsStore: SettingsStore
+
     @Inject lateinit var widgetsStore: WidgetsStore
+
     @Inject lateinit var pubkyRepo: PubkyRepo
+
     @Inject lateinit var contactPaymentSettingsRepo: ContactPaymentSettingsRepo
+
     @Inject lateinit var widgetsRepo: WidgetsRepo
+
+    @Inject lateinit var usdtPreferences: UsdtPreferencesRepo
 
     @Before
     fun setup() {
@@ -66,7 +76,15 @@ class SendConfirmNavigationTest {
     @Test
     fun pickerBackReenablesSwipeButPendingPaymentKeepsFundingLocked() {
         val state = mutableStateOf(
-            SendUiState(amount = 1_000u, isAmountInputValid = true, canSwitchFundingSource = true),
+            SendUiState(
+                amount = 1_000u,
+                isAmountInputValid = true,
+                canSwitchFundingSource = true,
+                fundingOptions = persistentListOf(
+                    SendFundingOption(SendFundingSource.Savings, enabled = true),
+                    SendFundingOption(SendFundingSource.Spending, enabled = true),
+                ),
+            ),
         )
         var swipes = 0
         var fundingSwitches = 0
@@ -74,7 +92,15 @@ class SendConfirmNavigationTest {
         composeTestRule.setContent {
             val context = LocalContext.current
             val settings = viewModel {
-                SettingsViewModel(context, settingsStore, pubkyRepo, contactPaymentSettingsRepo, widgetsStore, widgetsRepo)
+                SettingsViewModel(
+                    context,
+                    settingsStore,
+                    pubkyRepo,
+                    contactPaymentSettingsRepo,
+                    widgetsStore,
+                    widgetsRepo,
+                    usdtPreferences
+                )
             }
             AppThemeSurface {
                 CompositionLocalProvider(
@@ -95,7 +121,7 @@ class SendConfirmNavigationTest {
                                     if (event == SendEvent.SwipeToPay) {
                                         swipes++
                                         if (!holdConfirmation) navController.navigateToCoinSelection()
-                                    } else if (event == SendEvent.PaymentMethodSwitch) {
+                                    } else if (event is SendEvent.PaymentMethodSelect) {
                                         fundingSwitches++
                                     } else {
                                         error("Unexpected send event: $event")
@@ -119,7 +145,7 @@ class SendConfirmNavigationTest {
 
         composeTestRule.onNodeWithTag("SendConfirmToggleDetails").performClick()
         repeat(3) { index ->
-            composeTestRule.onNodeWithTag("SendConfirmAssetButton").assertHasClickAction()
+            composeTestRule.onNodeWithTag("AssetButton-switch").assertHasClickAction()
             swipeToConfirm()
             composeTestRule.waitUntil(5_000) {
                 composeTestRule.onAllNodesWithTag("coin_selection_screen").fetchSemanticsNodes().isNotEmpty()
@@ -133,9 +159,9 @@ class SendConfirmNavigationTest {
         composeTestRule.runOnIdle { holdConfirmation = true }
         swipeToConfirm()
         composeTestRule.waitUntil(5_000) { swipes == 4 }
-        composeTestRule.onNodeWithTag("SendConfirmAssetButton").assertHasNoClickAction().performTouchInput { click() }
+        composeTestRule.onNodeWithTag("AssetButton-switch").assertHasNoClickAction().performTouchInput { click() }
         composeTestRule.runOnIdle { state.value = state.value.copy(payMethod = SendMethod.LIGHTNING) }
-        composeTestRule.onNodeWithTag("SendConfirmAssetButton").assertHasNoClickAction().performTouchInput { click() }
+        composeTestRule.onNodeWithTag("AssetButton-switch").assertHasNoClickAction().performTouchInput { click() }
         swipeToConfirm()
         composeTestRule.runOnIdle {
             assertEquals(4, swipes)

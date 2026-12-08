@@ -1,16 +1,20 @@
 package to.bitkit.services
 
+import android.os.Process
+import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -30,34 +34,46 @@ import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.CoinSelectionAlgorithm
 import org.lightningdevkit.ldknode.Config
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.ElectrumSyncConfig
+import org.lightningdevkit.ldknode.EsploraSyncConfig
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.FeeRate
 import org.lightningdevkit.ldknode.KeychainKind
+import org.lightningdevkit.ldknode.LightningBalance
+import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
+import org.lightningdevkit.ldknode.OnchainSendResult
 import org.lightningdevkit.ldknode.OnchainWalletAccount
 import org.lightningdevkit.ldknode.OnchainWalletAccountConfig
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentId
+import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PeerDetails
+import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.lightningdevkit.ldknode.PublicKey
+import org.lightningdevkit.ldknode.RouteParametersConfig
 import org.lightningdevkit.ldknode.ScoringFeeParameters
 import org.lightningdevkit.ldknode.SpendableUtxo
+import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.Txid
 import org.lightningdevkit.ldknode.defaultConfig
+import to.bitkit.App
 import to.bitkit.async.BaseCoroutineScope
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.data.withRequiredNativeSegwitMonitoring
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
+import to.bitkit.ext.counterpartyNodeId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.uByteList
 import to.bitkit.ext.uri
@@ -68,6 +84,14 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.repositories.OnchainPreparedReceipt
+import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.OnchainSendInput
+import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.PreparedOnchainSend
+import to.bitkit.repositories.PreparedOnchainSendRefused
+import to.bitkit.repositories.releaseInputSets
+import to.bitkit.repositories.releaseOutbids
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.LdkLogWriter
@@ -76,6 +100,7 @@ import to.bitkit.utils.LoggerLdk
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.jsonLogOf
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.AbstractCoroutineContextElement
@@ -84,15 +109,64 @@ import kotlin.coroutines.cancellation.CancellationException
 import kotlin.io.path.Path
 import kotlin.time.Clock
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
+import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 
 typealias NodeEventHandler = suspend (Event) -> Unit
 
 /** Tags the event-listener coroutine so a handler-triggered stop can skip joining its own job. */
 private class EventListenerContext : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<EventListenerContext>
+}
+
+/**
+ * Builds the node config. LSP peers are not trusted for zero-conf channels or to broadcast our force
+ * closes: Blocktank no longer serves channels, so our node must broadcast and fee-bump its own closes.
+ *
+ * It loads no Paykit Server account: each adds about 2 s to the build, so `WatchOnlyAccountsWorker` loads them into
+ * the running node instead.
+ */
+internal fun nodeConfig(
+    base: Config,
+    storageDirPath: String,
+): Config = base.copy(
+    storageDirPath = storageDirPath,
+    network = Env.network,
+    trustedPeers0conf = emptyList(),
+    anchorChannelsConfig = AnchorChannelsConfig(
+        trustedPeersNoReserve = emptyList(),
+        perChannelReserveSats = 1u,
+    ),
+    probingLiquidityLimitMultiplier = 1uL,
+    includeUntrustedPendingInSpendable = true,
+    onchainWalletAccounts = emptyList(),
+)
+
+/** Returns the stored peers with no channel and no claimable balance, or none while any sweep is pending. */
+internal fun idlePeerIds(
+    peers: List<PeerDetails>,
+    channels: List<ChannelDetails>,
+    lightningBalances: List<LightningBalance>,
+    pendingSweeps: List<PendingSweepBalance>,
+): List<String> {
+    if (pendingSweeps.isNotEmpty()) return emptyList()
+    val busyPeerIds = channels.map { it.counterpartyNodeId }.toSet() +
+        lightningBalances.map { it.counterpartyNodeId() }
+    return peers.filter { it.isPersisted && it.nodeId !in busyPeerIds }.map { it.nodeId }
+}
+
+/** Returns the [lspPeers] that are stored channel peers saved under another address. */
+internal fun movedPeers(
+    peers: List<PeerDetails>,
+    channels: List<ChannelDetails>,
+    lspPeers: List<PeerDetails>,
+): List<PeerDetails> {
+    val channelPeerIds = channels.map { it.counterpartyNodeId }.toSet()
+    val stored = peers.filter { it.isPersisted && it.nodeId in channelPeerIds }.associate { it.nodeId to it.address }
+    return lspPeers.filter { stored[it.nodeId] != null && stored[it.nodeId] != it.address }
 }
 
 internal fun enabledOnchainWalletAccountConfigs(
@@ -117,6 +191,10 @@ internal fun enabledOnchainWalletAccountConfigs(
         )
     }
 
+/** Whether ldk-node rejected a Paykit Server account's xpub for this seed, which no retry can fix. */
+internal fun Throwable.isRejectedPaykitServerAccount(): Boolean =
+    generateSequence(this) { it.cause }.any { it is NodeException.InvalidSeedBytes }
+
 internal fun LdkAddressType.toBitkitAddressType(): AddressType = when (this) {
     LdkAddressType.LEGACY -> AddressType.P2PKH
     LdkAddressType.NESTED_SEGWIT -> AddressType.P2SH
@@ -132,7 +210,6 @@ data class AddressDerivationInfo(
     val index: Int,
 )
 
-@Suppress("LargeClass", "LongParameterList", "TooManyFunctions")
 @Singleton
 class LightningService internal constructor(
     private val bgDispatcher: CoroutineDispatcher,
@@ -144,12 +221,27 @@ class LightningService internal constructor(
     private val loggerLdk: LoggerLdk,
     private val watchOnlyAccountLifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
     private val ldkQueue: CoroutineContext,
+    private val onchainFeeRateFactory: (ULong) -> FeeRate = { FeeRate.fromSatPerVbUnchecked(it) },
     private val clock: Clock = Clock.System,
+    private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
+    private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
 ) : BaseCoroutineScope(bgDispatcher, TAG) {
 
     companion object {
         private const val TAG = "LightningService"
+        private const val RELEASE_FEE_ATTEMPTS = 4
+
+        /** A small fixed payment to a new wallet address; the rest returns as change, which pays the fee. */
+        private const val RELEASE_AMOUNT_SATS = 1_000uL
         private const val NODE_ID_PREVIEW_LEN = 20
+
+        /** Paykit Server accounts and other extra wallets sync on their own, less often than the wallet. */
+        private const val ADDITIONAL_WALLET_SYNC_INTERVAL_SECS = 60uL
+
+        /** LDK's defaults for route parameters, kept when only the routing fee is capped. */
+        private const val DEFAULT_MAX_TOTAL_CLTV_EXPIRY_DELTA = 1008u
+        private const val DEFAULT_MAX_PATH_COUNT: UByte = 10u
+        private const val DEFAULT_MAX_CHANNEL_SATURATION_POWER_OF_HALF: UByte = 2u
 
         private const val SCORING_BASE_PENALTY_MSAT = 40_000uL
         private const val SCORING_LIQUIDITY_PENALTY_MULTIPLIER_MSAT = 10_000uL
@@ -165,6 +257,9 @@ class LightningService internal constructor(
          * drain still gates, but bounded so a stuck free_node cannot permanently block rebuilds.
          */
         private val NODE_RELEASE_GATE_TIMEOUT = 90.seconds
+
+        /** Time given to the async log writer to persist the exit reason before the process is killed. */
+        private val EXIT_LOG_FLUSH_DELAY = 500.milliseconds
 
         private val DEFAULT_SCORING_FEE_PARAMETERS = ScoringFeeParameters(
             basePenaltyMsat = 1_024uL,
@@ -207,6 +302,10 @@ class LightningService internal constructor(
     @Volatile
     var node: Node? = null
 
+    /** Whether a start was tried on [node], which one that is only built has not had. */
+    @Volatile
+    private var isStartTried = false
+
     @Volatile
     var currentWalletIndex: Int = 0
         private set
@@ -214,73 +313,80 @@ class LightningService internal constructor(
     private val _syncStatusChanged = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val syncStatusChanged: SharedFlow<Unit> = _syncStatusChanged.asSharedFlow()
 
-    private var trustedPeers: List<PeerDetails> = emptyList()
-
     private var listenerJob: Job? = null
+
+    // The Electrum server the node being built syncs from; published to Env once that node starts.
+    @Volatile
+    @VisibleForTesting
+    internal var chainElectrumUrl: String? = null
 
     // Release of the previous node's rust handle (free_node). Rebuild and destructive storage work
     // wait on this so a new node never touches storage the old one is still draining.
     @Volatile
     private var releaseJob: Job? = null
 
+    // Watches the current node's ldk-node logs for tracked tasks left detached by a timed-out stop.
+    @Volatile
+    internal var runtimeMonitor = NodeRuntimeMonitor()
+
     suspend fun setup(
         walletIndex: Int,
         customServerUrl: String? = null,
         customRgsServerUrl: String? = null,
-        trustedPeers: List<PeerDetails>? = null,
         channelMigration: ChannelDataMigration? = null,
     ) {
         awaitNodeRelease()
         Logger.debug("Building node…", context = TAG)
 
-        val config = config(walletIndex, trustedPeers)
+        val config = config(walletIndex)
+        val monitor = NodeRuntimeMonitor()
         val builtNode = build(
             walletIndex,
             customServerUrl,
             customRgsServerUrl,
             config,
+            monitor,
             channelMigration,
         )
         currentWalletIndex = walletIndex
+        runtimeMonitor = monitor
+        isStartTried = false
         node = builtNode
 
         Logger.info("LDK node setup", context = TAG)
     }
 
-    private suspend fun config(
-        walletIndex: Int,
-        trustedPeers: List<PeerDetails>?,
-    ): Config {
+    private suspend fun config(walletIndex: Int): Config {
         val dirPath = Env.ldkStoragePath(walletIndex)
 
-        this.trustedPeers = trustedPeers?.takeIf { it.isNotEmpty() } ?: Env.trustedLnPeers.also {
-            Logger.warn("Missing trusted peers from LSP, falling back to preconfigured env peers", context = TAG)
-        }
-
-        val trustedPeerNodeIds = this.trustedPeers.map { it.nodeId }
-
-        return defaultConfig().copy(
-            storageDirPath = dirPath,
-            network = Env.network,
-            trustedPeers0conf = trustedPeerNodeIds,
-            anchorChannelsConfig = AnchorChannelsConfig(
-                trustedPeersNoReserve = trustedPeerNodeIds,
-                perChannelReserveSats = 1u,
-            ),
-            probingLiquidityLimitMultiplier = 1uL,
-            includeUntrustedPendingInSpendable = true,
-            onchainWalletAccounts = enabledOnchainWalletAccountConfigs(watchOnlyAccountStore.load(), walletIndex),
-        )
+        return nodeConfig(base = defaultConfig(), storageDirPath = dirPath)
     }
 
-    @Suppress("ForbiddenComment", "LongMethod")
+    @Suppress("ForbiddenComment")
     private suspend fun build(
         walletIndex: Int,
         customServerUrl: String?,
         customRgsServerUrl: String?,
         config: Config,
+        runtimeMonitor: NodeRuntimeMonitor,
         channelMigration: ChannelDataMigration? = null,
     ): Node = ServiceQueue.LDK.background(ldkQueue) {
+        try {
+            buildNode(walletIndex, customServerUrl, customRgsServerUrl, config, runtimeMonitor, channelMigration)
+        } catch (e: BuildException) {
+            throw LdkError(e)
+        }
+    }
+
+    @Suppress("ForbiddenComment")
+    private suspend fun buildNode(
+        walletIndex: Int,
+        customServerUrl: String?,
+        customRgsServerUrl: String?,
+        config: Config,
+        runtimeMonitor: NodeRuntimeMonitor,
+        channelMigration: ChannelDataMigration?,
+    ): Node {
         val storedSettings = settingsStore.data.first()
         val settings = storedSettings.withRequiredNativeSegwitMonitoring()
         if (settings != storedSettings) {
@@ -294,7 +400,7 @@ class LightningService internal constructor(
             .map { it.toLdkAddressType() }
 
         val builder = Builder.fromConfig(config).apply {
-            setCustomLogger(LdkLogWriter())
+            setCustomLogger(LdkLogWriter(onRecord = runtimeMonitor::onLog))
             configureChainSource(customServerUrl)
             configureGossipSource(customRgsServerUrl)
             configureScorerSource()
@@ -321,9 +427,11 @@ class LightningService internal constructor(
             val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
             val vssUrl = Env.vssServerUrl
             val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
+            val lnurlAuthKeyDomain = Env.lnurlAuthKeyDomain
             val fixedHeaders = emptyMap<String, String>()
             Logger.verbose(
-                "Building node with \n\t vssUrl: '$vssUrl'\n\t lnurlAuthServerUrl: '$lnurlAuthServerUrl'",
+                "Building node with \n\t vssUrl: '$vssUrl'\n\t lnurlAuthServerUrl: '$lnurlAuthServerUrl'" +
+                    "\n\t keyDomain: '${lnurlAuthKeyDomain.orEmpty()}'",
                 context = TAG,
             )
 
@@ -331,9 +439,16 @@ class LightningService internal constructor(
                 throw ServiceError.VssAuthRequired()
             }
 
-            builder.buildWithVssStore(vssUrl, vssStoreId, lnurlAuthServerUrl, fixedHeaders)
-        } catch (e: BuildException) {
-            throw LdkError(e)
+            if (lnurlAuthKeyDomain != null) {
+                return builder.buildWithVssStoreAndLnurlAuthKeyDomain(
+                    vssUrl,
+                    vssStoreId,
+                    lnurlAuthServerUrl,
+                    lnurlAuthKeyDomain,
+                    fixedHeaders,
+                )
+            }
+            return builder.buildWithVssStore(vssUrl, vssStoreId, lnurlAuthServerUrl, fixedHeaders)
         } finally {
             // TODO: cleanup sensitive data after implementing a `SecureString` value holder for Keychain return values
         }
@@ -357,8 +472,25 @@ class LightningService internal constructor(
     }
 
     private suspend fun Builder.configureChainSource(customServerUrl: String? = null) {
+        Env.regtestEsploraUrl?.let { esploraUrl ->
+            Logger.info("Using onchain source Esplora url: '$esploraUrl'", context = TAG)
+            chainElectrumUrl = null
+            setChainSourceEsplora(
+                serverUrl = esploraUrl,
+                config = EsploraSyncConfig(
+                    BackgroundSyncConfig(
+                        onchainWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
+                        lightningWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
+                        feeRateCacheUpdateIntervalSecs = Env.walletSyncIntervalSecs,
+                        additionalWalletSyncIntervalSecs = ADDITIONAL_WALLET_SYNC_INTERVAL_SECS,
+                    ),
+                ),
+            )
+            return
+        }
         val serverUrl = customServerUrl ?: settingsStore.data.first().electrumServer
         Logger.info("Using onchain source Electrum Sever url: $serverUrl", context = TAG)
+        chainElectrumUrl = serverUrl
         setChainSourceElectrum(
             serverUrl = serverUrl,
             config = ElectrumSyncConfig(
@@ -366,6 +498,7 @@ class LightningService internal constructor(
                     onchainWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                     lightningWalletSyncIntervalSecs = Env.walletSyncIntervalSecs,
                     feeRateCacheUpdateIntervalSecs = Env.walletSyncIntervalSecs,
+                    additionalWalletSyncIntervalSecs = ADDITIONAL_WALLET_SYNC_INTERVAL_SECS,
                 ),
                 connectionTimeoutSecs = Env.walletSyncTimeoutSecs,
                 additionalWalletFullScanBatchSize = 100u,
@@ -382,12 +515,14 @@ class LightningService internal constructor(
         ServiceQueue.LDK.background(ldkQueue) {
             try {
                 node.start()
+                // Published before the queue returns, so a start whose caller was cancelled still shows it.
+                Env.activeElectrumServerUrl.update { chainElectrumUrl }
             } catch (e: NodeException) {
                 throw LdkError(e)
+            } finally {
+                isStartTried = true
             }
         }
-
-        reconcileWatchOnlyAccountsBestEffort()
 
         // start event listener after node started
         onEvent?.let { eventHandler ->
@@ -411,70 +546,120 @@ class LightningService internal constructor(
         Logger.info("Node started", context = TAG)
     }
 
-    private suspend fun reconcileWatchOnlyAccountsBestEffort() {
-        runSuspendCatching {
-            reconcileWatchOnlyAccounts()
-        }.onFailure { error ->
-            Logger.error("Failed to reconcile Paykit Server accounts during startup", error, context = TAG)
+    /**
+     * Loads the current wallet's Paykit Server accounts into the running node and unloads the ones it no longer wants.
+     * Each account loads in its own LDK queue hop and lock hold: one takes about 2 s, and sends and Pubky auth
+     * approvals must not wait behind all of them. Returns false when no node ran or it stopped before the accounts
+     * loaded.
+     */
+    suspend fun reconcileWatchOnlyAccounts(syncAfterReconcile: Boolean = true): Boolean {
+        val node = node ?: return false
+        val configs = runSuspendCatching {
+            watchOnlyAccountLifecycleCoordinator.withLock { unloadUnwantedWatchOnlyAccounts(node) }
+        }.onFailure {
+            Logger.error("Failed to unload Paykit Server accounts", it, context = TAG)
+        }.getOrThrow() ?: return false
+
+        // One account the node rejects must not keep the others from loading. A transient failure is rethrown ahead of
+        // a rejected xpub so the caller retries it.
+        val failures = mutableListOf<Throwable>()
+        for (config in configs) {
+            val isLoaded = runSuspendCatching { loadWatchOnlyAccount(node, config) }
+                .onFailure {
+                    Logger.error("Failed to load Paykit Server account '${config.accountIndex}'", it, context = TAG)
+                    failures += it
+                }
+                .getOrDefault(true)
+            // The node was stopped or replaced; nothing more loads into it.
+            if (!isLoaded) return false
         }
-    }
+        val retryable = failures.firstOrNull { !it.isRejectedPaykitServerAccount() }
+        (retryable ?: failures.firstOrNull())?.let { throw it }
 
-    suspend fun reconcileWatchOnlyAccounts(syncAfterReconcile: Boolean = true) {
-        watchOnlyAccountLifecycleCoordinator.withLock {
-            val node = node ?: return@withLock
-            val reconciliationState = watchOnlyAccountStore.loadReconciliationState()
-            val walletRecords = reconciliationState.accounts.filter { it.walletIndex == currentWalletIndex }
-            val accountsPendingRemoval = reconciliationState.accountsPendingRemoval.filter {
-                it.walletIndex == currentWalletIndex
-            }
-            val desiredConfigs = enabledOnchainWalletAccountConfigs(walletRecords, currentWalletIndex)
-
+        if (syncAfterReconcile && configs.isNotEmpty()) {
             ServiceQueue.LDK.background(ldkQueue) {
-                val trackedAccounts = node.listOnchainWalletAccounts()
-                val managedKeys = (walletRecords + accountsPendingRemoval).mapNotNull { record ->
-                    when (record.addressType) {
-                        WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE ->
-                            accountKey(LdkAddressType.NATIVE_SEGWIT, record.accountIndex.toUInt())
-                        else -> null
-                    }
-                }.toSet()
-                val desiredKeys = desiredConfigs.map { accountKey(it.addressType, it.accountIndex) }.toSet()
-
-                trackedAccounts.forEach { trackedAccount ->
-                    val key = accountKey(trackedAccount.addressType, trackedAccount.accountIndex)
-                    if (key in managedKeys && key !in desiredKeys) {
-                        node.removeOnchainWalletAccount(trackedAccount.addressType, trackedAccount.accountIndex)
-                    }
-                }
-
-                desiredConfigs.forEach { config ->
-                    val isTracked = trackedAccounts.any {
-                        it.addressType == config.addressType && it.accountIndex == config.accountIndex
-                    }
-                    if (!isTracked) {
-                        node.addOnchainWalletAccount(config.addressType, config.accountIndex, config.xpub)
-                    }
-                    node.onchainPayment().revealReceiveAddressesToAccount(
-                        config.addressType,
-                        config.accountIndex,
-                        WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
-                    )
-                }
-
-                if (syncAfterReconcile && desiredConfigs.isNotEmpty() && node.status().isRunning) {
-                    node.syncWallets()
-                }
-            }
-            if (accountsPendingRemoval.isNotEmpty()) {
-                watchOnlyAccountStore.completeReconciliation(currentWalletIndex)
+                if (this@LightningService.node === node && node.status().isRunning) node.syncWallets()
             }
         }
+        return true
     }
+
+    /**
+     * Whether the current wallet tracks any Paykit Server account or has one pending removal, which the node loads or
+     * unloads after start. Reads under the
+     * lifecycle lock so an approval that began before the node ran has saved its tracking first.
+     */
+    suspend fun hasTrackedWatchOnlyAccounts(): Boolean = watchOnlyAccountLifecycleCoordinator.withLock {
+        val walletIndex = currentWalletIndex
+        val state = watchOnlyAccountStore.loadReconciliationState()
+        // A restore can leave removals pending that only the worker completes.
+        state.accountsPendingRemoval.any { it.walletIndex == walletIndex } ||
+            enabledOnchainWalletAccountConfigs(state.accounts, walletIndex).isNotEmpty()
+    }
+
+    /**
+     * Unloads the accounts the store no longer wants and completes their pending removal in the same lock hold, so a
+     * restore that queues new removals while accounts load is not cleared. Returns the accounts to load.
+     */
+    private suspend fun unloadUnwantedWatchOnlyAccounts(node: Node): List<OnchainWalletAccountConfig>? {
+        val walletIndex = currentWalletIndex
+        val reconciliationState = watchOnlyAccountStore.loadReconciliationState()
+        val walletRecords = reconciliationState.accounts.filter { it.walletIndex == walletIndex }
+        val accountsPendingRemoval = reconciliationState.accountsPendingRemoval.filter { it.walletIndex == walletIndex }
+        val desiredConfigs = enabledOnchainWalletAccountConfigs(walletRecords, walletIndex)
+
+        val unloaded = ServiceQueue.LDK.background(ldkQueue) {
+            // The node may have been stopped and released while this waited for the queue.
+            if (this@LightningService.node !== node) return@background false
+            val managedKeys = (walletRecords + accountsPendingRemoval).mapNotNull { record ->
+                when (record.addressType) {
+                    WATCH_ONLY_ACCOUNT_NATIVE_SEGWIT_ADDRESS_TYPE ->
+                        accountKey(LdkAddressType.NATIVE_SEGWIT, record.accountIndex.toUInt())
+                    else -> null
+                }
+            }.toSet()
+            val desiredKeys = desiredConfigs.map { accountKey(it.addressType, it.accountIndex) }.toSet()
+            node.listOnchainWalletAccounts().forEach { trackedAccount ->
+                val key = accountKey(trackedAccount.addressType, trackedAccount.accountIndex)
+                if (key in managedKeys && key !in desiredKeys) {
+                    node.removeOnchainWalletAccount(trackedAccount.addressType, trackedAccount.accountIndex)
+                }
+            }
+            true
+        }
+        if (!unloaded) return null
+        if (accountsPendingRemoval.isNotEmpty()) watchOnlyAccountStore.completeReconciliation(walletIndex)
+        return desiredConfigs
+    }
+
+    /** Returns false when `node` was stopped or replaced before the account loaded. */
+    private suspend fun loadWatchOnlyAccount(node: Node, config: OnchainWalletAccountConfig): Boolean =
+        watchOnlyAccountLifecycleCoordinator.withLock {
+            // Tracking may have been turned off while the accounts before this one loaded.
+            val records = watchOnlyAccountStore.loadReconciliationState().accounts
+            if (config !in enabledOnchainWalletAccountConfigs(records, currentWalletIndex)) return@withLock true
+            ServiceQueue.LDK.background(ldkQueue) {
+                if (this@LightningService.node !== node) return@background false
+                val isTracked = node.listOnchainWalletAccounts().any {
+                    it.addressType == config.addressType && it.accountIndex == config.accountIndex
+                }
+                if (!isTracked) {
+                    node.addOnchainWalletAccount(config.addressType, config.accountIndex, config.xpub)
+                }
+                node.onchainPayment().revealReceiveAddressesToAccount(
+                    config.addressType,
+                    config.accountIndex,
+                    WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX.toUInt(),
+                )
+                true
+            }
+        }
 
     // Teardown must not be abandoned midway: a cancelled caller would leave the rust node alive and
     // let the GC free it later on the finalizer thread, racing the next node. This covers the whole
     // body, including the listener join, so cancellation during listener cleanup cannot skip it.
     suspend fun stop() = withContext(NonCancellable) {
+        Env.activeElectrumServerUrl.update { null }
         shouldListenForEvents = false
         // A stop requested from inside an event handler runs on the listener job itself; joining it
         // here would deadlock, so let the loop exit on shouldListenForEvents instead.
@@ -487,8 +672,11 @@ class LightningService internal constructor(
             Logger.debug("Node already stopped", context = TAG)
             return@withContext
         }
+        val monitor = runtimeMonitor
 
         Logger.debug("Stopping node…", context = TAG)
+        // A node the app stops is not one that stopped itself.
+        isStartTried = false
         ServiceQueue.LDK.background(ldkQueue) {
             runSuspendCatching { node.stop() }
                 .onFailure {
@@ -496,19 +684,37 @@ class LightningService internal constructor(
                 }
             this@LightningService.node = null
         }
+        // A stop can leave tasks detached, e.g. a VSS write that keeps retrying. ldk-node keeps their runtime
+        // alive until they end, but the release returns before that, so a rebuilt node could run while the old
+        // node's work still runs. Building the next node waits up to 60 s for the old node's VSS writes in
+        // flight and drops any it starts later. In the background, kill the process instead; a cold start
+        // restores everything. In the foreground, release as before.
+        if (monitor.hasDetachedWork && isAppInBackground() && exitBeforeDetachedWorkOverlaps()) return@withContext
         releaseHandle(node)
         Logger.info("Node stopped", context = TAG)
+    }
+
+    private suspend fun exitBeforeDetachedWorkOverlaps(): Boolean {
+        Logger.warn("Exiting process: node stop left ldk_node tasks detached while in background", context = TAG)
+        delay(EXIT_LOG_FLUSH_DELAY)
+        if (!isAppInBackground()) {
+            Logger.warn("Cancelled process exit: app returned to foreground", context = TAG)
+            return false
+        }
+        exitProcess()
+        return true
     }
 
     /**
      * Releases the rust handle instead of leaving it to the GC finalizer, keeping it off the
      * single-threaded LDK queue and off the lifecycle critical path.
      *
-     * `free_node` only returns once the node's background tasks drain, which takes tens of seconds
-     * when a failed start left them wedged, so the wait is bounded and the release is joined rather
-     * than run inline: cancelling a blocking FFI call does nothing, but abandoning the join lets the
-     * caller continue while the release finishes on its own. [awaitNodeRelease] gates the next
-     * rebuild or destructive storage work on the same job so native lifetimes never overlap.
+     * `free_node` waits a bounded time for the node's background tasks to drain, which can take tens
+     * of seconds when a failed start left them wedged, so the wait here is bounded too and the release
+     * is joined rather than run inline: cancelling a blocking FFI call does nothing, but abandoning the
+     * join lets the caller continue while the release finishes on its own. [awaitNodeRelease] gates
+     * the next rebuild or destructive storage work on the same job. After a timed-out stop, `free_node`
+     * can return while detached work of the old node still runs.
      */
     private suspend fun releaseHandle(node: Node) {
         val release = launch(ioDispatcher) {
@@ -523,10 +729,10 @@ class LightningService internal constructor(
     }
 
     /**
-     * Blocks until the previous node's release ([releaseHandle] / `free_node`) has finished, so a
-     * rebuild or destructive storage operation never overlaps the old node's native lifetime. The
-     * wait is bounded: a stuck free_node throws rather than proceeding (which would overlap) or
-     * blocking forever (which would brick every future rebuild).
+     * Blocks until the previous node's release ([releaseHandle] / `free_node`) has returned. It does
+     * not wait for the old node's detached work, which can still run after a timed-out stop. The wait
+     * is bounded: a stuck free_node throws rather than proceeding or blocking forever (which would
+     * brick every future rebuild).
      */
     suspend fun awaitNodeRelease(timeout: Duration = NODE_RELEASE_GATE_TIMEOUT) {
         val release = releaseJob ?: return
@@ -568,7 +774,6 @@ class LightningService internal constructor(
         return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("network_graph_cache")
     }
 
-    @Suppress("ReturnCount")
     fun aresRequiredPeersInNetworkGraph(): Boolean {
         val node = this.node ?: return true
         val graph = node.networkGraph()
@@ -584,20 +789,6 @@ class LightningService internal constructor(
             return true
         }
 
-        // reset graph if missing trusted peers
-        val missing = trustedPeers.filter { it.nodeId !in nodes }
-        if (missing.size == trustedPeers.size) {
-            val rgsTimestamp = node.status().latestRgsSnapshotTimestamp
-            val missingIds = missing.joinToString { it.nodeId.take(NODE_ID_PREVIEW_LEN) }
-            Logger.warn(
-                "Network graph missing all ${trustedPeers.size} trusted peers: [$missingIds] " +
-                    "(graphNodes=${nodes.size}, channels=${graph.listChannels().size}, " +
-                    "rgsTimestamp=$rgsTimestamp)",
-                context = TAG,
-            )
-            return false
-        }
-
         // reset graph if missing channel counterparty
         val channels = node.listChannels().filter { it.isUsable }
         val missingCounterparties = channels.filter { it.counterpartyNodeId !in nodes }
@@ -611,27 +802,17 @@ class LightningService internal constructor(
             return false
         }
 
-        if (missing.isNotEmpty()) {
-            val ids = missing.joinToString { it.nodeId }
-            Logger.debug(
-                "Network graph missing ${missing.size}/${trustedPeers.size} trusted peers: [$ids]",
-                context = TAG,
-            )
-        }
-
-        val total = trustedPeers.size
-        val count = total - missing.size
-        Logger.debug(
-            "Network graph validated: $count/$total trusted peers present",
-            context = TAG,
-        )
+        Logger.debug("Network graph validated: '${channels.size}' channel counterparties present", context = TAG)
         return true
+    }
+
+    fun hasPublicChannels(nodeId: String): Boolean {
+        val node = this.node ?: throw ServiceError.NodeNotSetup()
+        return node.networkGraph().node(nodeId)?.channels?.isNotEmpty() == true
     }
 
     suspend fun sync() {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        reconcileWatchOnlyAccounts(syncAfterReconcile = false)
 
         Logger.verbose("Syncing LDK…", context = TAG)
         ServiceQueue.LDK.background(ldkQueue) {
@@ -656,6 +837,7 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             node.onchainPayment().newAddress()
         }
     }
@@ -669,6 +851,7 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             val addressInfo = node.onchainPayment().newAddressInfoForType(addressType.toLdkAddressType())
             AddressDerivationInfo(address = addressInfo.address, index = addressInfo.index.toInt())
         }
@@ -724,39 +907,39 @@ class LightningService internal constructor(
     }
 
     // region peers
-    suspend fun connectToTrustedPeers() {
+    /**
+     * Disconnects stored peers we have nothing pending with, which also drops them from the peer store.
+     * Skips the run while any closed channel still awaits its sweep, as a sweep does not name its peer.
+     */
+    suspend fun disconnectIdlePeers() {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         ServiceQueue.LDK.background(ldkQueue) {
-            for (peer in trustedPeers) {
-                try {
-                    node.connect(peer.nodeId, peer.address, persist = true)
-                    Logger.info("Connected to trusted peer: $peer", context = TAG)
-                } catch (e: NodeException) {
-                    Logger.error("Peer connect error: $peer", LdkError(e), context = TAG)
-                }
+            val balances = node.listBalances()
+            val idlePeerIds = idlePeerIds(
+                peers = node.listPeers(),
+                channels = node.listChannels(),
+                lightningBalances = balances.lightningBalances,
+                pendingSweeps = balances.pendingBalancesFromChannelClosures,
+            )
+            for (nodeId in idlePeerIds) {
+                runCatching { node.disconnect(nodeId) }
+                    .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
+                    .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
             }
-
-            verifyTrustedPeersOrFallback(node)
         }
     }
 
-    private fun verifyTrustedPeersOrFallback(node: Node) {
-        val connectedPeerIds = node.listPeers().map { it.nodeId }.toSet()
-        val trustedConnected = trustedPeers.count { it.nodeId in connectedPeerIds }
-
-        if (trustedConnected == 0 && trustedPeers.isNotEmpty()) {
-            Logger.warn("No trusted peers connected, falling back to preconfigured env peers", context = TAG)
-            for (peer in Env.trustedLnPeers) {
-                try {
-                    node.connect(peer.nodeId, peer.address, persist = true)
-                    Logger.info("Connected to fallback peer: $peer", context = TAG)
-                } catch (e: NodeException) {
-                    Logger.error("Fallback peer connect error: $peer", LdkError(e), context = TAG)
-                }
-            }
-        } else {
-            Logger.info("Connected to $trustedConnected/${trustedPeers.size} trusted peers", context = TAG)
+    /** Connects channel peers that [lspPeers] lists at another address, which replaces the stored one. */
+    suspend fun connectMovedPeers(lspPeers: List<PeerDetails>) {
+        val moved = ServiceQueue.LDK.background(ldkQueue) {
+            // Read on the queue, as this runs detached and a stop may have released the node meanwhile
+            val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
+            movedPeers(node.listPeers(), node.listChannels(), lspPeers)
+        }
+        for (peer in moved) {
+            // The first try can join a dial of the old address already in flight, and fail with it.
+            if (connectPeer(peer).isFailure) connectPeer(peer)
         }
     }
 
@@ -795,17 +978,6 @@ class LightningService internal constructor(
         }
     }
 
-    fun getLspPeerNodeIds(): Set<String> = trustedPeers.map { it.nodeId }.toSet()
-
-    fun separateTrustedChannels(channels: List<ChannelDetails>): Pair<List<ChannelDetails>, List<ChannelDetails>> {
-        val trustedPeerIds = getLspPeerNodeIds()
-        val trusted = channels.filter { it.counterpartyNodeId in trustedPeerIds }
-        val nonTrusted = channels.filter { it.counterpartyNodeId !in trustedPeerIds }
-        return trusted to nonTrusted
-    }
-
-    fun isTrustedPeer(nodeId: String): Boolean = nodeId in getLspPeerNodeIds()
-
     // endregion
 
     // region channels
@@ -818,6 +990,7 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             try {
                 val pushToCounterpartyMsat = pushToCounterpartySats?.let { it * 1000u }
                 Logger.debug("Initiating channel open (sats: '$channelAmountSats') with: '${peer.uri}'", context = TAG)
@@ -849,7 +1022,6 @@ class LightningService internal constructor(
         }
     }
 
-    @Suppress("ThrowsCount")
     suspend fun closeChannel(
         channel: ChannelDetails,
         force: Boolean = false,
@@ -860,13 +1032,9 @@ class LightningService internal constructor(
         val userChannelId = channel.userChannelId
         val counterpartyNodeId = channel.counterpartyNodeId
 
-        // Prevent force closing channels with trusted peers (LSP nodes)
-        if (force && isTrustedPeer(counterpartyNodeId)) {
-            throw TrustedPeerForceCloseException()
-        }
-
         try {
             ServiceQueue.LDK.background(ldkQueue) {
+                keychain.requireWalletRestoreComplete()
                 Logger.debug("Initiating channel close (force=$force): '$channelId'", context = TAG)
                 if (force) {
                     node.forceCloseChannel(userChannelId, counterpartyNodeId, forceCloseReason.orEmpty())
@@ -935,6 +1103,7 @@ class LightningService internal constructor(
         val message = description
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             val bolt11Invoice: Bolt11Invoice = if (amountMsat != null) {
                 node.bolt11Payment()
                     .receive(
@@ -954,41 +1123,190 @@ class LightningService internal constructor(
         }
     }
 
-    suspend fun send(
+    /** Prepare without dispatch; the caller must durably retain the receipt before calling broadcast. */
+    suspend fun prepareOnchainSend(
         address: Address,
         sats: ULong,
         satsPerVByte: ULong,
         utxosToSpend: List<SpendableUtxo>? = null,
         isMaxAmount: Boolean = false,
+        walletIndex: Int = currentWalletIndex,
         paymentDeadlineAt: Instant? = null,
-    ): Txid {
-        val node = this.node ?: throw ServiceError.NodeNotSetup()
-
-        Logger.info(
-            "Sending $sats sats to $address, satsPerVByte=$satsPerVByte, isMaxAmount = $isMaxAmount",
-            context = TAG,
+    ): PreparedOnchainSend = callOnchainSend {
+        keychain.requireWalletRestoreComplete()
+        ensurePaymentDeadline(paymentDeadlineAt)
+        require(satsPerVByte > 0uL && satsPerVByte <= UInt.MAX_VALUE.toULong())
+        if (currentWalletIndex != walletIndex) throw ServiceError.NodeNotSetup()
+        val originalNode = node ?: throw ServiceError.NodeNotSetup()
+        val prepared = if (isMaxAmount) {
+            originalNode.onchainPayment().prepareSendAllToAddress(
+                address,
+                true,
+                onchainFeeRateFactory(satsPerVByte),
+            )
+        } else {
+            originalNode.onchainPayment().prepareSendToAddress(
+                address,
+                sats,
+                onchainFeeRateFactory(satsPerVByte),
+                utxosToSpend,
+            )
+        }
+        val receipt = OnchainPreparedReceipt(
+            prepared.txid(),
+            prepared.inputs().map { OnchainSendInput(it.txid, it.vout) },
+            address,
+            prepared.recipientAmountSats(),
+            miningFeeSats = prepared.miningFeeSats(),
         )
-
-        return ServiceQueue.LDK.background(ldkQueue) {
-            ensurePaymentDeadline(paymentDeadlineAt)
-            if (isMaxAmount) {
-                node.onchainPayment().sendAllToAddress(
-                    address = address,
-                    retainReserve = true,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                )
-            } else {
-                node.onchainPayment().sendToAddress(
-                    address = address,
-                    amountSats = sats,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    utxosToSpend = utxosToSpend,
-                )
+        PreparedOnchainSend(
+            receipt,
+            isCurrent = { currentWalletIndex == walletIndex && node === originalNode },
+            discard = prepared::destroy,
+        ) { beforeDispatch ->
+            callOnchainSend {
+                // Dispatch only through the handle that signed the original receipt.
+                if (currentWalletIndex != walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
+                keychain.requireWalletRestoreComplete()
+                ensurePaymentDeadline(paymentDeadlineAt)
+                runSuspendCatching {
+                    beforeDispatch()
+                    keychain.requireWalletRestoreComplete()
+                    if (currentWalletIndex != walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
+                }.getOrElse { throw PreparedOnchainSendRefused(it) }
+                when (val result = prepared.broadcast()) {
+                    is OnchainSendResult.Accepted -> OnchainSendOutcome.Accepted(result.txid)
+                    is OnchainSendResult.Rejected -> OnchainSendOutcome.Rejected(result.txid, result.reason)
+                    is OnchainSendResult.Unknown -> OnchainSendOutcome.Unknown(result.txid)
+                }
             }
         }
     }
 
-    suspend fun send(bolt11: String, sats: ULong? = null, paymentDeadlineAt: Instant? = null): PaymentId {
+    suspend fun observedOriginalSendFee(attempt: OnchainSendAttempt): ULong? {
+        check(attempt.hasPositiveEvidence && attempt.walletIndex == currentWalletIndex)
+        val originalNode = node ?: throw ServiceError.NodeNotSetup()
+        val txid = requireNotNull(attempt.txid)
+        check(txid.lowercase() in attempt.candidateTxids)
+        return callOnchainSend {
+            check(currentWalletIndex == attempt.walletIndex && node === originalNode)
+            val details = originalNode.getTransactionDetails(txid) ?: return@callOnchainSend null
+            val fee = exactOriginalSendFee(details, requireNotNull(attempt.originalInputs)) {
+                originalNode.getTransactionDetails(it)
+            }
+            check(currentWalletIndex == attempt.walletIndex && node === originalNode)
+            fee
+        }
+    }
+
+    /**
+     * Whether the wallet knows none of the attempt's candidates while it still knows the transactions its coins
+     * came from. A candidate that reached the mempool or the chain spends wallet coins, so a sync adds it.
+     */
+    suspend fun walletKnowsNoCandidate(attempt: OnchainSendAttempt): Boolean {
+        val originalNode = node ?: throw ServiceError.NodeNotSetup()
+        val inputs = attempt.originalInputs.orEmpty()
+        if (inputs.isEmpty() || attempt.walletIndex != currentWalletIndex) return false
+        return callOnchainSend {
+            if (currentWalletIndex != attempt.walletIndex || node !== originalNode) throw ServiceError.NodeNotSetup()
+            attempt.candidateTxids.none { originalNode.getTransactionDetails(it) != null } &&
+                inputs.all { originalNode.getTransactionDetails(it.txid) != null }
+        }
+    }
+
+    /** Whether one of the original's coins is no longer spendable, so a transaction the wallet knows spent it. */
+    suspend fun originalCoinSpentElsewhere(attempt: OnchainSendAttempt): Boolean {
+        val original = attempt.originalInputs.orEmpty()
+        if (original.isEmpty()) return false
+        val spendable = listSpendableOutputs().getOrThrow()
+            .map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }
+            .toSet()
+        return original.any { it !in spendable }
+    }
+
+    suspend fun getTransactionDetails(txid: String, walletIndex: Int): TransactionDetails? {
+        val originalNode = node ?: return null
+        if (currentWalletIndex != walletIndex) return null
+        val details = callOnchainSend {
+            if (currentWalletIndex != walletIndex || node !== originalNode) return@callOnchainSend null
+            originalNode.getTransactionDetails(txid)
+        }
+        if (currentWalletIndex != walletIndex || node !== originalNode) return null
+        return details
+    }
+
+    suspend fun walletKnowsTransaction(txid: String): Boolean {
+        val originalNode = node ?: return false
+        return callOnchainSend { originalNode.getTransactionDetails(txid) != null }
+    }
+
+    /**
+     * Spends the original's coins back to the wallet at a fee above every candidate's, so the release replaces any
+     * copy of the original a node still holds, and no candidate can confirm once it does.
+     */
+    suspend fun prepareRelease(attempt: OnchainSendAttempt): PreparedOnchainSend {
+        val original = attempt.originalInputs.orEmpty().toSet()
+        // Only confirmed coins join the original's: nodes holding a candidate refuse a replacement that adds an
+        // unconfirmed input (BIP125 rule 2), and an unconfirmed parent can still be replaced or evicted.
+        val confirmedTxids = listPayments().orEmpty().mapNotNull { payment ->
+            (payment.kind as? PaymentKind.Onchain)?.takeIf { it.status is ConfirmationStatus.Confirmed }?.txid
+        }.toSet()
+        val spendable = listSpendableOutputs().getOrThrow().filter {
+            OnchainSendInput(it.outpoint.txid, it.outpoint.vout) in original || it.outpoint.txid in confirmedTxids
+        }
+        val inputSets = releaseInputSets(spendable, original)
+        if (inputSets.isEmpty() || attempt.walletIndex != currentWalletIndex) throw ServiceError.NodeNotSetup()
+        val originalCoins = inputSets.first().map { OnchainSendInput(it.outpoint.txid, it.outpoint.vout) }.toSet()
+        val address = newAddress()
+        var lastError: Throwable = ServiceError.NodeNotSetup()
+        for (utxos in inputSets) {
+            var feeRate = maxOf(attempt.feeRateSatsPerVByte, attempt.candidateFeeRates.values.maxOrNull() ?: 0uL) + 2uL
+            var feeAttemptsLeft = RELEASE_FEE_ATTEMPTS
+            while (feeAttemptsLeft-- > 0) {
+                val prepared = runSuspendCatching {
+                    prepareOnchainSend(
+                        address = address,
+                        sats = RELEASE_AMOUNT_SATS,
+                        satsPerVByte = feeRate,
+                        utxosToSpend = utxos,
+                        walletIndex = attempt.walletIndex,
+                    )
+                }.getOrElse {
+                    // These coins cannot fund the release at this fee; try the next, larger set.
+                    lastError = it
+                    null
+                } ?: break
+                // Every spendable original coin must go, so no candidate can still confirm.
+                check(prepared.receipt.inputs.containsAll(originalCoins))
+                if (releaseOutbids(prepared.receipt, attempt)) return prepared
+                feeRate *= 2uL
+            }
+        }
+        throw lastError
+    }
+
+    internal suspend fun <T> callOnchainSend(block: suspend () -> T): T =
+        ServiceQueue.LDK.background(ldkQueue) { runSuspendCatching { block() } }.getOrThrow()
+
+    suspend fun send(
+        bolt11: String,
+        sats: ULong? = null,
+        paymentDeadlineAt: Instant? = null,
+        maxTotalRoutingFeeMsat: ULong? = null,
+    ): PaymentId = send(bolt11, sats, paymentDeadlineAt, maxTotalRoutingFeeMsat, isAuthorizedAtSubmission = { true })
+
+    /**
+     * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
+     * after any wait behind other node work such as a wallet sync. Throws
+     * [ServiceError.PaymentStoppedAtSubmission] when false.
+     */
+    suspend fun send(
+        bolt11: String,
+        sats: ULong?,
+        paymentDeadlineAt: Instant?,
+        maxTotalRoutingFeeMsat: ULong?,
+        isAuthorizedAtSubmission: () -> Boolean,
+    ): PaymentId {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.debug("Paying bolt11: $bolt11", context = TAG)
@@ -997,17 +1315,28 @@ class LightningService internal constructor(
             .getOrElse { throw LdkError(it as NodeException) }
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             ensurePaymentDeadline(paymentDeadlineAt)
+            if (!isAuthorizedAtSubmission()) throw ServiceError.PaymentStoppedAtSubmission()
             runCatching {
+                val routeParameters = maxTotalRoutingFeeMsat?.let(::routeParametersWithFeeCap)
                 when (sats != null) {
-                    true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, null)
-                    else -> node.bolt11Payment().send(bolt11Invoice, null)
+                    true -> node.bolt11Payment().sendUsingAmount(bolt11Invoice, sats * 1000u, routeParameters)
+                    else -> node.bolt11Payment().send(bolt11Invoice, routeParameters)
                 }
             }
         }.onFailure {
-            loggerLdk.dumpNetworkGraphInfo(node, trustedPeers, bolt11)
+            loggerLdk.dumpNetworkGraphInfo(node, bolt11)
         }.getOrThrow()
     }
+
+    /** LDK's default route parameters with the total routing fee capped at [maxTotalRoutingFeeMsat]. */
+    private fun routeParametersWithFeeCap(maxTotalRoutingFeeMsat: ULong) = RouteParametersConfig(
+        maxTotalRoutingFeeMsat = maxTotalRoutingFeeMsat,
+        maxTotalCltvExpiryDelta = DEFAULT_MAX_TOTAL_CLTV_EXPIRY_DELTA,
+        maxPathCount = DEFAULT_MAX_PATH_COUNT,
+        maxChannelSaturationPowerOfHalf = DEFAULT_MAX_CHANNEL_SATURATION_POWER_OF_HALF,
+    )
 
     private fun ensurePaymentDeadline(paymentDeadlineAt: Instant?) {
         if (paymentDeadlineAt != null && clock.now() > paymentDeadlineAt) {
@@ -1168,6 +1497,7 @@ class LightningService internal constructor(
         Logger.info("RBF for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             return@background try {
                 node.onchainPayment().bumpFeeByRbf(
                     txid = txid,
@@ -1189,6 +1519,7 @@ class LightningService internal constructor(
         Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
 
         return ServiceQueue.LDK.background(ldkQueue) {
+            keychain.requireWalletRestoreComplete()
             return@background try {
                 node.onchainPayment().accelerateByCpfp(
                     txid = txid,
@@ -1312,7 +1643,16 @@ class LightningService internal constructor(
             Logger.debug("LDK event fired: ${jsonLogOf(event)}", context = TAG)
             runCatching { node.eventHandled() }
                 .onSuccess { Logger.verbose("LDK eventHandled: '$event'", context = TAG) }
-                .onFailure { Logger.verbose("LDK eventHandled error: '$event'", it, context = TAG) }
+                .onFailure {
+                    Logger.verbose("LDK eventHandled error: '$event'", it, context = TAG)
+                    // A node that panicked refuses the event, which stays first in the queue and would come back at
+                    // once, so leave it for the next node. A running node whose write failed has removed it, and an
+                    // equal event may follow.
+                    if (node.nextEvent() == event && !node.status().isRunning) {
+                        Logger.warn("Event listener stopping: node refused a handled event", it, context = TAG)
+                        return@withContext
+                    }
+                }
             onEvent?.invoke(event)
         }
     }
@@ -1371,6 +1711,9 @@ class LightningService internal constructor(
     val nodeId: String? get() = node?.nodeId()
     val balances: BalanceDetails? get() = node?.listBalances()
     val status: NodeStatus? get() = node?.status()
+
+    /** A node a start was tried on that is not running: ldk-node stops one after a panic, and it cannot start again. */
+    val hasStoppedNode: Boolean get() = isStartTried && status?.isRunning == false
     val config: Config? get() = node?.config()
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
@@ -1402,7 +1745,7 @@ class LightningService internal constructor(
 
     private fun dumpNetworkGraphInfo(bolt11: String) {
         val node = this.node ?: return
-        loggerLdk.dumpNetworkGraphInfo(node, trustedPeers, bolt11)
+        loggerLdk.dumpNetworkGraphInfo(node, bolt11)
     }
 
     suspend fun exportNetworkGraphToFile(
@@ -1423,8 +1766,52 @@ data class NetworkGraphInfo(
     val latestRgsSyncTimestamp: ULong?,
 )
 
-class TrustedPeerForceCloseException : AppError(
-    "Cannot force close channel with trusted peer. Force close is disabled for Blocktank LSP channels."
-)
-
 class NetworkGraphCacheDeleteError : AppError("Failed to delete network graph cache")
+
+/** Exact signed transaction inputs/prevouts, never an estimate or a backend-absence inference. */
+internal fun exactOriginalSendFee(
+    details: TransactionDetails,
+    originalInputs: List<OnchainSendInput>,
+    previous: (String) -> TransactionDetails?,
+): ULong? {
+    val inputs = details.inputs.map { OnchainSendInput(it.txid, it.vout) }
+    check(inputs.isNotEmpty() && inputs.distinct().size == inputs.size && inputs.toSet() == originalInputs.toSet())
+    fun checkedSum(values: List<Long>): ULong = values.fold(0uL) { sum, value ->
+        check(value >= 0 && ULong.MAX_VALUE - sum >= value.toULong())
+        sum + value.toULong()
+    }
+    val inputValues = inputs.map { input ->
+        val parent = previous(input.txid) ?: return null
+        parent.outputs.single { it.n == input.vout }.value
+    }
+    val inputTotal = checkedSum(inputValues)
+    val outputTotal = checkedSum(details.outputs.map { it.value })
+    check(inputTotal >= outputTotal)
+    return inputTotal - outputTotal
+}
+
+private fun isProcessInBackground(): Boolean = App.currentActivity?.hasStartedActivity != true
+
+/**
+ * Flags a node whose stop timed out and left tracked tasks detached on its tokio runtime.
+ *
+ * ldk-node reports this only through its log, as an `ERROR` from `ldk_node::runtime` starting with
+ * "Detaching" (background tasks, cancellable background tasks, or the event processor).
+ */
+internal class NodeRuntimeMonitor {
+    companion object {
+        private const val RUNTIME_MODULE = "ldk_node::runtime"
+        private const val DETACHING_PREFIX = "Detaching "
+    }
+
+    private val detached = AtomicBoolean(false)
+
+    val hasDetachedWork: Boolean get() = detached.get()
+
+    fun onLog(record: LogRecord) {
+        if (record.level != LdkLogLevel.ERROR) return
+        if (!record.modulePath.startsWith(RUNTIME_MODULE)) return
+        if (!record.args.startsWith(DETACHING_PREFIX)) return
+        detached.set(true)
+    }
+}

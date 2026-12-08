@@ -13,6 +13,7 @@ import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.TransactionDetail
 import com.synonym.bitkitcore.TransactionDetails
 import com.synonym.bitkitcore.TrezorAddressResponse
 import com.synonym.bitkitcore.TrezorException
@@ -20,7 +21,9 @@ import com.synonym.bitkitcore.TrezorFeatures
 import com.synonym.bitkitcore.TrezorSignedTx
 import com.synonym.bitkitcore.WalletBalance
 import com.synonym.bitkitcore.WatcherEvent
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -30,6 +33,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
@@ -42,6 +46,7 @@ import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.keychain.KeychainError
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.models.HwFundingAddressType
@@ -65,7 +70,6 @@ import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
-@Suppress("LargeClass")
 class HwWalletRepoTest : BaseUnitTest() {
 
     private companion object {
@@ -85,6 +89,7 @@ class HwWalletRepoTest : BaseUnitTest() {
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val hwWalletStore = mock<HwWalletStore>()
     private val settingsStore = mock<SettingsStore>()
+    private val hwRetainedSendRepo = mock<HwRetainedSendRepo>()
 
     private lateinit var storeData: MutableStateFlow<HwWalletData>
     private lateinit var settingsData: MutableStateFlow<SettingsData>
@@ -153,6 +158,134 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { activityRepo.getTagMetadataForWallet(any()) }.thenReturn(Result.success(emptyList()))
         whenever { preActivityMetadataRepo.upsertPreActivityMetadata(any()) }.thenReturn(Result.success(Unit))
         whenever { hwWalletStore.setPendingName(any(), anyOrNull()) }.thenReturn(Unit)
+        whenever { hwRetainedSendRepo.abandon(any()) }.thenReturn(Result.success(Unit))
+        whenever { hwRetainedSendRepo.markObserved(any(), any()) }.thenReturn(Result.success(Unit))
+    }
+
+    @Test
+    fun `fresh exact hardware observation keeps original account across wallet changes`() = test {
+        val txid = "ab".repeat(32)
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        whenever(hwWalletStore.loadKnownDevices()).thenAnswer { storeData.value.knownDevices }
+        whenever(
+            trezorRepo.getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        )
+            .doSuspendableAnswer {
+                started.complete(Unit)
+                finish.await()
+                Result.success(
+                    mock<TransactionDetail> {
+                        on { this.txid }.thenReturn(txid)
+                        on { sent }.thenReturn(1uL)
+                    }
+                )
+            }
+        val sut = createRepo()
+        val result = async { sut.observeExactTransaction(HARDWARE_WALLET_ID, txid) }
+        started.await()
+        storeData.value = HwWalletData(knownDevices = listOf(hiddenWallet))
+        finish.complete(Unit)
+        assertTrue(result.await().getOrThrow())
+        verify(trezorRepo).getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        verify(trezorRepo, never()).broadcastRawTx(any(), org.mockito.kotlin.anyOrNull())
+    }
+
+    @Test
+    fun `hardware observation refuses outgoing transactions with other recipient terms`() = test {
+        val txid = "ab".repeat(32)
+        val address = "original-shop-address"
+        val amount = 25000uL
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val detail = mock<TransactionDetail> {
+            on { this.txid }.thenReturn(txid)
+            on { sent }.thenReturn(26000uL)
+            on { fee }.thenReturn(1000uL)
+            on { feeRate }.thenReturn(2.0)
+        }
+        whenever(
+            trezorRepo.getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        )
+            .thenReturn(Result.success(detail))
+        val sut = createRepo()
+        listOf(
+            emptyList(),
+            listOf(com.synonym.bitkitcore.TxDetailOutput(amount, "script", "different-recipient", false)),
+            listOf(com.synonym.bitkitcore.TxDetailOutput(amount - 1uL, "script", address, false)),
+        ).forEach { outputs ->
+            whenever(detail.outputs).thenReturn(outputs)
+            assertFalse(sut.observeExactTransaction(HARDWARE_WALLET_ID, txid, address, amount).getOrThrow())
+        }
+        verify(activityRepo, never()).completeObservedHardwarePayment(any(), any(), any(), any(), any(), any())
+        verify(trezorRepo, never()).broadcastRawTx(any(), org.mockito.kotlin.anyOrNull())
+    }
+
+    @Test
+    fun `observed hardware Shop activity failure retries original transaction without broadcast`() = test {
+        val txid = "ab".repeat(32)
+        val address = "bcrt1-original-shop-address"
+        val amount = 25000uL
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val detail = mock<TransactionDetail> {
+            on { this.txid }.thenReturn(txid)
+            on { sent }.thenReturn(26000uL)
+            on { fee }.thenReturn(1000uL)
+            on { feeRate }.thenReturn(2.0)
+            on { outputs }.thenReturn(listOf(com.synonym.bitkitcore.TxDetailOutput(amount, "script", address, false)))
+        }
+        whenever(
+            trezorRepo.getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        )
+            .thenReturn(Result.success(detail))
+        whenever(activityRepo.completeObservedHardwarePayment(HARDWARE_WALLET_ID, txid, address, amount, 1000uL, 2uL))
+            .thenReturn(Result.failure(AppError("local write failed")))
+            .thenReturn(Result.success(Unit))
+
+        val sut = createRepo()
+        assertTrue(sut.observeExactTransaction(HARDWARE_WALLET_ID, txid, address, amount).isFailure)
+        assertTrue(sut.observeExactTransaction(HARDWARE_WALLET_ID, txid, address, amount).getOrThrow())
+        verify(activityRepo, times(2))
+            .completeObservedHardwarePayment(HARDWARE_WALLET_ID, txid, address, amount, 1000uL, 2uL)
+        verify(trezorRepo, times(2))
+            .getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        verify(trezorRepo, never()).broadcastRawTx(any(), org.mockito.kotlin.anyOrNull())
+    }
+
+    @Test
+    fun `fresh hardware observation rejects missing wallet mismatched txid and lookup errors`() = test {
+        val txid = "ab".repeat(32)
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val mismatchedDetail = mock<TransactionDetail> { on { this.txid }.thenReturn("cd".repeat(32)) }
+        whenever(
+            trezorRepo.getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        )
+            .thenReturn(Result.success(mismatchedDetail))
+            .thenReturn(Result.failure(AppError("transaction not found")))
+        val sut = createRepo()
+        assertFalse(sut.observeExactTransaction(HARDWARE_WALLET_ID, txid).getOrThrow())
+        assertTrue(sut.observeExactTransaction(HARDWARE_WALLET_ID, txid).isFailure)
+        assertTrue(sut.observeExactTransaction(HIDDEN_WALLET_ID, txid).isFailure)
+        verify(
+            trezorRepo,
+            times(2)
+        ).getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        verify(trezorRepo, never()).broadcastRawTx(any(), org.mockito.kotlin.anyOrNull())
+    }
+
+    @Test
+    fun `fresh hardware observation rejects exact inbound transaction`() = test {
+        val txid = "ab".repeat(32)
+        val incoming = mock<TransactionDetail> {
+            on { this.txid }.thenReturn(txid)
+            on { sent }.thenReturn(0uL)
+        }
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        whenever(
+            trezorRepo.getTransactionDetail("zpubNS", txid, Env.network.toCoreNetwork(), AccountType.NATIVE_SEGWIT)
+        )
+            .thenReturn(Result.success(incoming))
+        assertFalse(createRepo().observeExactTransaction(HARDWARE_WALLET_ID, txid).getOrThrow())
+        verify(trezorRepo, never()).broadcastRawTx(any(), org.mockito.kotlin.anyOrNull())
     }
 
     private fun passphraseCapableFeatures(): TrezorFeatures =
@@ -173,6 +306,7 @@ class HwWalletRepoTest : BaseUnitTest() {
         preActivityMetadataRepo = preActivityMetadataRepo,
         hwWalletStore = hwWalletStore,
         settingsStore = settingsStore,
+        hwRetainedSendRepo = hwRetainedSendRepo,
         ioDispatcher = testDispatcher,
     )
 
@@ -1751,6 +1885,109 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removeDevice releases the retained send after removal succeeds`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID)
+
+        assertTrue(result.isSuccess)
+        verify(hwRetainedSendRepo).abandon(HARDWARE_WALLET_ID)
+    }
+
+    @Test
+    fun `removeDevice succeeds when releasing the retained send fails`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever(hwRetainedSendRepo.abandon(HARDWARE_WALLET_ID))
+            .thenReturn(Result.failure(KeychainError.FailedToLoad("retained")))
+        val sut = createRepo()
+
+        assertTrue(sut.removeDevice(HARDWARE_WALLET_ID).isSuccess)
+    }
+
+    @Test
+    fun `a failed removeDevice keeps the retained send`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val sut = createRepo()
+
+        assertTrue(sut.removeDevice("unknown-wallet").isFailure)
+
+        verify(hwRetainedSendRepo, never()).abandon(any())
+    }
+
+    @Test
+    fun `watcher event marks the retained send with the wallet's existing transactions only`() = test {
+        val sut = createRepo()
+        val removed = watcherActivity(amount = 1uL, txid = "removed").let {
+            it.copy(v1 = it.v1.copy(doesExist = false))
+        }
+        val otherWallet = watcherActivity(amount = 1uL, txid = "other-wallet", walletId = HIDDEN_WALLET_ID)
+
+        watcherEvents.emit(
+            "hardware-wallet|nativeSegwit" to WatcherEvent.TransactionsChanged(
+                balance = walletBalance(total = 1uL),
+                activities = listOf(watcherActivity(amount = 1uL, txid = "seen"), removed, otherWallet),
+                transactionDetails = emptyList(),
+                txCount = 3u,
+                blockHeight = 850_000u,
+                accountType = AccountType.NATIVE_SEGWIT,
+                nextUnusedExternalAddress = WATCHER_RECEIVE_ADDRESS,
+            )
+        )
+
+        verify(hwRetainedSendRepo).markObserved(HARDWARE_WALLET_ID, listOf("seen"))
+        verify(hwRetainedSendRepo, never()).release(any())
+    }
+
+    @Test
+    fun `watcher event still persists when marking the retained send fails`() = test {
+        whenever(hwRetainedSendRepo.markObserved(any(), any()))
+            .thenReturn(Result.failure(KeychainError.FailedToLoad("retained")))
+        val sut = createRepo()
+
+        watcherEvents.emit(
+            "hardware-wallet|nativeSegwit" to WatcherEvent.TransactionsChanged(
+                balance = walletBalance(total = 1uL),
+                activities = listOf(watcherActivity(amount = 1uL, txid = "seen")),
+                transactionDetails = emptyList(),
+                txCount = 1u,
+                blockHeight = 850_000u,
+                accountType = AccountType.NATIVE_SEGWIT,
+                nextUnusedExternalAddress = WATCHER_RECEIVE_ADDRESS,
+            )
+        )
+
+        assertEquals(1, sut.wallets.value.single().activities.size)
+        verify(activityRepo).persistHwSnapshot(any<String>(), any<List<Activity>>(), any<List<TransactionDetails>>())
+    }
+
+    @Test
+    fun `a failed retained send mark retries on the next unchanged watcher event`() = test {
+        whenever(hwRetainedSendRepo.markObserved(any(), any())).thenReturn(
+            Result.failure(KeychainError.FailedToLoad("retained")),
+            Result.success(Unit),
+        )
+        createRepo()
+        val event = WatcherEvent.TransactionsChanged(
+            balance = walletBalance(total = 1uL),
+            activities = listOf(watcherActivity(amount = 1uL, txid = "seen")),
+            transactionDetails = emptyList(),
+            txCount = 1u,
+            blockHeight = 850_000u,
+            accountType = AccountType.NATIVE_SEGWIT,
+            nextUnusedExternalAddress = WATCHER_RECEIVE_ADDRESS,
+        )
+
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+
+        verify(hwRetainedSendRepo, times(2)).markObserved(HARDWARE_WALLET_ID, listOf("seen"))
+        verify(activityRepo).persistHwSnapshot(any<String>(), any<List<Activity>>(), any<List<TransactionDetails>>())
+    }
+
+    @Test
     fun `removeDevice keeping backup data rewrites the tag metadata after deleting the activities`() = test {
         val named = device.copy(customLabel = "Cold Storage")
         val tagMetadata = listOf(preActivityMetadata())
@@ -2174,6 +2411,167 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `estimateFundingMiningFee composes the same payment once`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        whenever(
+            trezorRepo.composeTransactionOffline(
+                extendedKey = any(),
+                outputs = any(),
+                feeRates = any(),
+                network = any(),
+                accountType = anyOrNull(),
+                coinSelection = any(),
+                fingerprint = anyOrNull(),
+            )
+        ).thenReturn(
+            Result.success(
+                listOf(ComposeResult.Success(psbt = "psbt", fee = 1_250uL, feeRate = 2.0f, totalSpent = 26_250uL))
+            )
+        )
+        val sut = createRepo()
+
+        val first = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+        val second = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+        val otherRate = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 5uL)
+
+        assertEquals(1_250uL, first.getOrThrow())
+        assertEquals(1_250uL, second.getOrThrow())
+        assertEquals(true, otherRate.isSuccess)
+        verify(trezorRepo, times(2)).composeTransactionOffline(
+            extendedKey = any(),
+            outputs = any(),
+            feeRates = any(),
+            network = any(),
+            accountType = anyOrNull(),
+            coinSelection = any(),
+            fingerprint = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `estimateFundingMiningFee composes again when coins change at the same balance`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        whenever(
+            trezorRepo.composeTransactionOffline(
+                extendedKey = any(),
+                outputs = any(),
+                feeRates = any(),
+                network = any(),
+                accountType = anyOrNull(),
+                coinSelection = any(),
+                fingerprint = anyOrNull(),
+            )
+        ).thenReturn(
+            Result.success(
+                listOf(ComposeResult.Success(psbt = "psbt", fee = 1_250uL, feeRate = 2.0f, totalSpent = 26_250uL))
+            )
+        )
+        val sut = createRepo()
+        suspend fun emitFunding(vararg txIds: String) = watcherEvents.emit(
+            "$HARDWARE_WALLET_ID|nativeSegwit" to WatcherEvent.TransactionsChanged(
+                balance = walletBalance(total = 50_000uL),
+                activities = txIds.map { watcherActivity(amount = 1uL, txid = it) },
+                transactionDetails = emptyList(),
+                txCount = txIds.size.toUInt(),
+                blockHeight = 1u,
+                accountType = AccountType.NATIVE_SEGWIT,
+                nextUnusedExternalAddress = WATCHER_RECEIVE_ADDRESS,
+            )
+        )
+
+        emitFunding("a")
+        runCurrent()
+        sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+        emitFunding("a")
+        runCurrent()
+        sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+        emitFunding("a", "b", "c")
+        runCurrent()
+        sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+
+        verify(trezorRepo, times(2)).composeTransactionOffline(
+            extendedKey = any(),
+            outputs = any(),
+            feeRates = any(),
+            network = any(),
+            accountType = anyOrNull(),
+            coinSelection = any(),
+            fingerprint = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `estimateFundingMiningFee composes again after a failure`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        whenever(
+            trezorRepo.composeTransactionOffline(
+                extendedKey = any(),
+                outputs = any(),
+                feeRates = any(),
+                network = any(),
+                accountType = anyOrNull(),
+                coinSelection = any(),
+                fingerprint = anyOrNull(),
+            )
+        ).thenReturn(Result.failure(Exception("electrum unavailable")))
+        val sut = createRepo()
+
+        val first = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+        val second = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+
+        assertEquals(true, first.isFailure)
+        assertEquals(true, second.isFailure)
+        verify(trezorRepo, times(2)).composeTransactionOffline(
+            extendedKey = any(),
+            outputs = any(),
+            feeRates = any(),
+            network = any(),
+            accountType = anyOrNull(),
+            coinSelection = any(),
+            fingerprint = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `estimateFundingMiningFee composes again when a cancelled caller's compose fails`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
+        val finishFirst = CompletableDeferred<Unit>()
+        var calls = 0
+        whenever {
+            trezorRepo.composeTransactionOffline(
+                extendedKey = any(),
+                outputs = any(),
+                feeRates = any(),
+                network = any(),
+                accountType = anyOrNull(),
+                coinSelection = any(),
+                fingerprint = anyOrNull(),
+            )
+        }.doSuspendableAnswer {
+            calls++
+            if (calls == 1) {
+                finishFirst.await()
+                Result.failure(Exception("electrum unavailable"))
+            } else {
+                Result.success(
+                    listOf(ComposeResult.Success(psbt = "psbt", fee = 1_250uL, feeRate = 2.0f, totalSpent = 26_250uL))
+                )
+            }
+        }
+        val sut = createRepo()
+
+        val first = launch { sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL) }
+        runCurrent()
+        first.cancel()
+        finishFirst.complete(Unit)
+        runCurrent()
+        val second = sut.estimateFundingMiningFee(HARDWARE_WALLET_ID, "bc1qtest", 25_000uL, 2uL)
+
+        assertEquals(1_250uL, second.getOrThrow())
+        assertEquals(2, calls)
+    }
+
+    @Test
     fun `composeFundingTransaction does not sign when compose fails`() = test {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))
         whenever(
@@ -2385,7 +2783,6 @@ class HwWalletRepoTest : BaseUnitTest() {
         nextUnusedExternalAddress = receiveAddress,
     )
 
-    @Suppress("LongParameterList")
     private fun watcherActivity(
         amount: ULong,
         txid: String = "t1",

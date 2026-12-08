@@ -12,12 +12,16 @@ import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.STUB_RATE
 import to.bitkit.models.asBtc
 import to.bitkit.models.formatCurrency
+import to.bitkit.models.formatMoney
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyState
 import to.bitkit.ui.LocalCurrencies
@@ -33,16 +37,18 @@ fun MoneyDisplay(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     showSymbol: Boolean = true,
+    prefix: String = "",
 ) {
     val text = rememberMoneyText(sats, showSymbol = showSymbol)
     text?.let {
         Display(
-            text = it.withAccent(
+            text = "$prefix$it".withAccent(
                 accentStyle = SpanStyle(
                     color = Colors.White64,
                     fontWeight = FontWeight.ExtraBold,
                 ),
             ),
+            autoSize = false,
             modifier = modifier
                 .clickableAlpha(onClick = onClick)
                 .testTag("MoneyText")
@@ -57,6 +63,8 @@ fun MoneyCell(
     prefix: String = "",
     showBitcoinSymbol: Boolean = true,
     fiatReplacement: String? = null,
+    maxAmountLines: Int = Int.MAX_VALUE,
+    statusModifier: Modifier = Modifier,
 ) {
     val currencies = LocalCurrencies.current
     val primaryUnit = currencies.primaryDisplay
@@ -74,7 +82,9 @@ fun MoneyCell(
     )
     val primaryIsReplaced = fiatReplacement != null && primaryUnit == PrimaryDisplay.FIAT
     val primary = if (primaryIsReplaced) fiatReplacement else primaryMoney
-    val secondary = if (fiatReplacement != null && secondaryUnit == PrimaryDisplay.FIAT) {
+    val secondaryIsReplaced = fiatReplacement != null && secondaryUnit == PrimaryDisplay.FIAT
+    val amountOverflow = if (maxAmountLines == Int.MAX_VALUE) TextOverflow.Clip else TextOverflow.Ellipsis
+    val secondary = if (secondaryIsReplaced) {
         fiatReplacement
     } else {
         secondaryMoney
@@ -86,16 +96,31 @@ fun MoneyCell(
         modifier = modifier,
     ) {
         primary?.let { text ->
-            BodyMSB(
-                text = (if (primaryIsReplaced) text else "$prefix$text").withAccent(accentColor = Colors.White64),
-                modifier = Modifier.testTag("MoneyPrimary"),
-            )
+            if (primaryIsReplaced) {
+                CaptionB(
+                    text = text,
+                    color = Colors.White64,
+                    textAlign = TextAlign.End,
+                    modifier = statusModifier.testTag("MoneyPrimary")
+                )
+            } else {
+                BodyMSB(
+                    text = "$prefix$text".withAccent(accentColor = Colors.White64),
+                    textAlign = TextAlign.End,
+                    maxLines = maxAmountLines,
+                    overflow = amountOverflow,
+                    modifier = Modifier.testTag("MoneyPrimary")
+                )
+            }
         }
         secondary?.let { text ->
             CaptionB(
                 text = text.withAccent(accentColor = Colors.White64),
                 color = Colors.White64,
-                modifier = Modifier.testTag("MoneySecondary"),
+                textAlign = TextAlign.End,
+                maxLines = if (secondaryIsReplaced) Int.MAX_VALUE else maxAmountLines,
+                overflow = amountOverflow,
+                modifier = (if (secondaryIsReplaced) statusModifier else Modifier).testTag("MoneySecondary")
             )
         }
     }
@@ -127,11 +152,13 @@ fun MoneyMSB(
     color: Color = MaterialTheme.colorScheme.primary,
     accent: Color = Colors.White64,
     showSymbol: Boolean = unit == PrimaryDisplay.FIAT,
+    letterSpacing: TextUnit = TextUnit.Unspecified,
 ) {
     rememberMoneyText(sats = sats, unit = unit, showSymbol = showSymbol)?.let { text ->
         BodyMSB(
             text = text.withAccent(accentColor = accent),
             color = color,
+            letterSpacing = letterSpacing,
             modifier = modifier.testTag("MoneyText")
         )
     }
@@ -170,30 +197,20 @@ fun MoneyCaptionB(
         return
     }
 
-    val currency = currencyViewModel ?: return
     val currencies = LocalCurrencies.current
-
-    val displayText = remember(currencies, sats, symbol) {
-        currency.convert(sats)?.let { converted ->
-            val btc = converted.bitcoinDisplay(currencies.displayUnit)
-            if (symbol) {
-                "<accent>${btc.symbol}</accent> ${btc.value}"
-            } else {
-                btc.value
-            }
-        }
+    // A bitcoin amount needs no exchange rate, so it shows also while the selected currency has none.
+    val text = remember(currencies.displayUnit, sats, symbol) {
+        val value = sats.formatMoney(currencies.displayUnit)
+        if (symbol) "<accent>$BITCOIN_SYMBOL</accent> $value" else value
     }
 
-    displayText?.let { text ->
-        CaptionB(
-            text = text.withAccent(accentColor = symbolColor),
-            color = color,
-            modifier = modifier.testTag("MoneyText")
-        )
-    }
+    CaptionB(
+        text = text.withAccent(accentColor = symbolColor),
+        color = color,
+        modifier = modifier.testTag("MoneyText")
+    )
 }
 
-@Suppress("CyclomaticComplexMethod")
 @Composable
 fun rememberMoneyText(
     sats: Long,
@@ -219,15 +236,14 @@ fun rememberMoneyText(
     val currency = currencyViewModel ?: return null
 
     return remember(currencies, sats, unit) {
-        val converted = currency.convert(sats) ?: return@remember null
-
+        // Bitcoin amounts need no exchange rate, so they show also while the selected currency has none.
         if (unit == PrimaryDisplay.BITCOIN) {
-            val btcComponents = converted.bitcoinDisplay(currencies.displayUnit)
             buildString {
-                if (showSymbol) append("<accent>${btcComponents.symbol}</accent> ")
-                append(btcComponents.value)
+                if (showSymbol) append("<accent>$BITCOIN_SYMBOL</accent> ")
+                append(sats.formatMoney(currencies.displayUnit))
             }
         } else {
+            val converted = currency.convert(sats) ?: return@remember null
             buildString {
                 if (showSymbol && !converted.isSymbolSuffix) append("<accent>${converted.symbol}</accent> ")
                 append(converted.formatted)

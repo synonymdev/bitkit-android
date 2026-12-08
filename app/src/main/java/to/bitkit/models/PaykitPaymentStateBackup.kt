@@ -16,7 +16,13 @@ import kotlin.time.Instant
 data class PaykitPaymentStateBackup(
     val subscriptions: Map<String, Subscription>,
     val pendingProofs: List<Proof>,
+    val activeOnchainAttempt: ActiveOnchainAttemptBackup? = null,
+    val usdt: PaykitUsdtStateBackup? = null,
     val acceptedOneTimeRequests: Map<String, Set<PaykitPaymentRequestId>>? = null,
+    /** Allowance state by identity; absent when no identity has any. */
+    val allowances: Map<String, PaykitAllowanceStateBackup>? = null,
+    /** Paykit receipt ids seen sent, by identity; absent when none were. */
+    val sentReceipts: Map<String, Set<String>>? = null,
 ) {
     @Serializable
     data class Subscription(
@@ -42,17 +48,35 @@ data class PaykitPaymentStateBackup(
         val identity: String,
         val requestId: PaykitPaymentRequestId,
         val paymentEndpointIdentifier: String,
-        val paymentAppId: String,
+        val paymentAppId: String = "",
         val kind: String,
         val paymentStarted: Boolean,
         val paymentIdentifier: String? = null,
         val proofData: String? = null,
+        val conversionQuoteId: String? = null,
         val billingPeriod: PaykitBillingPeriod? = null,
         val onchainAddress: String? = null,
         val onchainAmountSats: ULong? = null,
         val onchainWalletId: String? = null,
         val onchainMatchingTransactionIdsBeforeAttempt: Set<String>,
+        val onchainAcceptanceVerified: Boolean = false,
+        val hardwareSignedTransaction: String? = null,
+        val hardwareMiningFeeSats: ULong? = null,
+        val hardwareFeeRate: ULong? = null,
+        val hardwareTotalSpent: ULong? = null,
+        val hardwareDispatchAttempted: Boolean? = null,
+        val privatePaymentListVersion: ULong? = null,
+        val previousPrivatePaymentListVersion: ULong? = null,
+        val allowanceId: String? = null,
+        val sparkWithdrawal: Boolean = false,
     ) {
+        init {
+            require(
+                previousPrivatePaymentListVersion == null ||
+                    (privatePaymentListVersion != null && previousPrivatePaymentListVersion < privatePaymentListVersion)
+            ) { "Invalid private payment-list boundary" }
+        }
+
         constructor(proof: PendingPaykitPaymentProof) : this(
             identity = proof.identity,
             requestId = proof.requestId,
@@ -62,11 +86,22 @@ data class PaykitPaymentStateBackup(
             paymentStarted = proof.paymentStarted,
             paymentIdentifier = proof.paymentIdentifier,
             proofData = proof.proofData,
+            conversionQuoteId = proof.conversionQuoteId,
             billingPeriod = proof.billingPeriod,
             onchainAddress = proof.onchainAddress,
             onchainAmountSats = proof.onchainAmountSats,
             onchainWalletId = proof.onchainWalletId,
             onchainMatchingTransactionIdsBeforeAttempt = proof.onchainMatchingTransactionIdsBeforeAttempt,
+            onchainAcceptanceVerified = proof.onchainAcceptanceVerified,
+            hardwareSignedTransaction = proof.hardwareSignedTransaction,
+            hardwareMiningFeeSats = proof.hardwareMiningFeeSats,
+            hardwareFeeRate = proof.hardwareFeeRate,
+            hardwareTotalSpent = proof.hardwareTotalSpent,
+            hardwareDispatchAttempted = proof.hardwareDispatchAttempted,
+            privatePaymentListVersion = proof.privatePaymentListVersion,
+            previousPrivatePaymentListVersion = proof.previousPrivatePaymentListVersion,
+            allowanceId = proof.allowanceId,
+            sparkWithdrawal = proof.sparkWithdrawal,
         )
 
         fun restored() = PendingPaykitPaymentProof(
@@ -78,11 +113,22 @@ data class PaykitPaymentStateBackup(
             paymentStarted = paymentStarted,
             paymentIdentifier = paymentIdentifier,
             proofData = proofData,
+            conversionQuoteId = conversionQuoteId,
             billingPeriod = billingPeriod,
             onchainAddress = onchainAddress,
             onchainAmountSats = onchainAmountSats,
             onchainWalletId = onchainWalletId ?: WalletScope.default,
             onchainMatchingTransactionIdsBeforeAttempt = onchainMatchingTransactionIdsBeforeAttempt,
+            onchainAcceptanceVerified = onchainAcceptanceVerified,
+            hardwareSignedTransaction = hardwareSignedTransaction,
+            hardwareMiningFeeSats = hardwareMiningFeeSats,
+            hardwareFeeRate = hardwareFeeRate,
+            hardwareTotalSpent = hardwareTotalSpent,
+            hardwareDispatchAttempted = hardwareDispatchAttempted,
+            privatePaymentListVersion = privatePaymentListVersion,
+            previousPrivatePaymentListVersion = previousPrivatePaymentListVersion,
+            allowanceId = allowanceId,
+            sparkWithdrawal = sparkWithdrawal,
         )
     }
 }

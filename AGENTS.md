@@ -6,6 +6,198 @@ This file provides guidance to Codex, Claude Code, and Cursor when working with 
 
 Durable shared agent command specs live in `.agents/commands/`. For PR creation, follow `.agents/commands/pr.md`; `.claude/commands` is a compatibility symlink to the same files.
 
+## Agent workflow
+
+### Verification
+
+- For code changes, keep the full gate: run `just compile`, `just test`, and `just lint` before
+  reporting completion or the final PR creation/update/push. Follow the batching and focused rerun
+  guidance under Rules; targeted checks during development do not replace this gate.
+- Fix relevant local check failures caused by the change and rerun the affected checks before
+  reporting work as complete, asking the user to run those checks, pushing, or creating/updating a PR.
+- If a check is blocked by missing prerequisites or fails for an unrelated reason, investigate and
+  report the command, cause, and remaining verification. Do not mark blocked, skipped, or unrun
+  checks as passed or describe validation as complete.
+- For user-visible changes, run the relevant journeys when their prerequisites are available; report
+  any missing prerequisites and untested flows explicitly.
+- In the final handoff, report the commands run and their results, including failures and blockers.
+  Documentation-only changes need documentation checks such as `git diff --check` and validation of
+  changed references, not an application build or device run.
+
+### Device-test setup
+
+When requesting journeys or manual device tests, give the reviewer enough setup instructions to
+reproduce their required environment. Under `#### Setup` in PR QA Notes, provide executable steps
+or a reproducible shared recipe and describe PR-specific deviations. Include only relevant details:
+service/library versions or pinned revisions, staging versus local backend/network, configuration
+and flags, prerequisites, fixture accounts/identities, preparation and reset steps. For a recipe on
+a branch, record its resolved commit. Do not assume a required Shop/Marketplace, Pubky Ring,
+homeserver or library version is available in standard staging; state how to obtain/configure the
+compatible version, or identify the missing prerequisite. Keep setup proportional to the requested
+cases; documentation-only/no-runtime changes can use `N/A — no device testing required.` with the
+reason. Preserve existing authored QA notes when updating a description.
+
+### Stable QA case IDs
+
+Assign explicit IDs to PR QA cases: manual tests `1.`, `2.`, etc., sub-cases `2a`,
+`2b`, and journeys `J1`, `J2`, etc. IDs are scoped to the PR and remain fixed once
+it is open, including while in draft. Use literal labels inside task-list items
+(for example `- [ ] 1. ...` and `- [ ] J1: new ...`), not automatically renumbered
+ordered lists.
+
+When updating the description, preserve IDs for the same cases even if their order
+changes. Append new IDs after the highest previously assigned ID in that category;
+do not fill gaps or reuse removed IDs. Record retired IDs and why the cases were
+removed, without leaving them as runnable unchecked tasks. A replacement testing a
+different behavior gets a new ID; clarify edits to an existing case so earlier
+results are not treated as evidence for changed expectations. Adding or renaming
+an ID is not execution evidence. `N/A` sections do not need IDs.
+
+Reviews, author Evidence/Gaps notes and test reports should refer to these IDs,
+together with the tested revision and relevant environment. Preserve historical
+results at their original revisions; an unchanged ID does not make a result fresh.
+
+### Author verification
+
+Authors are strongly encouraged to run the tests they ask reviewers to perform before requesting
+review. In PR QA Notes, briefly record what was verified, on which app commit/build and environment,
+the observed results, and supporting evidence where useful. For anything not verified, identify the
+affected cases, why they were not run, and any missing prerequisites. Report failures honestly;
+partial verification must not be presented as a complete pass. This recommendation complements
+mandatory checks above and does not make them optional. For documentation-only changes, report
+documentation checks and a justified runtime `N/A`.
+
+### Draft status and review readiness
+
+Open work-in-progress PRs as drafts. Mark ready for review only when the change is ready after
+applicable verification; draft status does not waive the checks above. For an already-ready PR,
+do not cycle draft/ready merely to suppress automated reviews while addressing feedback. Returning
+to ready can trigger an additional review even when an ordinary push to a ready PR would not;
+check the configured review triggers. Return to draft when the change is no longer ready for review
+or the user requests it. Preserve an explicit request to keep a PR draft; a description update
+alone must not undraft it.
+
+AI PR reviewers should check the current draft status before starting and before publishing a
+review, skip drafts, and wait until ready for review. This does not prevent author-requested local
+validation or an independent pre-publication review of a frozen local candidate.
+
+Draft is a readiness signal, not a guarantee that every automation stops. The manually dispatched
+`.github/workflows/claude-code-review.yml` has no workflow-level draft guard, and its comment
+minimization step runs before the review plugin. A hard skip before those steps needs a separate
+workflow change; external reviewers also need to honor draft status in their own configuration.
+
+### Independent review (recommended)
+
+Before marking a PR ready for human review, preferably run an independent review using a subagent
+with fresh context. Give the reviewer the requirements, scope, acceptance criteria, applicable
+repository guidelines, and base/head revisions (or the working-tree diff for uncommitted changes).
+Include intentional platform differences, but do not pass the implementation conversation or its
+justification of the solution. The reviewer should inspect the diff, callers, and surrounding code
+independently. Address actionable findings and recheck the affected changes.
+
+The reviewer may use the same model as the implementation agent. A separate context is the
+recommendation; using a different model is not required. If subagents are unavailable, use a separate
+review session when practical. Do not describe a self-review as an independent review.
+
+### Resolving model metadata
+
+Resolve the actual model and reasoning effort for each contributing session before writing a review
+footer or updating Models used. This applies to any agent, model provider or runner. Missing values
+in the prompt or a reviewer's reply do not establish that metadata is unavailable.
+
+- Check authoritative metadata tied to the actual execution: the host's run/session details,
+  provider response metadata, a recorded reviewer invocation, or structured execution logs. Use
+  whichever sources the environment exposes; no particular product, file path or log schema is
+  required. A configuration default or requested model alias alone does not prove what ran.
+- Match records to the contributing run/session and relevant turns using their recorded identity,
+  timestamps and parent/reviewer linkage where available. Record the reported model identifier and
+  reasoning setting for that work. Do not apply current settings retroactively; list each distinct
+  model/effort pair when they changed across contributing turns.
+- Ask independent reviewers/subagents to include their own model, reasoning effort and the metadata
+  source in their internal handoff. If a reply omits metadata or reports a fallback, the parent
+  should check accessible records for that reviewer before final reporting. Do not assume the
+  reviewer used the parent's or implementation agent's model or effort. A self-reported model
+  identity without supporting run metadata is not verification.
+- Read only the identifiers, linkage, timestamps, model and effort needed for this lookup. Do not
+  dump session logs, prompts, private reasoning, credentials or unrelated sessions into outputs.
+- Use `Unknown` only when the value is absent from relevant accessible records, or those records
+  cannot be located/read. Use `Not exposed` for reasoning only after checking the available sources
+  and establishing that they do not expose a setting. Add a brief metadata note explaining the
+  missing field or unavailable source; do not claim values are unexposed merely because the prompt
+  did not supply them. Never infer identity/effort from a tool name or invent a value to avoid a
+  fallback. This lookup does not require new access permissions or exposing private records.
+- Preserve verified historical pairs. Replace an earlier fallback only when records establish the
+  model/effort for that earlier work; otherwise keep it and add newly verified pairs separately.
+
+### Review summary metadata
+
+AI reviewers should end each review summary with `Reviewer model: <model name>` and
+`Reasoning effort: <effort>` on separate lines, including reviews with no findings. Include this
+footer once per review, not on each inline comment. It describes that review round and complements
+the PR's Models used section; it is informational, not an approval or quality claim.
+
+Use the model and effort actually used for the review, following Resolving model metadata above,
+including its lookup and fallback-note requirements. Never copy the implementation model or infer
+settings from tool names. If multiple model/effort combinations contributed, list each pair in the
+footer. Unassisted human
+reviews do not need it; AI-assisted human reviews should identify the AI model and effort used.
+
+### PR relationships
+
+Use optional `Twin:`, `Companion:`, and `Dependency:` lines for confirmed related PRs, following
+`.agents/commands/pr.md`. A twin is the matching change in the other native Bitkit app; a companion
+is related coordinated work such as E2E coverage; a dependency is a prerequisite. Omit absent
+relationships and use repository-qualified PR references so cross-repository numbers are unambiguous.
+
+### Source line
+
+Record where each issue and PR came from, so the team can count how work is found. Every issue,
+and every PR that closes no issue, ends its reference block at the top of the body with one line:
+`Source: <kind>, <origin>`. It comes after any `Twin:`, `Companion:` and `Dependency:` lines. A PR that closes an issue inherits that issue's source and adds no line.
+
+- `<kind>` is one of:
+  - `review`: a finding in a PR review
+  - `qa`: a QA run or report
+  - `user`: a user report (Telegram, support, a store review)
+  - `team`: a Slack thread or a teammate's request
+  - `self`: found while working on something else
+- `<origin>` is exactly one item: the URL of the review comment, QA report, user message, Slack
+  thread, or the PR or issue it was found in. Use `@handle` only for a teammate's request with no
+  thread to link. Who wrote the linked comment shows whether a person or an AI reviewer found it,
+  so add no separate flag.
+- Example: `Source: review, https://github.com/synonymdev/bitkit-ios/pull/1438#discussion_r4706928853`
+- Keep it neutral: no private tool, machine or session names.
+
+### Models used
+
+Include `### Models used` in the PR body with `Planning/scoping`, `Implementation`, and a single
+`Review` entry. Record the model names reported by the tools as work proceeds, including subagent
+reviews. For each phase, list each distinct model/effort pair once, separated by commas; repeated
+reviews with the same pair do not add entries. The same model may appear in all three phases.
+Do not add per-round model rows. Optionally add `Review rounds: N` when the number of completed
+review passes is known; omit the count when unknown and do not count parallel reviewers as rounds.
+
+Record reasoning effort alongside each model as `` `model-name` (reasoning: `medium`) ``. Follow
+Resolving model metadata above before using `Unknown` or `reasoning: Not exposed`, and include its
+brief metadata note when a fallback remains. Do not infer effort from the model name or apply the
+current setting to earlier work. Preserve all known model/effort pairs when
+updating the section; collapse older per-round rows into the single Review entry.
+
+This section is informational, not a quality score, verification result, or approval requirement.
+Use `Not used` when a phase had no AI involvement and `Unknown` when the model was not recorded;
+never infer a model from a tool name. If no review occurred, write `Review: Not performed`.
+`Not used` and `Not performed` need no reasoning value. See `.agents/commands/pr.md` for formatting.
+
+### Release topics
+
+A planned release's topic (for example `Spark`) is its GitHub milestone's description; read it before triaging, planning or cutting a release.
+
+### Review Findings
+
+When addressing review feedback on any PR, release PRs included, PR babysitters and the author's agent keep the PR in scope:
+- Fix in the PR only critical and HIGH findings and reachable correctness bugs. MEDIUM findings are a judgment call.
+- PR babysitters re-triage each LOW or non-blocking finding. If it is still LOW and not a reachable correctness bug, they defer it and leave the code unchanged: file an issue in the next release's milestone, add an Out of Scope bullet linking the issue and the thread (see `.agents/commands/pr.md`), reply in the thread `out of scope: tracked in #N, because …`, and resolve it.
+
 ## Build Commands
 
 ```sh
@@ -30,19 +222,19 @@ just test android
 # Build for E2E tests (UI hooks enabled, local Electrum by default)
 just e2e
 
-# Build for E2E tests with geoblocking disabled
-just e2e no geo
-
 # Build for E2E tests using network Electrum (not local; staging/mainnet based on flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetRelease
 
-# Lint using detekt
+# Lint using detekt and Android Lint
 just lint
 
 # Auto-format using detekt
 just format
 
-# Update detekt baseline
+# Regenerate Gradle dependency verification metadata
+just deps
+
+# Update the Android Lint baseline
 just lint baseline
 
 # Install dev build
@@ -121,7 +313,7 @@ writing one; it has the format, the runner commands and the per-suite preconditi
 - KEEP the file name, `<journey name>` and `<action>` prose identical across the two repos so the
   specs stay diffable. Change only what the platform forces.
 - MATCH the iOS identifier string when adding a `testTag` a journey asserts on — the vocabulary is
-  deliberately shared (`N9`, `NRemove`, `SpendingAmountContinue`, `HardwareTransferSign`). Record any
+  deliberately shared (`N9`, `NRemove`, `TransferUnavailableContinue`, `HardwareTransferToSpending`). Record any
   name that cannot match in the identifier table in `journeys/README.md`.
 - ADAPT rather than transcribe when a platform genuinely behaves differently, and say so in the
   journey's `<description>` and the suite README — never assert behaviour the platform does not have.
@@ -280,6 +472,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS create a `*-backup` branch before performing a rebase
 - ALWAYS suggest 3 commit messages with confidence score ratings, e.g. `fix: show toast on resolution (90%)`. In plan mode, include them at the end of the plan. If the user picks one via plan update, commit after implementation. Outside plan mode, suggest after implementation completes. In both cases, run `git status` to check ALL uncommitted changes after completing code edits
 - ALWAYS check existing code patterns before implementing new features
+- ALWAYS run `just deps` and commit `gradle/verification-metadata.xml` in the same PR when changing dependencies, plugins or repositories; see `docs/dependency-verification.md`
 - USE existing extensions and utilities rather than creating new ones
 - ALWAYS use or create `Context` extension properties in `ext/Context.kt` instead of raw `context.getSystemService()` casts
 - NEVER use `System.currentTimeMillis()`, use time helpers from `ext/DateTime.kt` instead (e.g. `nowMillis()`, `Clock.nowMs()`) — they accept a `Clock` and are unit-testable
@@ -345,6 +538,8 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS add business logic to repository layer via methods returning `Result<T>` and use it in ViewModels
 - ALWAYS order upstream architectural data flow this way: `UI -> ViewModel -> Repository -> RUST` and vice versa for downstream
 - ALWAYS add new localizable string resources in alphabetical order in `strings.xml`
+- ALWAYS give rail-specific copy of a shared message its own key with the rail as suffix (`wallet__send_dialog2_usdt` next to `wallet__send_dialog2`) and leave the shared key unchanged
+- ALWAYS add or update the translation in every `values-*/strings.xml` in the same PR when adding or changing an English string; translations live in this repository, not in Transifex
 - NEVER add string resources for strings used only in dev settings screens and previews and never localize acronyms
 - ALWAYS use template in `.github/pull_request_template.md` for PR descriptions
 - ALWAYS reference test files in PR descriptions/QA Notes by bare file name only (e.g. `HwWalletRepoTest.kt`), NEVER the full path; only when two referenced test files share the same name, prefix the shortest leading path segment(s) that disambiguate them (e.g. `repositories/FooTest.kt` vs `viewmodels/FooTest.kt`)
@@ -352,6 +547,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - PREFER to use one-liners with `run {}` when applicable, e.g. `override fun someCall(value: String) = run { this.value = value }`
 - ALWAYS add imports instead of inline fully-qualified names
 - PREFER to place `@Suppress()` annotations at the narrowest possible scope
+- NEVER push with lint findings: detekt and Android Lint fail CI, and Kotlin warnings fail compilation (`allWarningsAsErrors`; deprecations stay warnings). Fix the finding instead of suppressing it or adding it to `app/lint-baseline.xml`
 - ALWAYS wrap suspend functions in `withContext(ioDispatcher)` if in domain layer, using ctor injected prop `@IoDispatcher private val ioDispatcher: CoroutineDispatcher`
 - ALWAYS position `companion object` at the top of the class
 - NEVER use `Exception` directly, use `AppError` instead
@@ -405,6 +601,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `LightningNodeService` to manage background notifications while the node is running
 - Use `LightningService` to wrap node's RUST APIs and manage the inner lifecycle of the node
 - Use `LightningRepo` to defining the business logic for the node operations, usually delegating to `LightningService`
-- Use `WakeNodeWorker` to manage the handling of remote notifications received via cloud messages
+- Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

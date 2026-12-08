@@ -1,5 +1,6 @@
 package to.bitkit.ui.components
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,8 +50,11 @@ import androidx.compose.ui.unit.dp
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import to.bitkit.R
+import to.bitkit.models.takeCodePoints
 import to.bitkit.ui.theme.AppTextFieldDefaults
 import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
@@ -80,6 +85,8 @@ fun ProfileEditForm(
     modifier: Modifier = Modifier,
     isSaving: Boolean = false,
     isDeleting: Boolean = false,
+    maxLinks: Int? = null,
+    linkErrors: ImmutableMap<Int, String> = persistentMapOf(),
     avatarContent: @Composable () -> Unit = {},
     publicKeyLabel: String? = null,
     bioPlaceholder: String? = null,
@@ -87,6 +94,8 @@ fun ProfileEditForm(
     showFooterNote: Boolean = true,
     onDelete: (() -> Unit)? = null,
     deleteLabel: String = "",
+    deleteSectionLabel: String? = null,
+    @DrawableRes deleteIcon: Int = R.drawable.ic_trash,
 ) {
     val isBusy = isSaving || isDeleting
     val resolvedPublicKeyLabel = publicKeyLabel ?: stringResource(R.string.profile__your_pubky)
@@ -128,8 +137,9 @@ fun ProfileEditForm(
                 FieldLabel(text = stringResource(R.string.profile__edit_bio)) {
                     TextInput(
                         enabled = !isBusy,
+                        colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(),
                         value = bio,
-                        onValueChange = { onBioChange(it.take(BIO_MAX_LENGTH)) },
+                        onValueChange = { onBioChange(it.takeCodePoints(BIO_MAX_LENGTH)) },
                         placeholder = resolvedBioPlaceholder,
                         minLines = 3,
                         maxLines = 4,
@@ -141,13 +151,25 @@ fun ProfileEditForm(
                 HorizontalDivider()
 
                 links.forEachIndexed { index, link ->
+                    val linkError = linkErrors[index]
                     FieldLabel(text = link.label) {
                         TextInput(
                             enabled = !isBusy,
+                            colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(linkError != null),
                             value = link.url,
                             onValueChange = { onLinkUrlChange(index, it) },
                             placeholder = stringResource(R.string.profile__add_link_url_placeholder),
                             singleLine = true,
+                            isError = linkError != null,
+                            supportingText = linkError?.let { message ->
+                                {
+                                    BodyS(
+                                        text = message,
+                                        color = Colors.Red,
+                                        modifier = Modifier.testTag("ProfileEditLinkError_$index")
+                                    )
+                                }
+                            },
                             trailingIcon = {
                                 IconButton(
                                     onClick = { onRemoveLink(index) },
@@ -168,25 +190,27 @@ fun ProfileEditForm(
                         )
                     }
                 }
-                PrimaryButton(
-                    text = stringResource(R.string.profile__add_link),
-                    enabled = !isBusy,
-                    onClick = {
-                        focusManager.clearFocus(force = true)
-                        keyboardController?.hide()
-                        onAddLink()
-                    },
-                    size = ButtonSize.Small,
-                    fullWidth = false,
-                    icon = {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_link),
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    },
-                    modifier = Modifier.testTag("ProfileEditAddLink")
-                )
+                if (maxLinks == null || links.size < maxLinks) {
+                    PrimaryButton(
+                        text = stringResource(R.string.profile__add_link),
+                        enabled = !isBusy,
+                        onClick = {
+                            focusManager.clearFocus(force = true)
+                            keyboardController?.hide()
+                            onAddLink()
+                        },
+                        size = ButtonSize.Small,
+                        fullWidth = false,
+                        icon = {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_link),
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("ProfileEditAddLink")
+                    )
+                }
                 HorizontalDivider()
 
                 FieldLabel(text = stringResource(R.string.profile__edit_tags)) {
@@ -237,7 +261,7 @@ fun ProfileEditForm(
 
                 if (onDelete != null) {
                     HorizontalDivider()
-                    FieldLabel(text = stringResource(R.string.profile__edit_delete_section)) {
+                    FieldLabel(text = deleteSectionLabel ?: stringResource(R.string.profile__edit_delete_section)) {
                         PrimaryButton(
                             text = deleteLabel,
                             isLoading = isDeleting,
@@ -248,7 +272,7 @@ fun ProfileEditForm(
                             contentColor = Colors.Brand,
                             icon = {
                                 Icon(
-                                    painter = painterResource(R.drawable.ic_trash),
+                                    painter = painterResource(deleteIcon),
                                     contentDescription = null,
                                     tint = Colors.Brand,
                                     modifier = Modifier.size(16.dp)
@@ -339,7 +363,7 @@ fun ProfileEditHeader(
             ),
             visualTransformation = UppercaseTransformation,
             textStyle = AppTextStyles.Display.copy(textAlign = TextAlign.Center),
-            colors = AppTextFieldDefaults.transparent,
+            colors = AppTextFieldDefaults.transparent.disabledAsEnabled(),
             placeholderColor = Colors.White32,
             modifier = Modifier
                 .fillMaxWidth()
@@ -375,6 +399,18 @@ private fun FieldLabel(
         content()
     }
 }
+
+private fun TextFieldColors.disabledAsEnabled(isError: Boolean = false) = copy(
+    disabledTextColor = if (isError) errorTextColor else unfocusedTextColor,
+    disabledContainerColor = unfocusedContainerColor,
+    disabledIndicatorColor = unfocusedIndicatorColor,
+    disabledLeadingIconColor = unfocusedLeadingIconColor,
+    disabledTrailingIconColor = unfocusedTrailingIconColor,
+    disabledPlaceholderColor = unfocusedPlaceholderColor,
+    disabledSupportingTextColor = unfocusedSupportingTextColor,
+    disabledPrefixColor = unfocusedPrefixColor,
+    disabledSuffixColor = unfocusedSuffixColor,
+)
 
 private val UppercaseTransformation = VisualTransformation {
     TransformedText(AnnotatedString(it.text.map(Char::uppercaseChar).joinToString("")), OffsetMapping.Identity)

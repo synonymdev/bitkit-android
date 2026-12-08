@@ -7,6 +7,7 @@ import com.synonym.paykit.LinkedPeerState
 import com.synonym.paykit.OutboundPrivateCounterpartySendReport
 import com.synonym.paykit.OutboundPrivateMessageStatus
 import com.synonym.paykit.PaykitException
+import com.synonym.paykit.PaymentConversion
 import com.synonym.paykit.PaymentDeadline
 import com.synonym.paykit.PaymentRequestLifecycleState
 import com.synonym.paykit.PaymentRequestLocalRole
@@ -15,14 +16,18 @@ import com.synonym.paykit.PaymentRequestTerms
 import com.synonym.paykit.PrivateJsonObject
 import com.synonym.paykit.PrivateStreamCounterpartyIntakeReport
 import com.synonym.paykit.PubkyIdentityCapability
+import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -48,8 +53,13 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.SubscriptionClock
 import to.bitkit.env.Env
+import to.bitkit.ext.isPaykitMessageTooLarge
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitRequestPayment
+import to.bitkit.models.PaykitRequestPricing
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.satsToMsat
 import to.bitkit.services.PaykitPaymentRequestProposalTerms
@@ -63,6 +73,7 @@ import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionIcon
 import java.math.BigDecimal
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -82,8 +93,9 @@ data class PaykitPaymentRequestId(
 data class PaykitPaymentRequest(
     val paymentRequestId: String,
     val counterparty: String,
-    val amountValue: String,
-    val amountSats: ULong,
+    val amount: PaykitAmount,
+    val paymentReference: String,
+    val pricing: PaykitRequestPricing = PaykitRequestPricing(),
     val note: String? = null,
     val createdAt: Instant? = null,
     val expiresAt: Instant?,
@@ -93,8 +105,21 @@ data class PaykitPaymentRequest(
     val lifecycleState: PaymentRequestLifecycleState = PaymentRequestLifecycleState.PROPOSED,
     val billingPeriod: PaykitBillingPeriod? = null,
     val paymentProofKind: PaykitPaymentProofKind? = null,
+    val paymentProofEventId: String? = null,
     val paymentDeadlineAt: Instant? = null,
+    val isPaymentInFlight: Boolean = false,
+    val proposalStreamItemId: ULong? = null,
+    /** An incoming request a Paykit server created for a merchant, such as a Pubky Market order. */
+    val isMerchantRequest: Boolean = false,
 ) {
+    val amountValue: String get() = amount.value
+
+    fun payment(method: MethodId, at: Instant, quoteId: String? = null): PaykitRequestPayment =
+        pricing.payment(amount, method.rawValue, billingPeriod, at, quoteId)
+
+    fun submissionDeadline(payment: PaykitRequestPayment?): Instant? =
+        listOfNotNull(paymentDeadlineAt, payment?.expiresAt).minOrNull()
+
     enum class ParseFailure(
         val logValue: String,
         val shouldLogIncomingRejection: Boolean = true,
@@ -107,7 +132,6 @@ data class PaykitPaymentRequest(
         RecurringRequest("recurring_request", shouldLogIncomingRejection = false),
         UnsupportedRecurrence("unsupported_recurrence"),
         UnsupportedAsset("unsupported_asset"),
-        UnsupportedPricing("unsupported_pricing"),
         UnsupportedPaymentDeadline("unsupported_payment_deadline"),
         InvalidAmount("invalid_amount"),
         AmountOutOfRange("amount_out_of_range"),
@@ -123,6 +147,9 @@ data class PaykitPaymentRequest(
             billingPeriod?.startsAt?.toString(),
         )
 
+    val canDismiss: Boolean
+        get() = !isPaymentInFlight
+
     val requiresAcceptance: Boolean
         get() = billingPeriod == null && lifecycleState == PaymentRequestLifecycleState.PROPOSED
 
@@ -133,13 +160,30 @@ data class PaykitPaymentRequest(
 
     fun isExpired(now: Instant): Boolean = isProposalExpired(now) || isPaymentDeadlineExpired(now)
 
-    fun acceptsLightningInvoiceAmountMsats(amountMsats: ULong?): Boolean =
-        amountMsats == null || amountMsats == satsToMsat(amountSats)
+    fun acceptsLightningInvoiceAmountMsats(
+        amountMsats: ULong?,
+        paymentTerms: PaykitRequestPayment? = null,
+        at: Instant = Clock.System.now(),
+    ): Boolean {
+        if (amountMsats == null) return true
+        val payment = runCatching { payment(MethodId.Bolt11, at, paymentTerms?.quoteId) }.getOrNull() ?: return false
+        return payment.isValid(at) && (paymentTerms == null || paymentTerms == payment) &&
+            payment.amount.atomic <= ULong.MAX_VALUE / 1000uL && amountMsats == satsToMsat(payment.amount.atomic)
+    }
 
     fun acceptsLightningInvoiceAmountSats(amountSats: ULong): Boolean =
-        amountSats == 0uL || acceptsPaymentAmount(amountSats)
+        amountSats == 0uL || acceptsPaymentAmount(amountSats, MethodId.Bolt11)
 
-    fun acceptsPaymentAmount(amountSats: ULong): Boolean = amountSats == this.amountSats
+    fun acceptsPaymentAmount(
+        amountSats: ULong,
+        method: MethodId,
+        paymentTerms: PaykitRequestPayment? = null,
+        at: Instant = Clock.System.now(),
+    ): Boolean {
+        val payment = runCatching { payment(method, at, paymentTerms?.quoteId) }.getOrNull() ?: return false
+        return payment.isValid(at) && (paymentTerms == null || paymentTerms == payment) &&
+            amountSats == payment.amount.atomic
+    }
 
     fun belongsTo(subscription: PaykitSubscription): Boolean =
         billingPeriod != null &&
@@ -199,10 +243,11 @@ private fun String.redactedForPaymentRequestDiagnostics(): String =
 
 private data class ParsedPaykitPaymentRequestTerms(
     val terms: PaymentRequestTerms,
-    val amountSats: ULong,
+    val amount: PaykitAmount,
     val endpoints: List<String>,
     val expiresAt: Instant?,
     val paymentDeadlineAt: Instant?,
+    val convertedToBitcoin: Boolean = false,
 )
 
 enum class PaykitPaymentRequestDeliveryStatus { Queued, Sent }
@@ -214,9 +259,10 @@ data class PaykitPaymentRequestTarget(
 )
 
 data class PaykitPaymentRequestDraft(
-    val amountSats: ULong,
+    val amount: PaykitAmount,
     val note: String,
     val expiresAt: Instant,
+    val acceptedPaymentEndpointIdentifiers: List<String>? = null,
 )
 
 data class PaykitPaymentRequestCreation(
@@ -226,12 +272,13 @@ data class PaykitPaymentRequestCreation(
 )
 
 class PaykitSubscriptionDraft(
-    val amountSats: ULong,
+    val amount: PaykitAmount,
     val name: String,
     val description: String,
     val frequency: PaykitRecurrenceUnit,
     val expiresAt: Instant,
     val iconBytes: ByteArray? = null,
+    val acceptedPaymentEndpointIdentifiers: List<String>? = null,
 )
 
 data class PaykitSubscriptionCreation(
@@ -251,6 +298,17 @@ private data class PaykitPaymentRequestTargetDiscovery(
     val failedPublicKeys: Set<String> = emptySet(),
 )
 
+/** Whether the saved contacts' payment request eligibility is known. */
+enum class PaykitPaymentRequestTargetsStatus {
+    Loading,
+    Loaded,
+    Failed,
+}
+
+/** A refresh blocked by another operation cannot leave the first load spinning; later loads keep their answer. */
+private fun PaykitPaymentRequestTargetsStatus.afterBlockedRefresh() =
+    takeUnless { it == PaykitPaymentRequestTargetsStatus.Loading } ?: PaykitPaymentRequestTargetsStatus.Failed
+
 data class PaykitPaymentRequestTargetCheck(
     val target: PaykitPaymentRequestTarget?,
     val isComplete: Boolean,
@@ -261,6 +319,7 @@ sealed class PaykitPaymentRequestError(message: String) : AppError(message) {
     data object RequestExpired : PaykitPaymentRequestError("Payment request has expired")
     data object OperationInProgress : PaykitPaymentRequestError("Payment request operation is already in progress")
     data object SubscriptionTooLong : PaykitPaymentRequestError("Subscription proposal exceeds the message size limit")
+    data object RequestTooLong : PaykitPaymentRequestError("Payment request proposal exceeds the message size limit")
 }
 
 enum class PaykitPaymentRequestRefreshMode {
@@ -269,7 +328,6 @@ enum class PaykitPaymentRequestRefreshMode {
     FULL,
 }
 
-@Suppress("TooManyFunctions", "LongParameterList", "LargeClass")
 @Singleton
 class PaykitPaymentRequestRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
@@ -279,15 +337,25 @@ class PaykitPaymentRequestRepo @Inject constructor(
     private val diagnostics: PaykitPaymentRequestDiagnostics,
     private val paymentProofStore: PaykitPaymentProofStore,
     private val paymentProofRepo: PaykitPaymentProofRepo,
+    private val usdtPayments: PaykitUsdtPaymentRepo,
     private val subscriptionNotificationScheduler: PaykitSubscriptionNotificationScheduler,
     private val clock: Clock,
     @SubscriptionClock private val subscriptionClock: Clock,
+    private val lightningRepo: LightningRepo,
+    private val currencyRepo: CurrencyRepo,
+    private val usdtRepo: UsdtRepo,
+    private val allowanceRepo: Lazy<PaykitAllowanceRepo>,
 ) {
     companion object {
         private const val TAG = "PaykitPaymentRequestRepo"
 
         /** Maximum number of concurrent public capability lookups per discovery. */
         private const val PAYMENT_REQUEST_DISCOVERY_CONCURRENCY = 8
+
+        private val DECLINED_STATES = setOf(
+            PaymentRequestLifecycleState.REJECTED,
+            PaymentRequestLifecycleState.CANCELED,
+        )
     }
 
     private val operationMutex = Mutex()
@@ -296,26 +364,52 @@ class PaykitPaymentRequestRepo @Inject constructor(
     private val creationMutex = Mutex()
     private val processingLock = Any()
     private val processingRequestIds = mutableSetOf<PaykitPaymentRequestId>()
+    private val processingSubscriptionIds = mutableSetOf<PaykitSubscriptionId>()
     private val stateGeneration = AtomicLong()
     private val completedRefreshVersion = AtomicLong()
     private var completedRefreshGeneration = -1L
-    private var completedRefreshProofVersion = -1L
+    private var completedRefreshProofVersion: Pair<Long, Long>? = null
     private var completedRefreshActionVersion = -1L
     private var actionVersion = 0L
     private var completedRefreshMode = PaykitPaymentRequestRefreshMode.STORED
     private val repoScope = appScope(ioDispatcher, TAG)
+
+    private data class PaymentProofSnapshot(val version: Long, val proofs: List<PendingPaykitPaymentProof>?)
+
+    private val paymentProofSnapshot = MutableStateFlow<PaymentProofSnapshot?>(null)
+    private val isReloadingPaymentProofs = AtomicBoolean(false)
+    private val lastFailedPaymentProofVersion = AtomicLong(-1L)
+
+    private data class UsdtAttemptSnapshot(
+        val version: Long,
+        val identity: String,
+        val requestIds: Set<PaykitPaymentRequestId>?,
+    )
+
+    private val usdtAttemptSnapshot = MutableStateFlow<UsdtAttemptSnapshot?>(null)
+    private val isReloadingUsdtAttempts = AtomicBoolean(false)
+
     private var expirationJob: Job? = null
     private var cachedTargetContext: PaykitPaymentRequestTargetContext? = null
     private val targetRefreshTicket = AtomicLong()
     private val targetWriteTickets = mutableMapOf<String, Long>()
     private val _pendingRequests = MutableStateFlow<List<PaykitPaymentRequest>>(emptyList())
     val pendingRequests: StateFlow<List<PaykitPaymentRequest>> = _pendingRequests.asStateFlow()
+
+    private val _expiredProposals = MutableSharedFlow<List<PaykitPaymentRequest>>(extraBufferCapacity = 8)
+
+    /** Incoming one-time requests that expired before the user accepted or paid them. */
+    val expiredProposals: SharedFlow<List<PaykitPaymentRequest>> = _expiredProposals.asSharedFlow()
     private val _paymentRequestHistory = MutableStateFlow<List<PaykitPaymentRequest>>(emptyList())
     val paymentRequestHistory: StateFlow<List<PaykitPaymentRequest>> = _paymentRequestHistory.asStateFlow()
     private val _subscriptions = MutableStateFlow<List<PaykitSubscription>>(emptyList())
     val subscriptions: StateFlow<List<PaykitSubscription>> = _subscriptions.asStateFlow()
     private val _eligibleTargets = MutableStateFlow<List<PaykitPaymentRequestTarget>>(emptyList())
     val eligibleTargets: StateFlow<List<PaykitPaymentRequestTarget>> = _eligibleTargets.asStateFlow()
+    private val _eligibleTargetsStatus = MutableStateFlow(PaykitPaymentRequestTargetsStatus.Loading)
+
+    /** Loading until a discovery for the current identity finishes; Failed when it could not check every contact. */
+    val eligibleTargetsStatus: StateFlow<PaykitPaymentRequestTargetsStatus> = _eligibleTargetsStatus.asStateFlow()
     private val _isCreatingRequest = MutableStateFlow(false)
     val isCreatingRequest: StateFlow<Boolean> = _isCreatingRequest.asStateFlow()
 
@@ -323,6 +417,8 @@ class PaykitPaymentRequestRepo @Inject constructor(
         get() = paykitSdkService.isPaymentSubmissionActive
 
     fun setPaymentSubmissionActive(active: Boolean) = paykitSdkService.setPaymentSubmissionActive(active)
+
+    fun beginPaymentReview(): () -> Unit = paykitSdkService.beginPaymentReview()
 
     @Volatile
     private var activeIdentity: String? = null
@@ -343,7 +439,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
         val contacts: PaykitReceivedPaymentContacts,
     )
 
-    private data class RefreshCheckpoint(val actionVersion: Long, val proofVersion: Long)
+    private data class RefreshCheckpoint(val actionVersion: Long, val proofVersion: Pair<Long, Long>)
 
     private data class RequestSnapshot(
         val records: List<PaymentRequestRecord>,
@@ -368,6 +464,98 @@ class PaykitPaymentRequestRepo @Inject constructor(
     @Volatile
     private var dismissedSubscriptionPaymentIds = emptySet<PaykitPaymentRequestId>()
 
+    init {
+        repoScope.launch {
+            paymentProofStore.backupStateVersion.collect { loadPaymentProofSnapshot(it) }
+        }
+        repoScope.launch {
+            usdtPayments.paymentRequestStateVersion.collect { loadUsdtAttemptSnapshot(it) }
+        }
+    }
+
+    private suspend fun loadUsdtAttemptSnapshot(version: Long) {
+        val identity = activeIdentity ?: return
+        val requestIds = usdtPayments.protectedPaymentAttempts(identity)
+            .onFailure { Logger.warn("Failed to read Paykit USDT payment attempts", it, context = TAG) }
+            .getOrNull()
+            ?.mapNotNullTo(mutableSetOf()) { it.requestId }
+        usdtAttemptSnapshot.update { current ->
+            val isNewer = current == null || !PubkyPublicKeyFormat.matches(current.identity, identity) ||
+                current.version < version || current.version == version && current.requestIds == null
+            if (isNewer) UsdtAttemptSnapshot(version, identity, requestIds) else current
+        }
+    }
+
+    private fun rememberUsdtAttempts(version: Long, identity: String, attempts: List<PaykitUsdtAttempt>) {
+        usdtAttemptSnapshot.update { current ->
+            val keepsCurrent = current != null && PubkyPublicKeyFormat.matches(current.identity, identity) &&
+                current.version > version
+            if (keepsCurrent) {
+                current
+            } else {
+                UsdtAttemptSnapshot(version, identity, attempts.mapNotNullTo(mutableSetOf()) { it.requestId })
+            }
+        }
+    }
+
+    private fun currentUsdtAttemptSnapshot(identity: String): UsdtAttemptSnapshot? =
+        usdtAttemptSnapshot.value?.takeIf {
+            it.version == usdtPayments.paymentRequestStateVersion.value &&
+                PubkyPublicKeyFormat.matches(it.identity, identity) && it.requestIds != null
+        }
+
+    private fun reloadUsdtAttempts() {
+        if (!isReloadingUsdtAttempts.compareAndSet(false, true)) return
+        repoScope.launch {
+            try {
+                loadUsdtAttemptSnapshot(usdtPayments.paymentRequestStateVersion.value)
+            } finally {
+                isReloadingUsdtAttempts.set(false)
+            }
+        }
+    }
+
+    private suspend fun loadPaymentProofSnapshot(version: Long) {
+        val proofs = runSuspendCatching { paymentProofStore.load() }
+            .onFailure {
+                if (lastFailedPaymentProofVersion.getAndSet(version) != version) {
+                    Logger.warn("Failed to read Paykit payment proofs", it, context = TAG)
+                }
+            }
+            .getOrNull()
+        paymentProofSnapshot.update { current ->
+            val isNewer = current == null || current.version < version ||
+                current.version == version && current.proofs == null
+            if (isNewer) PaymentProofSnapshot(version, proofs) else current
+        }
+    }
+
+    /**
+     * Reads payment proofs and USDT payment attempts when their snapshots lag the stores, so a payment check right
+     * after a write sees that write.
+     */
+    suspend fun syncPaymentProofs() {
+        val version = paymentProofStore.backupStateVersion.value
+        if (paymentProofSnapshot.value?.let { it.version == version && it.proofs != null } != true) {
+            withContext(ioDispatcher) { loadPaymentProofSnapshot(version) }
+        }
+        val identity = activeIdentity ?: return
+        if (currentUsdtAttemptSnapshot(identity) == null) {
+            loadUsdtAttemptSnapshot(usdtPayments.paymentRequestStateVersion.value)
+        }
+    }
+
+    private fun reloadUnreadablePaymentProofs(version: Long) {
+        if (!isReloadingPaymentProofs.compareAndSet(false, true)) return
+        repoScope.launch {
+            try {
+                loadPaymentProofSnapshot(version)
+            } finally {
+                isReloadingPaymentProofs.set(false)
+            }
+        }
+    }
+
     suspend fun activate(identity: String) = withContext(ioDispatcher) {
         val normalizedIdentity = PubkyPublicKeyFormat.normalized(identity) ?: return@withContext
         val committedGeneration = activatedGeneration
@@ -386,13 +574,19 @@ class PaykitPaymentRequestRepo @Inject constructor(
                 presentationStore.loadAcceptedOneTimeIds(normalizedIdentity)
             }
                 .onFailure { Logger.error("Failed to restore accepted Paykit payment requests", it, context = TAG) }
-                .getOrElse { return@withLock }
+                .getOrElse {
+                    _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Failed }
+                    return@withLock
+                }
             presentedRequestIds = runSuspendCatching { presentationStore.load(normalizedIdentity) }
                 .onFailure { Logger.error("Failed to restore surfaced Paykit payment requests", it, context = TAG) }
                 .getOrDefault(emptySet())
             val subscriptionState = runSuspendCatching { presentationStore.loadSubscriptionState(normalizedIdentity) }
                 .onFailure { Logger.error("Failed to restore Paykit subscription state", it, context = TAG) }
-                .getOrElse { return@withLock }
+                .getOrElse {
+                    _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Failed }
+                    return@withLock
+                }
             subscriptionAcceptedAt = subscriptionState.acceptedAt
             presentedSubscriptionProposalIds = subscriptionState.presentedProposalIds
             dismissedSubscriptionPaymentIds = subscriptionState.dismissedPaymentIds
@@ -400,10 +594,17 @@ class PaykitPaymentRequestRepo @Inject constructor(
             activeIdentity = normalizedIdentity
             activatedGeneration = generation
         }
+        if (activatedGeneration == generation) loadUsdtAttemptSnapshot(usdtPayments.paymentRequestStateVersion.value)
     }
 
-    fun automaticPendingRequests(): List<PaykitPaymentRequest> =
-        _pendingRequests.value.filterNot { it.id in presentedRequestIds }
+    // A request this install accepted is only reopened by the user,
+    // so a refresh during its payment cannot resurface it.
+    fun automaticPendingRequests(): List<PaykitPaymentRequest> {
+        val paidIds = locallyPaidRequestIds() ?: return emptyList()
+        return _pendingRequests.value.filterNot {
+            it.id in presentedRequestIds || hasLocalAcceptance(it) || it.id in paidIds
+        }
+    }
 
     fun subscriptionProposals(): List<PaykitSubscription> =
         _subscriptions.value.filter { it.isPayer && it.isProposalVisible(subscriptionClock.now()) }
@@ -519,10 +720,16 @@ class PaykitPaymentRequestRepo @Inject constructor(
         mode: PaykitPaymentRequestRefreshMode = PaykitPaymentRequestRefreshMode.FULL,
     ): Result<Unit> = refresh(mode, forceFresh = true)
 
+    internal suspend fun refreshAfterStateChange(
+        mode: PaykitPaymentRequestRefreshMode,
+        priority: Priority,
+    ): Result<Unit> = refresh(mode, forceFresh = true, priority = priority)
+
     private suspend fun refresh(
         mode: PaykitPaymentRequestRefreshMode,
         forceFresh: Boolean,
-        messagePriority: Priority = Priority.Ordered,
+        messagePriority: Priority = Priority.Background,
+        priority: Priority = if (forceFresh) Priority.Ordered else Priority.Background,
     ): Result<Unit> {
         val generation = stateGeneration.get()
         val expectedIdentity = activeIdentity
@@ -536,7 +743,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
                             return@operation null
                         }
                         if (!isCurrentState(generation, expectedIdentity)) return@operation null
-                        val proofVersion = paymentProofStore.backupStateVersion.value
+                        val proofVersion = paymentProofVersion()
                         val hasFreshSnapshot = completedRefreshVersion.get() != refreshVersion &&
                             completedRefreshGeneration == generation && completedRefreshProofVersion == proofVersion &&
                             completedRefreshActionVersion == actionVersion
@@ -545,16 +752,27 @@ class PaykitPaymentRequestRepo @Inject constructor(
                         RefreshCheckpoint(actionVersion, proofVersion)
                     } ?: return@refresh
                     val snapshot = runSuspendCatching {
-                        val priority = if (forceFresh) Priority.Ordered else Priority.Background
-                        fetchRequestSnapshot(expectedIdentity, mode, priority, messagePriority)
+                        fetchRequestSnapshot(
+                            expectedIdentity,
+                            mode,
+                            priority,
+                            if (forceFresh) priority else messagePriority,
+                            observationOnly = true,
+                            combineReceiveObservation = !forceFresh,
+                        )
                     }
                     operationMutex.withLock {
                         if (!isCurrentState(generation, expectedIdentity)) return@withLock
-                        val proofVersion = paymentProofStore.backupStateVersion.value
+                        val proofVersion = paymentProofVersion()
                         runSuspendCatching {
                             val records = snapshot.getOrThrow()
                             if (checkpoint != RefreshCheckpoint(actionVersion, proofVersion)) {
-                                synchronizeLocked(generation, expectedIdentity, PaykitPaymentRequestRefreshMode.STORED)
+                                synchronizeLocked(
+                                    generation,
+                                    expectedIdentity,
+                                    PaykitPaymentRequestRefreshMode.STORED,
+                                    priority,
+                                )
                             } else {
                                 applyRequestSnapshotLocked(records, generation, expectedIdentity, proofVersion)
                             }
@@ -569,7 +787,9 @@ class PaykitPaymentRequestRepo @Inject constructor(
                     }
                 }
             }.onFailure {
-                Logger.warn("Failed to refresh incoming Paykit payment requests", it, context = TAG)
+                if (it != PaykitPaymentRequestError.OperationInProgress) {
+                    Logger.warn("Failed to refresh incoming Paykit payment requests", it, context = TAG)
+                }
             }
         }
     }
@@ -581,9 +801,11 @@ class PaykitPaymentRequestRepo @Inject constructor(
         val generation = stateGeneration.get()
         val expectedIdentity = activeIdentity
         val startTicket = targetRefreshTicket.get()
+        var statusBeforeRefresh: PaykitPaymentRequestTargetsStatus? = null
         return withContext(ioDispatcher) {
-            runSuspendCatching {
-                targetDiscoveryMutex.withLock discovery@{
+            // The failure settles inside the lock, so a refresh queued behind this one cannot be overwritten by it.
+            targetDiscoveryMutex.withLock {
+                runSuspendCatching discovery@{
                     if (!isAvailable() || expectedIdentity == null) {
                         operationMutex.withLock operation@{
                             if (stateGeneration.get() != generation || activeIdentity != expectedIdentity) {
@@ -595,9 +817,26 @@ class PaykitPaymentRequestRepo @Inject constructor(
                         }
                         return@discovery
                     }
+                    val isCurrent = operationMutex.withLock {
+                        if (!isCurrentState(generation, expectedIdentity)) return@withLock false
+                        statusBeforeRefresh = _eligibleTargetsStatus.value
+                        _eligibleTargetsStatus.update {
+                            it.takeIf { it == PaykitPaymentRequestTargetsStatus.Loaded }
+                                ?: PaykitPaymentRequestTargetsStatus.Loading
+                        }
+                        true
+                    }
+                    if (!isCurrent) return@discovery
                     val ticket = targetRefreshTicket.incrementAndGet()
                     val context = targetContext(savedPublicKeys, expectedIdentity, Priority.Background)
-                    if (!force && context == cachedTargetContext) return@discovery
+                    if (!force && context == cachedTargetContext) {
+                        operationMutex.withLock {
+                            if (isCurrentState(generation, expectedIdentity)) {
+                                _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Loaded }
+                            }
+                        }
+                        return@discovery
+                    }
                     val previousTargets = _eligibleTargets.value.associateBy { it.publicKey }
                     val discovery = context?.let { eligibleTargets(it, previousTargets, PaykitReadLane.Bulk) }
                         ?: PaykitPaymentRequestTargetDiscovery(emptyList(), isComplete = true)
@@ -612,19 +851,64 @@ class PaykitPaymentRequestRepo @Inject constructor(
                             discovery.targets.filterNot { it.publicKey in newerKeys } +
                                 current.filter { it.publicKey in newerKeys }
                         }
+                        _eligibleTargetsStatus.update {
+                            if (discovery.failedPublicKeys.isEmpty()) {
+                                PaykitPaymentRequestTargetsStatus.Loaded
+                            } else {
+                                PaykitPaymentRequestTargetsStatus.Failed
+                            }
+                        }
                     }
-                }
-            }.onFailure {
-                Logger.warn("Failed to refresh Paykit payment request recipients", it, context = TAG)
-                val savedKeys = savedPublicKeys.mapNotNull(PubkyPublicKeyFormat::normalized).toSet()
-                operationMutex.withLock {
-                    if (!isCurrentState(generation, expectedIdentity)) return@withLock
-                    _eligibleTargets.update { targets ->
-                        targets.filter {
-                            it.publicKey in savedKeys || (targetWriteTickets[it.publicKey] ?: 0L) > startTicket
+                }.onFailure {
+                    if (it == PaykitPaymentRequestError.OperationInProgress) {
+                        statusBeforeRefresh?.let { previous ->
+                            operationMutex.withLock {
+                                if (isCurrentState(generation, expectedIdentity)) {
+                                    _eligibleTargetsStatus.update { previous.afterBlockedRefresh() }
+                                }
+                            }
+                        }
+                        return@onFailure
+                    }
+                    Logger.warn("Failed to refresh Paykit payment request recipients", it, context = TAG)
+                    val savedKeys = savedPublicKeys.mapNotNull(PubkyPublicKeyFormat::normalized).toSet()
+                    operationMutex.withLock {
+                        if (!isCurrentState(generation, expectedIdentity)) return@withLock
+                        _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Failed }
+                        _eligibleTargets.update { targets ->
+                            targets.filter {
+                                it.publicKey in savedKeys || (targetWriteTickets[it.publicKey] ?: 0L) > startTicket
+                            }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    /** Without a profile no saved contact can receive a request, which is a final answer rather than a failure. */
+    suspend fun markNoEligibleTargets() = withContext(ioDispatcher) {
+        operationMutex.withLock {
+            if (activeIdentity != null) return@withLock
+            _eligibleTargets.update { emptyList() }
+            _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Loaded }
+        }
+    }
+
+    /** Shows the spinner again while a failed check is retried. */
+    suspend fun markEligibleTargetsLoading() = withContext(ioDispatcher) {
+        operationMutex.withLock {
+            _eligibleTargetsStatus.update {
+                if (it == PaykitPaymentRequestTargetsStatus.Failed) PaykitPaymentRequestTargetsStatus.Loading else it
+            }
+        }
+    }
+
+    /** Saved contacts could not be loaded, so a first load cannot tell whether any of them can receive a request. */
+    suspend fun markEligibleTargetsUnknown() = withContext(ioDispatcher) {
+        operationMutex.withLock {
+            _eligibleTargetsStatus.update {
+                if (it == PaykitPaymentRequestTargetsStatus.Loading) PaykitPaymentRequestTargetsStatus.Failed else it
             }
         }
     }
@@ -673,15 +957,17 @@ class PaykitPaymentRequestRepo @Inject constructor(
     ): Result<PaykitPaymentRequestCreation> = withContext(ioDispatcher) {
         runSuspendCatching {
             if (!creationMutex.tryLock()) throw PaykitPaymentRequestError.OperationInProgress
+            var endReview: (() -> Unit)? = null
             _isCreatingRequest.update { true }
             try {
                 operationMutex.withLock {
                     val generation = stateGeneration.get()
                     val expectedIdentity = activeIdentity ?: throw PaykitPaymentRequestError.RequestUnavailable
                     val proposalDate = clock.now()
-                    if (draft.amountSats == 0uL || !isAvailable()) throw PaykitPaymentRequestError.RequestUnavailable
+                    if (draft.amount.atomic == 0uL || !isAvailable()) throw PaykitPaymentRequestError.RequestUnavailable
                     if (draft.expiresAt <= proposalDate) throw PaykitPaymentRequestError.RequestExpired
 
+                    endReview = paykitSdkService.beginPaymentReview()
                     val selectedSavedKey = savedPublicKeys.firstOrNull {
                         PubkyPublicKeyFormat.matches(it, target.publicKey)
                     }
@@ -691,22 +977,23 @@ class PaykitPaymentRequestRepo @Inject constructor(
                     if (target !in targets) throw PaykitPaymentRequestError.RequestUnavailable
                     val settings = settingsStore.data.first()
                     if (!settings.sharesPrivatePaykitEndpoints) throw PaykitPaymentRequestError.RequestUnavailable
-                    val endpointIdentifiers = acceptedPaymentEndpointIdentifiers(settings)
+                    val endpointIdentifiers = acceptedPaymentEndpointIdentifiers(settings).filter {
+                        draft.acceptedPaymentEndpointIdentifiers?.contains(it) != false
+                    }
                     if (endpointIdentifiers.isEmpty()) throw PaykitPaymentRequestError.RequestUnavailable
 
                     val note = draft.note.trim().take(256)
-                    val proposal = PaykitPaymentRequestProposalTerms(
-                        amountValue = draft.amountSats.toBitcoinAmount(),
-                        paymentReference = "bitkit-${UUID.randomUUID()}",
-                        proposalExpiresAt = draft.expiresAt.toString(),
-                        acceptedPaymentEndpointIdentifiers = endpointIdentifiers,
-                        metadataJson = JsonObject(mapOf("note" to JsonPrimitive(note))).toString(),
+                    val proposal = buildPaymentRequestProposal(
+                        draft.copy(note = note),
+                        endpointIdentifiers,
+                        proposalDate
                     )
                     actionVersion++
-                    val record = paykitSdkService.proposePaymentRequest(
+                    val record = proposeWithinMessageLimit(
                         counterparty = target.publicKey,
                         proposal = proposal,
                         expectedIdentity = expectedIdentity,
+                        tooLong = PaykitPaymentRequestError.RequestTooLong,
                     )
                     val reports = processPendingMessages(target.publicKey)
 
@@ -720,12 +1007,49 @@ class PaykitPaymentRequestRepo @Inject constructor(
                     publishCreatedRequest(request, generation, expectedIdentity)
                 }
             } finally {
+                endReview?.invoke()
                 _isCreatingRequest.update { false }
                 creationMutex.unlock()
             }
         }.onFailure {
             Logger.warn("Failed to create Paykit payment request", it, context = TAG)
         }
+    }
+
+    private suspend fun proposeWithinMessageLimit(
+        counterparty: String,
+        proposal: PaykitPaymentRequestProposalTerms,
+        expectedIdentity: String,
+        tooLong: PaykitPaymentRequestError,
+    ): PaymentRequestRecord = runSuspendCatching {
+        paykitSdkService.proposePaymentRequest(
+            counterparty = counterparty,
+            proposal = proposal,
+            expectedIdentity = expectedIdentity,
+        )
+    }.getOrElse { throw if (it.isPaykitMessageTooLarge()) tooLong else it }
+
+    private fun buildPaymentRequestProposal(
+        draft: PaykitPaymentRequestDraft,
+        endpointIdentifiers: List<String>,
+        proposalDate: Instant,
+    ): PaykitPaymentRequestProposalTerms {
+        val rates = PaykitRequestPricing.rates(
+            draft.amount.asset,
+            endpointIdentifiers,
+            currencyRepo.currencyState.value.paykitRate,
+            proposalDate
+        )
+        return PaykitPaymentRequestProposalTerms(
+            amountValue = draft.amount.value,
+            amountAsset = draft.amount.asset.code,
+            conversion = rates.takeIf { it.isNotEmpty() }?.let(PaymentConversion::Fixed),
+            paymentDeadline = PaymentDeadline.At(draft.expiresAt.toString()),
+            paymentReference = "bitkit-${UUID.randomUUID()}",
+            proposalExpiresAt = draft.expiresAt.toString(),
+            acceptedPaymentEndpointIdentifiers = endpointIdentifiers,
+            metadataJson = JsonObject(mapOf("note" to JsonPrimitive(draft.note))).toString(),
+        )
     }
 
     suspend fun proposeSubscription(
@@ -761,7 +1085,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
         val description = draft.description.trim()
         validateSubscriptionDraft(draft, name, validationDate)
 
-        val endpoints = subscriptionProposalEndpoints(target, savedPublicKeys, expectedIdentity)
+        val endpoints = subscriptionProposalEndpoints(draft, target, savedPublicKeys, expectedIdentity)
         val reservedIconUri = PaykitSubscriptionProposal.reservedIconUri.takeIf { draft.iconBytes != null }
         val preflight = buildSubscriptionProposal(draft, name, description, reservedIconUri, endpoints, clock.now())
         PaykitSubscriptionProposal.validate(preflight)
@@ -777,10 +1101,11 @@ class PaykitPaymentRequestRepo @Inject constructor(
         val proposal = buildSubscriptionProposal(draft, name, description, iconUri, endpoints, clock.now())
         PaykitSubscriptionProposal.validate(proposal)
         actionVersion++
-        val record = paykitSdkService.proposePaymentRequest(
+        val record = proposeWithinMessageLimit(
             counterparty = target.publicKey,
             proposal = proposal,
             expectedIdentity = expectedIdentity,
+            tooLong = PaykitPaymentRequestError.SubscriptionTooLong,
         )
         val reports = processPendingMessages(target.publicKey)
         val deliveryStatus = if (proposalWasSent(record, reports, generation, expectedIdentity)) {
@@ -799,7 +1124,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
         name: String,
         proposalDate: Instant,
     ) {
-        val hasValidContent = draft.amountSats != 0uL && name.isNotEmpty()
+        val hasValidContent = draft.amount.atomic != 0uL && name.isNotEmpty()
         val canPropose = draft.frequency.isSupported && isAvailable()
         if (!hasValidContent || !canPropose) {
             throw PaykitPaymentRequestError.RequestUnavailable
@@ -812,6 +1137,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
     }
 
     private suspend fun subscriptionProposalEndpoints(
+        draft: PaykitSubscriptionDraft,
         target: PaykitPaymentRequestTarget,
         savedPublicKeys: List<String>,
         expectedIdentity: String,
@@ -824,7 +1150,11 @@ class PaykitPaymentRequestRepo @Inject constructor(
         }
             .orEmpty()
         val settings = settingsStore.data.first()
-        val endpoints = acceptedPaymentEndpointIdentifiers(settings)
+        val endpoints = PaykitRequestPricing.subscriptionEndpoints(
+            draft.amount.asset,
+            acceptedPaymentEndpointIdentifiers(settings),
+            draft.acceptedPaymentEndpointIdentifiers,
+        )
         if (target !in targets || !settings.sharesPrivatePaykitEndpoints || endpoints.isEmpty()) {
             throw PaykitPaymentRequestError.RequestUnavailable
         }
@@ -845,9 +1175,12 @@ class PaykitPaymentRequestRepo @Inject constructor(
             "benefits" to JsonArray(emptyList()),
         )
         iconUri?.let { subscriptionMetadata["icon_uri"] = JsonPrimitive(it) }
+        val rates = PaykitRequestPricing.rates(draft.amount.asset, endpointIdentifiers, null, startsAt)
         val timestamp = Instant.fromEpochSeconds(startsAt.epochSeconds).toString()
         return PaykitPaymentRequestProposalTerms(
-            amountValue = draft.amountSats.toBitcoinAmount(),
+            amountValue = draft.amount.value,
+            amountAsset = draft.amount.asset.code,
+            conversion = rates.takeIf { it.isNotEmpty() }?.let(PaymentConversion::Fixed),
             paymentReference = "bitkit-${UUID.randomUUID()}",
             proposalExpiresAt = draft.expiresAt.toString(),
             acceptedPaymentEndpointIdentifiers = endpointIdentifiers,
@@ -942,20 +1275,25 @@ class PaykitPaymentRequestRepo @Inject constructor(
             if (forExecution && !hasCurrentExecutionContext(request)) {
                 throw PaykitPaymentRequestError.RequestUnavailable
             }
-            if (
-                paykitSdkService.linkedPeers().any {
-                    it.state == LinkedPeerState.BLOCKED &&
-                        PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
-                }
-            ) {
-                throw PaykitPaymentRequestError.RequestUnavailable
-            }
+            if (isBlocked(request)) throw PaykitPaymentRequestError.RequestUnavailable
             if (!isCurrentState(generation, identity)) throw PaykitPaymentRequestError.RequestUnavailable
             if (forExecution && !hasCurrentExecutionContext(request)) {
                 throw PaykitPaymentRequestError.RequestUnavailable
             }
             if (request.isPaymentDeadlineExpired(clock.now())) throw PaykitPaymentRequestError.RequestExpired
         }
+    }
+
+    /** Allows an allowance's automatic payment of [request] while it is unexpired and its contact is not blocked. */
+    suspend fun ensureAutomaticPaymentAllowed(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (request.isPaymentDeadlineExpired(clock.now())) throw PaykitPaymentRequestError.RequestExpired
+            if (isBlocked(request)) throw PaykitPaymentRequestError.RequestUnavailable
+        }
+    }
+
+    private suspend fun isBlocked(request: PaykitPaymentRequest): Boolean = paykitSdkService.linkedPeers().any {
+        it.state == LinkedPeerState.BLOCKED && PubkyPublicKeyFormat.matches(it.counterparty, request.counterparty)
     }
 
     suspend fun claimForPayment(request: PaykitPaymentRequest): Result<Unit> = withContext(ioDispatcher) {
@@ -983,40 +1321,78 @@ class PaykitPaymentRequestRepo @Inject constructor(
                     }
                 }
             } else {
+                val proposalStreamItemId = request.proposalStreamItemId
+                    ?: throw PaykitPaymentRequestError.RequestUnavailable
                 updateRequest(request, PaymentRequestLifecycleState.ACCEPTED) {
-                    val identity = activeIdentity ?: throw PaykitPaymentRequestError.RequestUnavailable
-                    val generation = stateGeneration.get()
-                    ensurePaymentAllowed(it, forExecution = false).getOrThrow()
-                    val alreadySaved = it.id in presentationStore.loadAcceptedOneTimeIds(identity)
-                    val acceptedIds = presentationStore.addAcceptedOneTimeId(identity, it.id)
-                    if (!isCurrentState(generation, identity)) throw PaykitPaymentRequestError.RequestUnavailable
-                    acceptedOneTimeRequestIds = acceptedIds
-                    runSuspendCatching {
+                    if (it.proposalStreamItemId != proposalStreamItemId) {
+                        throw PaykitPaymentRequestError.RequestUnavailable
+                    }
+                    if (it.isExpired(clock.now())) throw PaykitPaymentRequestError.RequestExpired
+                    if (!isLocallyPayable(it)) throw PaykitPaymentRequestError.RequestUnavailable
+                    // The SDK checks the current peer while atomically claiming and queueing acceptance.
+                    withAcceptanceIntent(it) {
                         paykitSdkService.acceptPaymentRequest(
                             counterparty = it.counterparty,
                             paymentRequestId = it.paymentRequestId,
+                            expectedProposalStreamItemId = proposalStreamItemId,
                         )
-                    }.onFailure { error ->
-                        // Acceptance may already be committed. Reconcile before discarding its owner.
-                        val uncertain = when (error) {
-                            is PaykitException.Transport,
-                            is PaykitException.Storage,
-                            is PaykitException.Identity,
-                            is PaykitException.ConcurrentUpdate,
-                            is PaykitException.SharedStateBusy -> true
-                            else -> false
-                        }
-                        if (!alreadySaved && !uncertain) {
-                            val remaining = presentationStore.removeAcceptedOneTimeIds(identity, setOf(it.id))
-                            if (isCurrentState(generation, identity)) acceptedOneTimeRequestIds = remaining
-                        }
-                    }.getOrThrow()
-                    if (!isCurrentState(generation, identity)) throw PaykitPaymentRequestError.RequestUnavailable
+                    }
                 }.getOrThrow()
             }
         }.onFailure {
             Logger.warn("Failed to accept incoming Paykit payment request", it, context = TAG)
         }
+    }
+
+    /**
+     * Accepts [request] through [accept] with this install as its owner, like [accept], for an acceptance that does not
+     * come from the request sheet: the Allowance accepts an automatically paid request. The request stays payable on
+     * this install if the payment that follows fails.
+     */
+    suspend fun <T> acceptOnThisInstall(
+        request: PaykitPaymentRequest,
+        accept: suspend () -> T,
+    ): Result<T> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (!request.requiresAcceptance) throw PaykitPaymentRequestError.RequestUnavailable
+            operationMutex.withLock {
+                ensurePaymentAllowed(request, forExecution = false).getOrThrow()
+                withAcceptanceIntent(request, accept)
+            }
+        }.onFailure {
+            Logger.warn("Failed to accept an incoming Paykit payment request for this install", it, context = TAG)
+        }
+    }
+
+    /** Saves this install as the owner of [request] before [operation] runs, and drops it on a definite failure. */
+    private suspend fun <T> withAcceptanceIntent(request: PaykitPaymentRequest, operation: suspend () -> T): T {
+        val identity = activeIdentity ?: throw PaykitPaymentRequestError.RequestUnavailable
+        val generation = stateGeneration.get()
+        val alreadySaved = request.id in presentationStore.loadAcceptedOneTimeIds(identity)
+        val acceptedIds = presentationStore.addAcceptedOneTimeId(identity, request.id)
+        requireCurrentState(generation, identity)
+        acceptedOneTimeRequestIds = acceptedIds
+        val result = runSuspendCatching { operation() }.onFailure { error ->
+            // Acceptance may already be committed. Reconcile before discarding its owner.
+            val uncertain = when (error) {
+                is PaykitException.Transport,
+                is PaykitException.Storage,
+                is PaykitException.Identity,
+                is PaykitException.ConcurrentUpdate,
+                is PaykitException.SharedStateBusy -> true
+                else -> false
+            }
+            if (!alreadySaved && !uncertain) {
+                val remaining = presentationStore.removeAcceptedOneTimeIds(identity, setOf(request.id))
+                if (isCurrentState(generation, identity)) acceptedOneTimeRequestIds = remaining
+            }
+        }.getOrThrow()
+        requireCurrentState(generation, identity)
+        return result
+    }
+
+    private fun requireCurrentState(generation: Long, identity: String) {
+        if (!isCurrentState(generation, identity)) throw PaykitPaymentRequestError.RequestUnavailable
     }
 
     suspend fun reject(request: PaykitPaymentRequest): Result<Unit> = updateRequest(
@@ -1059,10 +1435,13 @@ class PaykitPaymentRequestRepo @Inject constructor(
                 val current = _subscriptions.value.firstOrNull { it.id == subscription.id }
                     ?.takeIf { it == subscription && it.isPayer && it.isProposalActionable(validationDate) }
                     ?: throw PaykitPaymentRequestError.RequestUnavailable
+                val proposalStreamItemId = subscription.proposalStreamItemId
+                    ?: throw PaykitPaymentRequestError.RequestUnavailable
                 actionVersion++
                 val record = paykitSdkService.acceptPaymentRequest(
                     current.counterparty,
                     current.paymentRequestId,
+                    proposalStreamItemId,
                 )
                 // Stored on real time, so a period the offset made due is not dropped when it turns Off.
                 val acceptanceDate = clock.now()
@@ -1086,7 +1465,11 @@ class PaykitPaymentRequestRepo @Inject constructor(
                 identity = identity,
                 subscriptionId = it.id,
             ).getOrThrow()
-            if (protectedRequestIds.isNotEmpty()) {
+            val protectedUsdtRequestIds = usdtPayments.protectedRequestIdsForSubscriptionCancellation(
+                identity = identity,
+                subscriptionId = it.id,
+            ).getOrThrow()
+            if (protectedRequestIds.isNotEmpty() || protectedUsdtRequestIds.isNotEmpty()) {
                 throw PaykitPaymentRequestError.OperationInProgress
             }
         }
@@ -1094,7 +1477,25 @@ class PaykitPaymentRequestRepo @Inject constructor(
     }
 
     fun isPending(request: PaykitPaymentRequest): Boolean =
-        !request.isExpired(clock.now()) && _pendingRequests.value.any { it.id == request.id }
+        !request.isExpired(clock.now()) && _pendingRequests.value.any { it.id == request.id } &&
+            locallyPaidRequestIds()?.contains(request.id) == false
+
+    private fun locallyPaidRequestIds(): Set<PaykitPaymentRequestId>? {
+        val identity = activeIdentity ?: return emptySet()
+        val snapshot = paymentProofSnapshot.value
+            ?.takeIf { it.version == paymentProofStore.backupStateVersion.value }
+            ?: return null
+        val proofs = snapshot.proofs ?: return null.also { reloadUnreadablePaymentProofs(snapshot.version) }
+        val usdtRequestIds = currentUsdtAttemptSnapshot(identity)?.requestIds
+            ?: return null.also { reloadUsdtAttempts() }
+        return usdtRequestIds + proofs.filter { proof ->
+            PubkyPublicKeyFormat.matches(proof.identity, identity) && (
+                proof.paymentStarted && !proof.isReopenableHardwareReceipt(identity) ||
+                    proof.proofData != null &&
+                    (proof.kind != PaykitPaymentProofKind.Onchain || proof.onchainAcceptanceVerified)
+                )
+        }.mapTo(mutableSetOf()) { it.requestId }
+    }
 
     fun isExpired(request: PaykitPaymentRequest): Boolean = request.isExpired(clock.now())
 
@@ -1122,9 +1523,10 @@ class PaykitPaymentRequestRepo @Inject constructor(
         generation: Long,
         expectedIdentity: String?,
         mode: PaykitPaymentRequestRefreshMode = PaykitPaymentRequestRefreshMode.FULL,
+        priority: Priority = Priority.Ordered,
     ) {
-        val proofVersion = paymentProofStore.backupStateVersion.value
-        val snapshot = fetchRequestSnapshot(expectedIdentity, mode)
+        val proofVersion = paymentProofVersion()
+        val snapshot = fetchRequestSnapshot(expectedIdentity, mode, priority)
         applyRequestSnapshotLocked(snapshot, generation, expectedIdentity, proofVersion)
     }
 
@@ -1133,22 +1535,46 @@ class PaykitPaymentRequestRepo @Inject constructor(
         mode: PaykitPaymentRequestRefreshMode,
         priority: Priority = Priority.Ordered,
         messagePriority: Priority = Priority.Ordered,
+        observationOnly: Boolean = false,
+        combineReceiveObservation: Boolean = false,
     ): RequestSnapshot {
         if (mode == PaykitPaymentRequestRefreshMode.FULL) processPendingMessages(priority = messagePriority)
+        if (combineReceiveObservation && observationOnly && mode != PaykitPaymentRequestRefreshMode.STORED &&
+            priority == Priority.Background && messagePriority == Priority.Background
+        ) {
+            val observation = paykitSdkService.receiveAndObserveState(
+                requireNotNull(expectedIdentity),
+                ::logIntakeFailures,
+            )
+            return RequestSnapshot(
+                observation.paymentRequests,
+                observation.linkedPeers.filter { it.state == LinkedPeerState.BLOCKED },
+            )
+        }
         if (mode != PaykitPaymentRequestRefreshMode.STORED) {
             paykitSdkService.receivePrivateMessagesFromLinkedPeers(messagePriority).also(::logIntakeFailures)
         }
-        val allRecords = paykitSdkService.allPaymentRequests(expectedIdentity, priority)
-        val blockedPeers = paykitSdkService.linkedPeers(priority).filter { it.state == LinkedPeerState.BLOCKED }
-        return RequestSnapshot(allRecords, blockedPeers)
+        if (observationOnly) {
+            val observation = paykitSdkService.observeState(requireNotNull(expectedIdentity), priority)
+            return RequestSnapshot(
+                observation.paymentRequests,
+                observation.linkedPeers.filter { it.state == LinkedPeerState.BLOCKED },
+            )
+        }
+        return RequestSnapshot(
+            paykitSdkService.allPaymentRequests(expectedIdentity, priority),
+            paykitSdkService.linkedPeers(priority).filter { it.state == LinkedPeerState.BLOCKED },
+        )
     }
 
-    @Suppress("LongMethod", "CyclomaticComplexMethod")
+    private fun paymentProofVersion(): Pair<Long, Long> =
+        paymentProofStore.backupStateVersion.value to usdtPayments.paymentRequestStateVersion.value
+
     private suspend fun applyRequestSnapshotLocked(
         snapshot: RequestSnapshot,
         generation: Long,
         expectedIdentity: String?,
-        proofVersion: Long,
+        proofVersion: Pair<Long, Long>,
     ) {
         val now = clock.now()
         val subscriptionNow = subscriptionClock.now()
@@ -1161,14 +1587,20 @@ class PaykitPaymentRequestRepo @Inject constructor(
                 PubkyPublicKeyFormat.matches(it.counterparty, record.counterparty)
             }
         }
+        val usdtAttempts = expectedIdentity?.let { usdtPayments.protectedPaymentAttempts(it).getOrThrow() }.orEmpty()
         val locallyCompletedProofKinds = expectedIdentity
             ?.let(paymentProofStore::completedRequestProofKindsAwaitingSubmission)
-            .orEmpty()
+            .orEmpty() + usdtAttempts.filter { it.proof != null }
+            .mapNotNull { it.requestId?.let { id -> id to PaykitPaymentProofKind.Usdt } }.toMap()
         val locallyCompletedRequestIds = locallyCompletedProofKinds.keys
         val locallyInFlightRequestIds = expectedIdentity
             ?.let(paymentProofStore::inFlightRequestIds)
-            .orEmpty()
-        val allSubscriptions = records.mapNotNull(PaymentRequestRecord::toPaykitSubscription)
+            .orEmpty() + usdtAttempts.mapNotNull { it.requestId }
+        val reopenableHardwareProofs = expectedIdentity?.let { identity ->
+            paymentProofStore.load().filter { it.isReopenableHardwareReceipt(identity) }
+        }.orEmpty()
+        val receipts = expectedIdentity?.let { usdtPayments.verifiedReceipts(it).getOrThrow() }.orEmpty()
+        val allSubscriptions = records.mapNotNull { it.toPaykitSubscription(verifiedUsdtReceipts = receipts) }
             .map { it.withExpiredLifecycle(subscriptionNow) }
         val blockedSubscriptionIds = allSubscriptions.mapNotNull { subscription ->
             subscription.id.takeIf {
@@ -1211,28 +1643,21 @@ class PaykitPaymentRequestRepo @Inject constructor(
             .mapTo(mutableSetOf()) { it.id }
         val updatedDismissedPaymentIds = dismissedSubscriptionPaymentIds.intersect(activeRecurringRequestIds)
         val dueRequests = recurringRequestsBySubscription
-            .filterKeys { it.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING && !it.hasPaymentDeadline }
+            .filterKeys { it.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING }
             .values
             .flatten()
             .filter {
                 it.lifecycleState != PaymentRequestLifecycleState.PROOF_SUBMITTED &&
+                    !it.isExpired(now) &&
                     it.id !in locallyCompletedRequestIds &&
                     it.id !in locallyInFlightRequestIds &&
                     it.id !in updatedDismissedPaymentIds
             }
         val recurringHistory = allSubscriptions.filter { it.isPayer }.flatMap { subscription ->
-            updatedSubscriptionAcceptedAt[subscription.id]
+            val requests = updatedSubscriptionAcceptedAt[subscription.id]
                 ?.let { subscription.requestsThrough(subscriptionNow, it) }
                 .orEmpty()
-        }.mapNotNull { request ->
-            when {
-                request.lifecycleState == PaymentRequestLifecycleState.PROOF_SUBMITTED -> request
-                request.id in locallyCompletedRequestIds -> request.copy(
-                    lifecycleState = PaymentRequestLifecycleState.PROOF_SUBMITTED,
-                    paymentProofKind = locallyCompletedProofKinds[request.id],
-                )
-                else -> null
-            }
+            subscriptionHistory(subscription, requests, now, locallyCompletedProofKinds)
         }
         val oneTimeIncoming = availableRecords.mapNotNull { record ->
             when (val result = record.parseIncomingPaykitPaymentRequest(now)) {
@@ -1245,9 +1670,16 @@ class PaykitPaymentRequestRepo @Inject constructor(
                 }
             }
         }.filter {
-            isLocallyPayable(it) && it.id !in locallyCompletedRequestIds && it.id !in locallyInFlightRequestIds
+            isLocallyPayable(it) && it.id !in locallyCompletedRequestIds &&
+                (
+                    it.id !in locallyInFlightRequestIds || reopenableHardwareProofs.any { proof ->
+                        proof.matchesHardwareRetryRequest(it)
+                    }
+                    )
         }
-        val incoming = (dueRequests + oneTimeIncoming).sortedBy { it.createdAt }
+        val incoming = (dueRequests + oneTimeIncoming)
+            .map { it.copy(isPaymentInFlight = it.id in locallyInFlightRequestIds) }
+            .sortedBy { it.createdAt }
         val oneTimeHistory = records.mapNotNull { it.toPaykitPaymentRequestHistory(now) }.map { request ->
             val proofKind = locallyCompletedProofKinds[request.id] ?: return@map request
             request.copy(
@@ -1256,6 +1688,12 @@ class PaykitPaymentRequestRepo @Inject constructor(
             )
         }
         val history = (recurringHistory + oneTimeHistory)
+            .map {
+                it.copy(
+                    isPaymentInFlight = it.direction == PaykitPaymentRequestDirection.Incoming &&
+                        it.id in locallyInFlightRequestIds,
+                )
+            }
             .sortedByDescending { it.createdAt }
         if (!isCurrentState(generation, expectedIdentity) || expectedIdentity == null) return
         pruneAcceptedOneTimeRequestIds(records, expectedIdentity, generation)
@@ -1266,11 +1704,12 @@ class PaykitPaymentRequestRepo @Inject constructor(
         subscriptionAcceptedAt = updatedSubscriptionAcceptedAt
         dismissedSubscriptionPaymentIds = updatedDismissedPaymentIds
         if (subscriptionStateChanged) persistSubscriptionState(expectedIdentity)
-        if (proofVersion != paymentProofStore.backupStateVersion.value) {
+        if (proofVersion != paymentProofVersion()) {
             throw PaykitPaymentRequestError.RequestUnavailable
         }
+        rememberUsdtAttempts(proofVersion.second, expectedIdentity, usdtAttempts)
         receivedContacts = ReceivedContactsSnapshot(generation, expectedIdentity, contacts)
-        _pendingRequests.update { incoming }
+        replacePendingRequests(incoming)
         _paymentRequestHistory.update { history }
         _subscriptions.update { subscriptions }
         prunePresentedSubscriptionProposalIds(subscriptions)
@@ -1291,6 +1730,24 @@ class PaykitPaymentRequestRepo @Inject constructor(
     ): List<PaykitPaymentRequest> {
         val acceptedAt = subscriptionAcceptedAt[subscription.id] ?: return emptyList()
         return subscription.requestsThrough(now, acceptedAt)
+    }
+
+    private fun subscriptionHistory(
+        subscription: PaykitSubscription,
+        requests: List<PaykitPaymentRequest>,
+        now: Instant,
+        completedProofKinds: Map<PaykitPaymentRequestId, PaykitPaymentProofKind> = emptyMap(),
+    ): List<PaykitPaymentRequest> = requests.mapNotNull { request ->
+        when {
+            request.lifecycleState == PaymentRequestLifecycleState.PROOF_SUBMITTED -> request
+            request.id in completedProofKinds -> request.copy(
+                lifecycleState = PaymentRequestLifecycleState.PROOF_SUBMITTED,
+                paymentProofKind = completedProofKinds[request.id],
+            )
+            subscription.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING &&
+                request.isExpired(now) -> request
+            else -> null
+        }
     }
 
     private fun isCurrentState(generation: Long, expectedIdentity: String?): Boolean =
@@ -1377,8 +1834,19 @@ class PaykitPaymentRequestRepo @Inject constructor(
         }.awaitAll()
     }
 
-    private fun acceptedPaymentEndpointIdentifiers(settings: SettingsData): List<String> = buildList {
-        if (PublicPaykitRepo.isLightningPaymentOptionEnabled(settings)) add(MethodId.Bolt11.rawValue)
+    fun acceptedPaymentEndpointIdentifiers(settings: SettingsData): List<String> = buildList {
+        if (PublicPaykitRepo.isUsdtPaymentOptionEnabled(
+                settings,
+                usdtRepo.state.value
+            )
+        ) {
+            add(MethodId.UsdtArbitrum.rawValue)
+        }
+        if (lightningRepo.canReceive() && PublicPaykitRepo.isLightningPaymentOptionEnabled(settings)) {
+            add(
+                MethodId.Bolt11.rawValue
+            )
+        }
         if (PublicPaykitRepo.isOnchainPaymentOptionEnabled(settings)) {
             addAll(MethodId.entries.filter { it.isOnchain }.map(MethodId::rawValue))
         }
@@ -1395,6 +1863,12 @@ class PaykitPaymentRequestRepo @Inject constructor(
         activatedGeneration == stateGeneration.get() && request.id in acceptedOneTimeRequestIds
 
     private fun hasCurrentExecutionContext(request: PaykitPaymentRequest): Boolean {
+        if (synchronized(processingLock) {
+                PaykitSubscriptionId(request.paymentRequestId, request.counterparty) in processingSubscriptionIds
+            }
+        ) {
+            return false
+        }
         if (request.billingPeriod == null) {
             return hasLocalAcceptance(request) && _paymentRequestHistory.value.any {
                 it.id == request.id && it.lifecycleState == PaymentRequestLifecycleState.ACCEPTED
@@ -1417,12 +1891,19 @@ class PaykitPaymentRequestRepo @Inject constructor(
             try {
                 operationMutex.withLock {
                     if (request.isExpired(clock.now())) {
-                        discardExpiredRequestsLocked()
+                        discardExpiredRequestsLocked(handledRequestId = request.id)
                         throw PaykitPaymentRequestError.RequestExpired
                     }
                     val current = _pendingRequests.value.firstOrNull { it.id == request.id }
                         ?: throw PaykitPaymentRequestError.RequestUnavailable
 
+                    if (resultingState in listOf(
+                            PaymentRequestLifecycleState.CANCELED,
+                            PaymentRequestLifecycleState.REJECTED,
+                        ) && activeIdentity?.let { current.id in paymentProofStore.inFlightRequestIds(it) } == true
+                    ) {
+                        throw PaykitPaymentRequestError.OperationInProgress
+                    }
                     actionVersion++
                     operation(current)
                     if (resultingState != PaymentRequestLifecycleState.ACCEPTED) processPendingMessages()
@@ -1431,6 +1912,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
                         listOf(updatedRequest) + requests.filterNot { it.id == current.id }
                     }
                     _pendingRequests.update { requests -> requests.filterNot { it.id == current.id } }
+                    if (resultingState in DECLINED_STATES) markPresentedLocked(current.id)
                     discardExpiredRequestsLocked()
                     if (resultingState == PaymentRequestLifecycleState.ACCEPTED) {
                         scheduleAcceptedResponse(current.counterparty)
@@ -1460,32 +1942,47 @@ class PaykitPaymentRequestRepo @Inject constructor(
         operation: suspend (PaykitSubscription) -> PaymentRequestRecord,
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            operationMutex.withLock {
-                val current = _subscriptions.value.firstOrNull { it.id == subscription.id }
-                    ?: throw PaykitPaymentRequestError.RequestUnavailable
-                actionVersion++
-                val record = operation(current)
-                processPendingMessages()
-                val identity = activeIdentity ?: throw PaykitPaymentRequestError.RequestUnavailable
-                applySubscriptionRecordLocked(record, subscriptionClock.now())
-                synchronizeAfterSubscriptionAction(identity)
+            val isNewAction = synchronized(processingLock) { processingSubscriptionIds.add(subscription.id) }
+            if (!isNewAction) throw PaykitPaymentRequestError.OperationInProgress
+            try {
+                operationMutex.withLock {
+                    val current = _subscriptions.value.firstOrNull { it.id == subscription.id }
+                        ?: throw PaykitPaymentRequestError.RequestUnavailable
+                    actionVersion++
+                    val record = operation(current)
+                    processPendingMessages()
+                    val identity = activeIdentity ?: throw PaykitPaymentRequestError.RequestUnavailable
+                    applySubscriptionRecordLocked(record, subscriptionClock.now())
+                    synchronizeAfterSubscriptionAction(identity)
+                }
+            } finally {
+                synchronized(processingLock) { processingSubscriptionIds.remove(subscription.id) }
             }
         }.onFailure { Logger.warn("Failed to update Paykit subscription", it, context = TAG) }
     }
 
     private suspend fun synchronizeAfterSubscriptionAction(identity: String) {
-        runSuspendCatching { synchronizeLocked(stateGeneration.get(), identity) }
-            .onFailure {
-                Logger.warn(
-                    "Failed to refresh Paykit subscriptions after a committed action",
-                    it,
-                    context = TAG,
-                )
-            }
+        // This intake can bring an allowance's acceptance with a new request from its contact, so it is held too.
+        val releaseCoverage = allowanceRepo.get().beginCoverageUpdate()
+        try {
+            runSuspendCatching { synchronizeLocked(stateGeneration.get(), identity) }
+                .onSuccess { allowanceRepo.get().refresh() }
+                .onFailure {
+                    Logger.warn(
+                        "Failed to refresh Paykit subscriptions after a committed action",
+                        it,
+                        context = TAG,
+                    )
+                }
+        } finally {
+            releaseCoverage()
+        }
     }
 
     private suspend fun applySubscriptionRecordLocked(record: PaymentRequestRecord, now: Instant) {
-        val subscription = record.toPaykitSubscription()?.withExpiredLifecycle(now) ?: return
+        val receipts = activeIdentity?.let { usdtPayments.verifiedReceipts(it).getOrThrow() }.orEmpty()
+        val subscription = record.toPaykitSubscription(verifiedUsdtReceipts = receipts)
+            ?.withExpiredLifecycle(now) ?: return
         _subscriptions.update { subscriptions ->
             subscriptions.filterNot { it.id == subscription.id } + subscription
         }
@@ -1504,24 +2001,24 @@ class PaykitPaymentRequestRepo @Inject constructor(
         }
 
         val recurringRequests = requestsThroughAcceptance(subscription, now)
+        val paymentNow = clock.now()
         val unpaidRequests = if (
-            subscription.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING &&
-            !subscription.hasPaymentDeadline
+            subscription.lifecycleState == PaymentRequestLifecycleState.ACTIVE_RECURRING
         ) {
-            recurringRequests.filter { it.lifecycleState != PaymentRequestLifecycleState.PROOF_SUBMITTED }
+            recurringRequests.filter {
+                it.lifecycleState != PaymentRequestLifecycleState.PROOF_SUBMITTED && !it.isExpired(paymentNow)
+            }
         } else {
             emptyList()
         }
-        val paidRequests = recurringRequests.filter {
-            it.lifecycleState == PaymentRequestLifecycleState.PROOF_SUBMITTED
-        }
+        val historyRequests = subscriptionHistory(subscription, recurringRequests, paymentNow)
         val existingPending = _pendingRequests.value.filterNot { it.belongsTo(subscription) }
         _pendingRequests.update {
             (unpaidRequests + existingPending).sortedBy { it.createdAt }
         }
         val existingHistory = _paymentRequestHistory.value.filterNot { it.belongsTo(subscription) }
         _paymentRequestHistory.update {
-            (paidRequests + existingHistory).sortedByDescending { it.createdAt }
+            (historyRequests + existingHistory).sortedByDescending { it.createdAt }
         }
         prunePresentedSubscriptionProposalIds(_subscriptions.value)
         subscriptionNotificationScheduler.synchronize(
@@ -1553,7 +2050,10 @@ class PaykitPaymentRequestRepo @Inject constructor(
             }
         }
             .onSuccess(::logOutboundFailures)
-            .onFailure { Logger.warn("Failed to deliver pending Paykit private messages", it, context = TAG) }
+            .onFailure {
+                if (it == PaykitPaymentRequestError.OperationInProgress) throw it
+                Logger.warn("Failed to deliver pending Paykit private messages", it, context = TAG)
+            }
             .getOrDefault(emptyList())
 
     private fun logOutboundFailures(reports: List<OutboundPrivateCounterpartySendReport>) {
@@ -1586,11 +2086,34 @@ class PaykitPaymentRequestRepo @Inject constructor(
         }
     }
 
-    private suspend fun discardExpiredRequestsLocked() {
+    private fun replacePendingRequests(incoming: List<PaykitPaymentRequest>) {
+        // Parsing already dropped expired proposals; report only those, not ones the snapshot keeps.
+        val keptIds = incoming.mapTo(mutableSetOf()) { it.id }
+        val expired = expiredProposals(clock.now()).filterNot { it.id in keptIds }
+        _pendingRequests.update { incoming }
+        if (expired.isNotEmpty()) _expiredProposals.tryEmit(expired)
+    }
+
+    private fun expiredProposals(now: Instant, handledRequestId: PaykitPaymentRequestId? = null) =
+        _pendingRequests.value.filter {
+            it.id != handledRequestId && it.direction == PaykitPaymentRequestDirection.Incoming &&
+                it.billingPeriod == null && !it.isPaymentInFlight &&
+                it.lifecycleState == PaymentRequestLifecycleState.PROPOSED && it.isExpired(now)
+        }
+
+    private suspend fun discardExpiredRequestsLocked(handledRequestId: PaykitPaymentRequestId? = null) {
         val now = clock.now()
         val subscriptionNow = subscriptionClock.now()
+        val expiredProposals = expiredProposals(now, handledRequestId)
+        val expiredPeriods = _pendingRequests.value.filter { it.billingPeriod != null && it.isExpired(now) }
+        _paymentRequestHistory.update { requests ->
+            (requests + expiredPeriods)
+                .distinctBy { it.id }
+                .withExpiredLifecycle(now)
+                .sortedByDescending { it.createdAt }
+        }
         _pendingRequests.update { requests -> requests.filterNot { it.isExpired(now) } }
-        _paymentRequestHistory.update { requests -> requests.withExpiredLifecycle(now) }
+        if (expiredProposals.isNotEmpty()) _expiredProposals.tryEmit(expiredProposals)
         _subscriptions.update { subscriptions -> subscriptions.map { it.withExpiredLifecycle(subscriptionNow) } }
         prunePresentedRequestIds(_pendingRequests.value)
         prunePresentedSubscriptionProposalIds(_subscriptions.value)
@@ -1617,8 +2140,21 @@ class PaykitPaymentRequestRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to prune accepted Paykit payment requests", it, context = TAG) }
     }
 
+    private suspend fun markPresentedLocked(id: PaykitPaymentRequestId) {
+        if (id in presentedRequestIds) return
+        presentedRequestIds = presentedRequestIds + id
+        val identity = activeIdentity ?: return
+        runSuspendCatching { presentationStore.save(identity, presentedRequestIds) }
+            .onFailure { Logger.warn("Failed to persist surfaced Paykit payment requests", it, context = TAG) }
+    }
+
+    // A request the user declined stays marked while the SDK still lists it,
+    // so it never pops up again if a later read reports it as proposed.
     private suspend fun prunePresentedRequestIds(requests: List<PaykitPaymentRequest>) {
-        val requestIds = requests.mapTo(mutableSetOf()) { it.id }
+        val declinedIds = _paymentRequestHistory.value
+            .filter { it.direction == PaykitPaymentRequestDirection.Incoming && it.lifecycleState in DECLINED_STATES }
+            .map { it.id }
+        val requestIds = requests.mapTo(mutableSetOf()) { it.id } + declinedIds
         val prunedIds = presentedRequestIds.intersect(requestIds)
         if (prunedIds == presentedRequestIds) return
         presentedRequestIds = prunedIds
@@ -1650,7 +2186,6 @@ class PaykitPaymentRequestRepo @Inject constructor(
     }
 
     private fun clearStateLocked() {
-        setPaymentSubmissionActive(false)
         completedRefreshGeneration = -1L
         receivedContacts = null
         expirationJob?.cancel()
@@ -1659,6 +2194,7 @@ class PaykitPaymentRequestRepo @Inject constructor(
         _paymentRequestHistory.update { emptyList() }
         _subscriptions.update { emptyList() }
         _eligibleTargets.update { emptyList() }
+        _eligibleTargetsStatus.update { PaykitPaymentRequestTargetsStatus.Loading }
         cachedTargetContext = null
         targetWriteTickets.clear()
         subscriptionNotificationScheduler.cancel()
@@ -1729,7 +2265,7 @@ internal fun PaymentRequestRecord.toPaykitPaymentRequest(
     is PaykitPaymentRequestParseResult.Rejected -> null
 }
 
-@Suppress("CyclomaticComplexMethod", "ReturnCount", "LongMethod")
+@Suppress("CyclomaticComplexMethod")
 private fun PaymentRequestRecord.parsePaykitPaymentRequest(
     expectedRole: PaymentRequestLocalRole,
     now: Instant,
@@ -1777,26 +2313,24 @@ private fun PaymentRequestRecord.parsePaykitPaymentRequest(
     if (requiresActionableRequest && paymentDeadlineAt?.let { now > it } == true) {
         return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.Expired)
     }
-    var endpoints = PaykitIssuerInterop.supportedEndpointIdentifiers(
+    val supportedEndpoints = PaykitIssuerInterop.supportedEndpointIdentifiers(
         requestTerms.acceptedPaymentEndpointIdentifiers,
         network,
     )
-    val amountSats: ULong
-    if (requestTerms.conversion != null) {
-        val payment = PaykitBitcoinRequestPricing.bitcoinPayment(requestTerms, endpoints)
-            ?: return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.UnsupportedPricing)
-        amountSats = payment.amountSats
-        endpoints = payment.endpointIdentifiers
+    val asset = PaykitAsset.entries.firstOrNull { it.code == requestTerms.amount.asset }
+    val bitcoinPayment = if (asset == null) {
+        PaykitBitcoinRequestPricing.bitcoinPayment(requestTerms, supportedEndpoints.filter { it.startsWith("btc-") })
+            ?: return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.UnsupportedAsset)
     } else {
-        if (requestTerms.amount.asset != PaykitIssuerInterop.BITCOIN_ASSET) {
-            return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.UnsupportedAsset)
-        }
-        amountSats = requestTerms.amount.value.toPaykitSats()
-            ?: return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.InvalidAmount)
-        if (amountSats > ULong.MAX_VALUE / 1000uL) {
-            return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.AmountOutOfRange)
-        }
+        null
     }
+    val amount = bitcoinPayment?.let { PaykitAmount(PaykitAsset.BTC, it.amountSats) }
+        ?: runCatching { PaykitAmount.parse(requireNotNull(asset), requestTerms.amount.value) }.getOrNull()
+        ?: return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.InvalidAmount)
+    if (amount.asset == PaykitAsset.BTC && amount.atomic > ULong.MAX_VALUE / 1000uL) {
+        return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.AmountOutOfRange)
+    }
+    val endpoints = bitcoinPayment?.endpointIdentifiers ?: supportedEndpoints
     if (requiresActionableRequest && endpoints.isEmpty()) {
         return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.NoSupportedEndpoint)
     }
@@ -1810,7 +2344,14 @@ private fun PaymentRequestRecord.parsePaykitPaymentRequest(
         return PaykitPaymentRequestParseResult.Rejected(PaykitPaymentRequest.ParseFailure.Expired)
     }
 
-    val parsedTerms = ParsedPaykitPaymentRequestTerms(requestTerms, amountSats, endpoints, expiresAt, paymentDeadlineAt)
+    val parsedTerms = ParsedPaykitPaymentRequestTerms(
+        requestTerms,
+        amount,
+        endpoints,
+        expiresAt,
+        paymentDeadlineAt,
+        bitcoinPayment != null,
+    )
     return PaykitPaymentRequestParseResult.Parsed(toPaykitPaymentRequest(expectedRole, parsedTerms, now))
 }
 
@@ -1820,9 +2361,15 @@ private fun PaymentRequestRecord.toPaykitPaymentRequest(
     now: Instant,
 ) = PaykitPaymentRequest(
     paymentRequestId = paymentRequestId,
+    proposalStreamItemId = proposalStreamItemId,
     counterparty = counterparty,
-    amountValue = parsedTerms.terms.amount.value,
-    amountSats = parsedTerms.amountSats,
+    amount = parsedTerms.amount,
+    paymentReference = parsedTerms.terms.paymentReference.exportText(),
+    pricing = PaykitRequestPricing(
+        parsedTerms.terms.conversion.takeUnless { parsedTerms.convertedToBitcoin },
+        parsedTerms.terms.paymentDeadline,
+        conversionQuotes,
+    ),
     note = parsedTerms.terms.metadata.note(),
     createdAt = lastEventAt?.let { runCatching { Instant.parse(it) }.getOrNull() },
     expiresAt = parsedTerms.expiresAt,
@@ -1849,12 +2396,17 @@ private fun PaymentRequestRecord.toPaykitPaymentRequest(
     } else {
         state
     },
+    paymentProofEventId = paymentProofs.lastOrNull()?.eventId,
     paymentProofKind = paymentProofs.lastOrNull()?.let {
         PaykitPaymentProofKind.fromPaymentEndpointIdentifier(it.paymentEndpointIdentifier)
     },
+    isMerchantRequest = expectedRole == PaymentRequestLocalRole.PAYER && proposalAppId == PAYKIT_SERVER_APP_ID,
 )
 
-private fun PaymentRequestRecord.toPaykitPaymentRequestHistory(now: Instant): PaykitPaymentRequest? {
+/** The app id a Paykit server stamps on requests it creates for merchants. */
+private const val PAYKIT_SERVER_APP_ID = "paykit-server"
+
+internal fun PaymentRequestRecord.toPaykitPaymentRequestHistory(now: Instant): PaykitPaymentRequest? {
     val role = localRole ?: return null
     if (role == PaymentRequestLocalRole.UNKNOWN) return null
     return when (val result = parsePaykitPaymentRequest(role, now, requiresActionableRequest = false)) {
@@ -1873,8 +2425,10 @@ private fun PaymentRequestRecord.toCreatedPaykitPaymentRequest(
     return PaykitPaymentRequest(
         paymentRequestId = paymentRequestId,
         counterparty = target.publicKey,
-        amountValue = draft.amountSats.toBitcoinAmount(),
-        amountSats = draft.amountSats,
+        amount = draft.amount,
+        paymentReference = terms?.paymentReference?.exportText().orEmpty(),
+        pricing = PaykitRequestPricing(terms?.conversion, terms?.paymentDeadline, conversionQuotes),
+        paymentDeadlineAt = PaykitRequestPricing(deadline = terms?.paymentDeadline).paymentDeadline(null),
         note = draft.note.takeIf(String::isNotBlank),
         createdAt = lastEventAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: createdAt,
         expiresAt = draft.expiresAt,
@@ -1897,9 +2451,6 @@ internal fun PrivateJsonObject.note(): String? = runCatching {
         ?.trim()
         ?.takeIf(String::isNotEmpty)
 }.getOrNull()
-
-private fun ULong.toBitcoinAmount(): String =
-    BigDecimal(toString()).movePointLeft(8).stripTrailingZeros().toPlainString()
 
 internal fun String.toPaykitSats(): ULong? {
     if (!bitcoinAmountPattern.matches(this)) return null

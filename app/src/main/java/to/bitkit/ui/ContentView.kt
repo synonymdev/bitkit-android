@@ -1,10 +1,10 @@
-@file:Suppress("TooManyFunctions")
 
 package to.bitkit.ui
 
 import android.Manifest
 import android.content.Intent
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Box
@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -28,13 +29,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import androidx.core.net.toUri
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
@@ -50,6 +54,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.filterNotNull
@@ -60,11 +65,14 @@ import to.bitkit.R
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.appWidgetRefreshScheduler
 import to.bitkit.env.Env
+import to.bitkit.ext.filterOpen
 import to.bitkit.ext.rawId
 import to.bitkit.ext.walletId
+import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
+import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PaykitPaymentRequestId
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.Routes.ExternalConnection
@@ -73,14 +81,18 @@ import to.bitkit.ui.components.BottomSheetOverlayHost
 import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.components.DefaultSheetContainerColor
 import to.bitkit.ui.components.DrawerMenu
+import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.Sheet
+import to.bitkit.ui.components.SheetDragHandle
 import to.bitkit.ui.components.SheetHandlePlacement
 import to.bitkit.ui.components.SheetHost
 import to.bitkit.ui.components.TabBar
 import to.bitkit.ui.components.TimedSheetType
 import to.bitkit.ui.onboarding.InitializingWalletView
+import to.bitkit.ui.onboarding.WalletConnectionRecoveryView
 import to.bitkit.ui.onboarding.WalletRestoreErrorView
 import to.bitkit.ui.onboarding.WalletRestoreSuccessView
+import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.screens.common.ComingSoonScreen
 import to.bitkit.ui.screens.contacts.AddContactScreen
 import to.bitkit.ui.screens.contacts.AddContactViewModel
@@ -123,31 +135,30 @@ import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
+import to.bitkit.ui.screens.subscriptions.AllowanceSheet
 import to.bitkit.ui.screens.subscriptions.CreateSubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
 import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
 import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
-import to.bitkit.ui.screens.transfer.FundingAdvancedScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
-import to.bitkit.ui.screens.transfer.LiquidityScreen
 import to.bitkit.ui.screens.transfer.SavingsAdvancedScreen
 import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
 import to.bitkit.ui.screens.transfer.SavingsConfirmScreen
 import to.bitkit.ui.screens.transfer.SavingsIntroScreen
 import to.bitkit.ui.screens.transfer.SavingsProgressScreen
 import to.bitkit.ui.screens.transfer.SettingUpScreen
-import to.bitkit.ui.screens.transfer.SpendingAdvancedScreen
+import to.bitkit.ui.screens.transfer.SparkFundingViewModel
 import to.bitkit.ui.screens.transfer.SpendingAmountScreen
 import to.bitkit.ui.screens.transfer.SpendingConfirmScreen
 import to.bitkit.ui.screens.transfer.SpendingIntroScreen
 import to.bitkit.ui.screens.transfer.TransferIntroScreen
+import to.bitkit.ui.screens.transfer.TransferLearnMoreScreen
 import to.bitkit.ui.screens.transfer.external.ExternalAmountScreen
 import to.bitkit.ui.screens.transfer.external.ExternalConfirmScreen
 import to.bitkit.ui.screens.transfer.external.ExternalConnectionScreen
 import to.bitkit.ui.screens.transfer.external.ExternalNodeViewModel
 import to.bitkit.ui.screens.transfer.external.ExternalSuccessScreen
 import to.bitkit.ui.screens.transfer.external.LnurlChannelScreen
-import to.bitkit.ui.screens.transfer.hardware.SpendingAmountHwScreen
 import to.bitkit.ui.screens.transfer.hardware.SpendingHwSignScreen
 import to.bitkit.ui.screens.transfer.hardware.SpendingHwSignedScreen
 import to.bitkit.ui.screens.trezor.TrezorScreen
@@ -165,6 +176,8 @@ import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
+import to.bitkit.ui.screens.wallets.usdt.UsdtDepositsScreen
+import to.bitkit.ui.screens.wallets.usdt.UsdtWalletScreen
 import to.bitkit.ui.screens.widgets.WidgetsIntroScreen
 import to.bitkit.ui.settings.BackupSettingsScreen
 import to.bitkit.ui.settings.BlocktankRegtestScreen
@@ -175,8 +188,6 @@ import to.bitkit.ui.settings.LogDetailScreen
 import to.bitkit.ui.settings.LogsScreen
 import to.bitkit.ui.settings.OrderDetailScreen
 import to.bitkit.ui.settings.SettingsScreen
-import to.bitkit.ui.settings.SwapDetailScreen
-import to.bitkit.ui.settings.SwapsScreen
 import to.bitkit.ui.settings.advanced.AddressTypePreferenceScreen
 import to.bitkit.ui.settings.advanced.AddressViewerScreen
 import to.bitkit.ui.settings.advanced.CoinSelectPreferenceScreen
@@ -196,9 +207,20 @@ import to.bitkit.ui.settings.lightning.ChannelDetailScreen
 import to.bitkit.ui.settings.lightning.CloseConnectionScreen
 import to.bitkit.ui.settings.lightning.LightningConnectionsScreen
 import to.bitkit.ui.settings.lightning.LightningConnectionsViewModel
+import to.bitkit.ui.settings.lightning.SparkDetailScreen
+import to.bitkit.ui.settings.lightning.SparkExitConfirmScreen
+import to.bitkit.ui.settings.lightning.SparkExitFeeBumpScreen
+import to.bitkit.ui.settings.lightning.SparkExitFundingScreen
+import to.bitkit.ui.settings.lightning.SparkExitIntroScreen
+import to.bitkit.ui.settings.lightning.SparkExitPayScreen
+import to.bitkit.ui.settings.lightning.SparkExitProgressScreen
+import to.bitkit.ui.settings.lightning.SparkExitQuoteScreen
+import to.bitkit.ui.settings.lightning.SparkExitStartedEffect
+import to.bitkit.ui.settings.lightning.SparkExitViewModel
 import to.bitkit.ui.settings.pin.PinManagementScreen
 import to.bitkit.ui.settings.quickPay.QuickPayIntroScreen
 import to.bitkit.ui.settings.quickPay.QuickPaySettingsScreen
+import to.bitkit.ui.settings.quickPay.QuickPaySettingsViewModel
 import to.bitkit.ui.settings.support.ReportIssueResultScreen
 import to.bitkit.ui.settings.support.ReportIssueScreen
 import to.bitkit.ui.settings.support.SupportScreen
@@ -212,16 +234,19 @@ import to.bitkit.ui.sheets.ChangePinSheet
 import to.bitkit.ui.sheets.ConnectionClosedSheet
 import to.bitkit.ui.sheets.DisablePinSheet
 import to.bitkit.ui.sheets.ForceTransferSheet
-import to.bitkit.ui.sheets.GiftSheet
 import to.bitkit.ui.sheets.HighBalanceWarningSheet
 import to.bitkit.ui.sheets.LnurlAuthSheet
+import to.bitkit.ui.sheets.NfcIntroSheet
 import to.bitkit.ui.sheets.PinSheet
 import to.bitkit.ui.sheets.QrScanningSheet
 import to.bitkit.ui.sheets.QuickPayIntroSheet
 import to.bitkit.ui.sheets.SendSheet
+import to.bitkit.ui.sheets.TransferUnavailableSheet
 import to.bitkit.ui.sheets.UpdateSheet
+import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.watch.WatchSheet
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.AutoReadClipboardHandler
 import to.bitkit.ui.utils.RequestNotificationPermissions
@@ -237,13 +262,23 @@ import to.bitkit.viewmodels.ActivityListViewModel
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.BackupsViewModel
 import to.bitkit.viewmodels.BlocktankViewModel
+import to.bitkit.viewmodels.ConnectionStartupFailure
 import to.bitkit.viewmodels.CurrencyViewModel
 import to.bitkit.viewmodels.MainScreenEffect
 import to.bitkit.viewmodels.RestoreState
 import to.bitkit.viewmodels.SettingsViewModel
-import to.bitkit.viewmodels.TransferEffect
 import to.bitkit.viewmodels.TransferViewModel
 import to.bitkit.viewmodels.WalletViewModel
+import to.bitkit.viewmodels.canProceedWithoutRestore
+
+internal fun shouldPresentWalletRecovery(
+    walletIsInitializing: Boolean,
+    restoreState: RestoreState,
+    connectionFailure: ConnectionStartupFailure?,
+): Boolean = walletIsInitializing ||
+    restoreState is RestoreState.InProgress ||
+    restoreState is RestoreState.BackupFailed ||
+    connectionFailure?.requiresRecovery == true
 
 internal fun shouldFinishWalletInitialization(
     nodeLifecycleState: NodeLifecycleState,
@@ -254,9 +289,9 @@ internal fun shouldFinishWalletInitialization(
     restoreState !is RestoreState.BackupFailed &&
     !isRestoringFromRNRemoteBackup
 
-@Suppress("CyclomaticComplexMethod")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
+@Suppress("CyclomaticComplexMethod")
 fun ContentView(
     appViewModel: AppViewModel,
     walletViewModel: WalletViewModel,
@@ -310,10 +345,14 @@ fun ContentView(
                     appViewModel.checkAdoptedPubkySource()
                     appViewModel.refreshPrivatePaykitEndpoints()
                     appViewModel.startPaykitPaymentRequestPolling()
+                    appViewModel.startSparkExitDriving()
+                    appViewModel.startWakePresence()
                 }
 
                 Lifecycle.Event.ON_STOP -> {
                     appViewModel.stopPaykitPaymentRequestPolling()
+                    appViewModel.stopSparkExitDriving()
+                    appViewModel.stopWakePresence()
                     val keptAliveByService = notificationsGranted &&
                         keepActiveInBackground &&
                         appViewModel.isForegroundServiceRunning()
@@ -330,6 +369,7 @@ fun ContentView(
         onDispose {
             lifecycle.removeObserver(observer)
             appViewModel.stopPaykitPaymentRequestPolling()
+            appViewModel.stopWakePresence()
         }
     }
 
@@ -364,11 +404,23 @@ fun ContentView(
         }
     }
 
+    val isSparkExitRequested by appViewModel.isSparkExitRequested.collectAsStateWithLifecycle()
+    LaunchedEffect(isSparkExitRequested) {
+        if (!isSparkExitRequested) return@LaunchedEffect
+        // Waits for the navigation graph, which a cold start from the notification sets up only after this runs.
+        navController.currentBackStackEntryFlow.first()
+        val showsResult = appViewModel.onSparkExitOpened()
+        // Inside the connections graph, so the exit screens find their shared view model and Done goes back to Spark.
+        navController.navigateTo(Routes.SparkDetail)
+        if (showsResult) navController.navigateTo(Routes.SparkExitProgress)
+    }
     LaunchedEffect(appViewModel) {
         appViewModel.mainScreenEffect.collect {
             when (it) {
                 is MainScreenEffect.Navigate -> if (it.clearStack) {
                     navController.navigateTo(it.route) { popUpTo(0) { inclusive = true } }
+                } else if (it.route is Routes.UsdtPayment) {
+                    navController.navigateToUsdtPayment(it.route)
                 } else {
                     navController.navigateTo(it.route)
                 }
@@ -406,16 +458,42 @@ fun ContentView(
         }
     }
 
-    val backupRestoreFailed =
-        restoreState is RestoreState.BackupFailed && nodeLifecycleState == NodeLifecycleState.Running
+    val backupRestoreFailed = restoreState is RestoreState.BackupFailed
 
-    if (walletIsInitializing || backupRestoreFailed) {
-        if (nodeLifecycleState is NodeLifecycleState.ErrorStarting || backupRestoreFailed) {
+    val connectionFailure by walletViewModel.connectionStartupError.collectAsStateWithLifecycle()
+    val connectionRetryBusy by walletViewModel.connectionRetryBusy.collectAsStateWithLifecycle()
+    val canProceedWithoutRestore = canProceedWithoutRestore(
+        restoreState,
+        connectionFailure?.canProceedWithoutRestore,
+    )
+
+    val connectionEditor by walletViewModel.connectionEditor.collectAsStateWithLifecycle()
+    if (connectionEditor != null) {
+        WalletConnectionRecoveryView(
+            state = checkNotNull(connectionEditor).let { it.copy(busy = it.busy || connectionRetryBusy) },
+            onBack = walletViewModel::closeConnectionRecovery,
+            onElectrum = walletViewModel::editRecoveryElectrum,
+            onRgs = walletViewModel::editRecoveryRgs,
+            onResetElectrum = { walletViewModel.editRecoveryElectrum(Env.electrumServerUrl) },
+            onResetRgs = { walletViewModel.editRecoveryRgs(Env.ldkRgsServerUrl.orEmpty()) },
+            onSave = walletViewModel::saveRecoveryConnection,
+            onRetry = walletViewModel::retryRecoveryConnection,
+        )
+        return
+    }
+
+    if (shouldPresentWalletRecovery(walletIsInitializing, restoreState, connectionFailure)) {
+        if (nodeLifecycleState is NodeLifecycleState.ErrorStarting ||
+            backupRestoreFailed || connectionFailure != null
+        ) {
             WalletRestoreErrorView(
                 retryCount = restoreState.retryCount(),
+                allowProceedWithoutRestore = canProceedWithoutRestore,
+                isBusy = connectionRetryBusy,
+                onConnectionSettings = walletViewModel::openConnectionRecovery,
                 hazeState = hazeState,
                 onRetry = {
-                    if (backupRestoreFailed) {
+                    if (backupRestoreFailed && nodeLifecycleState == NodeLifecycleState.Running) {
                         walletIsInitializing = true
                         walletViewModel.onBackupRestoreRetry()
                     } else {
@@ -446,6 +524,9 @@ fun ContentView(
     } else if (restoreState is RestoreState.Completed) {
         WalletRestoreSuccessView(
             onContinue = { walletViewModel.onRestoreContinue() },
+            failedCategories = remember(restoreState) {
+                (restoreState as? RestoreState.Completed)?.failedCategories.orEmpty().toImmutableList()
+            },
         )
         return
     }
@@ -472,6 +553,18 @@ fun ContentView(
         LocalCurrencies provides currencies,
     ) {
         AutoReadClipboardHandler()
+        if (appViewModel.showUsdtEnablePrompt) {
+            AppAlertDialog(
+                title = stringResource(R.string.usdt__enable_title),
+                text = stringResource(R.string.usdt__enable_description),
+                confirmText = stringResource(R.string.usdt__enable),
+                confirmTestTag = "UsdtEnablePromptContinue",
+                dismissTestTag = "UsdtEnablePromptCancel",
+                onConfirm = appViewModel::confirmUsdtEnable,
+                onDismiss = appViewModel::dismissUsdtEnablePrompt,
+                modifier = Modifier.testTag("UsdtEnablePrompt")
+            )
+        }
 
         val hasSeenWidgetsIntro by settingsViewModel.hasSeenWidgetsIntro.collectAsStateWithLifecycle()
         val hasSeenShopIntro by settingsViewModel.hasSeenShopIntro.collectAsStateWithLifecycle()
@@ -483,14 +576,31 @@ fun ContentView(
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
+        val lifecycleState by lifecycle.currentStateFlow.collectAsState()
+        val isUsdtIntro = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT
+        val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
         val isCreatingPaymentRequest by appViewModel.isCreatingPaymentRequest.collectAsStateWithLifecycle()
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
-        val canDismissSheet = currentSheet !is Sheet.Send || hwSendUiState.canLeave
+        var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
+        var receiveUsdt by remember(currentSheet) { mutableStateOf(false) }
+        val sendState by appViewModel.sendUiState.collectAsStateWithLifecycle()
+        val usesFlatSheetStyle = when (val sheet = currentSheet) {
+            is Sheet.TimedSheet -> sheet.type == TimedSheetType.USDT
+            is Sheet.Receive -> receiveUsdt
+            is Sheet.Send -> sendState.paykitUsesUsdt
+            is Sheet.PubkyAuth -> true
+            else -> false
+        }
+        val canDismissSheet = !receiveBlocking && (
+            currentSheet !is Sheet.Send ||
+                (hwSendUiState.canLeave && !appViewModel.isPaykitUsdtBusy)
+            )
         val isAcceptingSubscription by appViewModel.isAcceptingSubscription.collectAsStateWithLifecycle()
         val isRetryingInitialSubscriptionPayment by
             appViewModel.isRetryingInitialSubscriptionPayment.collectAsStateWithLifecycle()
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
+        var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
         val navigateToHomeWallet = {
             homeWalletPageRequest++
@@ -513,35 +623,42 @@ fun ContentView(
             SheetHost(
                 shouldExpand = currentSheet != null,
                 onDismiss = { appViewModel.hideSheet() },
-                visibilityKey = currentSheet,
-                onVisible = { appViewModel.onSheetVisible(currentSheet) },
+                visibilityKey = if (isUsdtIntro) currentSheet to isIntroUncovered else currentSheet,
+                onVisible = {
+                    if (!isUsdtIntro || isIntroUncovered) appViewModel.onSheetVisible(currentSheet)
+                },
                 dismissEnabled = !isCreatingPaymentRequest &&
                     !isAcceptingSubscription &&
                     !isRetryingInitialSubscriptionPayment &&
+                    !isSendConfirmLocked &&
                     canDismissSheet,
+                sheetDragHandle = { SheetDragHandle(topPadding = if (usesFlatSheetStyle) 8.dp else 12.dp) },
                 sheetHandlePlacement = when (currentSheet) {
                     is Sheet.Widgets -> SheetHandlePlacement.ContentOverlay
                     else -> SheetHandlePlacement.ScaffoldSlot
                 },
-                sheetContainerColor = when (currentSheet) {
-                    is Sheet.Widgets -> Colors.Gray7
+                sheetContainerColor = when {
+                    usesFlatSheetStyle || currentSheet is Sheet.Widgets -> Colors.Gray7
                     // Meet the top of the subscription sheets' own gradient, so the grabber strip
                     // does not sit a shade darker than the content right below it.
-                    is Sheet.Subscription -> Colors.Gray6
+                    currentSheet is Sheet.Subscription || currentSheet is Sheet.Allowance -> Colors.Gray6
                     else -> DefaultSheetContainerColor
                 },
                 sheets = {
                     when (val sheet = currentSheet) {
                         null -> Unit
                         is Sheet.Send -> {
-                            SendSheet(
-                                appViewModel = appViewModel,
-                                walletViewModel = walletViewModel,
-                                startDestination = sheet.route,
-                                hardwareWalletId = sheet.hardwareWalletId,
-                                preparingRequest = sheet.preparingRequest,
-                                hwSendViewModel = hwSendViewModel,
-                            )
+                            key(sheet.route) {
+                                SendSheet(
+                                    appViewModel = appViewModel,
+                                    walletViewModel = walletViewModel,
+                                    startDestination = sheet.route,
+                                    hardwareWalletId = sheet.hardwareWalletId,
+                                    preparingRequest = sheet.preparingRequest,
+                                    hwSendViewModel = hwSendViewModel,
+                                    onConfirmLockChange = { isSendConfirmLocked = it },
+                                )
+                            }
                         }
 
                         is Sheet.Receive -> {
@@ -552,13 +669,13 @@ fun ContentView(
                                 ReceiveSheet(
                                     appViewModel = appViewModel,
                                     startRoute = sheet.route,
+                                    initialTab = sheet.initialTab,
+                                    onBlockingChange = { receiveBlocking = it },
+                                    onUsdtSelected = { receiveUsdt = it },
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     walletState = walletState,
                                     isOffline = connectivityState != ConnectivityState.CONNECTED,
-                                    navigateToExternalConnection = {
-                                        navController.navigateTo(ExternalConnection())
-                                        appViewModel.hideSheet()
-                                    },
+                                    presentationId = receiveSheetPresentationKey(sheet),
                                 )
                             }
                         }
@@ -579,6 +696,8 @@ fun ContentView(
                         Sheet.CreateSubscription -> CreateSubscriptionSheet(appViewModel)
 
                         is Sheet.Subscription -> SubscriptionSheet(appViewModel, sheet.route)
+
+                        is Sheet.Allowance -> AllowanceSheet(appViewModel, sheet.route)
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
                         is Sheet.ActivityTagSelector -> TagSelectorSheet()
@@ -605,12 +724,18 @@ fun ContentView(
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
                         Sheet.ForceTransfer -> ForceTransferSheet(appViewModel, transferViewModel)
+                        Sheet.Watch -> WatchSheet(appViewModel)
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
+                        Sheet.TransferUnavailable -> TransferUnavailableSheet(
+                            onContinue = {
+                                navController.navigateTo(ExternalConnection())
+                                appViewModel.hideSheet()
+                            },
+                        )
 
                         is Sheet.BTCPayConnection -> BTCPayConnectionSheet(sheet, appViewModel)
-                        is Sheet.Gift -> GiftSheet(sheet, appViewModel)
                         is Sheet.QrScanner -> QrScanningSheet(sheet, appViewModel)
                         is Sheet.PubkyAuth -> PubkyAuthApprovalSheet(
                             authUrl = sheet.authUrl,
@@ -619,6 +744,18 @@ fun ContentView(
                         )
                         is Sheet.TimedSheet -> {
                             when (sheet.type) {
+                                TimedSheetType.USDT -> UsdtIntroSheet(
+                                    onDecline = {
+                                        settingsViewModel.setUsdtEnabled(
+                                            false
+                                        ) { appViewModel.dismissTimedSheet() }
+                                    },
+                                    onEnable = {
+                                        settingsViewModel.setUsdtEnabled(
+                                            true
+                                        ) { appViewModel.dismissTimedSheet() }
+                                    },
+                                )
                                 TimedSheetType.APP_UPDATE -> {
                                     UpdateSheet(onCancel = { appViewModel.dismissTimedSheet() })
                                 }
@@ -656,6 +793,31 @@ fun ContentView(
                                             navController.navigateTo(Routes.QuickPaySettings)
                                         },
                                     )
+                                }
+
+                                TimedSheetType.NFC -> {
+                                    // Turning QuickPay on asks for the payment PIN, as in QuickPay settings.
+                                    val quickPaySettings: QuickPaySettingsViewModel = hiltViewModel()
+                                    val quickPayState by quickPaySettings.uiState.collectAsStateWithLifecycle()
+                                    val authorization = quickPayState.authorization
+                                    PaymentAuthorizationHost(
+                                        useBiometrics = authorization?.useBiometrics,
+                                        pinDescriptionRes = R.string.security__pin_quickpay,
+                                        onCancel = quickPaySettings::onAuthorizationCancelled,
+                                        onVerify = { authorization?.let(quickPaySettings::onAuthorized) },
+                                    ) {
+                                        NfcIntroSheet(
+                                            isQuickPayEnabled = quickPayState.isQuickPayEnabled,
+                                            onToggleQuickPay = {
+                                                quickPaySettings.setQuickPayEnabled(!quickPayState.isQuickPayEnabled)
+                                            },
+                                            onSettings = {
+                                                appViewModel.dismissTimedSheet()
+                                                navController.navigateTo(Routes.QuickPaySettings)
+                                            },
+                                            onContinue = { appViewModel.dismissTimedSheet() },
+                                        )
+                                    }
                                 }
 
                                 TimedSheetType.HIGH_BALANCE -> {
@@ -820,12 +982,6 @@ private fun RootNavHost(
     onHomeCalculatorInputActiveChanged: (Boolean) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    LaunchedEffect(Unit) {
-        transferViewModel.transferEffects.collect { effect ->
-            navController.navigateForTransferEffect(effect)
-        }
-    }
-
     NavHost(navController, startDestination = Routes.Home) {
         home(
             walletViewModel = walletViewModel,
@@ -839,6 +995,7 @@ private fun RootNavHost(
             onConsumeHomeWalletPageRequest = onConsumeHomeWalletPageRequest,
             onConsumeHomeWidgetsPageRequest = onConsumeHomeWidgetsPageRequest,
             onCalculatorInputActiveChanged = onHomeCalculatorInputActiveChanged,
+            transferViewModel = transferViewModel,
         )
         allActivity(
             activityListViewModel = activityListViewModel,
@@ -847,11 +1004,23 @@ private fun RootNavHost(
         composableWithDefaultTransitions<Routes.Subscriptions> { backStackEntry ->
             PaykitRouteGuard(settingsViewModel, navController) {
                 val route = backStackEntry.toRoute<Routes.Subscriptions>()
+                val isAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
+                val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
+                val scope = rememberCoroutineScope()
                 SubscriptionsScreen(
                     appViewModel = appViewModel,
                     onBack = { navController.popBackStack() },
-                    onRequestPayment = {
-                        appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
+                    onRequestPayment = appViewModel::showPaymentRequestRecipient,
+                    onAddContact = {
+                        when {
+                            isAuthenticated -> navController.navigateTo(Routes.Contacts(showAddContactSheet = true))
+                            else -> scope.launch {
+                                navController.navigateToProfile(
+                                    settingsViewModel.pubkyIdentityExists,
+                                    hasSeenProfileIntro,
+                                )
+                            }
+                        }
                     },
                     onCreateSubscription = appViewModel::showSubscriptionCreator,
                     onDetails = {
@@ -905,9 +1074,11 @@ private fun RootNavHost(
         channelOrdersSettings(navController)
         orderDetailSettings(navController)
         cjitDetailSettings(navController)
-        swapsSettings(navController)
-        swapDetailSettings(navController)
-        lightningConnections(navController)
+        lightningConnections(
+            navController,
+            walletViewModel,
+            transferViewModel,
+        )
         activityItem(activityListViewModel, navController, settingsViewModel)
         authCheck(navController)
         logs(navController)
@@ -923,7 +1094,7 @@ private fun RootNavHost(
 
         // TODO extract transferNavigation
         navigationWithDefaultTransitions<Routes.TransferRoot>(
-            startDestination = Routes.TransferIntro,
+            startDestination = Routes.SavingsIntro,
         ) {
             deepLinkableComposable<Routes.TransferIntro> {
                 TransferIntroScreen(
@@ -934,10 +1105,34 @@ private fun RootNavHost(
                     onBackClick = { navController.popBackStack() },
                 )
             }
+            deepLinkableComposable<Routes.SpendingIntro> {
+                SpendingIntroScreen(
+                    onContinueClick = {
+                        navController.navigateTo(Routes.SparkFundingNav)
+                        settingsViewModel.setHasSeenSpendingIntro(true)
+                    },
+                    onBackClick = { navController.popBackStack() },
+                )
+            }
+            deepLinkableComposable<Routes.SpendingIntroHw> { entry ->
+                val walletId = entry.toRoute<Routes.SpendingIntroHw>().walletId
+                SpendingIntroScreen(
+                    onContinueClick = {
+                        navController.navigateTo(Routes.SpendingAmountHw(walletId))
+                        settingsViewModel.setHasSeenSpendingIntro(true)
+                    },
+                    onBackClick = { navController.popBackStack() },
+                )
+            }
             deepLinkableComposable<Routes.SavingsIntro> {
+                val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
+                val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
                 SavingsIntroScreen(
                     onContinueClick = {
-                        navController.navigateTo(Routes.SavingsAvailability)
+                        navController.navigateToTransferSavings(
+                            isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
+                            transferViewModel = transferViewModel,
+                        )
                         settingsViewModel.setHasSeenSavingsIntro(true)
                     },
                     onBackClick = { navController.popBackStack() },
@@ -947,7 +1142,10 @@ private fun RootNavHost(
                 SavingsAvailabilityScreen(
                     onBackClick = { navController.popBackStack() },
                     onCancelClick = { navController.navigateToHome() },
-                    onContinueClick = { navController.navigateTo(Routes.SavingsConfirm) },
+                    onContinueClick = {
+                        transferViewModel.beginSavingsTransfer()
+                        navController.navigateTo(Routes.SavingsConfirm)
+                    },
                 )
             }
             deepLinkableComposable<Routes.SavingsConfirm> {
@@ -971,132 +1169,115 @@ private fun RootNavHost(
                     wallet = walletViewModel,
                     transfer = transferViewModel,
                     onContinueClick = { navController.navigateOnSavingsTransferExit() },
-                    onTransferUnavailable = { navController.navigateOnSavingsTransferExit() },
-                )
-            }
-            deepLinkableComposable<Routes.SpendingIntro> {
-                SpendingIntroScreen(
-                    onContinueClick = {
-                        navController.navigateTo(Routes.SpendingAmount)
-                        settingsViewModel.setHasSeenSpendingIntro(true)
-                    },
-                    onBackClick = { navController.popBackStack() },
-                )
-            }
-            deepLinkableComposable<Routes.SpendingIntroHw> { entry ->
-                val walletId = entry.toRoute<Routes.SpendingIntroHw>().walletId
-                SpendingIntroScreen(
-                    onContinueClick = {
-                        navController.navigateTo(Routes.SpendingAmountHw(walletId))
-                        settingsViewModel.setHasSeenSpendingIntro(true)
-                    },
-                    onBackClick = { navController.popBackStack() },
-                )
-            }
-            deepLinkableComposable<Routes.SpendingAmount> {
-                val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
-                SpendingAmountScreen(
-                    viewModel = transferViewModel,
-                    isOffline = connectivityState != ConnectivityState.CONNECTED,
-                    onBackClick = { navController.popBackStack() },
-                    onQuoteReady = { navController.navigateTo(Routes.SpendingConfirm) },
-                    toastException = { appViewModel.toast(it) },
-                    toast = { title, description ->
-                        appViewModel.toast(
-                            type = Toast.ToastType.ERROR,
-                            title = title,
-                            description = description,
-                        )
-                    },
-                )
-            }
-            deepLinkableComposable<Routes.SpendingAmountHw> { entry ->
-                val walletId = entry.toRoute<Routes.SpendingAmountHw>().walletId
-                val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
-                SpendingAmountHwScreen(
-                    walletId = walletId,
-                    viewModel = transferViewModel,
-                    isOffline = connectivityState != ConnectivityState.CONNECTED,
-                    onBackClick = { navController.popBackStack() },
-                    onQuoteReady = { navController.navigateTo(Routes.SpendingHwSign(walletId)) },
-                )
-            }
-            composableWithDefaultTransitions<Routes.SpendingHwSign> { entry ->
-                val walletId = entry.toRoute<Routes.SpendingHwSign>().walletId
-                SpendingHwSignScreen(
-                    walletId = walletId,
-                    viewModel = transferViewModel,
-                    onBackClick = { navController.popBackStack() },
-                    onCloseClick = { navController.navigateToHome() },
-                    onLearnMoreClick = { navController.navigateTo(Routes.TransferLiquidity) },
-                    onAdvancedClick = { navController.navigateTo(Routes.SpendingAdvanced) },
-                )
-            }
-            composableWithDefaultTransitions<Routes.SpendingHwSigned> {
-                SpendingHwSignedScreen(
-                    viewModel = transferViewModel,
-                    onContinue = { navController.navigateTo(Routes.SettingUp) },
-                    onCloseClick = { navController.navigateToHome() },
-                )
-            }
-            composableWithDefaultTransitions<Routes.SpendingConfirm> {
-                val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
-                SpendingConfirmScreen(
-                    viewModel = transferViewModel,
-                    isOffline = connectivityState != ConnectivityState.CONNECTED,
-                    onBackClick = { navController.popBackStack() },
-                    onCloseClick = { navController.navigateToHome() },
-                    onLearnMoreClick = { navController.navigateTo(Routes.TransferLiquidity) },
-                    onAdvancedClick = { navController.navigateTo(Routes.SpendingAdvanced) },
-                )
-            }
-            composableWithDefaultTransitions<Routes.SpendingAdvanced> {
-                SpendingAdvancedScreen(
-                    viewModel = transferViewModel,
-                    onBackClick = { navController.popBackStack() },
-                    onQuoteReady = { navController.popBackStack() },
-                )
-            }
-            deepLinkableComposable<Routes.TransferLiquidity> {
-                LiquidityScreen(
-                    onBackClick = { navController.popBackStack() },
-                    onContinueClick = { navController.popBackStack() }
-                )
-            }
-            composableWithDefaultTransitions<Routes.SettingUp> {
-                SettingUpScreen(
-                    viewModel = transferViewModel,
-                    onContinueClick = {
-                        navController.navigateToHome()
-                    }
                 )
             }
             deepLinkableComposable<Routes.Funding> {
+                val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
+                val balances = LocalBalances.current
                 val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
-                val isGeoBlocked by appViewModel.isGeoBlocked.collectAsStateWithLifecycle()
-
+                val canFundOnChain by Env.sparkSharesNodeChainFlow
+                    .collectAsStateWithLifecycle(initialValue = Env.sparkSharesNodeChain)
                 FundingScreen(
-                    onTransfer = {
-                        navController.navigateToTransferSpendingStart(hasSeenSpendingIntro)
-                    },
+                    canFundWithSpark = sparkState.isUsable,
+                    canFundOnChain = canFundOnChain,
+                    onTransfer = { navController.navigateToTransferSpendingStart(hasSeenSpendingIntro) },
                     onFund = {
                         scope.launch {
                             navController.navigateToHome()
                             delay(500) // Wait for nav to actually finish
-                            appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.Amount))
+                            appViewModel.showSheet(Sheet.Receive())
                         }
                     },
                     onManual = { navController.navigateTo(Routes.ExternalNav) },
+                    onHardware = {
+                        fundingHardwareRoute(balances.hardwareWallets, hasSeenSpendingIntro)
+                            ?.let { navController.navigateTo(it) }
+                            ?: appViewModel.showSheet(Sheet.Hardware())
+                    },
                     onBackClick = { navController.popBackStack() },
-                    isGeoBlocked = isGeoBlocked,
                 )
             }
-            deepLinkableComposable<Routes.FundingAdvanced> {
-                FundingAdvancedScreen(
-                    onLnurl = { appViewModel.showScannerSheet() },
-                    onManual = { navController.navigateTo(Routes.ExternalNav) },
-                    onBackClick = { navController.popBackStack() },
-                )
+            navigationWithDefaultTransitions<Routes.SparkFundingNav>(
+                startDestination = Routes.SpendingAmount,
+            ) {
+                deepLinkableComposable<Routes.SpendingAmount> {
+                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
+                    SpendingAmountScreen(
+                        viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
+                        isOffline = connectivityState != ConnectivityState.CONNECTED,
+                        onBackClick = { navController.popBackStack() },
+                        onQuoteReady = { navController.navigateTo(Routes.SpendingConfirm) },
+                    )
+                }
+                deepLinkableComposable<Routes.SpendingAmountHw> { entry ->
+                    val walletId = entry.toRoute<Routes.SpendingAmountHw>().walletId
+                    val parentEntry = remember(entry) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    val viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry)
+                    val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
+                    LaunchedEffect(walletId) { viewModel.useHardwareWallet(walletId) }
+                    SpendingAmountScreen(
+                        viewModel = viewModel,
+                        isOffline = connectivityState != ConnectivityState.CONNECTED,
+                        onBackClick = { navController.popBackStack() },
+                        onQuoteReady = { navController.navigateTo(Routes.SpendingHwSign(walletId)) },
+                    )
+                }
+                composableWithDefaultTransitions<Routes.SpendingHwSign> { entry ->
+                    val walletId = entry.toRoute<Routes.SpendingHwSign>().walletId
+                    val parentEntry = remember(entry) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    SpendingHwSignScreen(
+                        walletId = walletId,
+                        viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
+                        onBackClick = { navController.popBackStack() },
+                        onSent = {
+                            navController.navigateTo(Routes.SpendingHwSigned) {
+                                popUpTo<Routes.SpendingHwSign> { inclusive = true }
+                            }
+                        },
+                    )
+                }
+                composableWithDefaultTransitions<Routes.SpendingHwSigned> {
+                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    SpendingHwSignedScreen(
+                        viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
+                        onContinue = {
+                            navController.navigateTo(Routes.SettingUp()) {
+                                popUpTo<Routes.SpendingHwSigned> { inclusive = true }
+                            }
+                        },
+                        onCloseClick = { navController.navigateToHome() },
+                    )
+                }
+                composableWithDefaultTransitions<Routes.SpendingConfirm> {
+                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
+                    SpendingConfirmScreen(
+                        viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry),
+                        isOffline = connectivityState != ConnectivityState.CONNECTED,
+                        onBackClick = { navController.popBackStack() },
+                        onLearnMoreClick = { navController.navigateTo(Routes.TransferLearnMore) },
+                        onSent = { navController.navigateToSettingUp() },
+                        onFundingPending = { attempt -> appViewModel.showPendingTransfer(attempt) },
+                    )
+                }
+                composableWithDefaultTransitions<Routes.TransferLearnMore> {
+                    TransferLearnMoreScreen(
+                        onBackClick = { navController.popBackStack() },
+                        onContinueClick = { navController.popBackStack() },
+                    )
+                }
+                composableWithDefaultTransitions<Routes.SettingUp> {
+                    val parentEntry = remember(it) { navController.getBackStackEntry(Routes.SparkFundingNav) }
+                    val viewModel = hiltViewModel<SparkFundingViewModel>(parentEntry)
+                    val txid = it.toRoute<Routes.SettingUp>().txid
+                    LaunchedEffect(txid) { txid?.let(viewModel::showDeposit) }
+                    BackHandler { navController.navigateToHome() }
+                    SettingUpScreen(
+                        viewModel = viewModel,
+                        onContinueClick = { navController.navigateToHome() },
+                    )
+                }
             }
             navigationWithDefaultTransitions<Routes.ExternalNav>(
                 startDestination = ExternalConnection(),
@@ -1160,7 +1341,6 @@ private fun RootNavHost(
 }
 
 // region destinations
-@Suppress("LongMethod", "LongParameterList")
 private fun NavGraphBuilder.home(
     walletViewModel: WalletViewModel,
     appViewModel: AppViewModel,
@@ -1173,6 +1353,7 @@ private fun NavGraphBuilder.home(
     onConsumeHomeWalletPageRequest: () -> Unit,
     onConsumeHomeWidgetsPageRequest: () -> Unit,
     onCalculatorInputActiveChanged: (Boolean) -> Unit,
+    transferViewModel: TransferViewModel,
 ) {
     composable<Routes.Home>(deepLinks = ScreenDeepLinks.linksFor(Routes.Home::class)) {
         val isRefreshing by walletViewModel.isRefreshing.collectAsStateWithLifecycle()
@@ -1209,20 +1390,46 @@ private fun NavGraphBuilder.home(
             )
         }
     }
+    composableWithDefaultTransitions<Routes.UsdtDeposits> {
+        UsdtDepositsScreen(onBack = { navController.popBackStack() })
+    }
+    composableWithDefaultTransitions<Routes.UsdtActivity> { entry ->
+        UsdtWalletScreen(onBack = {
+            navController.popBackStack()
+        }, initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId)
+    }
+    deepLinkableComposable<Routes.UsdtWallet> {
+        UsdtWalletScreen(onBack = { navController.popBackStack() })
+    }
+    composableWithDefaultTransitions<Routes.UsdtPayment> { entry ->
+        val payment = entry.toRoute<Routes.UsdtPayment>()
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            initialRecipient = payment.recipient,
+            initialAmount = payment.amount,
+        )
+    }
     deepLinkableComposable<Routes.Savings> {
+        val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
-        val isGeoBlocked by appViewModel.isGeoBlocked.collectAsStateWithLifecycle()
         val onchainActivities by activityListViewModel.onchainActivities.collectAsStateWithLifecycle()
         val forceCloseRemainingDuration by appViewModel.forceCloseRemainingDuration.collectAsStateWithLifecycle()
 
         SavingsWalletScreen(
-            isGeoBlocked = isGeoBlocked,
             onchainActivities = onchainActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
-            onActivityItemClick = { navController.navToActivityDetail(it) },
+            onActivityItemClick = {
+                navController.navToActivityDetail(
+                    activityListViewModel.resolvePublishedRbfActivity(it)
+                )
+            },
             onEmptyActivityRowClick = { appViewModel.showSheet(Sheet.Receive()) },
             onTransferToSpendingClick = {
-                navController.navigateToTransferSpendingStart(hasSeenSpendingIntro)
+                if (sparkState.isUsable && Env.sparkSharesNodeChain) {
+                    navController.navigateToTransferSpendingStart(hasSeenSpendingIntro)
+                } else {
+                    appViewModel.showSheet(Sheet.TransferUnavailable)
+                }
             },
             onBackClick = { navController.popBackStack() },
             forceCloseRemainingDuration = forceCloseRemainingDuration,
@@ -1231,36 +1438,58 @@ private fun NavGraphBuilder.home(
     deepLinkableComposable<Routes.Spending> {
         val hasSeenSavingsIntro by settingsViewModel.hasSeenSavingsIntro.collectAsStateWithLifecycle()
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
+        val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
         val lightningActivities by activityListViewModel.lightningActivities.collectAsStateWithLifecycle()
 
         SpendingWalletScreen(
             channels = lightningState.channels,
+            hasSparkBalance = sparkState.shownSpendingSats > 0uL,
             lightningActivities = lightningActivities ?: persistentListOf(),
             onAllActivityButtonClick = { navController.navigateToAllActivity(activityListViewModel::clearFilters) },
-            onActivityItemClick = { navController.navToActivityDetail(it) },
+            onActivityItemClick = {
+                navController.navToActivityDetail(
+                    activityListViewModel.resolvePublishedRbfActivity(it)
+                )
+            },
             onEmptyActivityRowClick = { appViewModel.showSheet(Sheet.Receive()) },
             onTransferToSavingsClick = {
                 if (!hasSeenSavingsIntro) {
                     navController.navigateToTransferSavingsIntro()
                 } else {
-                    navController.navigateToTransferSavingsAvailability()
+                    navController.navigateToTransferSavings(
+                        isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
+                        transferViewModel = transferViewModel,
+                    )
                 }
             },
             onTransferFromSavingsClick = {
-                navController.navigateToTransferSpendingStart(hasSeenSpendingIntro)
+                if (sparkState.isUsable && Env.sparkSharesNodeChain) {
+                    navController.navigateToTransferSpendingStart(hasSeenSpendingIntro)
+                } else {
+                    appViewModel.showSheet(Sheet.TransferUnavailable)
+                }
             },
             onBackClick = { navController.popBackStack() },
         )
     }
     deepLinkableComposable<Routes.HardwareWallet> {
         val walletId = it.toRoute<Routes.HardwareWallet>().walletId
+        val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
         val hasSeenSpendingIntro by settingsViewModel.hasSeenSpendingIntro.collectAsStateWithLifecycle()
         HardwareWalletScreen(
             walletId = walletId,
-            onActivityItemClick = { navController.navToActivityDetail(it) },
-            onTransferToSpendingClick = { selectedDeviceId ->
-                navController.navigateToTransferSpendingStart(hasSeenSpendingIntro, selectedDeviceId)
+            onActivityItemClick = {
+                navController.navToActivityDetail(
+                    activityListViewModel.resolvePublishedRbfActivity(it)
+                )
+            },
+            onTransferToSpendingClick = { walletId ->
+                if (sparkState.isUsable && Env.sparkSharesNodeChain) {
+                    navController.navigateToTransferSpendingStart(hasSeenSpendingIntro, walletId)
+                } else {
+                    appViewModel.showSheet(Sheet.TransferUnavailable)
+                }
             },
             onBackClick = { navController.popBackStack() },
         )
@@ -1275,7 +1504,11 @@ private fun NavGraphBuilder.allActivity(
         AllActivityScreen(
             viewModel = activityListViewModel,
             onBack = { navController.popBackStack() },
-            onActivityItemClick = { navController.navToActivityDetail(it) },
+            onActivityItemClick = {
+                navController.navToActivityDetail(
+                    activityListViewModel.resolvePublishedRbfActivity(it)
+                )
+            },
         )
     }
 }
@@ -1358,7 +1591,6 @@ private fun PaykitRouteGuard(
     }
 }
 
-@Suppress("LongMethod")
 private fun NavGraphBuilder.contacts(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
@@ -1425,8 +1657,13 @@ private fun NavGraphBuilder.contacts(
             ContactDetailScreen(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
-                onPayContact = { paymentRequest, publicKey, privatePaymentContext ->
-                    appViewModel.openContactPayment(paymentRequest, publicKey, privatePaymentContext)
+                onPayContact = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
+                    appViewModel.openContactPayment(
+                        paymentRequest,
+                        publicKey,
+                        privatePaymentContext,
+                        endpoints = endpoints
+                    )
                 },
                 onActivityClick = { navController.navigateTo(Routes.ContactActivity(it)) },
                 onRequestPayment = {
@@ -1447,12 +1684,17 @@ private fun NavGraphBuilder.contacts(
         }
     }
     deepLinkableComposable<Routes.ContactActivity> {
+        val listViewModel = activityListViewModel
         PaykitRouteGuard(settingsViewModel, navController) {
             val viewModel: ContactActivityViewModel = hiltViewModel()
             ContactActivityScreen(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
-                onActivityItemClick = { navController.navToActivityDetail(it) },
+                onActivityItemClick = {
+                    navController.navToActivityDetail(
+                        listViewModel?.resolvePublishedRbfActivity(it) ?: it
+                    )
+                },
             )
         }
     }
@@ -1469,9 +1711,14 @@ private fun NavGraphBuilder.contacts(
                         popUpTo(Routes.AddContact(publicKey)) { inclusive = true }
                     }
                 },
-                onPayContact = { paymentRequest, publicKey ->
+                onPayContact = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
                     navController.popBackStack()
-                    appViewModel.openContactPayment(paymentRequest, publicKey)
+                    appViewModel.openContactPayment(
+                        paymentRequest,
+                        publicKey,
+                        privatePaymentContext,
+                        endpoints = endpoints,
+                    )
                 },
             )
         }
@@ -1515,7 +1762,6 @@ private fun NavGraphBuilder.contacts(
     }
 }
 
-@Suppress("LongMethod")
 private fun NavGraphBuilder.profile(
     navController: NavHostController,
     settingsViewModel: SettingsViewModel,
@@ -1807,30 +2053,10 @@ private fun NavGraphBuilder.cjitDetailSettings(
     }
 }
 
-private fun NavGraphBuilder.swapsSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapsSettings> {
-        SwapsScreen(
-            onBackClick = { navController.popBackStack() },
-            onSwapItemClick = { navController.navigateToSwapDetail(it) },
-        )
-    }
-}
-
-private fun NavGraphBuilder.swapDetailSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.SwapDetail> {
-        SwapDetailScreen(
-            swapItem = it.toRoute(),
-            onBackClick = { navController.popBackStack() },
-        )
-    }
-}
-
 private fun NavGraphBuilder.lightningConnections(
     navController: NavHostController,
+    walletViewModel: WalletViewModel,
+    transferViewModel: TransferViewModel,
 ) {
     navigationWithDefaultTransitions<Routes.ConnectionsNav>(
         startDestination = Routes.LightningConnections,
@@ -1847,6 +2073,29 @@ private fun NavGraphBuilder.lightningConnections(
                 navController = navController,
             )
         }
+        deepLinkableComposable<Routes.SparkDetail> {
+            val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
+            val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
+            val hasSeenSavingsIntro = settingsViewModel?.hasSeenSavingsIntro
+                ?.collectAsStateWithLifecycle()?.value == true
+            SparkDetailScreen(
+                onBack = { navController.popBackStack() },
+                onTransferToSavings = {
+                    if (hasSeenSavingsIntro) {
+                        navController.navigateToTransferSavings(
+                            isSparkOnly = isSparkOnly(lightningState, sparkState.spendingSats),
+                            transferViewModel = transferViewModel,
+                        )
+                    } else {
+                        navController.navigateToTransferSavingsIntro()
+                    }
+                },
+                onEmergencyExit = { showsResult ->
+                    navController.navigateTo(if (showsResult) Routes.SparkExitProgress else Routes.SparkExitIntro)
+                },
+            )
+        }
+        sparkExit(navController)
         deepLinkableComposable<Routes.CloseConnection> {
             val route = it.toRoute<Routes.CloseConnection>()
             CloseConnectionScreen(
@@ -1854,6 +2103,77 @@ private fun NavGraphBuilder.lightningConnections(
                 navController = navController,
             )
         }
+    }
+}
+
+private fun NavGraphBuilder.sparkExit(navController: NavHostController) {
+    @Composable
+    fun exitViewModel(entry: NavBackStackEntry): SparkExitViewModel {
+        val parentEntry = remember(entry) { navController.getBackStackEntry(Routes.ConnectionsNav) }
+        return hiltViewModel<SparkExitViewModel>(parentEntry)
+    }
+    // Progress always sits right above the screen it returns to: Spark, which starting an exit pops back to first,
+    // or the screen that opened it directly, such as App Status. Once progress is gone, a second call pops nothing.
+    val leaveExit = { navController.popBackStack<Routes.SparkExitProgress>(inclusive = true) }
+    val openProgress = {
+        navController.popBackStack<Routes.SparkDetail>(inclusive = false)
+        navController.navigateTo(Routes.SparkExitProgress)
+    }
+    composableWithDefaultTransitions<Routes.SparkExitIntro> {
+        SparkExitIntroScreen(
+            onBack = { navController.popBackStack() },
+            onContinue = { navController.navigateTo(Routes.SparkExitQuote) },
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitQuote> {
+        val viewModel = exitViewModel(it)
+        SparkExitStartedEffect(viewModel, openProgress)
+        SparkExitQuoteScreen(
+            viewModel = viewModel,
+            onBack = { navController.popBackStack() },
+            onContinue = { needsFunding ->
+                navController.navigateTo(if (needsFunding) Routes.SparkExitFunding else Routes.SparkExitConfirm)
+            },
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitFunding> {
+        val viewModel = exitViewModel(it)
+        SparkExitStartedEffect(viewModel, openProgress)
+        SparkExitFundingScreen(
+            viewModel = viewModel,
+            onBack = { navController.popBackStack() },
+            onPayFromSavings = { navController.navigateTo(Routes.SparkExitConfirm) },
+            onPayExternally = { navController.navigateTo(Routes.SparkExitPay) },
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitPay> {
+        SparkExitPayScreen(
+            viewModel = exitViewModel(it),
+            onBack = { navController.popBackStack() },
+            onStart = openProgress,
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitConfirm> {
+        SparkExitConfirmScreen(
+            viewModel = exitViewModel(it),
+            onBack = { navController.popBackStack() },
+            onStart = openProgress,
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitProgress> {
+        SparkExitProgressScreen(
+            viewModel = exitViewModel(it),
+            onDone = { leaveExit() },
+            onWalletOverview = { navController.navigateToHome() },
+            onPayHigherFee = { navController.navigateTo(Routes.SparkExitFeeBump) },
+        )
+    }
+    composableWithDefaultTransitions<Routes.SparkExitFeeBump> {
+        SparkExitFeeBumpScreen(
+            viewModel = exitViewModel(it),
+            onBack = { navController.popBackStack() },
+            onDone = { navController.popBackStack() },
+        )
     }
 }
 
@@ -2052,6 +2372,10 @@ inline fun <reified T : Any> NavController.navigateTo(
     }
 }
 
+fun NavController.navigateToUsdtPayment(payment: Routes.UsdtPayment) {
+    navigateTo(payment) { popUpTo<Routes.UsdtPayment> { inclusive = true } }
+}
+
 fun profileDestination(identityExists: Boolean?, hasSeenIntro: Boolean): Routes.DeepLinkable? = when (identityExists) {
     true -> Routes.Profile
     false -> if (hasSeenIntro) Routes.PubkyChoice else Routes.ProfileIntro
@@ -2096,7 +2420,6 @@ fun NavController.navigateToLocalCurrencySettings() = navigateTo(Routes.LocalCur
 fun NavController.navigateToBackupSettings() = navigateTo(Routes.BackupSettings)
 
 fun NavController.navigateToOrderDetail(id: String) = navigateTo(Routes.OrderDetail(id))
-fun NavController.navigateToSwapDetail(id: String) = navigateTo(Routes.SwapDetail(id))
 
 fun NavController.navigateToCjitDetail(id: String) = navigateTo(Routes.CjitDetail(id))
 
@@ -2104,7 +2427,21 @@ fun NavController.navigateToDevSettings() = navigateTo(Routes.DevSettings)
 
 fun NavController.navigateToTransferSavingsIntro() = navigateTo(Routes.SavingsIntro)
 
-fun NavController.navigateToTransferSavingsAvailability() = navigateTo(Routes.SavingsAvailability)
+/** Opens Transfer to Savings, past the availability note when only Spark's balance moves: it lands at once. */
+fun NavController.navigateToTransferSavings(isSparkOnly: Boolean, transferViewModel: TransferViewModel) {
+    if (!isSparkOnly) {
+        navigateTo(Routes.SavingsAvailability)
+        return
+    }
+    transferViewModel.beginSavingsTransfer()
+    navigateTo(Routes.SavingsConfirm)
+}
+
+/** Spark holds the whole spending balance: the node runs, so its channel list is loaded, and none is open. */
+internal fun isSparkOnly(lightningState: LightningState, sparkSpendingSats: ULong) =
+    lightningState.nodeLifecycleState.isRunning() &&
+        lightningState.channels.filterOpen().isEmpty() &&
+        sparkSpendingSats > 0uL
 
 /**
  * Exits the savings transfer to home. The coop close retry job holds on to this callback for up to
@@ -2117,50 +2454,44 @@ fun NavController.navigateOnSavingsTransferExit() {
     navigateToHome()
 }
 
-fun NavController.navigateToTransferSpendingStart(hasSeenSpendingIntro: Boolean) =
-    navigateTo(transferSpendingStartRoute(hasSeenSpendingIntro))
-
-fun NavController.navigateToTransferSpendingStart(
-    hasSeenSpendingIntro: Boolean,
-    walletId: String,
-) = navigateTo(transferSpendingStartRoute(hasSeenSpendingIntro, walletId))
-
 internal fun shouldDismissSheetForScreenLink(handled: Boolean, currentSheet: Sheet?): Boolean =
     handled && currentSheet != null
 
 internal fun receiveSheetPresentationKey(sheet: Sheet.Receive): String = sheet.presentationId
 
-internal fun transferEffectDestination(effect: TransferEffect): Routes? = when (effect) {
-    TransferEffect.OnHwTxSigned -> Routes.SpendingHwSigned
-    TransferEffect.OnSpendingFundingPaid -> Routes.SettingUp
-    else -> null
-}
+fun NavController.navigateToTransferFunding() = navigateTo(Routes.Funding)
 
-internal fun NavController.navigateForTransferEffect(effect: TransferEffect) {
-    val destination = transferEffectDestination(effect) ?: return
-    navigateTo(destination) {
-        if (effect is TransferEffect.OnSpendingFundingPaid) {
-            popUpTo<Routes.SpendingConfirm> { inclusive = true }
-        }
-    }
-}
+fun NavController.navigateToTransferIntro() = navigateTo(Routes.TransferIntro)
+
+fun NavController.navigateToTransferSpendingStart(hasSeenSpendingIntro: Boolean) =
+    navigateTo(transferSpendingStartRoute(hasSeenSpendingIntro))
 
 internal fun transferSpendingStartRoute(hasSeenSpendingIntro: Boolean): Routes = when {
-    hasSeenSpendingIntro -> Routes.SpendingAmount
+    hasSeenSpendingIntro -> Routes.SparkFundingNav
     else -> Routes.SpendingIntro
 }
 
-internal fun transferSpendingStartRoute(
-    hasSeenSpendingIntro: Boolean,
-    walletId: String,
-): Routes = when {
+fun NavController.navigateToTransferSpendingStart(hasSeenSpendingIntro: Boolean, walletId: String) =
+    navigateTo(transferSpendingStartRoute(hasSeenSpendingIntro, walletId))
+
+/** Where Funding's hardware row starts Transfer to Spending, from a funded wallet first; null when none is paired. */
+internal fun fundingHardwareRoute(wallets: List<HwWalletBalance>, hasSeenSpendingIntro: Boolean): Routes? {
+    val wallet = wallets.firstOrNull { it.sats > 0uL } ?: wallets.firstOrNull() ?: return null
+    return transferSpendingStartRoute(hasSeenSpendingIntro, wallet.id)
+}
+
+internal fun transferSpendingStartRoute(hasSeenSpendingIntro: Boolean, walletId: String): Routes = when {
     hasSeenSpendingIntro -> Routes.SpendingAmountHw(walletId)
     else -> Routes.SpendingIntroHw(walletId)
 }
 
-fun NavController.navigateToTransferIntro() = navigateTo(Routes.TransferIntro)
+/** Shows the transfer's progress in place of its confirm screen, so going back cannot swipe it again. */
+fun NavController.navigateToSettingUp() = navigateTo(Routes.SettingUp()) {
+    popUpTo<Routes.SpendingConfirm> { inclusive = true }
+}
 
-fun NavController.navigateToTransferFunding() = navigateTo(Routes.Funding)
+/** Opens the progress of the deposit in [txid], as the transfer banner on Home does. */
+fun NavController.navigateToTransferProgress(txid: String) = navigateTo(Routes.SettingUp(txid))
 
 fun NavController.navToActivityDetail(activity: Activity) = navigateTo(
     Routes.ActivityDetail(
@@ -2218,6 +2549,18 @@ sealed interface Routes {
 
     @Serializable
     data class HardwareWallet(val walletId: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object UsdtWallet : Routes.DeepLinkable
+
+    @Serializable
+    data object UsdtDeposits : Routes.InternalOnly
+
+    @Serializable
+    data class UsdtActivity(val transferId: String) : Routes.InternalOnly
+
+    @Serializable
+    data class UsdtPayment(val recipient: String, val amount: String) : Routes.InternalOnly
 
     @Serializable
     data object Settings : Routes.DeepLinkable
@@ -2285,12 +2628,6 @@ sealed interface Routes {
     data object ChannelOrdersSettings : Routes.DeepLinkable
 
     @Serializable
-    data object SwapsSettings : Routes.DeepLinkable
-
-    @Serializable
-    data class SwapDetail(val id: String) : Routes.DeepLinkable
-
-    @Serializable
     data object Logs : Routes.DeepLinkable
 
     @Serializable
@@ -2312,7 +2649,31 @@ sealed interface Routes {
     data class ChannelDetail(val channelId: String) : Routes.DeepLinkable
 
     @Serializable
+    data object SparkDetail : Routes.DeepLinkable
+
+    @Serializable
     data class CloseConnection(val channelId: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object SparkExitIntro : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitQuote : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitFunding : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitPay : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitConfirm : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitProgress : Routes.InternalOnly
+
+    @Serializable
+    data object SparkExitFeeBump : Routes.InternalOnly
 
     @Serializable
     data object DevSettings : Routes.DeepLinkable
@@ -2348,30 +2709,6 @@ sealed interface Routes {
     data class SpendingIntroHw(val walletId: String) : Routes.DeepLinkable
 
     @Serializable
-    data object SpendingAmount : Routes.DeepLinkable
-
-    @Serializable
-    data class SpendingAmountHw(val walletId: String) : Routes.DeepLinkable
-
-    @Serializable
-    data class SpendingHwSign(val walletId: String) : Routes.InternalOnly
-
-    @Serializable
-    data object SpendingHwSigned : Routes.InternalOnly
-
-    @Serializable
-    data object SpendingConfirm : Routes.InternalOnly
-
-    @Serializable
-    data object SpendingAdvanced : Routes.InternalOnly
-
-    @Serializable
-    data object TransferLiquidity : Routes.DeepLinkable
-
-    @Serializable
-    data object SettingUp : Routes.InternalOnly
-
-    @Serializable
     data object SavingsIntro : Routes.DeepLinkable
 
     @Serializable
@@ -2390,10 +2727,32 @@ sealed interface Routes {
     data object Funding : Routes.DeepLinkable
 
     @Serializable
-    data object FundingAdvanced : Routes.DeepLinkable
+    data object ExternalNav : Routes.DeepLinkable
 
     @Serializable
-    data object ExternalNav : Routes.DeepLinkable
+    data object SparkFundingNav : Routes.InternalOnly
+
+    @Serializable
+    data object SpendingAmount : Routes.DeepLinkable
+
+    @Serializable
+    data class SpendingAmountHw(val walletId: String) : Routes.DeepLinkable
+
+    @Serializable
+    data class SpendingHwSign(val walletId: String) : Routes.InternalOnly
+
+    @Serializable
+    data object SpendingHwSigned : Routes.InternalOnly
+
+    @Serializable
+    data object SpendingConfirm : Routes.InternalOnly
+
+    @Serializable
+    data object TransferLearnMore : Routes.InternalOnly
+
+    /** The transfer's progress; [txid] names the deposit to show when the screen opens outside the transfer flow. */
+    @Serializable
+    data class SettingUp(val txid: String? = null) : Routes.InternalOnly
 
     @Serializable
     data class ExternalConnection(val scannedNodeUri: String? = null) : Routes.DeepLinkable

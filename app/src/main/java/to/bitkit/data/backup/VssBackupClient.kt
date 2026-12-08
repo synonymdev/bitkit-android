@@ -2,14 +2,25 @@ package to.bitkit.data.backup
 
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssItem
+import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandler
+import com.synonym.vssclient.VssMergeHandlerException
 import com.synonym.vssclient.vssDelete
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
+import com.synonym.vssclient.vssMarkSeen
+import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
+import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -17,6 +28,8 @@ import kotlinx.coroutines.withTimeout
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import javax.inject.Inject
@@ -24,6 +37,8 @@ import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
 class MnemonicNotAvailableException : Exception("Mnemonic not available")
+
+class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
 class VssBackupClient @Inject constructor(
@@ -62,6 +77,7 @@ class VssBackupClient @Inject constructor(
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = lnurlAuthServerUrl,
+                        keyDomain = Env.lnurlAuthKeyDomain,
                     )
                     gate.complete(Unit)
                     Logger.info("VSS client setup with server: '$vssUrl'", context = TAG)
@@ -135,6 +151,74 @@ class VssBackupClient @Inject constructor(
         }
     }
 
+    /**
+     * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
+     * the meantime is never replaced unseen. The client hands a stored copy this device has not seen to [merge] to
+     * fold into local state first, then stores what [build] returns over that copy's version, retrying when another
+     * device writes in between. A copy this build cannot read or decode is written over, so it never blocks the
+     * upload. Returns the version stored.
+     */
+    suspend fun putMerged(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ): Result<Long> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            withMergeHandler(key, merge, build, isWrite = true) {
+                vssPutMerged(key = key, seenVersion = seenVersion, handler = it)
+            }
+        }.onSuccess {
+            Logger.verbose("VSS 'putMerged' success for '$key' at version: '$it'", context = TAG)
+        }.onFailure {
+            Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
+        }
+    }
+
+    /**
+     * Hands [merge] the stored copy of [key] when it may hold changes this device has not seen since [seenVersion],
+     * without writing. Returns the stored version to save as the next seen one, or null when nothing new is stored.
+     */
+    suspend fun mergeStored(
+        key: String,
+        seenVersion: Long,
+        merge: suspend (stored: ByteArray) -> Unit,
+    ): Result<Long?> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
+                vssMergeStored(key = key, seenVersion = seenVersion, handler = it)
+            }
+        }.onFailure {
+            Logger.verbose("VSS 'mergeStored' error for '$key'", it, context = TAG)
+        }
+    }
+
+    /** Records [value] as a copy of [key] this device holds, such as a restored one, so merges skip it. */
+    fun markSeen(key: String, value: ByteArray) {
+        runCatching { vssMarkSeen(key = key, value = value) }.onFailure {
+            Logger.warn("Failed to mark '$key' seen", it, context = TAG)
+        }
+    }
+
+    private suspend fun <T> withMergeHandler(
+        key: String,
+        merge: suspend (ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+        isWrite: Boolean,
+        call: (VssMergeHandler) -> T,
+    ): T {
+        val handler = MergeHandler(key, isWrite, currentCoroutineContext().job, merge, build)
+        return runCatching { call(handler) }.getOrElse {
+            throw when (it) {
+                is VssMergeException.Handler -> handler.failure ?: it
+                is VssMergeException.Conflict -> VssMergeConflict(key)
+                else -> it
+            }
+        }
+    }
+
     suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
         isSetup.await()
         Logger.verbose("VSS 'getObject' call for '$key'", context = TAG)
@@ -201,5 +285,36 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
+    }
+
+    private class MergeHandler(
+        private val key: String,
+        private val isWrite: Boolean,
+        private val parent: Job,
+        private val onMerge: suspend (ByteArray) -> Unit,
+        private val onBuild: suspend () -> ByteArray,
+    ) : VssMergeHandler {
+        @Volatile
+        var failure: Throwable? = null
+
+        override fun merge(stored: ByteArray) = bridge(isMerge = true) { onMerge(stored) }
+
+        override fun build(): ByteArray = bridge(isMerge = false) { onBuild() }
+
+        private fun <T> bridge(isMerge: Boolean, block: suspend () -> T): T {
+            val job = SupervisorJob(parent)
+            return runCatching { runBlocking(job) { block() } }
+                .also { job.complete() }
+                .getOrElse {
+                    failure = it
+                    if (isMerge && it is IllegalArgumentException) {
+                        if (isWrite) {
+                            Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
+                        }
+                        throw VssMergeHandlerException.Undecodable(it.toString())
+                    }
+                    throw VssMergeHandlerException.Failed(it.toString())
+                }
+        }
     }
 }

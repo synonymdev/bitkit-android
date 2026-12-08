@@ -1,8 +1,12 @@
 package to.bitkit.repositories
 
 import android.content.Context
+import com.synonym.bitkitcore.UsdtException
+import com.synonym.vssclient.VssException
+import com.synonym.vssclient.VssMergeException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -14,58 +18,95 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.transformLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.R
 import to.bitkit.async.appScope
+import to.bitkit.data.AppCacheData
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.HwWalletStore
+import to.bitkit.data.PaykitOutboundDeliveryStore
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
+import to.bitkit.data.backup.VssMergeConflict
+import to.bitkit.data.backup.VssStoreIdProvider
+import to.bitkit.data.entities.TransferEntity
 import to.bitkit.data.hwWalletNames
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.keychain.hasPendingWalletRestore
 import to.bitkit.data.resetPin
 import to.bitkit.di.IoDispatcher
 import to.bitkit.di.json
+import to.bitkit.env.Env
 import to.bitkit.ext.formatPlural
+import to.bitkit.ext.isPaykitTemporarilyUnavailable
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.ActiveOnchainAttemptBackup
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
 import to.bitkit.models.BlocktankBackupV1
 import to.bitkit.models.MetadataBackupV1
+import to.bitkit.models.PaykitAllowanceStateBackup
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.SettingsBackupV1
+import to.bitkit.models.SparkExitBackupV1
+import to.bitkit.models.SparkExitEarlierAddressBackupV1
 import to.bitkit.models.Toast
 import to.bitkit.models.WalletBackupV1
+import to.bitkit.models.WalletScope
 import to.bitkit.models.WidgetsBackupV1
+import to.bitkit.models.decodeBackup
+import to.bitkit.models.decodeSettingsBackup
+import to.bitkit.models.tagRowIds
+import to.bitkit.models.toLdkNetwork
+import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkService
+import to.bitkit.services.SparkError
 import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import to.bitkit.utils.NetworkValidationHelper
 import to.bitkit.utils.jsonLogOf
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
@@ -84,7 +125,6 @@ import kotlin.time.ExperimentalTime
  *   Idle State:          running=false, synced≥required
  * ```
  */
-@Suppress("LongParameterList", "TooManyFunctions", "LargeClass")
 @OptIn(ExperimentalTime::class)
 @Singleton
 class BackupRepo @Inject constructor(
@@ -100,20 +140,37 @@ class BackupRepo @Inject constructor(
     private val hwWalletStore: HwWalletStore,
     private val blocktankRepo: BlocktankRepo,
     private val activityRepo: ActivityRepo,
+    private val coreService: CoreService,
     private val pubkyRepo: PubkyRepo,
     private val paykitSdkService: PaykitSdkService,
     private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: Provider<PrivatePaykitAddressReservationRepo>,
     private val paykitPaymentProofRepo: Provider<PaykitPaymentProofRepo>,
+    private val paykitUsdtPaymentRepo: Provider<PaykitUsdtPaymentRepo>,
+    private val usdtRepo: Provider<UsdtRepo>,
     private val paykitPaymentProofStore: PaykitPaymentProofStore,
     private val paykitPaymentRequestRepo: Provider<PaykitPaymentRequestRepo>,
     private val paykitPresentationStore: PaykitPaymentRequestPresentationStore,
+    private val paykitAllowanceStore: PaykitAllowanceStore,
+    private val paykitOutboundDeliveryStore: PaykitOutboundDeliveryStore,
     private val keychain: Keychain,
+    private val onchainSendAttemptStore: OnchainSendAttemptStore,
+    private val lightningRepo: Provider<LightningRepo>,
+    private val sparkRepo: SparkRepo,
+    private val vssStoreIdProvider: VssStoreIdProvider,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val lightningService: LightningService,
     private val clock: Clock,
     private val db: AppDb,
+    private val connectionRecovery: WalletConnectionRecovery,
 ) {
+    private val walletBackupMutex = Mutex()
+    private val usdtBackupMutex = Mutex()
+    private val activityBackupMutex = Mutex()
+
+    @Volatile
+    private var mergeJob: Job? = null
+    private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
     private val scope = appScope(ioDispatcher, TAG)
 
     private val backupJobs = mutableMapOf<BackupCategory, Job>()
@@ -123,9 +180,23 @@ class BackupRepo @Inject constructor(
 
     private val runningBackups = ConcurrentHashMap.newKeySet<BackupCategory>() // Tracks active jobs since app start
     private val failedBackupRequired = ConcurrentHashMap<BackupCategory, Long>()
+    private val temporaryFailureRetries = ConcurrentHashMap<BackupCategory, Int>()
+    private val temporaryFailureSince = ConcurrentHashMap<BackupCategory, Long>()
 
+    @Volatile
     private var isObserving = false
     private var lastNotificationTime = 0L
+
+    /** Spark's current connection was backed up once ready, so a restart of the observers doesn't upload it again. */
+    @Volatile
+    private var hasBackedUpSparkConnection = false
+
+    /** The last Spark exit-state generation marked for backup; it outlives the observers, so a gap is caught up. */
+    @Volatile
+    private var markedSparkExitGeneration = 0L
+
+    private val uploadedActivityDigest = AtomicReference<ByteArray?>(null)
+    private val activityDigestEpoch = AtomicLong(0)
 
     private val _isRestoring = MutableStateFlow(false)
     val isRestoring: StateFlow<Boolean> = _isRestoring.asStateFlow()
@@ -135,13 +206,36 @@ class BackupRepo @Inject constructor(
 
     private val restorePendingUntil = MutableStateFlow(0L)
 
+    /**
+     * Whether a restore is announced and its backup not applied yet, as [isRestoreInProgress], as it changes; a gate
+     * that lapses by its timeout ends it then, too.
+     */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val restoreInProgress: Flow<Boolean> = combine(_isRestoring, restorePendingUntil, ::Pair)
+        .transformLatest { (isRestoring, pendingUntil) ->
+            val remainingMillis = pendingUntil - currentTimeMillis()
+            emit(isRestoring || remainingMillis > 0)
+            if (!isRestoring && remainingMillis > 0) {
+                delay(remainingMillis)
+                emit(false)
+            }
+        }
+        .distinctUntilChanged()
+
     fun reset() {
         stopObservingBackups()
+        clearUploadedActivityDigest()
         vssBackupClient.reset()
         vssBackupClientLdk.reset()
     }
 
-    fun setWiping(isWiping: Boolean) = _isWiping.update { isWiping }
+    fun setWiping(isWiping: Boolean) {
+        _isWiping.update { isWiping }
+        if (isWiping) {
+            hasBackedUpSparkConnection = false
+            cancelMerge()
+        }
+    }
 
     /**
      * Holds ordinary uploads from the moment a restore is announced, closing the window between the
@@ -158,17 +252,28 @@ class BackupRepo @Inject constructor(
         Logger.debug("Set restore pending to '$isPending'", context = TAG)
     }
 
+    /** A restore was announced and its backup is not applied yet. */
+    fun isRestoreInProgress(): Boolean = _isRestoring.value || isRestorePending()
+
     suspend fun hasPendingWalletRestore(): Boolean = withContext(ioDispatcher) {
-        keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
+        keychain.hasPendingWalletRestore()
     }
 
     private fun currentTimeMillis(): Long = nowMillis(clock)
     private fun isRestorePending(): Boolean = currentTimeMillis() < restorePendingUntil.value
-    private fun shouldSkipBackup(): Boolean = _isRestoring.value || _isWiping.value || isRestorePending()
+    private fun isUsdtRestorePending(): Boolean = keychain.exists(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name)
+    private fun shouldSkipBackup(
+        category: BackupCategory? = null,
+    ): Boolean = if (category == BackupCategory.USDT_RECOVERY) {
+        _isWiping.value || isUsdtRestorePending()
+    } else {
+        _isRestoring.value || _isWiping.value || isRestorePending() ||
+            ((category == null || category == BackupCategory.WALLET) && isUsdtRestorePending())
+    }
     private fun BackupItemStatus.shouldBackup(category: BackupCategory) =
         this.isRequired &&
             !this.running &&
-            !shouldSkipBackup() &&
+            !shouldSkipBackup(category) &&
             failedBackupRequired[category] != this.required
 
     fun startObservingBackups() {
@@ -197,6 +302,10 @@ class BackupRepo @Inject constructor(
                 }
             }.onSuccess {
                 scope.launch { vssBackupClientLdk.setup() }
+                if (isObserving && !_isWiping.value) {
+                    mergeJob?.cancel()
+                    mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
+                }
             }
         }
 
@@ -224,6 +333,7 @@ class BackupRepo @Inject constructor(
         if (!isObserving) return
 
         isObserving = false
+        cancelMerge()
 
         // Cancel all backup jobs
         backupJobs.values.forEach { it.cancel() }
@@ -267,7 +377,6 @@ class BackupRepo @Inject constructor(
         Logger.debug("Started ${statusObserverJobs.size} backup status observers", context = TAG)
     }
 
-    @Suppress("LongMethod")
     private fun startDataStoreListeners() {
         val settingsJob = scope.launch {
             settingsStore.data
@@ -356,7 +465,30 @@ class BackupRepo @Inject constructor(
         dataListenerJobs.add(observeBackupChanges(privatePaykitRepo.get().backupStateVersion, BackupCategory.WALLET))
         dataListenerJobs.add(observeBackupChanges(paykitSdkService.backupStateVersion, BackupCategory.WALLET))
         dataListenerJobs.add(observeBackupChanges(paykitPaymentProofStore.backupStateVersion, BackupCategory.WALLET))
+        dataListenerJobs.add(observeBackupChanges(onchainSendAttemptStore.backupStateVersion, BackupCategory.WALLET))
+        dataListenerJobs.add(
+            observeBackupChanges(paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.WALLET)
+        )
+        dataListenerJobs.add(
+            observeBackupChanges(paykitUsdtPaymentRepo.get().backupStateVersion, BackupCategory.USDT_RECOVERY)
+        )
+        dataListenerJobs.add(
+            observeBackupChanges(
+                usdtRepo.get().state.map { it.transfers }.distinctUntilChanged(),
+                BackupCategory.USDT_RECOVERY,
+            )
+        )
+        dataListenerJobs.add(
+            observeBackupChanges(
+                usdtRepo.get().state.map { it.transfers }.distinctUntilChanged(),
+                BackupCategory.WALLET,
+            )
+        )
         dataListenerJobs.add(observeBackupChanges(paykitPresentationStore.backupStateVersion, BackupCategory.WALLET))
+        dataListenerJobs.add(observeBackupChanges(paykitAllowanceStore.backupStateVersion, BackupCategory.WALLET))
+        dataListenerJobs.add(
+            observeBackupChanges(paykitOutboundDeliveryStore.backupStateVersion, BackupCategory.WALLET)
+        )
         dataListenerJobs.add(
             observeBackupChanges(
                 privatePaykitAddressReservationRepo.get().backupStateVersion,
@@ -372,6 +504,32 @@ class BackupRepo @Inject constructor(
         // Hardware tags are carried by the metadata backup. Observe the narrower tag signal so ordinary
         // payment and sync traffic does not re-upload the whole metadata envelope.
         dataListenerJobs.add(observeBackupChanges(activityRepo.activityTagsChanged, BackupCategory.METADATA))
+        dataListenerJobs.add(observeBackupChanges(SparkExitEarlierAddressStore.writes, BackupCategory.METADATA))
+
+        // SPARK_EXIT - back up once per Spark connection when it is ready and synced, even if observing starts after
+        // that, and again whenever Spark announces its unilateral exit data changed
+        dataListenerJobs.add(
+            scope.launch {
+                val isReady = sparkRepo.state.map { it.isReady && it.hasSynced }.distinctUntilChanged()
+                    .onEach { if (!it) hasBackedUpSparkConnection = false }
+                    .filter { it }
+                isReady.collect {
+                    if (hasBackedUpSparkConnection || shouldSkipBackup()) return@collect
+                    hasBackedUpSparkConnection = true
+                    markBackupRequired(BackupCategory.SPARK_EXIT)
+                }
+            }
+        )
+        // The generation replays on each start, so exit data that changed while nothing observed is backed up then.
+        dataListenerJobs.add(
+            scope.launch {
+                sparkRepo.exitStateGeneration.collect { generation ->
+                    if (generation <= markedSparkExitGeneration || shouldSkipBackup()) return@collect
+                    markedSparkExitGeneration = generation
+                    markBackupRequired(BackupCategory.SPARK_EXIT)
+                }
+            }
+        )
 
         // LIGHTNING_CONNECTIONS - Only display sync timestamp, ldk-node manages its own backups
         @OptIn(FlowPreview::class)
@@ -396,7 +554,7 @@ class BackupRepo @Inject constructor(
     private fun observeBackupChanges(flow: Flow<*>, category: BackupCategory): Job =
         scope.launch {
             flow.drop(1).collect {
-                if (shouldSkipBackup()) return@collect
+                if (shouldSkipBackup(category)) return@collect
                 markBackupRequired(category)
             }
         }
@@ -414,13 +572,13 @@ class BackupRepo @Inject constructor(
         scope.launch {
             failedBackupRequired -= category
             cacheStore.updateBackupStatus(category) {
-                it.copy(required = currentTimeMillis())
+                it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
             }
             Logger.verbose("Marked backup required for: '$category'", context = TAG)
         }
     }
 
-    private fun scheduleBackup(category: BackupCategory) {
+    private fun scheduleBackup(category: BackupCategory, skipUnchangedActivity: Boolean = true) {
         backupJobs[category]?.cancel()
 
         Logger.verbose("Scheduling backup for: '$category'", context = TAG)
@@ -431,12 +589,12 @@ class BackupRepo @Inject constructor(
                 it.copy(running = true)
             }
 
-            delay(BACKUP_DEBOUNCE)
+            delay(if (category == BackupCategory.SPARK_EXIT) SPARK_EXIT_BACKUP_DEBOUNCE else BACKUP_DEBOUNCE)
             if (category == BackupCategory.WALLET) paykitSdkService.isPaymentSubmissionActive.first { !it }
 
             val status = cacheStore.backupStatuses.first()[category] ?: BackupItemStatus()
-            if (status.isRequired && !shouldSkipBackup()) {
-                triggerBackup(category)
+            if (status.isRequired && !shouldSkipBackup(category)) {
+                triggerBackup(category, skipUnchangedActivity)
             } else {
                 Logger.debug("Backup no longer needed for: '$category'", context = TAG)
                 runningBackups -= category
@@ -468,8 +626,9 @@ class BackupRepo @Inject constructor(
             val hasFailedBackups = BackupCategory.entries.any { category ->
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
+                val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
                 val isPendingAndOverdue = status.isRequired &&
-                    currentTime - status.required > FAILED_BACKUP_CHECK_TIME
+                    currentTime - pendingSince > FAILED_BACKUP_CHECK_TIME
                 return@any isPendingAndOverdue
             }
 
@@ -496,36 +655,70 @@ class BackupRepo @Inject constructor(
         }
     }
 
-    suspend fun triggerBackup(category: BackupCategory): Result<Unit> = withContext(ioDispatcher) {
-        Logger.debug("Backup starting for: '$category'", context = TAG)
+    suspend fun triggerBackup(category: BackupCategory): Result<Unit> = triggerBackup(category, false)
 
-        val backupRequired = currentTimeMillis()
+    private suspend fun triggerBackup(
+        category: BackupCategory,
+        skipUnchangedActivity: Boolean,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        if (category == BackupCategory.WALLET || category == BackupCategory.METADATA) {
+            walletBackupMutex.withLock { performBackup(category, skipUnchangedActivity) }
+        } else {
+            performBackup(category, skipUnchangedActivity)
+        }
+    }
+
+    private suspend fun performBackup(category: BackupCategory, skipUnchangedActivity: Boolean): Result<Unit> {
+        Logger.debug("Backup starting for: '$category'", context = TAG)
+        var backupRequired = currentTimeMillis()
         runningBackups += category
         failedBackupRequired -= category
         try {
             cacheStore.updateBackupStatus(category) {
+                backupRequired = maxOf(backupRequired, it.required, it.synced + 1)
                 it.copy(running = true, required = backupRequired)
             }
 
-            val data = runSuspendCatching { getBackupDataBytes(category) }
-                .getOrElse {
-                    markBackupFailed(category, backupRequired, it)
-                    return@withContext Result.failure(it)
+            val upload = when (category) {
+                BackupCategory.WALLET -> uploadWalletBackup().map { true }
+                BackupCategory.USDT_RECOVERY -> uploadUsdtRecoveryBackup().map { true }
+                BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
+                BackupCategory.ACTIVITY -> uploadActivityBackup(skipUnchangedActivity)
+                BackupCategory.METADATA -> runSuspendCatching {
+                    putMetadataBackup()
+                    true
                 }
-
-            vssBackupClient.putObject(key = category.name, data = data)
-                .onSuccess {
+                else -> runSuspendCatching {
+                    vssBackupClient.putObject(key = category.name, data = getBackupDataBytes(category)).getOrThrow()
+                    true
+                }
+            }
+            return upload
+                .onSuccess { uploaded ->
                     withContext(NonCancellable) {
                         cacheStore.updateBackupStatus(category) {
-                            it.copy(
-                                running = false,
-                                synced = currentTimeMillis(),
-                            )
+                            it.copy(running = false, synced = backupRequired)
+                        }
+                        if (category == BackupCategory.WALLET) {
+                            failedBackupRequired -= BackupCategory.METADATA
+                            cacheStore.updateBackupStatus(BackupCategory.METADATA) {
+                                if (it.isRequired) {
+                                    it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
+                                } else {
+                                    it
+                                }
+                            }
                         }
                         runningBackups -= category
                         failedBackupRequired -= category
+                        temporaryFailureRetries -= category
+                        temporaryFailureSince -= category
                     }
-                    Logger.info("Backup succeeded for: '$category'", context = TAG)
+                    if (uploaded) {
+                        Logger.info("Backup succeeded for: '$category'", context = TAG)
+                    } else {
+                        Logger.debug("Skipped backup for: '$category', payload unchanged", context = TAG)
+                    }
                 }
                 .onFailure { markBackupFailed(category, backupRequired, it) }
                 .map {}
@@ -538,10 +731,129 @@ class BackupRepo @Inject constructor(
         }
     }
 
+    /**
+     * Defers until Spark has connected and synced, which marks [BackupCategory.SPARK_EXIT] required again. The first
+     * upload merges the stored backup into Spark before replacing it, and fails rather than replace one it could not
+     * read, so a failed or skipped restore never loses the stored exit data.
+     */
+    private suspend fun uploadSparkExitBackup(): Result<Unit> = runSuspendCatching {
+        val staged = sparkRepo.importStagedExitState()
+        if (staged is StagedExitImport.Rejected) {
+            setAsideRejectedExitBackup(rejectedStagedExitCopy(staged))
+            sparkRepo.discardStagedExitState(staged.exitState)
+        }
+        // Dropping a rejected staged copy asks for the stored backup to be merged again, until a merge succeeds.
+        if (!sparkRepo.hasMergedRemoteExitState) {
+            sparkRepo.exitBackup().getOrThrow() ?: throw SparkExitBackupDeferred()
+            mergeStoredExitBackup()
+        }
+        val backup = sparkRepo.exitBackup().getOrThrow() ?: throw SparkExitBackupDeferred()
+        vssBackupClient.putObject(
+            key = BackupCategory.SPARK_EXIT.name,
+            data = json.encodeToString(backup).toByteArray(),
+        ).getOrThrow()
+    }
+
+    /**
+     * Merges the stored exit backup into Spark. One Spark can't import is set aside, and replaced only when it is still
+     * the stored one after that, so exit data another device stored meanwhile is merged first.
+     */
+    private suspend fun mergeStoredExitBackup() {
+        var stored = vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name).getOrThrow()?.value
+        repeat(EXIT_MERGE_ATTEMPTS) {
+            val remote = stored?.let { bytes ->
+                runCatching { json.decodeFromString<SparkExitBackupV1>(String(bytes)) }.getOrNull()
+            }
+            val merged = if (stored != null && remote == null) {
+                Result.failure(SparkError.ExitStateUnimportable())
+            } else {
+                sparkRepo.mergeRemoteExitBackup(remote)
+            }
+            val error = merged.exceptionOrNull() ?: return
+            val unimportable = stored
+            if (error !is SparkError.ExitStateUnimportable || unimportable == null) throw error
+            setAsideRejectedExitBackup(unimportable)
+            val current = vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name).getOrThrow()?.value
+            if (current.contentEquals(unimportable)) {
+                sparkRepo.skipUnimportableRemoteExitState(remote?.exitState)
+                return
+            }
+            stored = current
+        }
+        throw SparkExitBackupChanged()
+    }
+
+    private suspend fun rejectedStagedExitCopy(staged: StagedExitImport.Rejected): ByteArray {
+        val stored = vssBackupClient.getObject(BackupCategory.SPARK_EXIT.name).getOrThrow()?.value
+        val remote = stored?.let { bytes ->
+            runCatching { json.decodeFromString<SparkExitBackupV1>(String(bytes)) }.getOrNull()
+        }
+        if (stored != null && remote?.exitState == staged.exitState) return stored
+        val copy = SparkExitBackupV1(
+            createdAt = currentTimeMillis(),
+            network = remote?.network ?: staged.network,
+            exitState = staged.exitState,
+        )
+        return json.encodeToString(copy).toByteArray()
+    }
+
+    private suspend fun setAsideRejectedExitBackup(data: ByteArray) {
+        val key = rejectedExitKey(data)
+        if (vssBackupClient.getObject(key).getOrThrow() != null) return
+        vssBackupClient.putObject(key = key, data = data).getOrThrow()
+        Logger.warn("Set Spark exit data Spark can't import aside as '$key'", context = TAG)
+    }
+
+    suspend fun persistWalletBackup(): Result<Unit> =
+        withContext(ioDispatcher) {
+            walletBackupMutex.withLock { uploadWalletBackup() }
+        }.onFailure { markBackupRequired(BackupCategory.WALLET) }
+
+    suspend fun persistUsdtRecoveryBackup(snapshot: String): Result<Unit> = runSuspendCatching {
+        cacheStore.updateBackupStatus(BackupCategory.USDT_RECOVERY) {
+            it.copy(required = maxOf(currentTimeMillis(), it.required + 1, it.synced + 1))
+        }
+        uploadUsdtRecoveryBackup(snapshot).getOrThrow()
+    }.onFailure { markBackupRequired(BackupCategory.USDT_RECOVERY) }
+
+    private suspend fun uploadUsdtRecoveryBackup(snapshot: String? = null): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            usdtBackupMutex.withLock {
+                if (shouldSkipBackup(BackupCategory.USDT_RECOVERY)) throw UsdtException.BackupUnavailable()
+                val payments = paykitUsdtPaymentRepo.get()
+                repeat(WALLET_SNAPSHOT_ATTEMPTS) {
+                    val version = payments.backupStateVersion.value
+                    val transfers = usdtRepo.get().state.value.transfers
+                    val core = snapshot ?: usdtRepo.get().backupSnapshot() ?: return@withLock
+                    val associations = payments.backupSnapshot()
+                    if (version == payments.backupStateVersion.value &&
+                        (snapshot != null || transfers == usdtRepo.get().state.value.transfers)
+                    ) {
+                        if (shouldSkipBackup(BackupCategory.USDT_RECOVERY)) throw UsdtException.BackupUnavailable()
+                        usdtRecoveryBackup.persist(core, associations)
+                        return@withLock
+                    }
+                    yield()
+                }
+                throw WalletBackupSnapshotChanged()
+            }
+        }
+    }
+
+    private suspend fun uploadWalletBackup(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
+            vssBackupClient.setup().getOrThrow()
+            val data = getWalletBackupDataBytes()
+            if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
+            vssBackupClient.putObject(key = BackupCategory.WALLET.name, data = data).getOrThrow()
+        }.map { }
+    }
+
     private suspend fun markBackupFailed(category: BackupCategory, backupRequired: Long, e: Throwable) {
         withContext(NonCancellable) {
             cacheStore.updateBackupStatus(category) {
-                if (it.required == backupRequired) {
+                if (it.required == backupRequired && e !is WalletBackupSnapshotChanged) {
                     failedBackupRequired[category] = backupRequired
                 } else {
                     failedBackupRequired -= category
@@ -550,7 +862,28 @@ class BackupRepo @Inject constructor(
             }
             runningBackups -= category
         }
-        Logger.error("Backup failed for: '$category'", e, context = TAG)
+        when {
+            e is WalletBackupSnapshotChanged ->
+                Logger.debug("Deferred changing backup snapshot for: '$category'", context = TAG)
+            e is SparkExitBackupDeferred ->
+                Logger.debug("Deferred backup until Spark syncs for: '$category'", context = TAG)
+            e.isTemporaryBackupFailure() -> retryAfterTemporaryFailure(category, backupRequired, e)
+            else -> Logger.error("Backup failed for: '$category'", e, context = TAG)
+        }
+    }
+
+    private fun retryAfterTemporaryFailure(category: BackupCategory, backupRequired: Long, e: Throwable) {
+        val attempt = temporaryFailureRetries.merge(category, 1, Int::plus) ?: 1
+        temporaryFailureSince.putIfAbsent(category, backupRequired)
+        val retryDelay = (TEMPORARY_FAILURE_RETRY_DELAY * (1 shl (attempt - 1).coerceAtMost(MAX_RETRY_SHIFT)))
+            .coerceAtMost(TEMPORARY_FAILURE_RETRY_MAX_DELAY)
+        Logger.warn("Retrying backup for: '$category' in '$retryDelay'", e, context = TAG)
+        scope.launch {
+            delay(retryDelay)
+            if (!failedBackupRequired.remove(category, backupRequired) || !isObserving) return@launch
+            val status = cacheStore.backupStatuses.first()[category] ?: return@launch
+            if (status.shouldBackup(category)) scheduleBackup(category)
+        }
     }
 
     private suspend fun getBackupDataBytes(category: BackupCategory): ByteArray = when (category) {
@@ -574,7 +907,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.WALLET -> getWalletBackupDataBytes()
 
-        BackupCategory.METADATA -> getMetadataBackupDataBytes()
+        BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
         BackupCategory.BLOCKTANK -> {
             val blocktankState = blocktankRepo.blocktankState.first()
@@ -589,25 +922,163 @@ class BackupRepo @Inject constructor(
             json.encodeToString(payload).toByteArray()
         }
 
-        BackupCategory.ACTIVITY -> {
-            val activities = activityRepo.getActivities().getOrDefault(emptyList())
-            val closedChannels = activityRepo.getClosedChannels().getOrDefault(emptyList())
-            val activityTags = activityRepo.getAllActivitiesTags().getOrDefault(emptyList())
-
-            val payload = ActivityBackupV1(
-                createdAt = currentTimeMillis(),
-                activities = activities,
-                activityTags = activityTags,
-                closedChannels = closedChannels,
-            )
-
-            json.encodeToString(payload).toByteArray()
-        }
+        BackupCategory.ACTIVITY -> json.encodeToString(getActivityBackupPayload()).toByteArray()
 
         BackupCategory.LIGHTNING_CONNECTIONS -> throw NotImplementedError("LIGHTNING backup is managed by ldk-node")
+        BackupCategory.USDT_RECOVERY -> throw UsdtException.BackupUnavailable()
+        BackupCategory.SPARK_EXIT -> {
+            val backup = checkNotNull(sparkRepo.exitBackup().getOrThrow()) { "Spark is not connected" }
+            json.encodeToString(backup).toByteArray()
+        }
     }
 
-    private suspend fun getMetadataBackupDataBytes(): ByteArray = withContext(ioDispatcher) {
+    private suspend fun getActivityBackupPayload(): ActivityBackupV1 {
+        val snapshot = activityRepo.getBackupSnapshot().getOrThrow()
+        return ActivityBackupV1(
+            createdAt = currentTimeMillis(),
+            activities = snapshot.activities,
+            activityTags = snapshot.activityTags,
+            closedChannels = snapshot.closedChannels,
+        )
+    }
+
+    private suspend fun uploadActivityBackup(skipIfUnchanged: Boolean): Result<Boolean> = runSuspendCatching {
+        activityBackupMutex.withLock { uploadActivityBackupLocked(skipIfUnchanged) }
+    }
+
+    private suspend fun uploadActivityBackupLocked(skipIfUnchanged: Boolean): Boolean {
+        val payload = getActivityBackupPayload()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(json.encodeToString(payload.copy(createdAt = 0)).toByteArray())
+        if (skipIfUnchanged && digest.contentEquals(uploadedActivityDigest.get())) return false
+
+        val epoch = activityDigestEpoch.get()
+        uploadedActivityDigest.set(null)
+        var uploaded = payload
+        putMerged(BackupCategory.ACTIVITY, ::mergeStoredActivity) {
+            uploaded = getActivityBackupPayload()
+            json.encodeToString(uploaded).toByteArray()
+        }
+        val uploadedDigest = MessageDigest.getInstance("SHA-256")
+            .digest(json.encodeToString(uploaded.copy(createdAt = 0)).toByteArray())
+        if (activityDigestEpoch.get() == epoch) uploadedActivityDigest.set(uploadedDigest)
+        return true
+    }
+
+    private suspend fun putMerged(
+        category: BackupCategory,
+        merge: suspend (ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ) {
+        val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
+        val version = vssBackupClient.putMerged(category.name, seenVersion, merge, build).getOrThrow()
+        cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+    }
+
+    /**
+     * Uploads metadata over the stored copy. Core deletes a tag row once its payment becomes an activity, and only the
+     * activity backup then carries the tag, so a write that leaves out a row the stored copy may hold uploads the
+     * activity backup first. A row Core deletes after this read stays in this copy, and is held for the next write.
+     */
+    private suspend fun putMetadataBackup() = putMerged(BackupCategory.METADATA, ::mergeStoredMetadata) {
+        val payload = getMetadataBackupPayload()
+        val kept = payload.tagMetadata.tagRowIds()
+        val held = cacheStore.data.first().backupStatuses[BackupCategory.METADATA]?.heldTagRowIds
+        if (held == null || !kept.containsAll(held)) uploadActivityBackup(skipIfUnchanged = false).getOrThrow()
+        // Every row now gone has its tag in the activity backup, so only the kept rows stay held, whether this put
+        // stores or fails, or stores without telling.
+        cacheStore.updateBackupStatus(BackupCategory.METADATA) { it.copy(heldTagRowIds = kept) }
+        json.encodeToString(payload).toByteArray()
+    }
+
+    private fun cancelMerge() {
+        mergeJob?.cancel()
+        mergeJob = null
+    }
+
+    private suspend fun mergeStoredCopiesWithRetry() {
+        repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(STARTUP_MERGE_RETRY_DELAY * (1 shl (attempt - 1)))
+            if (mergeStoredCopies()) return
+        }
+    }
+
+    private suspend fun mergeStoredCopies(): Boolean {
+        val merges = listOf(
+            // Activities first, so a stored tag row finds its activity here. Another device writes them in this order
+            // too, so activities are read again after metadata: a tag row this read missed is then in its activity.
+            Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+            Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
+            Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+        )
+        for ((category, mutex, merge) in merges) {
+            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
+            runSuspendCatching {
+                mutex.withLock {
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
+                    val version = vssBackupClient.mergeStored(category.name, seenVersion) {
+                        if (shouldSkipBackup(category) || hasPendingWalletRestore()) throw MergeSkipped()
+                        merge(it)
+                    }.getOrThrow() ?: return@withLock
+                    // A copy this phone already holds skips the lambda, so its version waits for the same check.
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+                    Logger.info("Merged stored '$category' at version '$version'", context = TAG)
+                }
+            }.onFailure {
+                // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
+                if (it is MergeSkipped) return true
+                Logger.warn("Failed to merge stored '$category'", it, context = TAG)
+                // Metadata waits for its activities, so its tag rows find them.
+                return false
+            }
+        }
+        return true
+    }
+
+    private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
+        val migration = migrateCoreOwnedBackupFields(
+            String(dataBytes),
+            mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
+        )
+        val stored = decodeBackup<MetadataBackupV1>(migration.json).tagMetadata
+        val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
+        // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
+        if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
+        // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
+        // Held only once their tags are written, so an activity backup a later write runs holds them. While the held
+        // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
+        val storedRows = stored.tagRowIds()
+        cacheStore.updateBackupStatus(BackupCategory.METADATA) {
+            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
+        }
+    }
+
+    private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
+        val migration = migrateCoreOwnedBackupFields(
+            String(dataBytes),
+            mapOf(
+                "activities" to activityRepo::migrateBackupActivitiesJson,
+                "activityTags" to activityRepo::migrateBackupActivityTagsJson,
+            ),
+        )
+        activityRepo.mergeStoredBackup(decodeBackup<ActivityBackupV1>(migration.json)).getOrThrow()
+    }
+
+    private fun clearUploadedActivityDigest() {
+        activityDigestEpoch.incrementAndGet()
+        uploadedActivityDigest.set(null)
+    }
+
+    private suspend fun getMetadataBackupPayload(): MetadataBackupV1 = withContext(ioDispatcher) {
+        check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
+        val walletBackupRequired = cacheStore.data.first().backupStatuses[BackupCategory.WALLET]?.isRequired == true
+        if (walletBackupRequired) {
+            check(privatePaykitAddressReservationRepo.get().quarantinedPublicAddressesSnapshot().isEmpty()) {
+                "Public address exclusions must be backed up before replacing metadata"
+            }
+        }
         // These reads must not fall back to an empty list: this envelope is the only copy of the tags, so
         // uploading a partial payload would replace the stored ones. Failing here marks the backup failed
         // and leaves the previous upload intact until the retry succeeds.
@@ -616,7 +1087,8 @@ class BackupRepo @Inject constructor(
         // device watcher, so Core re-attaches them once the watcher recreates the rows.
         val hardwareTagMetadata = activityRepo.getHardwareTagsAsPreActivityMetadata().getOrThrow()
         val tagMetadata = (preActivityMetadata + hardwareTagMetadata)
-            .distinctBy { it.walletId to it.paymentId }
+            .groupBy { it.walletId to it.paymentId }
+            .map { (_, entries) -> entries.first().copy(tags = entries.flatMap { it.tags }.distinct()) }
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
@@ -624,73 +1096,230 @@ class BackupRepo @Inject constructor(
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrDefault(null)
 
-        val payload = MetadataBackupV1(
+        MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
             cache = cacheData,
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
+            sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
         )
+    }
 
-        json.encodeToString(payload).toByteArray()
+    /**
+     * The backed-up wallet's earlier Spark exit addresses, null with none. A list that can't be read is left out with a
+     * warning rather than block the rest of the metadata.
+     */
+    private suspend fun sparkExitEarlierAddressesBackup(): Map<String, List<SparkExitEarlierAddressBackupV1>>? {
+        val walletIndex = backupWalletIndex()
+        val entries = runCatching {
+            SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(walletIndex))).load()
+        }
+            .onFailure { Logger.warn("Failed to read the earlier Spark exit addresses to back up", it, context = TAG) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+        return mapOf(SparkExitMath.walletKey(Env.network, walletIndex) to entries.map { it.toBackup() })
+    }
+
+    /** Lists each backed-up earlier Spark exit address of this network next to the device's own, which stay as is. */
+    private fun restoreSparkExitEarlierAddresses(backedUp: Map<String, List<SparkExitEarlierAddressBackupV1>>?) {
+        for ((key, entries) in backedUp.orEmpty()) {
+            val walletIndex = SparkExitMath.walletIndexOf(key, Env.network) ?: continue
+            val store = SparkExitEarlierAddressStore(File(Env.sparkExitEarlierAddressesPath(walletIndex)))
+            entries.mapNotNull(SparkExitEarlierAddress::fromBackup).forEach { store.add(it) }
+        }
     }
 
     private suspend fun getWalletBackupDataBytes(): ByteArray {
-        check(!keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
+        val sdkGeneration = paykitSdkService.runtimeGeneration
+        var attemptsRemaining = WALLET_SNAPSHOT_ATTEMPTS
+        while (true) {
+            check(paykitSdkService.runtimeGeneration == sdkGeneration) {
+                "Paykit identity changed during wallet snapshot"
+            }
+            val snapshot = runSuspendCatching { captureWalletBackupDataBytes(sdkGeneration) }
+            attemptsRemaining--
+            if (snapshot.exceptionOrNull() !is WalletBackupSnapshotChanged || attemptsRemaining == 0) {
+                return snapshot.getOrThrow()
+            }
+            yield()
+        }
+    }
+
+    private suspend fun captureWalletBackupDataBytes(sdkGeneration: Long): ByteArray {
+        check(!keychain.hasPendingWalletRestore()) {
             "Wallet backup restore is incomplete"
         }
-        val transfers = db.transferDao().getAll()
-        val privateReservations = privatePaykitAddressReservationRepo.get().backupSnapshot().getOrThrow()
-        val paykitSdkBackupState = privatePaykitRepo.get().backupSnapshot().getOrThrow()
+        lateinit var transfers: List<TransferEntity>
+        val privateRepo = privatePaykitRepo.get()
+        val privateVersion = privateRepo.backupStateVersion.value
+        val paykitSdkBackupState = privateRepo.backupSnapshot().getOrThrow()
+        val reservationRepo = privatePaykitAddressReservationRepo.get()
+        val reservationVersion = reservationRepo.backupStateVersion.value
+        val privateReservations = reservationRepo.backupSnapshot().getOrThrow()
 
         val watchOnlyAccountSnapshot = watchOnlyAccountStore.backupSnapshot()
+        val walletIndex = backupWalletIndex()
+        val (snapshotAttempt, snapshotProofs) = onchainSendAttemptStore.backupSnapshot(walletIndex) {
+            // Follow-up writes its transfer before completing the guarded attempt. Capture the
+            // transfer under that same attempt lock so a backup cannot omit both.
+            transfers = db.transferDao().getAll()
+            paykitPaymentProofRepo.get().backupSnapshot()
+        }
+        // Every unsigned local guard is unrecoverable without its receipt. Defer the entire
+        // snapshot until signing finishes; never omit only the guard or related Shop proof.
+        check(
+            snapshotAttempt?.let {
+                !it.restoredFromBackup && it.evidence == OnchainSendEvidence.Pending && it.txid == null &&
+                    it.originalInputs == null && it.candidateTxids.isEmpty()
+            } != true
+        ) { "Waiting for signed receipt before wallet backup" }
+        val active = snapshotAttempt?.let { attempt ->
+            val wire = ActiveOnchainAttemptBackup.from(
+                attempt,
+                Env.network.name.lowercase(),
+                vssStoreIdProvider.getBackupWalletBinding(walletIndex),
+            )
+            validateActiveProof(wire, snapshotProofs)
+            wire
+        }
         val payload = WalletBackupV1(
             createdAt = currentTimeMillis(),
             transfers = transfers,
             privatePaykitHighestReservedReceiveIndexByAddressType = privateReservations,
-            paykitSdkBackupState = paykitSdkBackupState,
+            publicPaykitLegacyAddresses = reservationRepo
+                .quarantinedPublicAddressesSnapshot().toList().takeIf { it.isNotEmpty() },
+            paykitSdkBackupState = paykitSdkBackupState.state,
             watchOnlyAccounts = watchOnlyAccountSnapshot.accounts,
             watchOnlyAccountAllocationState = watchOnlyAccountSnapshot.allocationState,
+            usdtWallet = usdtRepo.get().backupSnapshot(),
             paykitPaymentState = PaykitPaymentStateBackup(
                 subscriptions = paykitPresentationStore.backupSnapshot(),
-                pendingProofs = paykitPaymentProofRepo.get().backupSnapshot(),
+                pendingProofs = snapshotProofs,
+                activeOnchainAttempt = active,
+                usdt = paykitUsdtPaymentRepo.get().backupSnapshot(),
                 acceptedOneTimeRequests = paykitPresentationStore.acceptedOneTimeBackupSnapshot(),
+                allowances = paykitAllowanceStore.backupSnapshot()
+                    .mapValues { PaykitAllowanceStateBackup(it.value) }
+                    .ifEmpty { null },
+                sentReceipts = paykitOutboundDeliveryStore.backupSnapshot().ifEmpty { null },
             ),
         )
 
+        check(paykitSdkService.runtimeGeneration == sdkGeneration) {
+            "Paykit identity changed during wallet snapshot"
+        }
+        if (privateRepo.backupStateVersion.value != privateVersion ||
+            paykitSdkService.backupStateVersion.value != paykitSdkBackupState.sdkVersion ||
+            reservationRepo.backupStateVersion.value != reservationVersion
+        ) {
+            throw WalletBackupSnapshotChanged()
+        }
         return json.encodeToString(payload).toByteArray()
     }
 
+    /**
+     * Restores every backup category. Only WALLET is fatal; the result holds the other categories that were
+     * found but could not be restored, so the caller can report an incomplete restore.
+     */
     suspend fun performFullRestoreFromLatestBackup(
         onCacheRestored: suspend () -> Unit = {},
-    ): Result<Unit> = withContext(ioDispatcher) {
+        connectionSession: WalletConnectionRecovery.Session? = null,
+    ): Result<Set<BackupCategory>> = withContext(ioDispatcher) {
+        if (connectionSession == null) {
+            return@withContext runSuspendCatching {
+                connectionRecovery.withCurrentWallet {
+                    performFullRestoreFromLatestBackup(onCacheRestored, it).getOrThrow()
+                }
+            }
+        }
+        if (isUsdtRestorePending() && !keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
+            return@withContext restoreUsdtRecoveryAfterLegacyMigration(
+                connectionSession,
+            ).map { emptySet<BackupCategory>() }
+        }
         Logger.debug("Full restore starting", context = TAG)
 
         _isRestoring.update { true }
+        clearUploadedActivityDigest()
 
         // Mutated only by the sequential restore steps below, inside this single coroutine.
         val categoriesNeedingRewrite = mutableSetOf<BackupCategory>()
+        val failedCategories = mutableSetOf<BackupCategory>()
 
         val result = try {
             runSuspendCatching {
-                // Block replacement backups even if downloading the wallet backup fails.
-                if (!keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
-                    keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
+                val addressReservations = privatePaykitAddressReservationRepo.get()
+                val requiresMetadata = walletBackupMutex.withLock {
+                    // Drain admitted uploads before arming the restore guards or importing metadata.
+                    if (!keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)) {
+                        keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, "")
+                    }
+                    if (!isUsdtRestorePending()) {
+                        keychain.upsertString(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name, "")
+                    }
+                    addressReservations.preparePublicAddressRestore()
                 }
-                performRestore(BackupCategory.METADATA) { dataBytes ->
+                connectionSession.replay()
+                prepareUsdtRecoveryRestore()
+                // Armed before any category, so a restore whose metadata is missing or unreadable holds each rail off
+                // invoices from before it too: Spark until the node lists its own sends, and both rails off one Spark
+                // hasn't listed, until the Spark operators show it unsent or it expires.
+                val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
+                cacheStore.update {
+                    it.copy(
+                        sparkHistoryUnseededSince = restoredAt,
+                        ldkHistoryUnseededSince = restoredAt,
+                        sparkRestoredAt = restoredAt,
+                    )
+                }
+                var metadataReceived = false
+                val metadataResult = performRestore(BackupCategory.METADATA, failedCategories) { dataBytes ->
+                    metadataReceived = true
+                    runSuspendCatching {
+                        addressReservations.capturePublicAddressRestoreSource(dataBytes)
+                        val address = json.parseToJsonElement(String(dataBytes)).jsonObject["cache"]
+                            ?.jsonObject?.get("onchainAddress")?.jsonPrimitive?.contentOrNull.orEmpty()
+                        addressReservations.restorePublicAddress(address)
+                    }.getOrElse { throw PublicAddressRestoreFailed(it) }
                     val restored = restoreMetadataBackup(dataBytes, onCacheRestored)
                     if (restored.needsRewrite) categoriesNeedingRewrite += BackupCategory.METADATA
+                    if (!restored.complete) failedCategories += BackupCategory.METADATA
                     restored.createdAt
                 }
-                performRestore(BackupCategory.SETTINGS) { dataBytes ->
-                    val parsed = json.decodeFromString<SettingsBackupV1>(String(dataBytes))
-                    settingsStore.restoreFromBackup(parsed)
+                if (!metadataReceived) {
+                    if (requiresMetadata) {
+                        metadataResult.getOrThrow()
+                        throw PrivatePaykitAddressReservationError.PublicAddressRestorePending
+                    }
+                    addressReservations.finishPublicAddressRestoreWithoutMetadata()
+                }
+                metadataResult.onFailure { if (it is PublicAddressRestoreFailed) throw it }
+                restoreUsdtRecovery()
+                performRestore(BackupCategory.SETTINGS, failedCategories) { dataBytes ->
+                    val parsed = decodeSettingsBackup(String(dataBytes))
+                    connectionSession.restoreSettings(parsed)
                     parsed.createdAt
                 }
-                performRestore(BackupCategory.WIDGETS) { dataBytes ->
+                performRestore(BackupCategory.WIDGETS, failedCategories) { dataBytes ->
                     val parsed = json.decodeFromString<WidgetsBackupV1>(String(dataBytes))
-                    widgetsStore.restoreFromBackup(parsed)
+                    widgetsStore.restoreFromBackup(parsed).getOrThrow()
+                    parsed.createdAt
+                }
+                // SETTINGS is optional; preserving explicit local corrections is required.
+                connectionSession.replay()
+                // Before the slower categories, so the exit data is staged before Spark connects and syncs.
+                performRestore(BackupCategory.SPARK_EXIT, failedCategories) { dataBytes ->
+                    val parsed = runCatching { json.decodeFromString<SparkExitBackupV1>(String(dataBytes)) }
+                        .getOrElse {
+                            // A layout this app can't read never becomes readable here, so it is kept for one that can,
+                            // and the restore reports the exit data as not restored, its backup status untouched.
+                            if (it is IllegalArgumentException) setAsideRejectedExitBackup(dataBytes)
+                            throw it
+                        }
+                    sparkRepo.restoreExitBackup(parsed, backupWalletIndex()).getOrThrow()
                     parsed.createdAt
                 }
                 val retainedWalletBackup = keychain.loadString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
@@ -705,23 +1334,26 @@ class BackupRepo @Inject constructor(
                     }
                 } else {
                     val createdAt = restoreWalletBackup(retainedWalletBackup.toByteArray())
-                    cacheStore.updateBackupStatus(BackupCategory.WALLET) {
-                        it.copy(running = false, synced = createdAt, required = createdAt)
-                    }
+                    updateRestoredBackupStatus(BackupCategory.WALLET, createdAt)
                     Logger.info("Restore success for: '${BackupCategory.WALLET}'", context = TAG)
                 }
-                performRestore(BackupCategory.BLOCKTANK) { dataBytes ->
-                    val parsed = json.decodeFromString<BlocktankBackupV1>(String(dataBytes))
-                    blocktankRepo.restoreFromBackup(parsed)
+                performRestore(BackupCategory.BLOCKTANK, failedCategories) { dataBytes ->
+                    val parsed = decodeBackup<BlocktankBackupV1>(String(dataBytes))
+                    blocktankRepo.restoreFromBackup(parsed).getOrThrow()
                     parsed.createdAt
                 }
-                performRestore(BackupCategory.ACTIVITY) { dataBytes ->
+                performRestore(BackupCategory.ACTIVITY, failedCategories) { dataBytes ->
                     val restored = restoreActivityBackup(dataBytes)
                     if (restored.needsRewrite) categoriesNeedingRewrite += BackupCategory.ACTIVITY
                     restored.createdAt
                 }
 
-                Logger.info("Full restore success", context = TAG)
+                if (failedCategories.isEmpty()) {
+                    Logger.info("Full restore success", context = TAG)
+                } else {
+                    Logger.warn("Full restore incomplete, failed: '${failedCategories.joinToString()}'", context = TAG)
+                }
+                failedCategories.toSet()
             }.onSuccess {
                 settingsStore.update { it.copy(backupVerified = true) }
             }.onFailure { e ->
@@ -738,6 +1370,61 @@ class BackupRepo @Inject constructor(
         return@withContext result
     }
 
+    suspend fun restoreUsdtRecoveryAfterLegacyMigration(
+        connectionSession: WalletConnectionRecovery.Session? = null,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (connectionSession == null) {
+                connectionRecovery.withCurrentWallet {
+                    restoreUsdtRecoveryAfterLegacyMigration(it).getOrThrow()
+                }
+            } else {
+                if (!isUsdtRestorePending()) {
+                    keychain.upsertString(Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name, "")
+                }
+                connectionSession.replay()
+                prepareUsdtRecoveryRestore()
+                restoreUsdtRecovery(retainWallet = false)
+            }
+        }
+    }
+
+    private suspend fun prepareUsdtRecoveryRestore() {
+        val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
+        if (!isUsdtRestorePending()) keychain.upsertString(recoveryKey, "")
+        paykitUsdtPaymentRepo.get().pauseForRecoveryRestore()
+        usdtRepo.get().prepareForRecoveryRestore()
+        usdtBackupMutex.withLock { }
+        walletBackupMutex.withLock { }
+        vssBackupClient.setup().getOrThrow()
+    }
+
+    private suspend fun restoreUsdtRecovery(retainWallet: Boolean = true) {
+        val recoveryKey = Keychain.Key.USDT_PENDING_BACKUP_RESTORE.name
+        val retained = keychain.loadString(recoveryKey)?.takeIf { it.isNotEmpty() }
+            ?: keychain.loadString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
+        val legacyData = retained?.takeIf { it.isNotEmpty() }?.encodeToByteArray()
+            ?: vssBackupClient.getObject(BackupCategory.WALLET.name).getOrThrow()?.value
+        if (legacyData != null) {
+            keychain.upsertString(recoveryKey, legacyData.decodeToString())
+            if (retainWallet) {
+                keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, legacyData.decodeToString())
+            }
+        }
+        val legacy = legacyData?.let { json.decodeFromString<WalletBackupV1>(it.decodeToString()) }
+        usdtRecoveryBackup.restore(
+            legacyWallet = legacy?.usdtWallet,
+            legacyPaymentState = legacy?.paykitPaymentState?.usdt,
+            restoreWallet = { usdtRepo.get().restoreBackup(it).getOrThrow() },
+            restorePayments = { paykitUsdtPaymentRepo.get().restoreBackup(it) },
+        )
+        keychain.delete(recoveryKey)
+        val restoredAt = currentTimeMillis()
+        cacheStore.updateBackupStatus(BackupCategory.USDT_RECOVERY) {
+            it.copy(running = false, synced = restoredAt, required = restoredAt)
+        }
+    }
+
     private suspend fun restoreMetadataBackup(
         dataBytes: ByteArray,
         onCacheRestored: suspend () -> Unit,
@@ -746,22 +1433,50 @@ class BackupRepo @Inject constructor(
             String(dataBytes),
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
-        val parsed = json.decodeFromString<MetadataBackupV1>(migration.json)
+        val parsed = decodeBackup<MetadataBackupV1>(migration.json)
         val cleanCache = parsed.cache.resetBip21() // Force address rotation
-        cacheStore.update { cleanCache }
-        Logger.debug("Restored caches: ${jsonLogOf(parsed.cache.copy(cachedRates = emptyList()))}", TAG)
+        val restoredIndexKeys = cleanCache.sparkExitNextFundingIndexes.keys
+        // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
+        val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
+        cacheStore.update {
+            // The stored copy holds the restored tag rows, so the first write that leaves one out backs up activities.
+            val metadataStatus = (it.backupStatuses[BackupCategory.METADATA] ?: BackupItemStatus())
+                .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
+            cleanCache.copy(
+                backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
+                sparkHistoryUnseededSince = restoredAt,
+                ldkHistoryUnseededSince = restoredAt,
+                sparkRestoredAt = restoredAt,
+                // A deposit's claim is followed by the install that sent it, never started again from a backup.
+                sparkSentDeposits = it.sparkSentDeposits,
+                // The higher index of each wallet, so an exit never funds from an address an earlier one used.
+                sparkExitNextFundingIndexes = SparkExitMath.mergeFundingIndexes(
+                    it.sparkExitNextFundingIndexes,
+                    cleanCache.sparkExitNextFundingIndexes,
+                ),
+                // The exit then looks once for funding addresses that still hold coins and nothing watches: each one
+                // below the index, and those a scan forward from it finds used, which also moves the index past them.
+                sparkExitFundingRecoveryPending = it.sparkExitFundingRecoveryPending + restoredIndexKeys,
+            )
+        }
+        runCatching { restoreSparkExitEarlierAddresses(parsed.sparkExitEarlierAddresses) }
+            .onFailure { Logger.warn("Failed to restore the earlier Spark exit addresses", it, context = TAG) }
+        Logger.debug("Restored caches: ${jsonLogOf(parsed.cache.withoutPaymentDetails())}", TAG)
         onCacheRestored()
         val persisted = preActivityMetadataRepo.upsertPreActivityMetadata(parsed.tagMetadata)
             .onFailure { Logger.warn("Failed to restore pre-activity metadata", it, context = TAG) }
             .isSuccess
-        pubkyRepo.restoreSessionBackupState(parsed.pubkySession)
+        val sessionRestored = pubkyRepo.restoreSessionBackupState(parsed.pubkySession)
             .onFailure {
                 Logger.warn("Failed to restore pubky session backup state", it, context = TAG)
             }
-        pubkyRepo.restoreContactProfileOverrides(parsed.pubkyContactProfileOverrides)
+            .isSuccess
+        val overridesRestored = pubkyRepo.restoreContactProfileOverrides(parsed.pubkyContactProfileOverrides)
             .onFailure {
                 Logger.warn("Failed to restore pubky contact profile overrides", it, context = TAG)
             }
+            .isSuccess
+        val complete = persisted && sessionRestored && overridesRestored
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
@@ -770,7 +1485,11 @@ class BackupRepo @Inject constructor(
         Logger.debug("Restored ${parsed.tagMetadata.size} pre-activity metadata", TAG)
         Logger.debug("Restored ${parsed.hwWalletNames.orEmpty().size} hardware wallet names", TAG)
 
-        return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed && persisted)
+        return RestoredCoreBackup(
+            createdAt = parsed.createdAt,
+            needsRewrite = migration.changed && complete,
+            complete = complete,
+        )
     }
 
     private suspend fun restoreActivityBackup(dataBytes: ByteArray): RestoredCoreBackup {
@@ -781,22 +1500,53 @@ class BackupRepo @Inject constructor(
                 "activityTags" to activityRepo::migrateBackupActivityTagsJson,
             ),
         )
-        val parsed = json.decodeFromString<ActivityBackupV1>(migration.json)
-        val persisted = activityRepo.restoreFromBackup(parsed)
-            .onFailure { Logger.warn("Skipped activity backup rewrite after a failed restore", context = TAG) }
-            .isSuccess
+        val parsed = decodeBackup<ActivityBackupV1>(migration.json)
+        // Failing here reports ACTIVITY as not restored and leaves its stored backup in place.
+        activityRepo.restoreFromBackup(parsed).getOrThrow()
 
-        return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed && persisted)
+        return RestoredCoreBackup(createdAt = parsed.createdAt, needsRewrite = migration.changed)
     }
 
     private suspend fun restoreWalletBackup(dataBytes: ByteArray): Long {
+        // Automatic allowance payments wait for the user to resume them before any restored state is written.
+        paykitAllowanceStore.pauseAfterRestore()
         keychain.upsertString(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name, String(dataBytes))
         val parsed = json.decodeFromString<WalletBackupV1>(String(dataBytes))
+        var restoredAttempt: OnchainSendAttempt? = null
         parsed.paykitPaymentState?.let {
+            // Validate every proof before writing a guard or replacing existing payment state.
+            it.pendingProofs.forEach { proof -> proof.restored() }
+            // A ledger revision floor only holds next to the ledger it was read from.
+            val hasLedger = parsed.paykitSdkBackupState != null
+            val allowances = it.allowances.orEmpty().mapValues { (_, state) ->
+                state.restored().let { restored ->
+                    if (hasLedger) restored else restored.copy(ledgerRevisionFloor = null)
+                }
+            }
+            val walletIndex = backupWalletIndex()
+            it.activeOnchainAttempt?.let { wire ->
+                validateActiveProof(wire, it.pendingProofs)
+                val attempt = wire.restored(
+                    Env.network.name.lowercase(),
+                    vssStoreIdProvider.getBackupWalletBinding(walletIndex),
+                    WalletScope.default,
+                    walletIndex,
+                )
+                val recipient = coreService.validateBitcoinAddress(attempt.address)
+                require(!NetworkValidationHelper.isNetworkMismatch(recipient.network.toLdkNetwork(), Env.network)) {
+                    "Restored payment recipient is on another network"
+                }
+                check(backupWalletIndex() == walletIndex) { "Backup wallet changed during restore" }
+                onchainSendAttemptStore.restoreActive(attempt)
+                restoredAttempt = attempt
+                check(backupWalletIndex() == walletIndex) { "Backup wallet changed during restore" }
+            }
             paykitPaymentRequestRepo.get().clear()
             paykitPresentationStore.restoreBackup(it.subscriptions)
             paykitPaymentProofRepo.get().restoreBackup(it.pendingProofs)
             paykitPresentationStore.restoreAcceptedOneTimeRequests(it.acceptedOneTimeRequests.orEmpty())
+            paykitAllowanceStore.restoreBackup(allowances)
+            paykitOutboundDeliveryStore.restoreBackup(it.sentReceipts.orEmpty())
         }
         db.transferDao().upsert(parsed.transfers)
         watchOnlyAccountRepo.restore(
@@ -804,11 +1554,12 @@ class BackupRepo @Inject constructor(
             parsed.watchOnlyAccountAllocationState,
         )
         lightningService.reconcileWatchOnlyAccounts()
-        if (!parsed.privatePaykitHighestReservedReceiveIndexByAddressType.isNullOrEmpty()) {
-            cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        }
         val addressReservationRepo = privatePaykitAddressReservationRepo.get()
-        addressReservationRepo.restoreBackup(parsed.privatePaykitHighestReservedReceiveIndexByAddressType).getOrThrow()
+        addressReservationRepo.restoreBackup(
+            parsed.privatePaykitHighestReservedReceiveIndexByAddressType,
+            parsed.publicPaykitLegacyAddresses.orEmpty().toSet(),
+        ).getOrThrow()
+        cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         val privateRepo = privatePaykitRepo.get()
         privateRepo.restoreBackup(parsed.paykitSdkBackupState).getOrThrow()
         addressReservationRepo.reconcileReservedIndexesWithLdk().getOrThrow()
@@ -816,8 +1567,40 @@ class BackupRepo @Inject constructor(
             pubkyRepo.publicKey.value?.let { paykitPaymentRequestRepo.get().activate(it) }
         }
         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
+        // Restore can finish while the node is already Running: no new lifecycle/event is guaranteed.
+        restoredAttempt?.let { restored ->
+            onchainSendAttemptStore.current()?.takeIf {
+                it.attemptId == restored.attemptId && it.walletIndex == restored.walletIndex
+            }
+        }?.takeIf { it.hasPositiveEvidence }?.let { attempt ->
+            if (attempt.requestId != null && !attempt.localFollowupComplete) {
+                runSuspendCatching { paykitPaymentProofRepo.get().reconcile() }.onFailure {
+                    Logger.warn("Restored accepted Shop payment remains pending local follow-up", it, context = TAG)
+                }
+            } else if (attempt.requestId == null && !attempt.localFollowupComplete) {
+                runSuspendCatching {
+                    lightningRepo.get().completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
+                }.onFailure {
+                    Logger.warn("Restored accepted payment remains pending local follow-up", it, context = TAG)
+                }
+            }
+        }
         Logger.debug("Restored ${parsed.transfers.size} transfers", context = TAG)
         return parsed.createdAt
+    }
+
+    // Match the actual custom VSS namespace selected by Keychain, then verify its derived binding.
+    private suspend fun backupWalletIndex(): Int {
+        val index = db.configDao().getAll().first().firstOrNull()?.walletIndex ?: 0L
+        require(index in 0..Int.MAX_VALUE.toLong())
+        return index.toInt()
+    }
+
+    private fun validateActiveProof(
+        wire: ActiveOnchainAttemptBackup,
+        proofs: List<PaykitPaymentStateBackup.Proof>,
+    ) {
+        wire.validateProofs(proofs, WalletScope.default)
     }
 
     suspend fun getLatestBackupTime(): ULong? = withContext(ioDispatcher) {
@@ -825,8 +1608,7 @@ class BackupRepo @Inject constructor(
             withTimeout(VSS_TIMESTAMP_TIMEOUT) {
                 vssBackupClient.setup().getOrThrow()
                 coroutineScope {
-                    BackupCategory.entries
-                        .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+                    LATEST_BACKUP_TIME_CATEGORIES
                         .map { category -> async { getRemoteBackupTimestamp(category) } }
                         .mapNotNull { it.await() }
                         .filter { it > 0uL }
@@ -840,7 +1622,7 @@ class BackupRepo @Inject constructor(
 
     private suspend fun getRemoteBackupTimestamp(category: BackupCategory): ULong? {
         val item = vssBackupClient.getObject(category.name).getOrNull() ?: return null
-        val data = item.value ?: return null
+        val data = item.value
 
         @Serializable
         data class BackupWithCreatedAt(val createdAt: Long? = null)
@@ -856,7 +1638,7 @@ class BackupRepo @Inject constructor(
         BackupCategory.entries
             .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
             .forEach {
-                scheduleBackup(it)
+                scheduleBackup(it, skipUnchangedActivity = false)
             }
     }
 
@@ -913,16 +1695,22 @@ class BackupRepo @Inject constructor(
 
     private suspend fun performRestore(
         category: BackupCategory,
+        failedCategories: MutableSet<BackupCategory>? = null,
         restoreAction: suspend (dataBytes: ByteArray) -> Long,
     ): Result<Unit> = runSuspendCatching {
         var createdAtTimestamp = currentTimeMillis()
+        var restoredVersion: Long? = null
 
-        vssBackupClient.getObject(category.name).map { it?.value }
-            .onSuccess { dataBytes ->
-                if (dataBytes == null) {
+        vssBackupClient.getObject(category.name)
+            .onSuccess { item ->
+                if (item == null) {
                     Logger.warn("Restore null for: '$category'", context = TAG)
                 } else {
-                    createdAtTimestamp = restoreAction(dataBytes)
+                    createdAtTimestamp = restoreAction(item.value)
+                    if (failedCategories?.contains(category) != true) {
+                        restoredVersion = item.version
+                        vssBackupClient.markSeen(category.name, item.value)
+                    }
                     Logger.info("Restore success for: '$category'", context = TAG)
                 }
             }
@@ -931,24 +1719,85 @@ class BackupRepo @Inject constructor(
             }
             .getOrThrow()
 
-        cacheStore.updateBackupStatus(category) {
-            it.copy(running = false, synced = createdAtTimestamp, required = createdAtTimestamp)
-        }
+        updateRestoredBackupStatus(category, createdAtTimestamp, restoredVersion)
     }.onFailure {
-        // Only WALLET is fatal to a full restore, so without this every other category fails silently.
+        // Full restore continues after optional category failures, so record them here.
         Logger.warn("Failed to restore: '$category'", it, context = TAG)
+        failedCategories?.add(category)
+    }
+
+    private suspend fun updateRestoredBackupStatus(category: BackupCategory, createdAt: Long, version: Long? = null) {
+        cacheStore.updateBackupStatus(category) { status ->
+            val restored = status.copy(mergedVersion = version ?: status.mergedVersion)
+            if ((category == BackupCategory.WALLET || category == BackupCategory.METADATA) && status.isRequired) {
+                restored.copy(running = false)
+            } else {
+                restored.copy(running = false, synced = createdAt, required = createdAt)
+            }
+        }
     }
 
     companion object {
         private const val TAG = "BackupRepo"
 
+        /**
+         * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
+         * out: reading its timestamp downloads data that can reach several MB.
+         */
+        internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
+            it != BackupCategory.LIGHTNING_CONNECTIONS &&
+                it != BackupCategory.USDT_RECOVERY &&
+                it != BackupCategory.SPARK_EXIT
+        }
+
         private const val MINUTE_IN_MS = 60_000
         private const val BACKUP_DEBOUNCE = 5000L // 5 seconds
+
+        /**
+         * How many times observing tries to merge the other device's stored copies before waiting for the next
+         * start.
+         */
+        private const val STARTUP_MERGE_ATTEMPTS = 4
+
+        /** The first wait before a failed startup merge is retried; each later wait doubles it. */
+        private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
+
+        /**
+         * The remote key of exit data Spark can never import, shared with bitkit-ios. A later, different copy goes
+         * under this key plus `_` and the first 16 hex digits of its SHA-256; an existing copy is never replaced.
+         */
+        internal const val SPARK_EXIT_REJECTED_KEY = "SPARK_EXIT_REJECTED"
+        private const val REJECTED_DIGEST_HEX_DIGITS = 16
+
+        /** Where exit data Spark can't import is kept: one key per copy, so none replaces another. */
+        internal fun rejectedExitKey(data: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+            return SPARK_EXIT_REJECTED_KEY + "_" + digest.take(REJECTED_DIGEST_HEX_DIGITS)
+        }
+
+        /** Spark's exit data can reach several MB and changes with every payment, so its uploads are spaced out. */
+        private const val SPARK_EXIT_BACKUP_DEBOUNCE = 60_000L
+
+        /** How many times the exit backup merges stored data another device replaced meanwhile before it gives up. */
+        private const val EXIT_MERGE_ATTEMPTS = 3
+
+        /** Maximum captures before deferring a changing wallet to the next scheduled backup. */
+        private const val WALLET_SNAPSHOT_ATTEMPTS = 3
+
         private const val BACKUP_CHECK_INTERVAL = 60 * 1000L // 1 minute
         private const val FAILED_BACKUP_CHECK_TIME = 30 * 60 * 1000L // 30 minutes
         private const val FAILED_BACKUP_NOTIFICATION_INTERVAL = 10 * 60 * 1000L // 10 minutes
         private const val SYNC_STATUS_DEBOUNCE = 500L // 500ms debounce for sync status updates
         private val VSS_TIMESTAMP_TIMEOUT = 60.seconds
+
+        /** First wait before retrying a backup that failed on a temporary storage error, doubled per retry. */
+        private val TEMPORARY_FAILURE_RETRY_DELAY = 10.seconds
+
+        /** Longest wait between retries, past the Paykit shared-state lock's write cooldown. */
+        private val TEMPORARY_FAILURE_RETRY_MAX_DELAY = 5.minutes
+
+        /** Caps the doubling so the shift cannot overflow before the max delay applies. */
+        private const val MAX_RETRY_SHIFT = 6
 
         /**
          * How long a pending restore gates ordinary uploads for. Longer than any restore in practice,
@@ -957,6 +1806,17 @@ class BackupRepo @Inject constructor(
         private val RESTORE_PENDING_TIMEOUT_MS = 10.minutes.inWholeMilliseconds
     }
 }
+
+internal class WalletBackupSnapshotChanged : AppError("Private payment state changed during wallet snapshot")
+
+internal class SparkExitBackupDeferred : AppError("Spark has not connected and synced yet")
+
+internal class SparkExitBackupChanged : AppError("Stored Spark exit backup kept changing while it was merged")
+
+private class PublicAddressRestoreFailed(cause: Throwable) : AppError(
+    "Failed to retain public address exclusion during restore",
+    cause,
+)
 
 /**
  * Result of handing a backup envelope's Core-owned fields to Core for migration.
@@ -976,8 +1836,60 @@ private data class CoreFieldMigration(
  * @param createdAt the restored envelope's timestamp, used as the category's synced marker.
  * @param needsRewrite whether the envelope was migrated **and** Core persisted the result, meaning its VSS
  * backup can safely be rewritten with current entries.
+ * @param complete false when part of the envelope, such as the Pubky profile session, failed to restore;
+ * such an envelope is never rewritten.
  */
 private data class RestoredCoreBackup(
     val createdAt: Long,
     val needsRewrite: Boolean,
+    val complete: Boolean = true,
+)
+
+private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
+
+internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarilyUnavailable() || when (this) {
+    is VssException.ConnectionException,
+    is VssException.NetworkException,
+    is VssException.StoreException,
+    is VssException.PutException,
+    is VssException.UnknownException,
+    is VssMergeException.ClientNotInitialized,
+    is VssMergeException.Unavailable,
+    is VssMergeException.OutcomeUnknown,
+    is VssMergeConflict,
+    -> true
+    else -> false
+}
+
+/**
+ * The cache as the restore log shows it: without the addresses, invoices, payment hashes, payment and activity ids,
+ * transaction ids and comments that identify a payment, as support requests attach the log.
+ */
+internal fun AppCacheData.withoutPaymentDetails() = copy(
+    cachedRates = emptyList(),
+    onchainAddress = "",
+    bolt11 = "",
+    bolt11PaymentHash = "",
+    bip21 = "",
+    usdtDisplayBalance = null,
+    deletedActivities = emptyList(),
+    detachedActivityContacts = emptySet(),
+    pendingBoostActivities = emptyList(),
+    backgroundReceive = null,
+    quickPayLedger = quickPayLedger?.copy(records = emptyList()),
+    pendingLightningMessages = emptyMap(),
+    pendingSparkWithdrawal = null,
+    sentSparkWithdrawals = emptyList(),
+    sparkSentDeposits = emptyMap(),
+    unfinishedPubkySwaps = emptyList(),
+    pubkySwapHoldHashes = emptyMap(),
+    sparkSendHashes = emptyList(),
+    sparkSendExpiries = emptyMap(),
+    sparkUncertainSends = emptyMap(),
+    sparkSendAttemptIds = emptyMap(),
+    sparkSendAttempts = emptyMap(),
+    sparkUnsavedOwnFailures = emptySet(),
+    ldkSendHashes = emptyList(),
+    ldkSendExpiries = emptyMap(),
+    backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldTagRowIds = null) },
 )

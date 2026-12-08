@@ -1,0 +1,26 @@
+<journey name="wear send hold invoice cancel">
+  <description>
+    A payment the watch reported as pending fails when its receiver cancels it, and the watch tells the wearer: a
+    cross shows over the current screen for 2 s, read by a screen reader as "Payment failed" with the amount, the
+    balance is back to what it was and Activity shows the payment as failed. Emulator and physical watch.
+
+    Precondition: send-hold-invoice-pending.xml was run just before, on the same emulator or watch, and its payment
+    is still pending: keep its &lt;balance&gt; and &lt;hash&gt;. The app is still open on the Balance page. README ›
+    Hold invoices has the cancel command. The outcome shows for 2 s, so read the layout at least once a second while
+    waiting for it. The app stays on screen for the whole journey.
+  </description>
+  <actions>
+    <action>Verify "WatchHomeBalance" does not read &lt;balance&gt;: the amount and its fee are held while pending</action>
+    <action>Run `adb logcat -c`</action>
+    <action>Cancel the payment as in README › Hold invoices, with &lt;hash&gt;</action>
+    <action>Wait up to 20 s until "WatchOutcomeFailed" is listed</action>
+    <action>Verify "WatchOutcomeFailed" has the content-desc "Payment failed, ₿ 1 000"</action>
+    <action>Wait 3 s</action>
+    <action>Verify "WatchHomeBalance" reads &lt;balance&gt; again</action>
+    <action>Verify `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` prints 1</action>
+    <action>Swipe the pager left to Settings: `adb shell input swipe 400 227 60 227 300`</action>
+    <action>Swipe the pager left again, to Activity: `adb shell input swipe 400 227 60 227 300`</action>
+    <action>Tap "WatchActivityItem-0"</action>
+    <action>Verify "WatchActivityDetailStatus" reads "Failed"</action>
+  </actions>
+</journey>

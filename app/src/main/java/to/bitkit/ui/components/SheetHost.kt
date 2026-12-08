@@ -36,6 +36,7 @@ import to.bitkit.models.SamRockSetupRequest
 import to.bitkit.repositories.PaykitPaymentRequest
 import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
+import to.bitkit.ui.screens.wallets.receive.ReceiveTab
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.sheets.BackupRoute
 import to.bitkit.ui.sheets.PinRoute
@@ -55,6 +56,12 @@ enum class SheetHandlePlacement {
     ContentOverlay,
 }
 
+sealed interface AllowanceRoute {
+    data object Set : AllowanceRoute
+    data class Review(val entryId: String) : AllowanceRoute
+    data class Details(val entryId: String) : AllowanceRoute
+}
+
 sealed interface SubscriptionRoute {
     data class Review(val id: PaykitSubscriptionId) : SubscriptionRoute
     data class Success(val id: PaykitSubscriptionId) : SubscriptionRoute
@@ -71,12 +78,14 @@ sealed interface Sheet {
     ) : Sheet
     data class Receive(
         val route: ReceiveRoute = ReceiveRoute.QR,
+        val initialTab: ReceiveTab? = null,
         val hardwareWalletId: String? = null,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
     data object PaymentRequests : Sheet
     data object CreateSubscription : Sheet
     data class Subscription(val route: SubscriptionRoute) : Sheet
+    data class Allowance(val route: AllowanceRoute) : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet
     data object ChangePin : Sheet
     data object DisablePin : Sheet
@@ -87,8 +96,11 @@ sealed interface Sheet {
     data object ActivityTagSelector : Sheet
     data class LnurlAuth(val domain: String, val lnurl: String, val k1: String) : Sheet
     data object ForceTransfer : Sheet
-    data class Gift(val code: String, val amount: ULong) : Sheet
     data object ConnectionClosed : Sheet
+    data object TransferUnavailable : Sheet
+
+    /** The Wear OS watch: pairing it, its state, unpairing and erasing it. */
+    data object Watch : Sheet
     data class BTCPayConnection(
         val setup: SamRockSetupRequest,
         val isConnecting: Boolean = false,
@@ -97,6 +109,8 @@ sealed interface Sheet {
     data class QrScanner(
         val isPubkyScan: Boolean = false,
         val showBackButton: Boolean = true,
+        /** Whether the scanner also takes payment requests over NFC and Bluetooth: only when it opens to pay. */
+        val readsNearby: Boolean = false,
     ) : Sheet
     data class PubkyAuth(val authUrl: String) : Sheet
 
@@ -105,9 +119,11 @@ sealed interface Sheet {
 
 /**@param priority Priority levels for timed sheets (higher number = higher priority)*/
 enum class TimedSheetType(val priority: Int) {
-    APP_UPDATE(priority = 5),
+    APP_UPDATE(priority = 6),
+    USDT(priority = 5),
     BACKUP(priority = 4),
     NOTIFICATIONS(priority = 3),
+    NFC(priority = 2),
     QUICK_PAY(priority = 2),
     HIGH_BALANCE(priority = 1)
 }

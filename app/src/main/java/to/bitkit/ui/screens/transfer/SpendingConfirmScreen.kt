@@ -1,126 +1,117 @@
 package to.bitkit.ui.screens.transfer
 
 import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.tooling.preview.Devices.NEXUS_5
 import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import to.bitkit.R
-import to.bitkit.models.safe
+import to.bitkit.repositories.OnchainSendAttempt
+import to.bitkit.repositories.SparkClaimSpeed
+import to.bitkit.repositories.canSwitchUnit
+import to.bitkit.repositories.shownUnit
+import to.bitkit.ui.LocalCurrencies
+import to.bitkit.ui.components.BodyMSB
+import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.ButtonSize
-import to.bitkit.ui.components.ChannelStatusUi
+import to.bitkit.ui.components.Caption13Up
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FeeInfo
-import to.bitkit.ui.components.FillHeight
-import to.bitkit.ui.components.LightningChannel
+import to.bitkit.ui.components.HorizontalSpacer
+import to.bitkit.ui.components.MoneyMSB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SwipeToConfirm
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.components.settings.SettingsSwitchRow
-import to.bitkit.ui.openNotificationSettings
+import to.bitkit.ui.currencyViewModel
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
-import to.bitkit.ui.theme.AppSwitchDefaults
+import to.bitkit.ui.screens.transfer.SparkFundingContract.Quote
+import to.bitkit.ui.screens.transfer.SparkFundingContract.SideEffect
+import to.bitkit.ui.screens.transfer.SparkFundingContract.UiState
+import to.bitkit.ui.shared.modifiers.clickableAlpha
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.utils.RequestNotificationPermissions
-import to.bitkit.ui.utils.rememberNotificationToggleClick
 import to.bitkit.ui.utils.withAccent
-import to.bitkit.viewmodels.SettingsViewModel
-import to.bitkit.viewmodels.TransferToSpendingUiState
-import to.bitkit.viewmodels.TransferViewModel
 
-private const val SWIPE_ROTATION_DEGREES = 14f
+/** Gap above each fee grid row after the first, as the Review frame draws it. */
+private val FEE_GRID_ROW_GAP = 24.dp
 
 @Composable
 fun SpendingConfirmScreen(
-    viewModel: TransferViewModel,
+    viewModel: SparkFundingViewModel,
     isOffline: Boolean,
     onBackClick: () -> Unit = {},
-    onCloseClick: () -> Unit = {},
     onLearnMoreClick: () -> Unit = {},
-    onAdvancedClick: () -> Unit = {},
-    settingsViewModel: SettingsViewModel = hiltViewModel(),
+    onSent: () -> Unit = {},
+    onFundingPending: (OnchainSendAttempt) -> Unit = {},
 ) {
-    val context = LocalContext.current
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val currency = currencyViewModel
+    val currencies = LocalCurrencies.current
 
-    val state by viewModel.spendingUiState.collectAsStateWithLifecycle()
+    BackHandler(enabled = state.isSending) {}
 
-    if (state.feeSat == 0uL) {
-        onCloseClick()
-        return
-    }
-    val isAdvanced = state.isAdvanced
-    val miningFeeSats = state.miningFeeSats
-    val isConfirmFeeReady = state.isConfirmFeeReady
-    val isConfirmPaying = state.isBusy
-
-    BackHandler(enabled = state.isBusy) {}
-
-    LaunchedEffect(state.feeSat) {
-        viewModel.prepareSpendingConfirmFunding()
+    LaunchedEffect(Unit) {
+        viewModel.onConfirmAppear()
     }
 
-    val notificationsGranted by settingsViewModel.notificationsGranted.collectAsStateWithLifecycle()
-
-    RequestNotificationPermissions(
-        onPermissionChange = { granted ->
-            settingsViewModel.setNotificationPreference(granted)
-        },
-        showPermissionDialog = false,
-    )
-
-    val onNotificationSwitchClick = rememberNotificationToggleClick(
-        isGranted = notificationsGranted,
-        onPermissionResult = { granted -> settingsViewModel.setNotificationPreference(granted) },
-        onOpenSystemSettings = { context.openNotificationSettings() },
-    )
+    LaunchedEffect(viewModel, onSent) {
+        viewModel.effects.collect {
+            when (it) {
+                SideEffect.Sent -> onSent()
+                is SideEffect.FundingPending -> onFundingPending(it.attempt)
+                else -> Unit
+            }
+        }
+    }
 
     Box {
         Content(
-            onBackClick = { if (!state.isBusy) onBackClick() },
-            onLearnMoreClick = { if (!state.isBusy) onLearnMoreClick() },
-            onAdvancedClick = { if (!state.isBusy) onAdvancedClick() },
-            onUseDefaultLspBalanceClick = viewModel::onUseDefaultLspBalanceClick,
-            onTransferToSpendingConfirm = viewModel::onTransferToSpendingConfirm,
             state = state,
-            miningFeeSats = miningFeeSats,
-            isConfirmFeeReady = isConfirmFeeReady,
-            isConfirmPaying = isConfirmPaying,
-            hasNotificationPermission = notificationsGranted,
-            onSwitchClick = onNotificationSwitchClick,
-            isAdvanced = isAdvanced,
+            onBackClick = { if (!state.isSending) onBackClick() },
+            onLearnMoreClick = { if (!state.isSending) onLearnMoreClick() },
+            onSpeedChange = viewModel::onSpeedChange,
+            // Without a rate the fees stay in bitcoin.
+            onFeesClick = { if (currencies.canSwitchUnit) currency?.switchUnit() },
+            onConfirm = viewModel::onConfirm,
         )
         AnimatedVisibility(
             visible = isOffline,
@@ -135,113 +126,54 @@ fun SpendingConfirmScreen(
     }
 }
 
-@Suppress("MagicNumber", "LongMethod")
 @Composable
 private fun Content(
-    onBackClick: () -> Unit,
-    onLearnMoreClick: () -> Unit,
-    onAdvancedClick: () -> Unit,
-    onUseDefaultLspBalanceClick: () -> Unit,
-    onSwitchClick: () -> Unit,
-    hasNotificationPermission: Boolean,
-    onTransferToSpendingConfirm: () -> Unit,
-    state: TransferToSpendingUiState,
-    miningFeeSats: ULong,
-    isConfirmFeeReady: Boolean,
-    isConfirmPaying: Boolean,
-    isAdvanced: Boolean,
+    state: UiState,
+    onBackClick: () -> Unit = {},
+    onLearnMoreClick: () -> Unit = {},
+    onSpeedChange: (SparkClaimSpeed) -> Unit = {},
+    onFeesClick: () -> Unit = {},
+    onConfirm: () -> Unit = {},
 ) {
-    val swipeProgress = remember { mutableFloatStateOf(0f) }
+    val quote = state.quote
 
     ScreenColumn {
         AppTopBar(
             titleText = stringResource(R.string.lightning__transfer__nav_title),
             onBackClick = onBackClick,
-            actions = { if (!isConfirmPaying) DrawerNavIcon() },
+            actions = { if (!state.isSending) DrawerNavIcon() },
         )
-        Box(modifier = Modifier.fillMaxSize()) {
-            if (!isAdvanced) {
-                Image(
-                    painter = painterResource(id = R.drawable.coin_stack_x),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
+        Column(
+            modifier = Modifier
+                .padding(horizontal = 16.dp)
+                .fillMaxSize()
+                .testTag("SpendingConfirm")
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 60.dp)
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 76.dp)
-                        .graphicsLayer { rotationZ = swipeProgress.floatValue * SWIPE_ROTATION_DEGREES }
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .padding(horizontal = 16.dp)
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-            ) {
-                val clientBalance = state.clientBalanceSat
-                val lspFee = state.feeSat.safe() - clientBalance.safe()
-                val total = state.confirmLeavingAmountSats
-                val lspBalance = state.lspBalanceSat
-
-                VerticalSpacer(32.dp)
-                Display(stringResource(R.string.lightning__transfer__confirm).withAccent(accentColor = Colors.Purple))
-                VerticalSpacer(8.dp)
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.height(IntrinsicSize.Min)
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
                 ) {
-                    FeeInfo(
-                        label = stringResource(R.string.lightning__spending_confirm__network_fee),
-                        amount = miningFeeSats.toLong(),
+                    VerticalSpacer(32.dp)
+                    Display(
+                        stringResource(R.string.lightning__transfer__confirm).withAccent(accentColor = Colors.Purple)
                     )
-                    FeeInfo(
-                        label = stringResource(R.string.lightning__spending_confirm__lsp_fee),
-                        amount = lspFee.toLong(),
-                    )
-                }
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.height(IntrinsicSize.Min)
-                ) {
-                    FeeInfo(
-                        label = stringResource(R.string.lightning__spending_confirm__amount),
-                        amount = clientBalance.toLong(),
-                    )
-                    FeeInfo(
-                        label = stringResource(R.string.lightning__spending_confirm__total),
-                        amount = total.toLong(),
-                    )
-                }
+                    VerticalSpacer(8.dp)
 
-                if (isAdvanced) {
-                    VerticalSpacer(16.dp)
-                    LightningChannel(
-                        capacity = (clientBalance + lspBalance).toLong(),
-                        localBalance = clientBalance.toLong(),
-                        remoteBalance = lspBalance.toLong(),
-                        status = ChannelStatusUi.OPEN,
-                        showLabels = true,
-                        modifier = Modifier.testTag("SpendingConfirmChannel")
-                    )
+                    SpendingFeeGrid(quote = quote, speed = state.speed, onClick = onFeesClick)
 
-                    VerticalSpacer(16.dp)
-                }
+                    VerticalSpacer(24.dp)
 
-                SettingsSwitchRow(
-                    title = stringResource(R.string.settings__bg__setup),
-                    isChecked = hasNotificationPermission,
-                    colors = AppSwitchDefaults.colorsPurple,
-                    onClick = onSwitchClick,
-                    switchTestTag = "SpendingConfirmNotificationSwitch",
-                    modifier = Modifier.fillMaxWidth()
-                )
+                    SpendingSpeedRows(quote = quote, speed = state.speed, onSpeedChange = onSpeedChange)
 
-                VerticalSpacer(16.dp)
+                    VerticalSpacer(24.dp)
 
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     PrimaryButton(
                         text = stringResource(R.string.common__learn_more),
                         size = ButtonSize.Small,
@@ -249,145 +181,217 @@ private fun Content(
                         onClick = onLearnMoreClick,
                         modifier = Modifier.testTag("SpendingConfirmMore")
                     )
-                    PrimaryButton(
-                        text = stringResource(
-                            if (isAdvanced) R.string.lightning__spending_confirm__default else R.string.common__advanced
-                        ),
-                        size = ButtonSize.Small,
-                        fullWidth = false,
-                        onClick = {
-                            if (isAdvanced) {
-                                onUseDefaultLspBalanceClick()
-                            } else {
-                                onAdvancedClick()
-                            }
-                        },
-                        modifier = Modifier.testTag(
-                            if (isAdvanced) "SpendingConfirmDefault" else "SpendingConfirmAdvanced"
-                        )
-                    )
+                    VerticalSpacer(16.dp)
                 }
-                VerticalSpacer(16.dp)
+            }
 
-                FillHeight()
+            val canConfirm = quote != null && quote.toSpendingSats(state.speed) > 0 && !state.isQuoting
+            SwipeToConfirm(
+                text = stringResource(R.string.lightning__transfer__swipe),
+                loading = state.isSending || state.isQuoting || quote == null,
+                confirmed = state.isSending,
+                enabled = canConfirm,
+                color = Colors.Purple,
+                onConfirm = { if (canConfirm) onConfirm() },
+            )
+            VerticalSpacer(16.dp)
+        }
+    }
+}
 
-                val canConfirm = isConfirmFeeReady && miningFeeSats > 0uL && !isConfirmPaying
-                SwipeToConfirm(
-                    text = stringResource(R.string.lightning__transfer__swipe),
-                    loading = isConfirmPaying || !isConfirmFeeReady,
-                    color = Colors.Purple,
-                    progress = swipeProgress,
-                    onConfirm = {
-                        if (!canConfirm) return@SwipeToConfirm
-                        onTransferToSpendingConfirm()
-                    },
+/**
+ * The four fee tiles of a transfer to spending, at the selected claim [speed], plus the deposit [address] a hardware
+ * wallet confirms on the device, with [rowGap] above each row after the first. With [onClick], a tap anywhere on the
+ * grid switches the amounts between bitcoin and fiat.
+ */
+@Composable
+internal fun SpendingFeeGrid(
+    quote: Quote?,
+    speed: SparkClaimSpeed,
+    modifier: Modifier = Modifier,
+    address: String? = null,
+    rowGap: Dp = FEE_GRID_ROW_GAP,
+    onClick: (() -> Unit)? = null,
+) {
+    Column(
+        modifier = modifier
+            .clickableAlpha(onClick = onClick)
+            .testTag("SpendingConfirmFees")
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.height(IntrinsicSize.Min)
+        ) {
+            FeeInfo(
+                label = stringResource(R.string.lightning__spending_confirm__network_fee),
+                amount = quote?.networkFeeSats ?: 0,
+                modifier = Modifier.testTag("SpendingConfirmNetworkFee")
+            )
+            FeeInfo(
+                label = stringResource(R.string.lightning__spending_confirm__lsp_fee),
+                amount = quote?.claimFeeSats(speed) ?: 0,
+                modifier = Modifier.testTag("SpendingConfirmServiceFee")
+            )
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.height(IntrinsicSize.Min)
+        ) {
+            FeeInfo(
+                label = stringResource(R.string.lightning__spending_confirm__amount),
+                amount = quote?.toSpendingSats(speed) ?: 0,
+                topPadding = rowGap,
+                modifier = Modifier.testTag("SpendingConfirmAmount")
+            )
+            FeeInfo(
+                label = stringResource(R.string.lightning__spending_confirm__total),
+                amount = quote?.totalSats ?: 0,
+                topPadding = rowGap,
+                modifier = Modifier.testTag("SpendingConfirmTotal")
+            )
+        }
+        if (address != null) {
+            Column(
+                modifier = Modifier
+                    .padding(top = rowGap)
+                    .testTag("SpendingConfirmAddress")
+            ) {
+                Caption13Up(text = stringResource(R.string.lightning__transfer_hw__address), color = Colors.White64)
+                VerticalSpacer(8.dp)
+                BodySSB(
+                    text = address,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AppTextStyles.BodySSB.copy(fontFeatureSettings = NO_CONTEXTUAL_ALTERNATES),
                 )
                 VerticalSpacer(16.dp)
+                HorizontalDivider()
             }
         }
     }
 }
 
-@Preview(showSystemUi = true, showBackground = true, name = "Normal screen - Default")
+/** The Fast and Normal rows a transfer to spending picks its claim speed with. */
 @Composable
-private fun Preview() {
-    AppThemeSurface {
-        Content(
-            onBackClick = {},
-            onLearnMoreClick = {},
-            onAdvancedClick = {},
-            onUseDefaultLspBalanceClick = {},
-            onTransferToSpendingConfirm = {},
-            state = TransferToSpendingUiState(
-                clientBalanceSat = 500_000uL,
-                lspBalanceSat = 2_000_000uL,
-                feeSat = 1_000uL,
-
-            ),
-            onSwitchClick = {},
-            hasNotificationPermission = true,
-            miningFeeSats = 250uL,
-            isConfirmFeeReady = true,
-            isConfirmPaying = false,
-            isAdvanced = false
+internal fun SpendingSpeedRows(
+    quote: Quote?,
+    speed: SparkClaimSpeed,
+    onSpeedChange: (SparkClaimSpeed) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier) {
+        SpeedItem(
+            title = stringResource(R.string.fee__fast__title),
+            description = stringResource(R.string.lightning__spending_confirm__instant_text),
+            feeSats = quote?.instantFeeSats,
+            feeCaption = stringResource(R.string.lightning__spending_confirm__fee_max),
+            icon = R.drawable.ic_speed_fast,
+            isSelected = speed == SparkClaimSpeed.Instant,
+            onClick = { onSpeedChange(SparkClaimSpeed.Instant) },
+            modifier = Modifier.testTag("SpendingConfirmInstant")
+        )
+        HorizontalDivider()
+        SpeedItem(
+            title = stringResource(R.string.fee__normal__title),
+            description = stringResource(R.string.lightning__spending_confirm__normal_text),
+            feeSats = quote?.laterFeeSats,
+            feeCaption = stringResource(R.string.lightning__spending_confirm__fee_est),
+            icon = R.drawable.ic_clock,
+            isSelected = speed == SparkClaimSpeed.Later,
+            onClick = { onSpeedChange(SparkClaimSpeed.Later) },
+            modifier = Modifier.testTag("SpendingConfirmLater")
         )
     }
 }
 
-@Preview(showSystemUi = true, showBackground = true, name = "Normal screen - Advanced")
 @Composable
-private fun Preview2() {
-    AppThemeSurface {
-        Content(
-            onBackClick = {},
-            onLearnMoreClick = {},
-            onAdvancedClick = {},
-            onUseDefaultLspBalanceClick = {},
-            onTransferToSpendingConfirm = {},
-            state = TransferToSpendingUiState(
-                clientBalanceSat = 500_000uL,
-                lspBalanceSat = 2_000_000uL,
-                feeSat = 1_000uL,
-
-            ),
-            onSwitchClick = {},
-            hasNotificationPermission = true,
-            miningFeeSats = 250uL,
-            isConfirmFeeReady = true,
-            isConfirmPaying = false,
-            isAdvanced = true
+private fun SpeedItem(
+    title: String,
+    description: String,
+    feeSats: Long?,
+    feeCaption: String,
+    @DrawableRes icon: Int,
+    isSelected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clickableAlpha(onClick = onClick)
+            .semantics { selected = isSelected }
+            .padding(vertical = 16.dp)
+    ) {
+        Icon(
+            painter = painterResource(icon),
+            contentDescription = null,
+            tint = Colors.Purple,
+            modifier = Modifier.size(32.dp),
+        )
+        HorizontalSpacer(16.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            BodyMSB(title, color = MaterialTheme.colorScheme.primary)
+            BodySSB(description, color = MaterialTheme.colorScheme.secondary)
+        }
+        if (feeSats != null) {
+            HorizontalSpacer(12.dp)
+            Column(horizontalAlignment = Alignment.End) {
+                MoneyMSB(sats = feeSats, unit = LocalCurrencies.current.shownUnit, showSymbol = true)
+                BodySSB(feeCaption, color = Colors.White64)
+            }
+        }
+        HorizontalSpacer(12.dp)
+        Icon(
+            painter = painterResource(R.drawable.ic_checkmark),
+            contentDescription = null,
+            tint = Colors.Purple,
+            modifier = Modifier
+                .size(22.dp)
+                .alpha(if (isSelected) 1f else 0f)
         )
     }
 }
 
-@Preview(showSystemUi = true, showBackground = true, heightDp = 700, name = "Small screen - Normal")
-@Composable
-private fun Preview3() {
-    AppThemeSurface {
-        Content(
-            onBackClick = {},
-            onLearnMoreClick = {},
-            onAdvancedClick = {},
-            onUseDefaultLspBalanceClick = {},
-            onTransferToSpendingConfirm = {},
-            state = TransferToSpendingUiState(
-                clientBalanceSat = 500_000uL,
-                lspBalanceSat = 2_000_000uL,
-                feeSat = 1_000uL,
+private val previewQuote = Quote(
+    address = "bcrt1q",
+    amountSats = 50_000,
+    networkFeeSats = 577,
+    instantFeeSats = 1_350,
+    laterFeeSats = 198,
+    spendableSats = 158_234,
+)
 
-            ),
-            onSwitchClick = {},
-            hasNotificationPermission = false,
-            miningFeeSats = 250uL,
-            isConfirmFeeReady = true,
-            isConfirmPaying = false,
-            isAdvanced = false
-        )
+@Preview(showSystemUi = true, showBackground = true, name = "Fast")
+@Composable
+private fun PreviewFast() {
+    AppThemeSurface {
+        Content(state = UiState(amountSats = 50_000, quote = previewQuote))
     }
 }
 
-@Preview(showSystemUi = true, showBackground = true, heightDp = 700, name = "Small screen - Advanced")
+@Preview(showSystemUi = true, showBackground = true, name = "Normal")
 @Composable
-private fun Preview4() {
+private fun PreviewNormal() {
     AppThemeSurface {
-        Content(
-            onBackClick = {},
-            onLearnMoreClick = {},
-            onAdvancedClick = {},
-            onUseDefaultLspBalanceClick = {},
-            onTransferToSpendingConfirm = {},
-            state = TransferToSpendingUiState(
-                clientBalanceSat = 500_000uL,
-                lspBalanceSat = 2_000_000uL,
-                feeSat = 1_000uL,
-
-            ),
-            onSwitchClick = {},
-            hasNotificationPermission = true,
-            miningFeeSats = 250uL,
-            isConfirmFeeReady = true,
-            isConfirmPaying = false,
-            isAdvanced = true
-        )
+        Content(state = UiState(amountSats = 50_000, quote = previewQuote, speed = SparkClaimSpeed.Later))
     }
 }
+
+@Preview(showSystemUi = true, showBackground = true, name = "Loading")
+@Composable
+private fun PreviewLoading() {
+    AppThemeSurface {
+        Content(state = UiState(amountSats = 50_000, isQuoting = true))
+    }
+}
+
+@Preview(showSystemUi = true, showBackground = true, name = "Small screen", device = NEXUS_5)
+@Composable
+private fun PreviewSmall() {
+    AppThemeSurface {
+        Content(state = UiState(amountSats = 50_000, quote = previewQuote))
+    }
+}
+
+/** Keeps the font from drawing an "x" between digits as "×", so an address reads exactly as the device shows it. */
+private const val NO_CONTEXTUAL_ALTERNATES = "calt 0"

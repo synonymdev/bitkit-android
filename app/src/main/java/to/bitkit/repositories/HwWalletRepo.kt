@@ -15,7 +15,11 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -30,6 +34,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -41,6 +46,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.isHwSessionFailure
+import to.bitkit.ext.isJadeDeviceLocked
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedId
 import to.bitkit.ext.timestamp
@@ -88,7 +94,6 @@ import kotlin.time.Instant
  * touches a device is routed by the vendor of the wallet's stored entry. The watcher and
  * on-chain transport is vendor neutral and lives in [TrezorRepo].
  */
-@Suppress("LargeClass", "TooManyFunctions", "LongParameterList")
 @Singleton
 class HwWalletRepo @Inject constructor(
     private val trezorRepo: TrezorRepo,
@@ -97,6 +102,7 @@ class HwWalletRepo @Inject constructor(
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val hwWalletStore: HwWalletStore,
     private val settingsStore: SettingsStore,
+    private val hwRetainedSendRepo: HwRetainedSendRepo,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -104,6 +110,7 @@ class HwWalletRepo @Inject constructor(
         private const val WATCHER_ID_SEPARATOR = "|"
         private val WATCHER_START_RETRY_DELAY = 30.seconds
         const val DEVICE_LABEL_MAX_LENGTH = 50
+        private const val MAX_FEE_ESTIMATES = 32
 
         /** Trezor v1 (2.4.0) tracks native SegWit accounts. */
         private val SUPPORTED_WATCHER_ADDRESS_TYPES = setOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey)
@@ -117,6 +124,24 @@ class HwWalletRepo @Inject constructor(
     private var scanBluetoothVendor = HwWalletVendor.TREZOR
 
     private val scope = appScope(ioDispatcher, TAG)
+
+    /**
+     * Exact-amount fee composes, shared by every caller asking for the same payment. A compose runs
+     * on the single core queue and takes seconds, so choosing a funding source, the confirm screen
+     * and a refresh that replaces a cancelled one all reuse one result. Keyed by the funding
+     * account's state (balance and transactions), so any change to its coins composes again; a
+     * failed compose is not kept.
+     */
+    private val feeEstimates = mutableMapOf<FeeEstimateKey, Deferred<Result<ULong>>>()
+    private val feeEstimatesLock = Any()
+
+    private data class FeeEstimateKey(
+        val walletId: String,
+        val address: String,
+        val sats: ULong,
+        val satsPerVByte: ULong,
+        val fundingState: Int,
+    )
     private val watcherMutex = Mutex()
     private val sessionMutex = Mutex()
 
@@ -682,6 +707,12 @@ class HwWalletRepo @Inject constructor(
         ensureConnected(walletId).getOrThrow()
         runSuspendCatching { verifyOnDevice() }
             .recoverCatching { error ->
+                // A Jade logged out on the device asks for its PIN on reconnect, which also checks its wallet.
+                if (!error.isJadeDeviceLocked()) throw error
+                ensureConnected(walletId).getOrThrow()
+                verifyOnDevice()
+            }
+            .recoverCatching { error ->
                 if (!error.isHwSessionFailure()) throw error
                 disconnectStaleSession(walletId).getOrThrow()
                 ensureConnected(walletId).getOrThrow()
@@ -755,14 +786,59 @@ class HwWalletRepo @Inject constructor(
         address: String,
         sats: ULong,
         satsPerVByte: ULong,
-    ): Result<ULong> = withContext(ioDispatcher) {
-        runSuspendCatching {
-            composeFundingOffline(
-                walletId = walletId,
-                output = ComposeOutput.Payment(address = address, amountSats = sats),
-                satsPerVByte = satsPerVByte,
-            ).fee
+    ): Result<ULong> {
+        val key = FeeEstimateKey(
+            walletId = walletId,
+            address = address,
+            sats = sats,
+            satsPerVByte = satsPerVByte,
+            fundingState = fundingState(walletId),
+        )
+        val estimate = synchronized(feeEstimatesLock) {
+            feeEstimates.keys.removeAll { it.walletId == walletId && it.fundingState != key.fundingState }
+            if (feeEstimates.size >= MAX_FEE_ESTIMATES && key !in feeEstimates) feeEstimates.clear()
+            feeEstimates[key] ?: run {
+                // Owned by the repository scope, so a caller that is cancelled mid-compose leaves
+                // the result for the next caller instead of discarding it.
+                // Started only once stored, so a compose that ends at once can still drop itself.
+                val created = scope.async(ioDispatcher, start = CoroutineStart.LAZY) {
+                    runSuspendCatching {
+                        composeFundingOffline(
+                            walletId = walletId,
+                            output = ComposeOutput.Payment(address = address, amountSats = sats),
+                            satsPerVByte = satsPerVByte,
+                        ).fee
+                    }.also { result ->
+                        // Dropped by the compose itself, not by a waiting caller, which may be gone.
+                        if (result.isFailure) forgetFeeEstimate(key, coroutineContext.job)
+                    }
+                }
+                feeEstimates[key] = created
+                created.invokeOnCompletion { cause -> if (cause != null) forgetFeeEstimate(key, created) }
+                created.start()
+                created
+            }
         }
+        return estimate.await()
+    }
+
+    private fun forgetFeeEstimate(key: FeeEstimateKey, estimate: Job) = synchronized(feeEstimatesLock) {
+        if (feeEstimates[key] === estimate) feeEstimates.remove(key)
+    }
+
+    /**
+     * Changes whenever the funding account's coins can have changed: any transaction added, replaced
+     * or dropped, or a balance change. The balance alone can return to the same total over other coins.
+     */
+    private fun fundingState(walletId: String): Int {
+        val funding = _watcherData.value.values.filter {
+            it.walletId == walletId && it.addressType == HwFundingAddressType.DEFAULT
+        }
+        val balance = funding.fold(0uL) { acc, watcher -> acc + watcher.balanceSats }
+        val txIds = funding.flatMap { watcher ->
+            watcher.activities.filterIsInstance<Activity.Onchain>().map { it.v1.txId }
+        }.sorted()
+        return (listOf(balance.toString()) + txIds).hashCode()
     }
 
     /** Exact amount available after the coin-selection fee, computed offline from the account xpub. */
@@ -884,6 +960,59 @@ class HwWalletRepo @Inject constructor(
         }
     }
 
+    suspend fun broadcastFundingAtBoundary(
+        signedTx: HwFundingSignedTx,
+        paymentDeadlineAt: Instant?,
+        beforeNativeBroadcast: suspend () -> Unit,
+    ): Result<HwFundingBroadcastResult> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val txId = trezorRepo.broadcastRawTxAtBoundary(
+                signedTx.serializedTx,
+                paymentDeadlineAt,
+                beforeNativeBroadcast
+            ).getOrThrow()
+            HwFundingBroadcastResult(txId, signedTx.miningFeeSats, signedTx.feeRate, signedTx.totalSpent)
+        }
+    }
+
+    /** Fresh backend observation of this exact transaction in the original hardware wallet. */
+    suspend fun observeExactTransaction(
+        walletId: String,
+        txid: String,
+        originalAddress: String? = null,
+        originalAmountSats: ULong? = null,
+    ): Result<Boolean> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            require(walletId != WalletScope.default && txid.matches(Regex("[0-9a-fA-F]{64}")))
+            val account = getFundingAccount(walletId).getOrThrow()
+            val detail = trezorRepo.getTransactionDetail(
+                extendedKey = account.xpub,
+                txid = txid,
+                network = Env.network.toCoreNetwork(),
+                scriptType = account.accountType,
+            ).getOrThrow()
+            if (!detail.txid.equals(txid, ignoreCase = true) || detail.sent == 0uL) {
+                return@runSuspendCatching false
+            }
+            if (originalAddress != null || originalAmountSats != null) {
+                val address = requireNotNull(originalAddress).also { require(it.isNotBlank()) }
+                val amount = requireNotNull(originalAmountSats).also { require(it > 0uL) }
+                val recipientOutputs = detail.outputs.filter { it.address == address }
+                if (recipientOutputs.isEmpty()) return@runSuspendCatching false
+                val recipientAmount = recipientOutputs.fold(0uL) { total, output ->
+                    require(output.value <= ULong.MAX_VALUE - total) { "Observed recipient amount overflow" }
+                    total + output.value
+                }
+                if (recipientAmount != amount) return@runSuspendCatching false
+                val fee = requireNotNull(detail.fee)
+                val rate = requireNotNull(detail.feeRate).also { require(it.isFinite() && it >= 0.0) }
+                activityRepo.completeObservedHardwarePayment(walletId, txid, address, amount, fee, ceil(rate).toULong())
+                    .getOrThrow()
+            }
+            true
+        }
+    }
+
     suspend fun disconnectStaleSession(walletId: String): Result<Unit> = withContext(NonCancellable) {
         withContext(ioDispatcher) {
             runSuspendCatching {
@@ -988,6 +1117,9 @@ class HwWalletRepo @Inject constructor(
                     "Hardware wallet '$walletId' still present after removal"
                 }
             }
+        }.onSuccess {
+            hwRetainedSendRepo.abandon(walletId)
+                .onFailure { Logger.warn("Failed to release retained send of '$walletId'", it, context = TAG) }
         }.onFailure {
             watcherSyncRequests.tryEmit(Unit)
         }
@@ -1065,19 +1197,29 @@ class HwWalletRepo @Inject constructor(
         syncWatchers()
     }
 
+    private suspend fun markObservedRetainedSend(walletId: String, txIds: List<String>) {
+        if (txIds.isEmpty()) return
+        hwRetainedSendRepo.markObserved(walletId, txIds)
+            .onFailure { Logger.warn("Failed to mark observed send of '$walletId'", it, context = TAG) }
+    }
+
     private fun observeWatcherEvents() {
         scope.launch {
             trezorRepo.watcherEvents.collect { (watcherId, event) ->
                 if (event !is WatcherEvent.TransactionsChanged) return@collect
-                val receivedTxs = watcherMutex.withLock {
-                    val walletId = activeWatcherWalletIds[watcherId] ?: return@withLock emptyList()
+                val outcome = watcherMutex.withLock {
+                    val walletId = activeWatcherWalletIds[watcherId] ?: return@withLock null
                     val activities = event.activities
                         .filter { it.walletId() == walletId }
                         .toImmutableList()
+                    val observedTxIds = activities.mapNotNull { activity ->
+                        (activity as? Activity.Onchain)?.v1?.takeIf { it.doesExist }?.txId
+                    }
                     val transactionDetails = event.transactionDetails
                         .filter { it.walletId == walletId }
                         .toImmutableList()
-                    val addressType = watcherId.toFundingAddressType() ?: return@withLock emptyList()
+                    val addressType = watcherId.toFundingAddressType()
+                        ?: return@withLock HwWatcherEventOutcome(walletId, observedTxIds)
                     val watcher = HwWatcherData(
                         walletId = walletId,
                         addressType = addressType,
@@ -1100,14 +1242,14 @@ class HwWalletRepo @Inject constructor(
                             _watcherData.update { data ->
                                 data + (watcherId to watcher.copy(activities = it.activities))
                             }
-                            return@withLock emptyList()
+                            return@withLock HwWatcherEventOutcome(walletId, observedTxIds)
                         }
 
                     val persistedActivities = activityRepo.persistHwSnapshot(
                         walletId = walletId,
                         activities = activities,
                         transactionDetails = transactionDetails,
-                    ).getOrElse { return@withLock emptyList() }
+                    ).getOrElse { return@withLock HwWatcherEventOutcome(walletId, observedTxIds) }
                     val immutablePersistedActivities = persistedActivities.toImmutableList()
                     lastPersistedHwSnapshots[walletId] = PersistedHwSnapshot(
                         source = snapshotCacheKey,
@@ -1117,9 +1259,14 @@ class HwWalletRepo @Inject constructor(
                     val updatedWatcherData = _watcherData.value + (watcherId to persistedWatcher)
                     _watcherData.update { updatedWatcherData }
                     persistedActivityIds[watcherId] = persistedActivities.map { it.scopedId() }.toSet()
-                    buildReceivedTxs(previousIds, persistedActivities, updatedWatcherData)
-                }
-                receivedTxs.forEach { _receivedTxs.emit(it) }
+                    HwWatcherEventOutcome(
+                        walletId = walletId,
+                        observedTxIds = observedTxIds,
+                        receivedTxs = buildReceivedTxs(previousIds, persistedActivities, updatedWatcherData),
+                    )
+                } ?: return@collect
+                markObservedRetainedSend(outcome.walletId, outcome.observedTxIds)
+                outcome.receivedTxs.forEach { _receivedTxs.emit(it) }
             }
         }
     }
@@ -1405,9 +1552,6 @@ class HwReceiveAddressMismatchError(message: String) : AppError(message)
 /** The connected device holds another wallet than the one being signed from. */
 class HwWalletMismatchError : AppError("A different hardware wallet is connected")
 
-/** The device has no wallet yet; it has to be created or restored on the device itself. */
-class HwDeviceUninitializedError : AppError("Hardware device is not set up")
-
 /**
  * A removal asked to keep the wallet's backup data, but its tags could not be read. Raised before
  * anything is deleted, so the wallet is untouched and the removal can be retried or repeated without
@@ -1436,6 +1580,12 @@ private fun WatcherEvent.TransactionsChanged.toReceiveAddress(
     address = nextUnusedExternalAddress.address,
     path = nextUnusedExternalAddress.path,
     addressType = addressType,
+)
+
+private data class HwWatcherEventOutcome(
+    val walletId: String,
+    val observedTxIds: List<String>,
+    val receivedTxs: List<HwWalletReceivedTx> = emptyList(),
 )
 
 private data class HwSnapshot(

@@ -39,14 +39,26 @@ fun LightningChannel(
     modifier: Modifier = Modifier,
     status: ChannelStatusUi = ChannelStatusUi.PENDING,
     showLabels: Boolean = false,
+    showReceiving: Boolean = true,
+    receivingUnlimited: Boolean = false,
+    isSpark: Boolean = false,
 ) {
-    val spendingColor = if (status == ChannelStatusUi.CLOSED) Colors.Gray5 else Colors.Purple50
+    val isEmptySpendingBar = (!showReceiving || receivingUnlimited) && localBalance == 0L
+    val spendingColor = if (status == ChannelStatusUi.CLOSED || isEmptySpendingBar) Colors.Gray5 else Colors.Purple50
     val spendingAvailableColor = if (status == ChannelStatusUi.CLOSED) Colors.Gray3 else Colors.Purple
-    val receivingColor = if (status == ChannelStatusUi.CLOSED) Colors.Gray5 else Colors.White64
+    val receivingColor = when {
+        receivingUnlimited -> Colors.White
+        status == ChannelStatusUi.CLOSED -> Colors.Gray5
+        else -> Colors.White64
+    }
     val receivingAvailableColor = if (status == ChannelStatusUi.CLOSED) Colors.Gray3 else Colors.White
 
-    val spendingAvailableFraction = if (capacity > 0) localBalance.toFloat() / capacity else 0f
-    val receivingAvailableFraction = if (capacity > 0) remoteBalance.toFloat() / capacity else 0f
+    val spendingAvailableFraction = spendingFillFraction(capacity, localBalance, isSpark)
+    val receivingAvailableFraction = when {
+        receivingUnlimited -> 1f
+        capacity > 0 -> remoteBalance.toFloat() / capacity
+        else -> 0f
+    }
 
     Column(
         modifier = modifier
@@ -58,7 +70,9 @@ fun LightningChannel(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Caption13Up(text = stringResource(R.string.lightning__spending_label), color = Colors.White64)
-                Caption13Up(text = stringResource(R.string.lightning__receiving_label), color = Colors.White64)
+                if (showReceiving) {
+                    Caption13Up(text = stringResource(R.string.lightning__receiving_label), color = Colors.White64)
+                }
             }
             Spacer(modifier = Modifier.height(8.dp))
         }
@@ -78,17 +92,26 @@ fun LightningChannel(
                     color = spendingAvailableColor,
                 )
             }
-            Row(verticalAlignment = CenterVertically) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_received),
-                    contentDescription = null,
-                    tint = receivingAvailableColor,
-                    modifier = Modifier.size(14.dp)
-                )
-                MoneyCaptionB(
-                    sats = remoteBalance,
-                    color = receivingAvailableColor,
-                )
+            if (showReceiving) {
+                Row(verticalAlignment = CenterVertically) {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_received),
+                        contentDescription = null,
+                        tint = receivingAvailableColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    if (receivingUnlimited) {
+                        CaptionB(
+                            text = stringResource(R.string.lightning__spark_receiving_unlimited),
+                            color = receivingAvailableColor,
+                        )
+                    } else {
+                        MoneyCaptionB(
+                            sats = remoteBalance,
+                            color = receivingAvailableColor,
+                        )
+                    }
+                }
             }
         }
         Spacer(modifier = Modifier.height(8.dp))
@@ -102,16 +125,17 @@ fun LightningChannel(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
-                    .background(spendingColor, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                    .background(spendingColor, if (showReceiving) SpendingHalfShape else FullBarShape)
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxHeight()
                         .fillMaxWidth(spendingAvailableFraction)
                         .align(Alignment.CenterEnd)
-                        .background(spendingAvailableColor, RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                        .background(spendingAvailableColor, if (showReceiving) SpendingHalfShape else FullBarShape)
                 )
             }
+            if (!showReceiving) return@Row
             Spacer(modifier = Modifier.width(4.dp))
             Box(
                 modifier = Modifier
@@ -129,6 +153,23 @@ fun LightningChannel(
         }
     }
 }
+
+/**
+ * The share of the spending track the balance fills. A channel fills it by its local balance over its capacity; Spark
+ * has no capacity, so a held balance fills half of it, as in the design.
+ */
+internal fun spendingFillFraction(capacity: Long, localBalance: Long, isSpark: Boolean = false): Float = when {
+    localBalance <= 0L -> 0f
+    isSpark -> SPARK_SPENDING_FILL
+    capacity > 0L -> localBalance.toFloat() / capacity
+    else -> 0f
+}
+
+/** The share of the spending track a Spark balance fills, as the design's Spark bar draws it. */
+private const val SPARK_SPENDING_FILL = 0.5f
+
+private val SpendingHalfShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp)
+private val FullBarShape = RoundedCornerShape(8.dp)
 
 // region preview
 
@@ -187,6 +228,22 @@ private fun PreviewChannelClosed() {
             remoteBalance = 100_000,
             status = ChannelStatusUi.CLOSED,
             showLabels = true,
+            modifier = Modifier.padding(16.dp)
+        )
+    }
+}
+
+@Preview(showBackground = true)
+@Composable
+private fun PreviewReceivingUnlimited() {
+    AppThemeSurface {
+        LightningChannel(
+            capacity = 580_000,
+            localBalance = 580_000,
+            remoteBalance = 0,
+            status = ChannelStatusUi.OPEN,
+            receivingUnlimited = true,
+            isSpark = true,
             modifier = Modifier.padding(16.dp)
         )
     }

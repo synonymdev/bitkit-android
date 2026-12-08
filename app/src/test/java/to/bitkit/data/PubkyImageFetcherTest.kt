@@ -120,6 +120,18 @@ class PubkyImageFetcherTest : BaseUnitTest() {
     }
 
     @Test
+    fun `fetch should allow images up to the pubky app upload limit`() = test {
+        val pubkyAppUploadLimit = 5_242_880uL
+        whenever(pubkyService.fetchFile(IMAGE_URI, pubkyAppUploadLimit)).thenReturn(DESCRIPTOR_BYTES)
+        whenever(pubkyService.fetchFile(BLOB_URI, pubkyAppUploadLimit)).thenReturn(BLOB_BYTES)
+        val fetcher = createFetcher()
+
+        val result = fetcher.fetch()
+
+        assertContentEquals(BLOB_BYTES, result.bytes())
+    }
+
+    @Test
     fun `fetch should preserve cancellation when following file descriptor`() = test {
         whenever(pubkyService.fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)).thenReturn(DESCRIPTOR_BYTES)
         whenever(pubkyService.fetchFile(BLOB_URI, PUBKY_IMAGE_MAX_BYTES))
@@ -384,7 +396,6 @@ class PubkyImageFetcherTest : BaseUnitTest() {
 
     private fun FetchResult?.bytes() = (this as SourceFetchResult).source.use { it.source().readByteArray() }
 
-    @Suppress("LongParameterList")
     private class DiskCacheWriteCase(
         val name: String,
         val image: ByteArray = IMAGE_BYTES,

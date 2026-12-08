@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -24,9 +25,13 @@ import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.UsdtPreferencesRepo
+import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WatchOnlyAccountAuthorizationStartError
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -40,6 +45,8 @@ class PubkyAuthApprovalViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
     private val watchOnlyAccountRepo: WatchOnlyAccountRepo,
+    private val usdtRepo: UsdtRepo,
+    private val usdtPreferences: UsdtPreferencesRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "PubkyAuthApprovalVM"
@@ -50,6 +57,33 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     private val _effects = MutableSharedFlow<PubkyAuthApprovalEffect>(extraBufferCapacity = 1)
     val effects = _effects.asSharedFlow()
+
+    init {
+        viewModelScope.launch {
+            usdtPreferences.enabled.collect { enabled ->
+                val newlyEnabled = enabled && !_uiState.value.isUsdtEnabled
+                _uiState.update { state ->
+                    state.copy(
+                        isUsdtEnabled = enabled,
+                        shareUsdt = state.shareUsdt && enabled,
+                        usdtAddress = state.usdtAddress.takeIf { enabled },
+                        state = if (!enabled && state.state == ApprovalState.WatchOnlyConsent &&
+                            state.bitkitClaim?.sharesBitcoin != true
+                        ) {
+                            ApprovalState.Authorize
+                        } else if (newlyEnabled && state.usdtRequired &&
+                            state.state == ApprovalState.Authorize
+                        ) {
+                            ApprovalState.WatchOnlyConsent
+                        } else {
+                            state.state
+                        },
+                    )
+                }
+                if (newlyEnabled) loadUsdtAddress(_uiState.value.authUrl)
+            }
+        }
+    }
 
     private val inFlightAuthorization = AtomicReference<InFlightAuthorization?>()
     fun load(authUrl: String) {
@@ -76,29 +110,108 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             }
             if (_uiState.value.authUrl != authUrl) return@launch
             val unknownService = context.getString(R.string.profile__auth_approval_service_unknown)
-            val serviceName = request.serviceNames.firstOrNull() ?: unknownService
+            val serviceName = request.serviceNames.takeIf {
+                it.isNotEmpty()
+            }?.joinToString(context.getString(R.string.profile__auth_approval_services_separator)) ?: unknownService
+            val usdtEnabled = usdtPreferences.enabled.first()
+            val identityPublicKey = pubkyRepo.publicKey.value ?: pubkyRepo.localIdentityPublicKey()
+            val expectedSigner = request.expectedSigner
+            if (expectedSigner != null && identityPublicKey != null &&
+                !PubkyAuthRequest.isExpectedSigner(expectedSigner, identityPublicKey)
+            ) {
+                Logger.warn("Refused auth request for another pubky", context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.profile__auth_error_title),
+                    description = PubkyAuthRequestError.SignerMismatch(expectedSigner)
+                        .localizedPubkyAuthMessage(context),
+                )
+                _effects.emit(PubkyAuthApprovalEffect.Dismiss)
+                return@launch
+            }
+            val profile = approvalProfile(identityPublicKey)
+            val existingAccounts = runSuspendCatching {
+                if (request.bitkitClaim?.sharesBitcoin == true &&
+                    !watchOnlyAccountRepo.hasIncompleteSetup(authUrl)
+                ) {
+                    watchOnlyAccountRepo.currentWalletAccounts.first()
+                        .filter { it.setupState == WatchOnlyAccountSetupState.Active }
+                } else {
+                    emptyList()
+                }
+            }.getOrElse {
+                if (_uiState.value.authUrl != authUrl) return@launch
+                Logger.error("Failed to load server accounts", it, context = TAG)
+                ToastEventBus.send(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.profile__auth_error_title),
+                    description = it.localizedPubkyAuthMessage(context),
+                )
+                _effects.emit(PubkyAuthApprovalEffect.Dismiss)
+                return@launch
+            }
+            if (_uiState.value.authUrl != authUrl) return@launch
             _uiState.update {
                 it.copy(
-                    state = if (request.bitkitClaim?.includesWatchOnlyAccount == true) {
+                    state = if (request.bitkitClaim?.sharesBitcoin == true ||
+                        (request.bitkitClaim?.sharesUsdt == true && usdtEnabled)
+                    ) {
                         ApprovalState.WatchOnlyConsent
                     } else {
                         ApprovalState.Authorize
                     },
                     clientId = request.clientId,
                     homeserverPublicKey = request.homeserverPublicKey,
-                    createsIdentity = request.requiresIdentityCreation(pubkyRepo.publicKey.value != null),
+                    createsIdentity = request.requiresIdentityCreation(identityPublicKey != null),
                     serviceName = serviceName,
                     permissions = request.permissions.toImmutableList(),
+                    relayUrl = request.relayDisplayUrl,
                     bitkitClaim = request.bitkitClaim,
-                    profile = approvalProfile(),
+                    profile = profile,
+                    isUsdtEnabled = usdtEnabled,
+                    shareUsdt = usdtEnabled,
+                    existingAccounts = existingAccounts.toImmutableList(),
                 )
+            }
+            if (usdtEnabled) loadUsdtAddress(authUrl)
+        }
+    }
+
+    fun setShareUsdt(enabled: Boolean) {
+        if (_uiState.value.state !in listOf(ApprovalState.WatchOnlyConsent, ApprovalState.Authorize) ||
+            !_uiState.value.isUsdtEnabled || _uiState.value.usdtRequired
+        ) {
+            return
+        }
+        _uiState.update { it.copy(shareUsdt = enabled) }
+    }
+
+    fun loadUsdtAddress(authUrl: String) {
+        if (_uiState.value.authUrl != authUrl || _uiState.value.bitkitClaim?.sharesUsdt != true) return
+        _uiState.update { it.copy(usdtAddress = null, usdtUnavailable = false) }
+        viewModelScope.launch {
+            if (!usdtPreferences.enabled.first()) {
+                _uiState.update { if (it.authUrl == authUrl) it.copy(shareUsdt = false) else it }
+                return@launch
+            }
+            val address = usdtRepo.paymentEndpoint().getOrNull()?.value
+            _uiState.update {
+                if (it.authUrl == authUrl && it.isUsdtEnabled) {
+                    it.copy(
+                        usdtAddress = address,
+                        usdtUnavailable = address == null,
+                        shareUsdt = (it.usdtRequired || it.shareUsdt) && address != null,
+                    )
+                } else {
+                    it
+                }
             }
         }
     }
 
     fun requestAuthorize(authUrl: String) {
         val state = _uiState.value
-        if (state.authUrl != authUrl || state.state != ApprovalState.Authorize) return
+        if (state.authUrl != authUrl || state.state != ApprovalState.Authorize || !state.canAuthorize) return
         if (!_uiState.compareAndSet(state, state.copy(state = ApprovalState.Authenticating))) return
         viewModelScope.launch {
             _effects.emit(PubkyAuthApprovalEffect.RequestLocalAuth(authUrl))
@@ -107,7 +220,30 @@ class PubkyAuthApprovalViewModel @Inject constructor(
 
     fun approveWatchOnlyConsent(authUrl: String) {
         _uiState.update { state ->
-            if (state.authUrl == authUrl && state.state == ApprovalState.WatchOnlyConsent) {
+            if (state.authUrl == authUrl && state.state == ApprovalState.WatchOnlyConsent && state.canAuthorize) {
+                state.copy(
+                    state = if (state.showsAccountChoice) ApprovalState.ChooseAccount else ApprovalState.Authorize,
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    /** Selects the existing account to share again, or `null` for a new account. */
+    fun selectAccount(authUrl: String, accountId: String?) {
+        _uiState.update { state ->
+            if (state.authUrl == authUrl && state.state == ApprovalState.ChooseAccount) {
+                state.copy(selectedAccountId = accountId)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun confirmAccountChoice(authUrl: String) {
+        _uiState.update { state ->
+            if (state.authUrl == authUrl && state.state == ApprovalState.ChooseAccount) {
                 state.copy(state = ApprovalState.Authorize)
             } else {
                 state
@@ -115,16 +251,15 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         }
     }
 
-    fun returnToWatchOnlyConsent(authUrl: String) {
+    fun returnToPreviousStep(authUrl: String) {
         _uiState.update { state ->
-            if (
-                state.authUrl == authUrl &&
-                state.state == ApprovalState.Authorize &&
-                state.bitkitClaim?.includesWatchOnlyAccount == true
-            ) {
-                state.copy(state = ApprovalState.WatchOnlyConsent)
-            } else {
-                state
+            if (state.authUrl != authUrl) return@update state
+            when {
+                state.state == ApprovalState.ChooseAccount -> state.copy(state = ApprovalState.WatchOnlyConsent)
+                state.state != ApprovalState.Authorize -> state
+                state.showsAccountChoice -> state.copy(state = ApprovalState.ChooseAccount)
+                state.showsReceivingDetails -> state.copy(state = ApprovalState.WatchOnlyConsent)
+                else -> state
             }
         }
     }
@@ -166,12 +301,18 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         val approvalState = _uiState.value
         if (approvalState.authUrl != authUrl) return
         if (request.bitkitClaim != approvalState.bitkitClaim || request.clientId != approvalState.clientId ||
-            request.permissions != approvalState.permissions
+            request.permissions != approvalState.permissions || request.relayDisplayUrl != approvalState.relayUrl
         ) {
             handleApprovalFailure(PubkyAuthRequestError.RequesterChanged, authUrl)
             return
         }
-        if (!approveRequest(request, authUrl, approvalState.createsIdentity)) return
+        val reuseAccountId = approvalState.deliveredAccountId
+            ?: approvalState.selectedAccountId.takeIf { approvalState.showsAccountChoice }
+        if (!approveRequest(request, authUrl, approvalState.createsIdentity, reuseAccountId)) {
+            // A retry resumes an unfinished new account, so the choice of an existing one is no longer offered.
+            dropAccountChoiceIfSetupUnfinished(authUrl)
+            return
+        }
 
         Logger.info("Auth approved for '${request.serviceNames.firstOrNull().orEmpty()}'", context = TAG)
         if (approvalState.createsIdentity) {
@@ -187,6 +328,7 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         request: PubkyAuthRequest,
         authUrl: String,
         createsIdentity: Boolean,
+        reuseAccountId: String?,
     ): Boolean = if (createsIdentity) {
         pubkyRepo.approveSignupAuth(request).fold(
             onSuccess = { true },
@@ -196,16 +338,30 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             },
         )
     } else {
-        approveSignInRequest(request, authUrl)
+        approveSignInRequest(request, authUrl, reuseAccountId)
     }
 
     private suspend fun approveSignInRequest(
         request: PubkyAuthRequest,
         authUrl: String,
+        reuseAccountId: String?,
     ): Boolean {
+        if (request.expectedSigner != null) {
+            pubkyRepo.checkExpectedSigner(authUrl).onFailure {
+                handleApprovalFailure(it, authUrl)
+                return false
+            }
+        }
+        val endpoint = runSuspendCatching {
+            validatedUsdtEndpoint(request)
+        }.getOrElse {
+            handleApprovalFailure(it, authUrl)
+            loadUsdtAddress(authUrl)
+            return false
+        }
         val preparedClaim = runSuspendCatching {
-            if (request.bitkitClaim?.includesWatchOnlyAccount == true) {
-                watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, defaultWatchOnlyAccountName(request))
+            if (request.bitkitClaim?.sharesBitcoin == true) {
+                watchOnlyAccountRepo.prepareUnsignedClaim(authUrl, defaultWatchOnlyAccountName(request), reuseAccountId)
             } else {
                 null
             }
@@ -214,8 +370,18 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return false
         }
 
+        // A reused account is already active: it skips the setup states and only needs tracking on.
+        val isReused = preparedClaim?.account?.setupState == WatchOnlyAccountSetupState.Active
+        // The server can hold the claim as soon as it is sent, so a reused account is tracked before delivery and
+        // stays tracked whatever the outcome.
+        preparedClaim?.takeIf { isReused }?.let { claim ->
+            runSuspendCatching { watchOnlyAccountRepo.trackReusedAccount(claim.account.id) }.getOrElse {
+                handleApprovalFailure(it, authUrl)
+                return false
+            }
+        }
         var preserveAuthorizingState = preparedClaim?.account?.setupState == WatchOnlyAccountSetupState.Authorizing
-        preparedClaim?.let { claim ->
+        preparedClaim?.takeUnless { isReused }?.let { claim ->
             runSuspendCatching { watchOnlyAccountRepo.beginAuthorization(claim.account.id) }
                 .onSuccess { preserveAuthorizingState = it }
                 .getOrElse {
@@ -228,16 +394,25 @@ class PubkyAuthApprovalViewModel @Inject constructor(
                 }
         }
 
-        val approvalResult = if (request.bitkitClaim != null) {
-            pubkyRepo.approveAuthWithCompanionClaim(authUrl, request.clientId, preparedClaim?.payload ?: byteArrayOf())
-        } else {
-            pubkyRepo.approveAuth(authUrl, request.capabilities, request.clientId)
+        val approvalResult = runSuspendCatching {
+            request.bitkitClaim?.let { claimType ->
+                val sharedEndpoint = endpoint.takeIf { usdtPreferences.enabled.first() }
+                if (claimType.requiresUsdtAddress && sharedEndpoint == null) {
+                    throw PubkyAuthRequestError.InvalidPaymentDetails
+                }
+                _uiState.update { it.copy(shareUsdt = sharedEndpoint != null) }
+                val payload = claimType.unsignedPayload(preparedClaim, sharedEndpoint)
+                pubkyRepo.approveAuthWithCompanionClaim(authUrl, request.clientId, payload).getOrThrow()
+            } ?: pubkyRepo.approveAuth(authUrl, request.capabilities, request.clientId).getOrThrow()
         }
         if (approvalResult.isFailure) {
             val approvalError = checkNotNull(approvalResult.exceptionOrNull()) { "Authorization failed" }
             preparedClaim?.let { claim ->
-                if (!approvalError.isPostDeliveryAuthorizationFailure()) {
-                    cancelIncompleteSetup(
+                when {
+                    // The server holds the reused account now, so a retry must share the same one.
+                    isReused && approvalError.isPostDeliveryAuthorizationFailure() ->
+                        pinDeliveredAccount(authUrl, claim.account.id)
+                    !isReused && !approvalError.isPostDeliveryAuthorizationFailure() -> cancelIncompleteSetup(
                         claim.account.id,
                         preserveAuthorizingState,
                     )
@@ -247,21 +422,63 @@ class PubkyAuthApprovalViewModel @Inject constructor(
             return false
         }
 
-        preparedClaim?.let { claim ->
-            runSuspendCatching { watchOnlyAccountRepo.markActive(claim.account.id) }.getOrElse {
-                handleApprovalFailure(it, authUrl)
-                return false
+        return runSuspendCatching {
+            preparedClaim?.takeUnless { isReused }?.let { watchOnlyAccountRepo.markActive(it.account.id) }
+        }.onFailure { handleApprovalFailure(it, authUrl) }.isSuccess
+    }
+
+    private fun pinDeliveredAccount(authUrl: String, accountId: String) {
+        _uiState.update { state ->
+            if (state.authUrl == authUrl) {
+                state.copy(
+                    deliveredAccountId = accountId,
+                    existingAccounts = persistentListOf(),
+                    selectedAccountId = accountId,
+                    state = state.state
+                        .takeUnless { it == ApprovalState.ChooseAccount }
+                        ?: ApprovalState.WatchOnlyConsent,
+                )
+            } else {
+                state
             }
         }
-        return true
+    }
+
+    private suspend fun dropAccountChoiceIfSetupUnfinished(authUrl: String) {
+        if (!_uiState.value.showsAccountChoice) return
+        val isUnfinished = runSuspendCatching { watchOnlyAccountRepo.hasIncompleteSetup(authUrl) }.getOrDefault(false)
+        if (!isUnfinished) return
+        _uiState.update { state ->
+            if (state.authUrl == authUrl) {
+                state.copy(
+                    existingAccounts = persistentListOf(),
+                    selectedAccountId = null,
+                    state = state.state
+                        .takeUnless { it == ApprovalState.ChooseAccount }
+                        ?: ApprovalState.WatchOnlyConsent,
+                )
+            } else {
+                state
+            }
+        }
+    }
+
+    private suspend fun validatedUsdtEndpoint(request: PubkyAuthRequest): Endpoint? {
+        val claim = request.bitkitClaim ?: return null
+        if (!claim.sharesUsdt) return null
+        if (!_uiState.value.shareUsdt || !usdtPreferences.enabled.first()) {
+            if (claim.requiresUsdtAddress) throw PubkyAuthRequestError.InvalidPaymentDetails
+            return null
+        }
+        return usdtRepo.paymentEndpoint().getOrThrow().also {
+            if (it.value != _uiState.value.usdtAddress) throw PubkyAuthRequestError.InvalidPaymentDetails
+        }
     }
 
     private fun transitionToAuthorizing(authUrl: String): PubkyAuthApprovalUiState? {
         val initialState = _uiState.value
-        if (
-            initialState.authUrl != authUrl ||
-            (initialState.state != ApprovalState.Authorize && initialState.state != ApprovalState.Authenticating)
-        ) {
+        val ready = initialState.state in setOf(ApprovalState.Authorize, ApprovalState.Authenticating)
+        if (initialState.authUrl != authUrl || !initialState.canAuthorize || !ready) {
             return null
         }
         val authorizingState = initialState.copy(state = ApprovalState.Authorizing)
@@ -324,8 +541,10 @@ class PubkyAuthApprovalViewModel @Inject constructor(
         return context.getString(R.string.profile__auth_approval_watch_only_account_default_name, serviceName)
     }
 
-    private fun approvalProfile() = pubkyRepo.profile.value ?: pubkyRepo.publicKey.value?.let { publicKey ->
-        PubkyProfile.forDisplay(
+    private fun approvalProfile(identityPublicKey: String?): PubkyProfile? {
+        pubkyRepo.profile.value?.let { return it }
+        val publicKey = identityPublicKey ?: return null
+        return PubkyProfile.forDisplay(
             publicKey = publicKey,
             name = pubkyRepo.displayName.value,
             imageUrl = pubkyRepo.displayImageUri.value,
@@ -346,13 +565,31 @@ data class PubkyAuthApprovalUiState(
     val createsIdentity: Boolean = false,
     val serviceName: String = "",
     val permissions: ImmutableList<PubkyAuthPermission> = persistentListOf(),
+    val relayUrl: String? = null,
     val bitkitClaim: PubkyAuthClaim? = null,
     val profile: PubkyProfile? = null,
-)
+    val usdtAddress: String? = null,
+    val usdtUnavailable: Boolean = false,
+    val shareUsdt: Boolean = true,
+    val isUsdtEnabled: Boolean = false,
+    val existingAccounts: ImmutableList<WatchOnlyAccountRecord> = persistentListOf(),
+    val selectedAccountId: String? = null,
+    val deliveredAccountId: String? = null,
+) {
+    val showsAccountChoice: Boolean get() = bitkitClaim?.sharesBitcoin == true && existingAccounts.isNotEmpty()
+    val showsUsdtDetails: Boolean get() = bitkitClaim?.sharesUsdt == true && isUsdtEnabled
+    val showsReceivingDetails: Boolean get() = bitkitClaim?.sharesBitcoin == true || showsUsdtDetails
+    val usdtRequired: Boolean get() = bitkitClaim?.requiresUsdtAddress == true
+    val canAuthorize: Boolean get() = when {
+        usdtRequired -> isUsdtEnabled && shareUsdt && usdtAddress != null
+        else -> !showsUsdtDetails || !shareUsdt || usdtAddress != null
+    }
+}
 
 sealed interface ApprovalState {
     data object Loading : ApprovalState
     data object WatchOnlyConsent : ApprovalState
+    data object ChooseAccount : ApprovalState
     data object Authorize : ApprovalState
     data object Authenticating : ApprovalState
     data object Authorizing : ApprovalState
@@ -379,3 +616,6 @@ private fun Throwable.isPostDeliveryAuthorizationFailure(): Boolean {
     }
     return false
 }
+
+private val PubkyAuthClaim.requiresUsdtAddress: Boolean
+    get() = sharesUsdt && !sharesBitcoin && !includesPaykitAccess

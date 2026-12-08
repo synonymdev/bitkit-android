@@ -43,7 +43,6 @@ import kotlin.time.Duration.Companion.seconds
  * From the paired step the user can add the passphrase (hidden) wallets of the same device, each
  * becoming its own watched identity with its own label and balance.
  */
-@Suppress("TooManyFunctions")
 @HiltViewModel
 class HwConnectViewModel @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
@@ -98,7 +97,7 @@ class HwConnectViewModel @Inject constructor(
                 foundDeviceId = deviceId,
                 deviceModel = deviceModel.ifBlank { resolveHwWalletName(label = null, model = null, vendor = vendor) },
                 vendor = vendor,
-                errorMessage = null,
+                errorMessage = if (it.foundDeviceId == deviceId) it.errorMessage else null,
             )
         }
         scanUsbBeforeConnect = deviceId.startsWith(USB_DEVICE_PATH_PREFIX)

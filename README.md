@@ -36,9 +36,27 @@ Some internal libraries are distributed via GitHub Packages. Configure credentia
      - `gpr.user=YOUR_GITHUB_USERNAME`
      - `gpr.key=YOUR_GITHUB_TOKEN`
 
+Gradle ignores `~/.m2` by default. To test dependencies you published with `publishToMavenLocal`, select them with `-PuseMavenLocal=ldk-node,vss` (comma-separated). Available names are `ldk-node`, `vss`, `bitkit-core` and `paykit`, mapping to `com.synonym:ldk-node-android`, `com.synonym:vss-client-android`, `com.synonym:bitkit-core-android` and `com.synonym:paykit-android`. Only the selected modules can resolve from local Maven; all others use the configured remote repositories.
+
+`-PuseMavenLocal=true` selects LDK and VSS; `false` or omitting the property disables local Maven. Unknown names fail the build. Never ship a build with local dependencies or symbolicate it with published debug symbols, because its native libraries may differ from the published AARs. For a local Bitkit Core AAR without publishing to Maven local, use [`bitkitCoreAar`](docs/usdt.md).
+
+Gradle verifies every downloaded dependency against `gradle/verification-metadata.xml`; see [dependency verification](docs/dependency-verification.md). Builds with `useMavenLocal` or `bitkitCoreAar` fail that check by design: local Maven artifacts do not match the recorded checksums, and `bitkitCoreAar` adds `atomicfu`, which has none. Pass `--dependency-verification lenient` for those local experiments only. It reports problems instead of failing for every dependency in the build, so never use it in CI or for a release build.
+
 See also:
 - [bitkit-core android bindings](https://github.com/synonymdev/bitkit-core/tree/master/bindings/android#installation)
 - [vss-rust-client-ffi android bindings](https://github.com/synonymdev/vss-rust-client-ffi/tree/master/bindings/android#installation)
+
+#### 3. Breez API key
+
+Spark (Lightning without channels) needs a Breez API key on mainnet builds; regtest needs none. Gradle reads `BREEZ_API_KEY` from the environment, a Gradle property or `local.properties`, in that order. On macOS it falls back to the keychain item `BREEZ_API_KEY`, so the key needs no plain copy on disk:
+
+```bash
+printf 'add-generic-password -U -a %s -s BREEZ_API_KEY -w %s\n' "$USER" "$(pbpaste)" | security -i && pbcopy </dev/null
+```
+
+Copy the key first. The command passes the key on stdin, so it never shows in a process list. It then clears the clipboard. The bare `-w` prompt keeps only 128 characters, which cuts the key short. The build stops when a set key is not a complete certificate, and its error names the source to fix.
+
+Without the key the app builds and Spark stays off on mainnet.
 
 ### References
 
@@ -56,9 +74,9 @@ Install `just` ([more options](https://github.com/casey/just#packages)):
 
 Set up local env:
 - `just init`
-- Uncomment only the values you need in the fresh `.env` file, such as `GITHUB_ACTOR`, `GITHUB_TOKEN`, `TX_TOKEN`, and E2E build settings.
+- Uncomment only the values you need in the fresh `.env` file, such as `GITHUB_ACTOR`, `GITHUB_TOKEN`, and E2E build settings.
 
-Run `just list` to see available commands. The common ones are `just init`, `just compile`, `just run`, `just build`, `just release`, `just test`, `just lint`, and `just translations pull`. `just run` prefers a physical device and falls back to an emulator.
+Run `just list` to see available commands. The common ones are `just init`, `just compile`, `just run`, `just build`, `just release`, `just test`, and `just lint`. `just run` prefers a physical device and falls back to an emulator.
 
 ### Trezor Bridge In Android Studio
 
@@ -97,7 +115,8 @@ Reports are generated in: `app/build/reports/detekt/`.
 
 The repo ships Claude Code plugins under `.claude/plugins/` to give Claude domain-specific skills for local development:
 
-- [**blocktank-api**](.claude/plugins/blocktank-api/README.md) — `/lsp` skill for driving Blocktank LSP during Lightning testing.
+- [**blocktank-api**](.claude/plugins/blocktank-api/README.md) — `/lsp` skill for Blocktank staging's regtest tools (mine, deposit, pay invoice) and lookups of existing orders.
+- [**spark-regtest**](.claude/plugins/spark-regtest/README.md) — build, fund and pay on Spark's regtest, hosted by Lightspark or local through bitkit-docker's `./spark`.
 
 Install or update all bundled plugins with:
 
@@ -118,43 +137,7 @@ just test android # run
 
 ## Localization
 
-### Pulling Translations
-
-To pull the latest translations from Transifex:
-
-1. **Install Transifex CLI** (if not already installed):
-   - Follow the installation instructions: [Transifex CLI Installation](https://developers.transifex.com/docs/cli)
-
-2. **Authenticate with Transifex** (if not already configured):
-   - Set the `TX_TOKEN` environment variable with your API token:
-     ```sh
-     export TX_TOKEN="YOUR_API_TOKEN_HERE"
-     ```
-   - You can get your API token from [Transifex account settings](https://www.transifex.com/user/settings/api/)
-   - Add it to `~/.zshrc` or other shell rc file to persist across sessions
-
-3. **Pull translations**:
-   ```sh
-   just translations pull
-   ```
-
-### Pushing Source Strings
-
-When you add or modify translation keys in the EN source file, push them to Transifex:
-
-```sh
-just translations push source
-```
-
-To intentionally round-trip local source and translation files back to Transifex, use `just translations push all`.
-
-### Translation Workflow
-
-1. **Add/modify strings** in `app/src/main/res/values/strings.xml`
-2. **Push to Transifex:** `just translations push source`
-3. **Translators** work on translations in Transifex
-4. **Pull translations:** `just translations pull`
-5. **Commit** the updated translation files
+Translations live in this repository, in `app/src/main/res/values-*/strings.xml`. A PR that adds or changes an English string in `app/src/main/res/values/strings.xml` updates every shipped locale in the same PR.
 
 ## Build
 
@@ -176,8 +159,8 @@ Setup the signing config:
 
 Increment `versionCode` and `versionName` in `app/build.gradle.kts`, then run:
 ```sh
-just build assembleDevRelease
-# just build assembleRelease # for all flavors
+just build :app:assembleDevRelease
+# just build :app:assembleRelease # for all flavors
 ```
 
 AGP writes its own APKs to `app/build/outputs/apk/_flavor_/release`, and the build publishes deterministically named copies to `app/build/outputs/bitkit/_variant_`. (`_flavor_` can be any of 'dev', 'mainnet', 'tnet'; `_variant_` is the flavor and build type, e.g. `devRelease`).
@@ -228,19 +211,11 @@ Set `E2E_BACKEND=network` to use the network Electrum based on the build flavor:
 
 ```sh
 # regtest (dev flavor)
-just e2e network assembleDevRelease
+just e2e network :app:assembleDevRelease
 # testnet (tnet flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetRelease
 # mainnet
-just e2e network assembleMainnetRelease
-```
-
-#### Disable Geoblocking Checks
-
-By default, geoblocking checks via API are enabled. To disable at build time, use the `GEO` environment variable:
-
-```sh
-just e2e no geo
+just e2e network :app:assembleMainnetRelease
 ```
 
 ## Contributing
@@ -296,7 +271,8 @@ Destructive operations like `rm -rf`, `git commit`, and `git push` still require
 
 Claude Code plugins provide specialized skills for development workflows. See [`.claude/plugins/`](.claude/plugins/) for available plugins.
 
-- [blocktank-api](.claude/plugins/blocktank-api/README.md) — Blocktank LSP API for LN testing on regtest
+- [blocktank-api](.claude/plugins/blocktank-api/README.md) — Blocktank staging regtest tools and order lookups
+- [spark-regtest](.claude/plugins/spark-regtest/README.md) — Spark regtest builds and funding
 
 ## License
 

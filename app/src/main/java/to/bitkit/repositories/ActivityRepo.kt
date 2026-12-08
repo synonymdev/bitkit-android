@@ -16,16 +16,20 @@ import com.synonym.bitkitcore.SortDirection
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
@@ -44,13 +48,17 @@ import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.scopedActivityId
+import to.bitkit.ext.scopedId
 import to.bitkit.ext.walletId
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.TimeoutException
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -59,7 +67,6 @@ import com.synonym.bitkitcore.TransactionDetails as BitkitCoreTransactionDetails
 
 private const val MS_SYNC_TIMEOUT = 40_000L
 
-@Suppress("LargeClass", "LongParameterList", "TooManyFunctions")
 @OptIn(ExperimentalTime::class)
 @Singleton
 class ActivityRepo @Inject constructor(
@@ -73,6 +80,10 @@ class ActivityRepo @Inject constructor(
     private val clock: Clock,
 ) {
     val isSyncingLdkNodePayments = MutableStateFlow(false)
+    private val syncMutex = Mutex()
+    private var activeSync: CompletableDeferred<Result<Unit>>? = null
+
+    private val publishedRbfReplacements = MutableStateFlow(RbfPublications())
 
     private val _state = MutableStateFlow(ActivityState())
     val state: StateFlow<ActivityState> = _state
@@ -99,8 +110,8 @@ class ActivityRepo @Inject constructor(
     }
 
     suspend fun resetState() = withContext(bgDispatcher) {
+        publishedRbfReplacements.update { RbfPublications(generation = it.generation + 1) }
         _state.update { ActivityState() }
-        isSyncingLdkNodePayments.update { false }
         notifyActivitiesChanged()
         Logger.debug("Activity state reset", context = TAG)
     }
@@ -111,37 +122,45 @@ class ActivityRepo @Inject constructor(
         }.onFailure { Logger.warn("Failed to backfill Paykit activity contacts", it, context = TAG) }
     }
 
-    suspend fun syncActivities(): Result<Unit> = withContext(bgDispatcher) {
-        Logger.debug("syncActivities called", context = TAG)
-
-        val result = runCatching {
-            withTimeout(MS_SYNC_TIMEOUT) {
-                Logger.debug("isSyncingLdkNodePayments = ${isSyncingLdkNodePayments.value}", context = TAG)
-                isSyncingLdkNodePayments.first { !it }
+    suspend fun syncActivities(requireFresh: Boolean = false): Result<Unit> = withContext(bgDispatcher) {
+        var ownsSync = false
+        val sync = syncMutex.withLock {
+            activeSync ?: CompletableDeferred<Result<Unit>>().also {
+                activeSync = it
+                ownsSync = true
+                isSyncingLdkNodePayments.update { true }
             }
-
-            isSyncingLdkNodePayments.update { true }
-
-            lightningRepo.getPayments().mapCatching { payments ->
-                Logger.debug("Got payments with success, syncing activities", context = TAG)
+        }
+        if (!ownsSync) {
+            val result = withTimeoutOrNull(MS_SYNC_TIMEOUT) { sync.await() }
+                ?: return@withContext Result.failure(TimeoutException("Waiting for activity sync timed out"))
+            return@withContext if (requireFresh) syncActivities() else result
+        }
+        var cancellation: CancellationException? = null
+        val result = try {
+            runSuspendCatching {
+                val payments = lightningRepo.getPayments().getOrThrow()
                 syncLdkNodePayments(payments).getOrThrow()
                 boostPendingActivities()
                 transferRepo.syncTransferStates().getOrThrow()
-            }.onSuccess {
                 getAllAvailableTags().getOrNull()
-            }.getOrThrow()
-        }.onFailure { e ->
-            if (e is TimeoutCancellationException) {
-                Logger.warn("syncActivities timeout, forcing reset", context = TAG)
-            } else {
-                Logger.error("Failed to sync activities", e, context = TAG)
+                Unit
+            }.onFailure { Logger.error("Failed to sync activities", it, context = TAG) }
+        } catch (e: CancellationException) {
+            cancellation = e
+            Result.failure(AppError("Activity sync was interrupted", e))
+        } finally {
+            withContext(NonCancellable) {
+                syncMutex.withLock {
+                    activeSync = null
+                    isSyncingLdkNodePayments.update { false }
+                }
+                notifyActivitiesChanged()
             }
         }
-
-        isSyncingLdkNodePayments.update { false }
-        notifyActivitiesChanged()
-
-        return@withContext result
+        sync.complete(result)
+        cancellation?.let { throw it }
+        result
     }
 
     /**
@@ -209,6 +228,39 @@ class ActivityRepo @Inject constructor(
         walletId: String = WalletScope.default,
     ): OnchainActivity? = coreService.activity.getOnchainActivityByTxId(txid, walletId)
 
+    /** Local follow-up after the original hardware wallet independently observed this exact outgoing tx. */
+    suspend fun completeObservedHardwarePayment(
+        walletId: String,
+        txid: String,
+        address: String,
+        amountSats: ULong,
+        fee: ULong,
+        feeRate: ULong,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            require(walletId != WalletScope.default)
+            coreService.activity.createSentOnchainActivityFromSendResult(
+                txid = txid,
+                address = address,
+                amount = amountSats,
+                fee = fee,
+                feeRate = feeRate,
+                isTransfer = false,
+                channelId = null,
+                walletId = walletId,
+            )
+            // The Core writer logs storage errors internally. Read back before completing the proof.
+            val activity = getOnchainActivityByTxId(txid, walletId)
+            check(
+                activity?.walletId == walletId && activity.txId.equals(txid, true) &&
+                    activity.txType == PaymentType.SENT
+            ) { "Original hardware payment activity is not durable" }
+            val tagsChanged = coreService.activity.restoreSentOnchainTags(txid, walletId)
+            notifyPaymentActivityChanged()
+            if (tagsChanged) notifyActivitiesChanged(tagsChanged = true)
+        }
+    }
+
     /**
      * Checks if a transaction is inbound (received) by looking up the payment direction.
      */
@@ -274,9 +326,42 @@ class ActivityRepo @Inject constructor(
         }
     }
 
+    suspend fun publishRbfBoost(originalTxId: String, replacementTxId: String): Result<Unit> {
+        val generation = publishedRbfReplacements.value.generation
+        return withContext(bgDispatcher) {
+            runSuspendCatching {
+                val replacement = coreService.activity.publishRbfBoost(originalTxId, replacementTxId)
+                publishedRbfReplacements.update {
+                    check(it.generation == generation) { "Wallet activity reset during RBF publication" }
+                    it.copy(
+                        replacements = it.replacements +
+                            (scopedActivityId(replacement.v1.walletId, originalTxId) to replacement)
+                    )
+                }
+                notifyActivitiesChanged(tagsChanged = true)
+            }
+        }
+    }
+
+    fun isLocalRbfBoost(txid: String): Boolean =
+        scopedActivityId(WalletScope.default, txid) in publishedRbfReplacements.value.replacements
+
+    fun resolvePublishedRbfActivity(activity: Activity): Activity {
+        val replacements = publishedRbfReplacements.value.replacements
+        val visited = mutableSetOf<String>()
+        var current = activity
+        while (current is Activity.Onchain) {
+            if (current.v1.confirmed) return current
+            val key = scopedActivityId(current.v1.walletId, current.v1.txId)
+            if (!visited.add(key)) return current
+            current = replacements[key] ?: return current
+        }
+        return current
+    }
+
     suspend fun handleOnchainTransactionReplaced(txid: String, conflicts: List<String>) {
         coreService.activity.handleOnchainTransactionReplaced(txid, conflicts)
-        notifyActivitiesChanged()
+        notifyActivitiesChanged(tagsChanged = true)
     }
 
     suspend fun handleOnchainTransactionReorged(txid: String) {
@@ -295,6 +380,22 @@ class ActivityRepo @Inject constructor(
     }
 
     suspend fun notifyPaymentActivityChanged() = notifyActivitiesChanged()
+
+    suspend fun recordRbfBoost(
+        original: OnchainActivity,
+        replacementTxId: String,
+        feeRate: ULong,
+    ): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            coreService.activity.recordRbfBoost(
+                originalActivityId = original.id,
+                replacementTxId = replacementTxId,
+                feeRate = feeRate,
+                walletId = original.walletId,
+            )
+            notifyActivitiesChanged(tagsChanged = true)
+        }
+    }
 
     suspend fun shouldShowReceivedSheet(txid: String, value: ULong): Boolean {
         return coreService.activity.shouldShowReceivedSheet(txid, value)
@@ -389,7 +490,7 @@ class ActivityRepo @Inject constructor(
 
                 if (walletId == WalletScope.default) {
                     lightningRepo.sync().onSuccess { Logger.debug("Syncing LN node SUCCESS", context = TAG) }
-                    syncActivities().onSuccess {
+                    syncActivities(requireFresh = true).onSuccess {
                         Logger.debug(
                             "Sync success, searching again the activity with paymentHashOrTxId:'$paymentHashOrTxId'",
                             context = TAG,
@@ -504,14 +605,15 @@ class ActivityRepo @Inject constructor(
                 )
                 return@runCatching
             }
-            if (PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey)) {
-                return@runCatching
-            }
-
-            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = false)
             val updatedAt = nowTimestamp().epochSecond.toULong()
-            val updatedActivity = activity.withContact(normalizedKey, updatedAt)
-            updateActivity(updatedActivity.rawId(), updatedActivity).getOrThrow()
+            val updatedActivity = if (PubkyPublicKeyFormat.matches(activity.contact(), normalizedKey)) {
+                activity
+            } else {
+                activity.withContact(normalizedKey, updatedAt).also {
+                    updateActivity(it.rawId(), it).getOrThrow()
+                }
+            }
+            cacheStore.setActivityContactDetached(activity.rawId(), walletId, detached = false)
             updateReplacementContactIfNeeded(updatedActivity, normalizedKey, updatedAt, walletId)
         }.onFailure {
             Logger.error("Failed to set contact for payment '$forPaymentId'", it, context = TAG)
@@ -577,7 +679,7 @@ class ActivityRepo @Inject constructor(
         if (activity != null) return activity
         if (!syncLdkPayments) return null
 
-        syncActivities().getOrThrow()
+        syncActivities(requireFresh = true).getOrThrow()
         return getActivityByPaymentId(forPaymentId, walletId)
     }
 
@@ -773,7 +875,7 @@ class ActivityRepo @Inject constructor(
             val id = activity.rawId()
             if (cacheStore.data.first().isActivityDeleted(id, activity.walletId())) {
                 Logger.debug("Activity $id was deleted, skipping", context = TAG)
-                return@withContext Result.failure(AppError("Activity $id was deleted"))
+                return@withContext Result.failure(ActivityDeletedError(id))
             }
             coreService.activity.upsert(activity)
             notifyActivitiesChanged()
@@ -923,6 +1025,12 @@ class ActivityRepo @Inject constructor(
         }
     }
 
+    /** What the activity backup holds, read in one Core-queue step so no payment sync writes between its parts. */
+    suspend fun getBackupSnapshot(): Result<ActivityBackupSnapshot> = withContext(bgDispatcher) {
+        runSuspendCatching { coreService.activity.backupSnapshot() }
+            .onFailure { Logger.error("Failed to read the activity backup snapshot", it, context = TAG) }
+    }
+
     /**
      * Get all [ActivityTags] for backup.
      *
@@ -1037,17 +1145,34 @@ class ActivityRepo @Inject constructor(
      * [BackupRepo] from treating a partial restore as authoritative and rewriting a good backup with it.
      * Observers are notified whenever at least one slice was applied, and the tag signal only fires when the
      * tags slice itself was applied, so a rejected tags slice cannot mark the metadata backup as changed.
+     * A restored on-chain activity whose transaction the node sync already stored under another id (bitkit-ios keys
+     * sends by txid) replaces that row, which is deleted only after the restored one is saved and takes its tags.
      */
-    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = withContext(bgDispatcher) {
-        val activities = runSuspendCatching { coreService.activity.upsertList(payload.activities) }
+    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = restore(payload, onlyMissing = false)
+
+    private suspend fun restore(payload: ActivityBackupV1, onlyMissing: Boolean): Result<Unit> = withContext(
+        bgDispatcher
+    ) {
+        val activities = runSuspendCatching {
+            val syncedDuplicates = findSyncedOnchainDuplicates(payload.activities)
+            if (onlyMissing) {
+                coreService.activity.insertMissing(payload.activities)
+            } else {
+                coreService.activity.upsertList(payload.activities)
+            }
+            syncedDuplicates
+        }
         val activityTags = runSuspendCatching { coreService.activity.upsertTags(payload.activityTags) }
         val closedChannels = runSuspendCatching {
             coreService.activity.upsertClosedChannelList(payload.closedChannels)
         }
-        val results = listOf(
+        val results = listOfNotNull(
             "activities" to activities,
             "activityTags" to activityTags,
             "closedChannels" to closedChannels,
+            activities.getOrNull()?.let {
+                "syncedDuplicates" to runSuspendCatching { mergeSyncedOnchainDuplicates(it) }
+            },
         )
         val failures = results.mapNotNull { (slice, result) ->
             result.exceptionOrNull()?.also {
@@ -1065,6 +1190,83 @@ class ActivityRepo @Inject constructor(
             context = TAG,
         )
         return@withContext Result.success(Unit)
+    }
+
+    /**
+     * Merges [stored], an activity backup another device on the same wallet stored, without replacing anything here:
+     * activities missing here are added unless deleted here, a Lightning activity without a note takes the stored
+     * note, and the stored tags and closed channels are added to the ones here. Returns whether anything changed.
+     */
+    suspend fun mergeStoredBackup(stored: ActivityBackupV1): Result<Boolean> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val cache = cacheStore.data.first()
+            val local = getActivities().getOrThrow().associateBy { it.scopedId() }
+            // bitkit-ios keys on-chain sends by txid, so its copy of a transaction held here is left out and its tags
+            // move to the id this device uses.
+            val localByTx = local.values.filterIsInstance<Activity.Onchain>()
+                .associateBy { Triple(it.v1.walletId, it.v1.txId, it.v1.txType) }
+            val localIdByStoredId = stored.activities.filterIsInstance<Activity.Onchain>().mapNotNull { remote ->
+                val key = Triple(remote.v1.walletId, remote.v1.txId, remote.v1.txType)
+                val own = localByTx[key] ?: return@mapNotNull null
+                (remote.scopedId() to own.v1.id).takeIf { own.v1.id != remote.v1.id }
+            }.toMap()
+            val missing = stored.activities.filter {
+                it.scopedId() !in local && it.scopedId() !in localIdByStoredId &&
+                    !cache.isActivityDeleted(it.rawId(), it.walletId())
+            }
+            val notes = stored.activities.filterIsInstance<Activity.Lightning>()
+                .filter { remote ->
+                    val own = local[remote.scopedId()] as? Activity.Lightning
+                    remote.v1.message.isNotEmpty() && own != null && own.v1.message != remote.v1.message
+                }
+            val localTags = getAllActivitiesTags().getOrThrow()
+                .flatMap { entry -> entry.tags.map { Triple(entry.walletId, entry.activityId, it) } }
+                .toSet()
+            val known = local.keys + missing.map { it.scopedId() }
+            val tags = stored.activityTags.map { entry ->
+                localIdByStoredId[scopedActivityId(entry.walletId, entry.activityId)]
+                    ?.let { entry.copy(activityId = it) } ?: entry
+            }.filter { entry ->
+                scopedActivityId(entry.walletId, entry.activityId) in known &&
+                    entry.tags.any { Triple(entry.walletId, entry.activityId, it) !in localTags }
+            }
+            val localChannels = getClosedChannels().getOrThrow().map { it.channelId }.toSet()
+            val channels = stored.closedChannels.filter { it.channelId !in localChannels }
+            if (missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty()) {
+                restore(
+                    stored.copy(activities = missing, activityTags = tags, closedChannels = channels),
+                    onlyMissing = true,
+                ).getOrThrow()
+            }
+            // A payment sync can store a missing activity first, so its stored note is offered too.
+            val missingNotes = missing.filterIsInstance<Activity.Lightning>().filter { it.v1.message.isNotEmpty() }
+            val noted = (notes + missingNotes).filter {
+                coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
+            }
+            if (noted.isNotEmpty()) notifyActivitiesChanged()
+            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty()
+        }
+    }
+
+    private suspend fun findSyncedOnchainDuplicates(activities: List<Activity>): List<SyncedDuplicate> {
+        // A sync still waiting for the node has stored nothing and later finds the restored rows by txid
+        if (lightningRepo.lightningState.value.nodeLifecycleState.isRunning()) {
+            syncMutex.withLock { activeSync }?.let { withTimeoutOrNull(MS_SYNC_TIMEOUT) { it.await() } }
+        }
+        return activities.filterIsInstance<Activity.Onchain>().map { it.v1 }.mapNotNull { restored ->
+            coreService.activity.getOnchainActivityByTxId(restored.txId, restored.walletId)
+                ?.takeIf { it.id != restored.id && it.txType == restored.txType }
+                ?.let { SyncedDuplicate(synced = it, restoredId = restored.id) }
+        }
+    }
+
+    private suspend fun mergeSyncedOnchainDuplicates(duplicates: List<SyncedDuplicate>) {
+        duplicates.forEach { (synced, restoredId) ->
+            val tags = coreService.activity.tags(synced.id, synced.walletId)
+            if (tags.isNotEmpty()) coreService.activity.appendTags(restoredId, tags, synced.walletId).getOrThrow()
+            coreService.activity.delete(synced.id, synced.walletId)
+            Logger.debug("Replaced synced activity '${synced.id}' with restored '$restoredId'", context = TAG)
+        }
     }
 
     suspend fun markAllUnseenActivitiesAsSeen(startedBefore: ULong? = null): Result<Unit> = withContext(bgDispatcher) {
@@ -1142,3 +1344,13 @@ private fun OnchainActivity.toPreActivityMetadata(tags: List<String>): PreActivi
         createdAt = timestamp * SECONDS_TO_MILLIS,
     )
 }
+
+private data class SyncedDuplicate(val synced: OnchainActivity, val restoredId: String)
+
+private data class RbfPublications(
+    val generation: Long = 0,
+    val replacements: Map<String, Activity.Onchain> = emptyMap(),
+)
+
+/** The user deleted the activity, so writing it again is skipped. */
+class ActivityDeletedError(id: String) : AppError("Activity $id was deleted")

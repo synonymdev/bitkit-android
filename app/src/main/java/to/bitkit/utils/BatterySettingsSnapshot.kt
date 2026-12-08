@@ -5,6 +5,7 @@ import android.content.Context
 import android.os.Build.VERSION
 import android.os.Build.VERSION_CODES
 import kotlinx.serialization.Serializable
+import to.bitkit.ext.activityManager
 import to.bitkit.ext.powerManager
 import to.bitkit.ext.usageStatsManager
 
@@ -17,6 +18,7 @@ data class BatterySettingsSnapshot(
     val isLowPowerStandbyEnabled: Boolean?,
     val isExemptFromLowPowerStandby: Boolean?,
     val appStandbyBucket: String?,
+    val isBackgroundRestricted: Boolean? = null,
 ) {
     val logSummary: String
         get() = listOf(
@@ -27,6 +29,7 @@ data class BatterySettingsSnapshot(
             "lowPowerStandbyEnabled='${isLowPowerStandbyEnabled.logValue()}'",
             "exemptFromLowPowerStandby='${isExemptFromLowPowerStandby.logValue()}'",
             "appStandbyBucket='${appStandbyBucket.logValue()}'",
+            "backgroundRestricted='${isBackgroundRestricted.logValue()}'",
         ).joinToString()
 }
 
@@ -34,16 +37,10 @@ fun Context.batterySettingsSnapshot(): BatterySettingsSnapshot {
     val powerManager = powerManager
     return BatterySettingsSnapshot(
         isPowerSaveMode = runCatching { powerManager.isPowerSaveMode }.getOrNull(),
-        isIgnoringBatteryOptimizations = if (VERSION.SDK_INT >= VERSION_CODES.M) {
-            runCatching { powerManager.isIgnoringBatteryOptimizations(packageName) }.getOrNull()
-        } else {
-            null
-        },
-        isDeviceIdleMode = if (VERSION.SDK_INT >= VERSION_CODES.M) {
-            runCatching { powerManager.isDeviceIdleMode }.getOrNull()
-        } else {
-            null
-        },
+        isIgnoringBatteryOptimizations = runCatching {
+            powerManager.isIgnoringBatteryOptimizations(packageName)
+        }.getOrNull(),
+        isDeviceIdleMode = runCatching { powerManager.isDeviceIdleMode }.getOrNull(),
         isDeviceLightIdleMode = if (VERSION.SDK_INT >= VERSION_CODES.TIRAMISU) {
             runCatching { powerManager.isDeviceLightIdleMode }.getOrNull()
         } else {
@@ -59,11 +56,8 @@ fun Context.batterySettingsSnapshot(): BatterySettingsSnapshot {
         } else {
             null
         },
-        appStandbyBucket = if (VERSION.SDK_INT >= VERSION_CODES.P) {
-            runCatching { usageStatsManager.appStandbyBucket.toAppStandbyBucketName() }.getOrNull()
-        } else {
-            null
-        },
+        appStandbyBucket = runCatching { usageStatsManager.appStandbyBucket.toAppStandbyBucketName() }.getOrNull(),
+        isBackgroundRestricted = runCatching { activityManager.isBackgroundRestricted }.getOrNull(),
     )
 }
 

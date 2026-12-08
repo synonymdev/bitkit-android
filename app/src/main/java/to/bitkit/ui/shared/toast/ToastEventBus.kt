@@ -8,7 +8,6 @@ object ToastEventBus {
     private val _events = MutableSharedFlow<Toast>(extraBufferCapacity = 1)
     val events = _events.asSharedFlow()
 
-    @Suppress("LongParameterList")
     suspend fun send(
         type: Toast.ToastType,
         title: String,
@@ -16,9 +15,20 @@ object ToastEventBus {
         autoHide: Boolean = true,
         visibilityTime: Long = Toast.VISIBILITY_TIME_DEFAULT,
         testTag: String? = null,
+        replaceKey: String? = null,
+        interruptible: Boolean = true,
     ) {
         _events.emit(
-            Toast(type, title, description, autoHide, visibilityTime, testTag)
+            Toast(
+                type = type,
+                title = title,
+                description = description,
+                autoHide = autoHide,
+                visibilityTime = visibilityTime,
+                testTag = testTag,
+                interruptible = interruptible,
+                replaceKey = replaceKey,
+            )
         )
     }
 

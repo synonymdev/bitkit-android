@@ -1,6 +1,7 @@
 package to.bitkit.data.keychain
 
 import android.content.Context
+import androidx.annotation.VisibleForTesting
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -25,7 +26,8 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
 
-private val Context.keychainDataStore: DataStore<Preferences> by preferencesDataStore(
+@VisibleForTesting
+internal val Context.keychainDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "keychain"
 )
 
@@ -38,9 +40,45 @@ class Keychain @Inject constructor(
     companion object {
         private const val TAG = "Keychain"
         private const val CAUSE_CHAIN_DEPTH = 4
+
+        /** Marks values encrypted with the large-value key; base64 never contains ':'. */
+        internal const val LARGE_VALUE_PREFIX = "tee:"
+        internal const val LARGE_VALUE_ALIAS = "keychain_large_values"
     }
 
     private val keyStore by lazy { AndroidKeyStore(alias = "keychain") }
+
+    private val largeValueKeyStore by lazy {
+        AndroidKeyStore(alias = LARGE_VALUE_ALIAS, isStrongBoxPreferred = false, createsKeyOnInit = false)
+    }
+
+    private val largeValueKeys = setOf(
+        Key.PAYKIT_RECOVERY_BACKUP.name,
+        Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
+        Key.USDT_PENDING_BACKUP_RESTORE.name,
+    )
+
+    private fun encrypt(key: String, value: ByteArray, prefs: Preferences): String {
+        if (key !in largeValueKeys) return keyStore.encrypt(value).toBase64()
+        val canCreateKey = !hasLargeValueEntries(prefs)
+        return runCatching {
+            if (canCreateKey) largeValueKeyStore.createKeyIfMissing()
+            LARGE_VALUE_PREFIX + largeValueKeyStore.encrypt(value).toBase64()
+        }.getOrElse {
+            if (it !is Exception || it is CancellationException) throw it
+            Logger.warn("Failed to encrypt '$key' with the large-value key, using the main key", it, context = TAG)
+            keyStore.encrypt(value).toBase64()
+        }
+    }
+
+    private fun hasLargeValueEntries(prefs: Preferences): Boolean =
+        prefs.asMap().values.any { it is String && it.startsWith(LARGE_VALUE_PREFIX) }
+
+    private fun decrypt(key: String, stored: String): ByteArray {
+        if (!stored.startsWith(LARGE_VALUE_PREFIX)) return keyStore.decrypt(stored.fromBase64())
+        check(key in largeValueKeys) { "Unexpected large-value entry for '$key'" }
+        return largeValueKeyStore.decrypt(stored.removePrefix(LARGE_VALUE_PREFIX).fromBase64())
+    }
 
     @Suppress("MemberNameEqualsClassName")
     private val keychain = context.keychainDataStore
@@ -52,16 +90,22 @@ class Keychain @Inject constructor(
 
     fun loadString(key: String): String? = load(key)?.decodeToString()
 
-    @Suppress("TooGenericExceptionCaught")
-    fun load(key: String): ByteArray? {
+    fun loadString(key: String, walletIndex: Int): String? =
+        loadIndexed(key, stringPreferencesKey("${key}_$walletIndex"))?.decodeToString()
+
+    /** Reads an entry that belongs to [scope], such as one hardware wallet, whatever the current wallet index is. */
+    fun loadScopedString(key: String, scope: String): String? =
+        loadIndexed(key, scopedKey(key, scope))?.decodeToString()
+
+    fun load(key: String): ByteArray? = loadIndexed(key, key.indexed)
+
+    private fun loadIndexed(key: String, indexedKey: Preferences.Key<String>): ByteArray? {
         try {
-            return snapshot[key.indexed]?.fromBase64()?.let {
-                keyStore.decrypt(it)
-            }
+            return snapshot[indexedKey]?.let { decrypt(key, it) }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
-            emitLoadDiagnosticsOnce(key, t)
+            emitLoadDiagnosticsOnce(key, t) { indexedKey }
             throw KeychainError.FailedToLoad(key, cause = t)
         }
     }
@@ -70,12 +114,9 @@ class Keychain @Inject constructor(
         BlockingAccess().block()
 
     internal inner class BlockingAccess {
-        @Suppress("TooGenericExceptionCaught")
         fun load(key: String): ByteArray? {
             try {
-                return blockingSnapshot[key.indexedBlocking]?.fromBase64()?.let {
-                    keyStore.decrypt(it)
-                }
+                return blockingSnapshot[key.indexedBlocking]?.let { decrypt(key, it) }
             } catch (c: CancellationException) {
                 throw c
             } catch (t: Throwable) {
@@ -84,12 +125,11 @@ class Keychain @Inject constructor(
             }
         }
 
-        @Suppress("TooGenericExceptionCaught")
         fun upsert(key: String, value: ByteArray) {
             try {
-                val encryptedValue = keyStore.encrypt(value)
+                val encryptedValue = encrypt(key, value, blockingSnapshot)
                 runBlocking {
-                    keychain.edit { it[key.indexedBlocking] = encryptedValue.toBase64() }
+                    keychain.edit { it[key.indexedBlocking] = encryptedValue }
                 }
             } catch (c: CancellationException) {
                 throw c
@@ -99,7 +139,6 @@ class Keychain @Inject constructor(
             Logger.info("Upserted value for key '$key'", context = TAG)
         }
 
-        @Suppress("TooGenericExceptionCaught")
         fun delete(key: String) {
             try {
                 runBlocking {
@@ -116,13 +155,12 @@ class Keychain @Inject constructor(
 
     suspend fun saveString(key: String, value: String) = save(key, value.toByteArray())
 
-    @Suppress("TooGenericExceptionCaught", "ThrowsCount")
     suspend fun save(key: String, value: ByteArray) {
         if (exists(key)) throw KeychainError.FailedToSaveAlreadyExists(key)
 
         try {
-            val encryptedValue = keyStore.encrypt(value)
-            keychain.edit { it[key.indexed] = encryptedValue.toBase64() }
+            val encryptedValue = encrypt(key, value, keychain.data.first())
+            keychain.edit { it[key.indexed] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -131,11 +169,18 @@ class Keychain @Inject constructor(
         Logger.info("Saved value for key '$key'", context = TAG)
     }
 
-    @Suppress("TooGenericExceptionCaught")
-    suspend fun upsertString(key: String, value: String) {
+    suspend fun upsertString(key: String, value: String) = upsertIndexed(key, value, key.indexed)
+
+    suspend fun upsertString(key: String, value: String, walletIndex: Int) =
+        upsertIndexed(key, value, stringPreferencesKey("${key}_$walletIndex"))
+
+    suspend fun upsertScopedString(key: String, value: String, scope: String) =
+        upsertIndexed(key, value, scopedKey(key, scope))
+
+    private suspend fun upsertIndexed(key: String, value: String, indexedKey: Preferences.Key<String>) {
         try {
-            val encryptedValue = keyStore.encrypt(value.toByteArray())
-            keychain.edit { it[key.indexed] = encryptedValue.toBase64() }
+            val encryptedValue = encrypt(key, value.toByteArray(), keychain.data.first())
+            keychain.edit { it[indexedKey] = encryptedValue }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -144,10 +189,17 @@ class Keychain @Inject constructor(
         Logger.info("Upserted value for key '$key'", context = TAG)
     }
 
-    @Suppress("TooGenericExceptionCaught")
-    suspend fun delete(key: String) {
+    suspend fun delete(key: String) = deleteIndexed(key, key.indexed)
+
+    suspend fun delete(key: String, walletIndex: Int) = deleteIndexed(key, stringPreferencesKey("${key}_$walletIndex"))
+
+    suspend fun deleteScoped(key: String, scope: String) = deleteIndexed(key, scopedKey(key, scope))
+
+    private fun scopedKey(key: String, scope: String) = stringPreferencesKey("${key}_$scope")
+
+    private suspend fun deleteIndexed(key: String, indexedKey: Preferences.Key<String>) {
         try {
-            keychain.edit { it.remove(key.indexed) }
+            keychain.edit { it.remove(indexedKey) }
         } catch (c: CancellationException) {
             throw c
         } catch (t: Throwable) {
@@ -164,6 +216,7 @@ class Keychain @Inject constructor(
         val keys = snapshot.asMap().keys
         keychain.edit { it.clear() }
         keyStore.resetEncryptionKey()
+        largeValueKeyStore.deleteKey()
         val count = keys.size
 
         Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)
@@ -198,11 +251,18 @@ class Keychain @Inject constructor(
             .map { string -> string?.toIntOrNull() }
     }
 
-    private fun emitLoadDiagnosticsOnce(key: String, cause: Throwable) {
+    private fun emitLoadDiagnosticsOnce(
+        key: String,
+        cause: Throwable,
+        preferenceKey: () -> Preferences.Key<String> = { key.indexed },
+    ) {
         if (!loadDiagnosticsEmitted.add(key)) return
 
-        val aliasPresent = probe { keyStore.containsAlias() }
-        val entryPresent = probe { snapshot.contains(key.indexed) }
+        val aliasPresent = probe {
+            val isLargeValue = snapshot[preferenceKey()]?.startsWith(LARGE_VALUE_PREFIX) == true
+            if (isLargeValue) AndroidKeyStore.containsAlias(LARGE_VALUE_ALIAS) else keyStore.containsAlias()
+        }
+        val entryPresent = probe { snapshot.contains(preferenceKey()) }
         val walletIndex = probe {
             runBlocking { db.configDao().getAll().first() }.firstOrNull()?.walletIndex ?: 0L
         }
@@ -226,7 +286,6 @@ class Keychain @Inject constructor(
 
     enum class Key {
         PUSH_NOTIFICATION_TOKEN,
-        PUSH_NOTIFICATION_PRIVATE_KEY,
         BIP39_MNEMONIC,
         BIP39_PASSPHRASE,
         PIN,
@@ -235,11 +294,20 @@ class Keychain @Inject constructor(
         PAYKIT_KEY_GENERATION,
         PAYKIT_RECOVERY_BACKUP,
         PAYKIT_PENDING_BACKUP_RESTORE,
+        PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE,
+        USDT_PENDING_BACKUP_RESTORE,
         PAYKIT_PENDING_PAYMENT_PROOFS,
+        ONCHAIN_SEND_ATTEMPT,
         PAYKIT_ACCEPTED_PAYMENT_REQUESTS,
+        PAYKIT_USDT_PAYMENTS,
         PAYKIT_PRESENTED_PAYMENT_REQUESTS,
+        PAYKIT_ALLOWANCE_STATE,
+        PAYKIT_ALLOWANCE_RESTORE_PAUSE,
         PUBKY_SECRET_KEY,
         SHARED_PUBKY_SOURCE,
+        HW_RETAINED_SEND,
+        WAKE_CREDENTIALS,
+        WAKE_REGISTRATION,
     }
 }
 

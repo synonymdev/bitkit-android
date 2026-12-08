@@ -20,13 +20,13 @@
       Verify no hardware wallet tile is shown beneath the SAVINGS and SPENDING tiles
     </action>
     <action>
-      Scroll the suggestion cards horizontally until a card titled "Hardware" with the text "Connect device" is visible
+      Scroll the home screen until a card titled "Hardware" with the text "Connect device" is visible, and verify by screenshot that its artwork shows the angled Trezor Safe 7 (touchscreen device) with a blank screen, not the Trezor Model One
     </action>
     <action>
       Tap the "Hardware" suggestion card
     </action>
     <action>
-      Verify a bottom sheet opens titled "Hardware Wallet" (testTag "HardwareWalletIntroScreen") showing hardware device illustrations
+      Verify a bottom sheet opens titled "Hardware Wallet" (testTag "HardwareWalletIntroScreen") showing hardware device illustrations, and verify by screenshot that the illustration is a fan of four devices (a Passport and a Ledger blurred behind, a Jade tilted 45 degrees counter-clockwise, a Trezor in front) centred above the header, with none cut off
     </action>
     <action>
       Verify the headline reads "Add your hardware wallet" with the words "hardware wallet" in blue
@@ -38,7 +38,7 @@
       If Android shows a Nearby devices/Bluetooth permission prompt or Bluetooth enable prompt, allow it and continue waiting on the Searching step
     </action>
     <action>
-      Verify the sheet advances to the "Found Device" step (testTag "HardwareWalletFoundScreen") within 15 seconds, headed "Found Trezor" with a "Connect" button
+      Verify the sheet advances to the "Found Device" step (testTag "HardwareWalletFoundScreen") within 15 seconds, headed "Found Trezor" with a "Connect" button, and verify by screenshot that the device artwork is the angled Trezor Safe 7 with a blank screen
     </action>
     <action>
       Tap the "Connect" button (testTag "HardwareWalletFoundConnect")

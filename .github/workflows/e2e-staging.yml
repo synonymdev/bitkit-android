@@ -59,10 +59,9 @@ jobs:
           CHATWOOT_API: ${{ secrets.CHATWOOT_API }}
           E2E: true
           E2E_BACKEND: network
-          GEO: false
           TREZOR_BRIDGE: true
           TREZOR_BRIDGE_URL: http://10.0.2.2:21325
-        run: ./gradlew assembleDevDebug
+        run: ./gradlew :app:assembleDevDebug
 
       - name: Rename APK
         run: |
@@ -90,10 +89,8 @@ jobs:
       fail-fast: false
       matrix:
         shard:
-          - { name: multi_address, grep: "@multi_address_staging" }
           - { name: pubky_paykit, grep: "@pubky_staging" }
           - { name: hardware_wallet, grep: "@hardware_wallet" }
-          - { name: transfer, grep: "@transfer_staging" }
 
     name: e2e-tests-staging - ${{ matrix.shard.name }}
 
@@ -158,7 +155,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-node-${{ hashFiles('**/package-lock.json') }}
+          key: ${{ runner.os }}-node-${{ hashFiles('bitkit-e2e-tests/package-lock.json') }}
           restore-keys: |
             ${{ runner.os }}-node-
 
@@ -170,8 +167,15 @@ jobs:
         if: matrix.shard.name == 'hardware_wallet'
         working-directory: bitkit-e2e-tests
         run: |
-          cd docker
-          docker compose --profile trezor pull --quiet trezor-user-env
+          if [[ -x ./scripts/local-backend ]]; then
+            ./scripts/local-backend prepare
+            export BITKIT_LOCAL_BACKEND_ROOT="$(./scripts/local-backend path)"
+            ./scripts/trezor-emulator pull
+            printf 'BITKIT_LOCAL_BACKEND_ROOT=%s\n' "$BITKIT_LOCAL_BACKEND_ROOT" >> "$GITHUB_ENV"
+          else
+            cd docker
+            docker compose --profile trezor pull --quiet trezor-user-env
+          fi
 
       - name: Run E2E Tests 1 (${{ matrix.shard.name }})
         continue-on-error: true
@@ -187,6 +191,7 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 1
 
@@ -205,6 +210,7 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 2
 
@@ -222,15 +228,18 @@ jobs:
           script: cd bitkit-e2e-tests && ./ci_run_android.sh --mochaOpts.grep "${{ matrix.shard.grep }}"
         env:
           BACKEND: regtest
+          BLOCKTANK_REGTEST_AUTH: ${{ secrets.BLOCKTANK_REGTEST_AUTH }}
           RECORD_VIDEO: true
           ATTEMPT: 3
 
       - name: Upload E2E Artifacts (${{ matrix.shard.name }})
-        if: failure()
+        # Preserve failed-attempt evidence even when a retry passes.
+        if: always()
         uses: actions/upload-artifact@v7
         with:
           name: e2e-artifacts-staging_${{ matrix.shard.name }}_${{ github.run_number }}
           path: bitkit-e2e-tests/artifacts/
+          retention-days: 7
 
       - name: Dump docker logs on failure (${{ matrix.shard.name }})
         if: failure()

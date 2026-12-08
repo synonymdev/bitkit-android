@@ -16,7 +16,6 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
-import org.mockito.kotlin.wheneverBlocking
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.entities.TransferEntity
@@ -24,8 +23,14 @@ import to.bitkit.models.TransferType
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
+import to.bitkit.repositories.SparkExitFixtures
+import to.bitkit.repositories.SparkExitRepo
+import to.bitkit.repositories.SparkExitState
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.idleSparkRepo
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
@@ -35,6 +40,9 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     private val transferRepo: TransferRepo = mock()
     private val settingsStore: SettingsStore = mock()
     private val hwWalletRepo: HwWalletRepo = mock()
+    private val sparkRepo: SparkRepo = idleSparkRepo()
+    private val sparkExitState = MutableStateFlow(SparkExitState())
+    private val sparkExitRepo = mock<SparkExitRepo> { on { state } doReturn sparkExitState }
 
     private lateinit var sut: DeriveBalanceStateUseCase
 
@@ -45,13 +53,14 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
             whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
             whenever(hwWalletRepo.wallets).thenReturn(MutableStateFlow(persistentListOf()))
-            wheneverBlocking { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
-            wheneverBlocking { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
+            whenever { lightningRepo.listSpendableOutputs() }.thenReturn(Result.success(emptyList()))
+            whenever { lightningRepo.getChannelFundableBalance() }.thenReturn(0uL)
+            whenever(transferRepo.isCloseReplaced(any())).thenReturn(false)
             whenever(transferRepo.resolveChannelIdForTransfer(any(), any())).thenAnswer { invocation ->
                 val transfer = invocation.getArgument<TransferEntity>(0)
                 transfer.channelId
             }
-            wheneverBlocking {
+            whenever {
                 lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
             }.thenReturn(Result.success(1000uL))
         }
@@ -61,41 +70,71 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             transferRepo = transferRepo,
             settingsStore = settingsStore,
             hwWalletRepo = hwWalletRepo,
+            sparkRepo = sparkRepo,
+            sparkExitRepo = sparkExitRepo,
         )
     }
 
     @Test
-    fun `should calculate LSP order transfer to spending using transfer amount`() = test {
-        val balance = newBalanceDetails()
-        val amountSats = 50_000uL
-        val transfers = listOf(
-            newTransferEntity(
-                type = TransferType.TO_SPENDING,
-                amountSats = amountSats.toLong(),
-                lspOrderId = "lsp-order-id",
-                channelId = null
-            )
-        )
-
+    fun `should add Spark balance to spending and pending deposits to transfer`() = test {
+        newBalanceDetails()
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(transferRepo.activeTransfers).thenReturn(flowOf(transfers))
-
-        val result = sut()
-
-        assertTrue(result.isSuccess)
-        val balanceState = result.getOrThrow()
-        assertEquals(amountSats, balanceState.balanceInTransferToSpending)
-        assertEquals(
-            balance.totalOnchainBalanceSats,
-            balanceState.totalOnchainSats,
-            "Onchain balance unchanged - LDK already reflects sent payment to LSP"
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 30_000uL, pendingDepositSats = 20_000uL)),
         )
-        assertEquals(
-            balance.totalLightningBalanceSats,
-            balanceState.totalLightningSats,
-            "Lightning balance unchanged - channel not open yet"
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(80_000uL, balanceState.totalLightningSats)
+        // Spark keeps 0.25% of a send as its fee, so the most it can send leaves room for it.
+        assertEquals(29_925uL, balanceState.maxSendLightningSats)
+        assertEquals(20_000uL, balanceState.balanceInTransferToSpending)
+    }
+
+    @Test
+    fun `should count a spark exit's value still on its way and spark's value outside it`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 130_000uL, isExiting = true)),
         )
-        assertEquals(200_000uL, balanceState.totalSats)
+        val transfer = newTransferEntity(type = TransferType.SPARK_EXIT, amountSats = 120_000L).copy(id = "exit-1")
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        // Expects 120,000 back, 20,000 of it the first fee funding, of which 5,000 reached the address so far.
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record().copy(
+                transferId = "exit-1",
+                expectedSats = 120_000uL,
+                leafTotalSats = 100_000uL,
+            ),
+            fundingSeenSats = 5_000uL,
+            sparkBalanceSats = 130_000uL,
+        )
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(105_000uL, balanceState.balanceInTransferToSavings)
+        // Lightning's 50,000 plus the 30,000 Spark holds beyond the exit's leaves.
+        assertEquals(80_000uL, balanceState.totalLightningSats)
+    }
+
+    @Test
+    fun `spending keeps what stays on spark once the exit's published leaves left its balance`() = test {
+        newBalanceDetails()
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        // The hosted-regtest run: 14,167 sats stay on Spark, the exit's 100,000 sats of leaves are published.
+        whenever(sparkRepo.state).thenReturn(
+            MutableStateFlow(SparkState(isReady = true, balanceSats = 14_167uL, isExiting = true)),
+        )
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
+        sparkExitState.value = SparkExitState(
+            record = SparkExitFixtures.record().copy(leafTotalSats = 100_000uL, outsideSats = 14_167uL),
+            sparkBalanceSats = 14_167uL,
+        )
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(64_167uL, balanceState.totalLightningSats)
     }
 
     @Test
@@ -114,7 +153,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-        wheneverBlocking {
+        whenever {
             lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         }.thenReturn(Result.success(fee))
 
@@ -140,7 +179,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(emptyList()))
-        wheneverBlocking {
+        whenever {
             lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         }.thenReturn(Result.failure(Exception("Fee estimation failed")))
 
@@ -178,7 +217,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val channelBalance = newChannelBalance(channelId, amountSats)
 
         val balance = newBalanceDetails().copy(lightningBalances = listOf(channelBalance))
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
 
         val channel = mock<ChannelDetails> {
             on { this.channelId } doReturn channelId
@@ -213,39 +252,6 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             "Lightning balance reduced - pending channel not ready"
         )
         assertEquals(150_000uL, balanceState.totalSats)
-    }
-
-    @Test
-    fun `should subtract LSP funding transaction while onchain balance has not synced`() = test {
-        val initialOnchainSats = 86_901uL
-        val transferSats = 20_212uL
-        val txTotalSats = 25_809uL
-        val balance = newBalanceDetails().copy(
-            totalOnchainBalanceSats = initialOnchainSats,
-            totalLightningBalanceSats = 0uL,
-        )
-        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
-        val transfers = listOf(
-            newTransferEntity(
-                type = TransferType.TO_SPENDING,
-                amountSats = transferSats.toLong(),
-                fundingTxId = "funding-tx-id",
-                lspOrderId = "lsp-order-id",
-                txTotalSats = txTotalSats.toLong(),
-                preTransferOnchainSats = initialOnchainSats.toLong(),
-            )
-        )
-
-        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        whenever(transferRepo.activeTransfers).thenReturn(flowOf(transfers))
-
-        val result = sut()
-
-        assertTrue(result.isSuccess)
-        val balanceState = result.getOrThrow()
-        assertEquals(61_092uL, balanceState.totalOnchainSats)
-        assertEquals(transferSats, balanceState.balanceInTransferToSpending)
-        assertEquals(81_304uL, balanceState.totalSats)
     }
 
     @Test
@@ -368,7 +374,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val closingChannelBalance = newClosingChannelBalance(channelId, amountSats)
 
         val balance = newBalanceDetails().copy(lightningBalances = listOf(closingChannelBalance))
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
 
         val transfers = listOf(
             newTransferEntity(
@@ -381,7 +387,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(transfers))
-        wheneverBlocking { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenReturn(channelId)
+        whenever { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenReturn(channelId)
 
         val result = sut()
 
@@ -410,7 +416,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             lightningBalances = listOf(closingChannelBalance),
             totalLightningBalanceSats = amountSats,
         )
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
 
         val transfers = listOf(
             newTransferEntity(
@@ -423,7 +429,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(transfers))
-        wheneverBlocking { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenReturn(channelId)
+        whenever { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenReturn(channelId)
 
         val result = sut()
 
@@ -435,6 +441,47 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
             balanceState.totalLightningSats,
             "Lightning balance reduced - coop close balance subtracted"
         )
+    }
+
+    @Test
+    fun `should keep a force close's claim in transfer when it replaced the coop close`() = test {
+        // The regtest run: the force commitment replaced the 99,724-sat coop close and leaves 99,056 sats to claim.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val balance = newBalanceDetails().copy(
+            totalOnchainBalanceSats = 299_844uL,
+            lightningBalances = listOf(newChannelBalance(channelId, claimSats)),
+            totalLightningBalanceSats = claimSats,
+        )
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+        whenever(transferRepo.isCloseReplaced(channelId)).thenReturn(true)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
+        assertEquals(299_844uL + claimSats, balanceState.totalSats)
+    }
+
+    @Test
+    fun `should keep a confirmed force close's claim in transfer under a coop close transfer`() = test {
+        // The wallet never saw the coop close, so no receipt marks it replaced; LDK's source does.
+        val channelId = "closing-channel-id"
+        val claimSats = 99_056uL
+        val claim = newClosingChannelBalance(channelId, claimSats, BalanceSource.COUNTERPARTY_FORCE_CLOSED)
+        val balance = newBalanceDetails().copy(lightningBalances = listOf(claim), totalLightningBalanceSats = claimSats)
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        val transfer = newTransferEntity(type = TransferType.COOP_CLOSE, amountSats = 99_724L, channelId = channelId)
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(listOf(transfer)))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(claimSats, balanceState.balanceInTransferToSavings)
+        assertEquals(0uL, balanceState.totalLightningSats)
     }
 
     @Test
@@ -500,7 +547,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     @Test
     fun `should calculate zero max send onchain when spendable balance is zero`() = test {
         val balance = newBalanceDetails().copy(totalOnchainBalanceSats = 50_000u)
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
 
         val result = sut()
@@ -518,9 +565,9 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         val balance = newBalanceDetails().copy(spendableOnchainBalanceSats = spendableAmount)
 
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        wheneverBlocking {
+        whenever {
             lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         }.thenReturn(Result.success(feeAmount))
 
@@ -541,7 +588,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        wheneverBlocking {
+        whenever {
             lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         }.thenReturn(Result.failure(Exception("Fee estimation failed")))
 
@@ -559,9 +606,9 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
 
         val balance = newBalanceDetails().copy(spendableOnchainBalanceSats = spendableAmount)
 
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
-        wheneverBlocking {
+        whenever {
             lightningRepo.estimateSendAllFee(anyOrNull(), anyOrNull(), anyOrNull())
         }.thenReturn(Result.success(excessiveFee))
 
@@ -585,7 +632,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
                 newClosingChannelBalance(savingsChannelId, toSavings)
             ),
         )
-        wheneverBlocking { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
+        whenever { lightningRepo.getBalancesAsync() }.thenReturn(Result.success(balance))
         val spendingChannel = mock<ChannelDetails> {
             on { channelId } doReturn spendingChannelId
             on { isChannelReady } doReturn false
@@ -606,7 +653,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         )
         whenever(lightningRepo.getChannels()).thenReturn(listOf(spendingChannel))
         whenever(transferRepo.activeTransfers).thenReturn(flowOf(transfers))
-        wheneverBlocking { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenAnswer { invocation ->
+        whenever { transferRepo.resolveChannelIdForTransfer(any(), any()) }.thenAnswer { invocation ->
             val transfer = invocation.getArgument<TransferEntity>(0)
             transfer.channelId
         }

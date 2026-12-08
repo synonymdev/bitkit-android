@@ -19,6 +19,15 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.CAMERA" />
+
+    <!-- NFC payments: reading payment tags and offering the Receive request as a tag -->
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature
+        android:name="android.hardware.nfc"
+        android:required="false" />
+    <uses-feature
+        android:name="android.hardware.nfc.hce"
+        android:required="false" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission
         android:name="android.permission.FOREGROUND_SERVICE"
@@ -32,8 +41,11 @@
 
     <!-- Bluetooth permissions for hardware wallets (Trezor Safe 7, Blockstream Jade) on Android 12+ -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <!-- Nearby payments: advertising the Receive request to nearby Bitkit wallets -->
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />
     <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
-        android:usesPermissionFlags="neverForLocation" />
+        android:usesPermissionFlags="neverForLocation"
+        tools:targetApi="s" />
 
     <!-- Bluetooth permissions (legacy, Android 11 and below) -->
     <uses-permission android:name="android.permission.BLUETOOTH"
@@ -71,6 +83,36 @@
             android:exported="false" />
 
         <service
+            android:name=".androidServices.NdefTagService"
+            android:exported="true"
+            android:permission="android.permission.BIND_NFC_SERVICE">
+            <intent-filter>
+                <action android:name="android.nfc.cardemulation.action.HOST_APDU_SERVICE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.nfc.cardemulation.host_apdu_service"
+                android:resource="@xml/ndef_tag_service" />
+        </service>
+
+        <!--
+            Receives the paired watch's messages and state over the Wear Data Layer, also while the app is closed.
+            Play services binds it, so it is exported; everything it receives is authenticated by the link itself.
+        -->
+        <service
+            android:name=".watch.WatchLinkListenerService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
+                <action android:name="com.google.android.gms.wearable.DATA_CHANGED" />
+
+                <data
+                    android:host="*"
+                    android:pathPrefix="/bitkit/v1"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
+
+        <service
             android:name="androidx.appcompat.app.AppLocalesMetadataHolderService"
             android:enabled="false"
             android:exported="false">
@@ -84,6 +126,7 @@
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="portrait"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi"
             android:theme="@style/Theme.App.Splash"
             android:windowSoftInputMode="adjustResize|stateHidden">
             <intent-filter>
@@ -116,6 +159,7 @@
                 <data android:scheme="slash" />
                 <data android:scheme="slashauth" />
                 <data android:scheme="bitcoin" />
+                <data android:scheme="ethereum" />
                 <data
                     android:scheme="BITCOIN"
                     tools:ignore="AppLinkUrlError" />
@@ -139,6 +183,7 @@
                 <data android:scheme="slash" />
                 <data android:scheme="slashauth" />
                 <data android:scheme="bitcoin" />
+                <data android:scheme="ethereum" />
                 <data
                     android:scheme="BITCOIN"
                     tools:ignore="AppLinkUrlError" />
@@ -224,6 +269,15 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name=".repositories.SparkExitReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
@@ -270,6 +324,7 @@
             android:exported="true"
             android:excludeFromRecents="true"
             android:screenOrientation="portrait"
+            tools:ignore="LockedOrientationActivity,DiscouragedApi"
             android:taskAffinity=""
             android:theme="@style/Theme.App">
             <intent-filter>

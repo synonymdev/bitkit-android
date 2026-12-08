@@ -27,7 +27,6 @@ import to.bitkit.ui.theme.Colors
 const val SHEET_INTRO_IMAGE_WIDTH_FRACTION = 0.8f
 
 @Composable
-@Suppress("LongParameterList")
 fun SheetIntro(
     navTitle: String,
     title: AnnotatedString,
@@ -39,6 +38,7 @@ fun SheetIntro(
     continueLoading: Boolean = false,
     cancelText: String? = null,
     onCancel: (() -> Unit)? = null,
+    onBack: (() -> Unit)? = null,
     testTag: String = "SheetIntro",
     cancelTestTag: String = "${testTag}Cancel",
     continueTestTag: String = "${testTag}Continue",
@@ -50,7 +50,7 @@ fun SheetIntro(
             .navigationBarsPadding()
             .testTag(testTag)
     ) {
-        SheetTopBar(navTitle)
+        SheetTopBar(navTitle, onBack = onBack)
 
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
@@ -102,7 +102,6 @@ fun SheetIntro(
 }
 
 @Composable
-@Suppress("LongParameterList")
 private fun SheetIntroButtons(
     continueText: String,
     onContinue: () -> Unit,

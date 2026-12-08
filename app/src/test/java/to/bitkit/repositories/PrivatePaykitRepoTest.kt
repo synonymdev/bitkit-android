@@ -4,14 +4,19 @@ import android.app.Activity
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.Scanner
+import com.synonym.bitkitcore.UsdtPaymentRequest
+import com.synonym.bitkitcore.usdtParsePaymentRequest
 import com.synonym.paykit.ContactRecord
 import com.synonym.paykit.IdentityStatus
 import com.synonym.paykit.LinkedPeerHandshakeReport
 import com.synonym.paykit.LinkedPeerRecord
 import com.synonym.paykit.LinkedPeerState
 import com.synonym.paykit.OutboundPrivateSendReport
+import com.synonym.paykit.PaykitAppRegistry
 import com.synonym.paykit.PaykitException
+import com.synonym.paykit.PaykitSdk
 import com.synonym.paykit.PaymentRequestLifecycleState
+import com.synonym.paykit.PrivateMessageSchedulingSnapshot
 import com.synonym.paykit.PrivatePaymentListDeliveryFailure
 import com.synonym.paykit.PrivatePaymentListDeliveryReport
 import com.synonym.paykit.PrivatePaymentListReservationUpdateInput
@@ -37,11 +42,13 @@ import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
+import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeast
 import org.mockito.kotlin.clearInvocations
+import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -50,6 +57,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.verifyNoInteractions
+import org.mockito.kotlin.verifyNoMoreInteractions
 import org.mockito.kotlin.whenever
 import to.bitkit.App
 import to.bitkit.CurrentActivity
@@ -58,11 +66,16 @@ import to.bitkit.data.PrivatePaykitCacheStore
 import to.bitkit.data.PrivatePaykitContactCacheData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.UsdtPreference
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitPreparedPrivateContactPayment
 import to.bitkit.services.PaykitPrivateContactPaymentResolution
 import to.bitkit.services.PaykitResolvedPaymentEndpoint
+import to.bitkit.services.PaykitSdkBackupExport
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyService
@@ -80,7 +93,6 @@ import kotlin.time.ExperimentalTime
 import kotlin.time.Instant
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
-@Suppress("LargeClass")
 class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     companion object {
         private const val CONTACT_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
@@ -92,6 +104,8 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         private const val SERVER_PRIVATE_BOLT11 = "lnbcrt1serverprivate"
         private const val PRIVATE_BOLT11_EXPIRY_SECONDS = 86_400u
         private const val NOW_SECONDS = 1_700_000_000L
+        private val PAYEE_NODE_ID = ByteArray(33) { 2 }
+        private val PAYEE_NODE_ID_HEX = "02".repeat(33)
     }
 
     private val paykitSdkService = mock<PaykitSdkService>()
@@ -100,14 +114,18 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private val settingsStore = mock<SettingsStore>()
     private val addressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val lightningRepo = mock<LightningRepo>()
+    private val sparkRepo = mock<SparkRepo>()
     private val walletRepo = mock<WalletRepo>()
     private val publicPaykitRepo = mock<PublicPaykitRepo>()
     private val paymentRequestRepo = mock<PaykitPaymentRequestRepo>()
     private val coreService = mock<CoreService>()
+    private val usdtRepo = mock<UsdtRepo> {
+        on { state }.thenReturn(MutableStateFlow(UsdtWalletState()))
+    }
     private val clock = mock<Clock>()
 
     private val cacheData = MutableStateFlow(PrivatePaykitCacheData())
-    private val settingsData = MutableStateFlow(SettingsData())
+    private val settingsData = MutableStateFlow(SettingsData(publicPaykitUsdtEnabled = false))
     private val lightningState = MutableStateFlow(
         LightningState(nodeLifecycleState = NodeLifecycleState.Running),
     )
@@ -117,7 +135,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Before
     fun setUp() = test {
         cacheData.value = PrivatePaykitCacheData()
-        settingsData.value = SettingsData()
+        settingsData.value = SettingsData(publicPaykitUsdtEnabled = false)
 
         whenever(cacheStore.data).thenReturn(cacheData)
         whenever { cacheStore.update(any()) }.thenAnswer {
@@ -128,6 +146,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             cacheData.value = PrivatePaykitCacheData()
         }
         whenever(settingsStore.data).thenReturn(settingsData)
+        whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.update(any())).thenAnswer {
             val transform = it.getArgument<(SettingsData) -> SettingsData>(0)
             settingsData.value = transform(settingsData.value)
@@ -145,7 +164,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             .thenReturn(Result.success(PRIVATE_ADDRESS))
         whenever { paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any()) }
             .thenReturn(privateListDeliveryReport(queuedCounterparties = listOf(CONTACT_KEY)))
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any(), any())).doSuspendableAnswer {
+            paykitSdkService.syncPrivatePaymentListsWithReservations(it.getArgument(0), it.getArgument(1))
+        }
         whenever { paykitSdkService.linkedPeers() }.thenReturn(emptyList())
+        whenever { paykitSdkService.hasPaykitNoiseKeyAuthorization(any()) }.thenReturn(true)
         whenever { paykitSdkService.ensureLinkWithPeer(any(), any(), eq(Priority.Ordered)) }.thenAnswer {
             LinkedPeerHandshakeReport(it.getArgument(0), LinkedPeerState.LINKED, 1uL, null)
         }
@@ -155,6 +178,13 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(paykitSdkService.pendingOutboundPrivateCounterparties(any())).doSuspendableAnswer {
             paykitSdkService.pendingOutboundPrivateCounterparties()
         }
+        doSuspendableAnswer {
+            val priority = it.getArgument<Priority>(0)
+            PrivateMessageSchedulingSnapshot(
+                paykitSdkService.linkedPeers(priority),
+                paykitSdkService.pendingOutboundPrivateCounterparties(priority),
+            )
+        }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
         whenever(paykitSdkService.processOutboundPrivateMessages(any(), any())).doSuspendableAnswer {
             paykitSdkService.processOutboundPrivateMessages(it.getArgument(0))
         }
@@ -167,10 +197,17 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever { publicPaykitRepo.beginPayment(any()) }
             .thenReturn(Result.success(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic")))
         whenever { publicPaykitRepo.payableEndpoints(any()) }.thenAnswer { it.getArgument<List<Endpoint>>(0) }
-        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever { publicPaykitRepo.syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }.thenReturn(Result.success(Unit))
         whenever { paymentRequestRepo.refreshEligibleTarget(any()) }
             .thenReturn(Result.success(PaykitPaymentRequestTargetCheck(null, isComplete = true)))
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever { sparkRepo.receivedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever { sparkRepo.attemptedLightningPaymentHashes() }.thenReturn(emptySet())
+        whenever(coreService.getAddressUsage(any())).doSuspendableAnswer {
+            it.getArgument<Collection<String>>(0).associateWith { address ->
+                Result.success(coreService.isAddressUsed(address))
+            }
+        }
 
         PublicPaykitRepo.lightningRouteHintsValidator = { true }
         App.currentActivity = CurrentActivity().also { it.onActivityStarted(mock<Activity>()) }
@@ -309,13 +346,21 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `enabling sharing reschedules current contacts after pending cleanup skipped preparation`() = test {
-        settingsData.update { SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false) }
+        settingsData.update {
+            SettingsData(
+                sharesPrivatePaykitEndpoints = true,
+                publicPaykitLightningEnabled = false,
+                publicPaykitUsdtEnabled = false
+            )
+        }
         cacheData.update {
             it.copy(cleanupPending = true, contacts = mapOf(CONTACT_KEY to cachedPublishedContact()))
         }
         sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
         runCurrent()
-        verifyNoInteractions(paykitSdkService, addressReservationRepo)
+        verify(paykitSdkService).checkRefreshAdmission(Priority.Background)
+        verifyNoMoreInteractions(paykitSdkService)
+        verifyNoInteractions(addressReservationRepo)
 
         val updateStarted = CompletableDeferred<Unit>()
         val resumeUpdate = CompletableDeferred<Unit>()
@@ -348,7 +393,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `handleOnchainActivity skips SDK access when publication is locally unnecessary`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         sut.prepareSavedContacts(listOf(CONTACT_KEY)).getOrThrow()
         clearInvocations(paykitSdkService, pubkyService)
 
@@ -386,8 +435,86 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `private publication refreshes Bitcoin during USDT failure and retries USDT`() = test {
+        settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = true,
+            usdtPreference = UsdtPreference.ENABLED,
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitOnchainEnabled = true,
+        )
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
+        sut.setContactPreparationActive(false)
+        UsdtEndpointTestWallet(testDispatcher).use { wallet ->
+            whenever(usdtRepo.paymentEndpoint()).doSuspendableAnswer { wallet.repo.paymentEndpoint() }
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            wallet.available = true
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            wallet.derivationAvailable = false
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+
+            wallet.passphrase = "other wallet"
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            wallet.derivationAvailable = true
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            settingsData.value = settingsData.value.copy(publicPaykitUsdtEnabled = false)
+            wallet.available = false
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            val updates = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+            verify(paykitSdkService, times(6)).syncPrivatePaymentListsWithReservations(updates.capture(), eq(false))
+            val reservations = updates.allValues.map { it.single().reservations }
+            assertEquals(
+                listOf(
+                    null,
+                    UsdtEndpointTestWallet.ADDRESS,
+                    UsdtEndpointTestWallet.ADDRESS,
+                    null,
+                    UsdtEndpointTestWallet.OTHER_ADDRESS,
+                    null,
+                ),
+                reservations.map { list ->
+                    list.firstOrNull { it.identifier == MethodId.UsdtArbitrum.rawValue }
+                        ?.payload?.let(PaykitUsdt::address)
+                },
+            )
+            assertTrue(reservations.all { list -> list.any { it.identifier == MethodId.P2wpkh.rawValue } })
+        }
+        settingsData.value = settingsData.value.copy(publicPaykitUsdtEnabled = true)
+        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(CancellationException()))
+        assertFailsWith<CancellationException> {
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true)
+        }
+    }
+
+    @Test
+    fun `private expired Lightning invoice renews while USDT preparation fails`() = test {
+        sut.setContactPreparationActive(false)
+        preparePrivateLightningContact()
+        settingsData.value = settingsData.value.copy(
+            publicPaykitUsdtEnabled = true, usdtPreference = UsdtPreference.ENABLED,
+        )
+        whenever(usdtRepo.paymentEndpoint()).thenReturn(Result.failure(AppError("USDT unavailable")))
+        whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
+            Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9)).copy(isExpired = true))
+        )
+        val renewed = "lnbcrt1renewed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(renewed))
+        whenever(coreService.decode(renewed))
+            .thenReturn(Scanner.Lightning(lightningInvoice(renewed, byteArrayOf(8, 8, 8))))
+        sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+        val updates = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService, times(2)).syncPrivatePaymentListsWithReservations(updates.capture(), eq(false))
+        val reservation = updates.secondValue.single().reservations.single()
+        assertEquals(MethodId.Bolt11.rawValue, reservation.identifier)
+        assertEquals(PublicPaykitRepo.serializePayload(renewed), reservation.payload)
+        verify(lightningRepo, times(2)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+    }
+
+    @Test
     fun `prepareSavedContacts publishes private reservations through SDK`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -449,7 +576,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `prepareSavedContacts propagates identity errors and cancellation`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         val failures = listOf(AppError("Identity unavailable"), CancellationException("Cancelled"))
         var failure: Throwable = failures.first()
         whenever(paykitSdkService.identityStatus()).thenAnswer { throw failure }
@@ -469,7 +600,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `publication checks identity capability and settings after identity lookup`() = test {
         for (unavailable in listOf("identity", "capability", "sharing", "cleanup")) {
-            settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+            settingsData.value = SettingsData(
+                sharesPrivatePaykitEndpoints = true,
+                publicPaykitLightningEnabled = false,
+                publicPaykitUsdtEnabled = false,
+            )
             cacheData.value = PrivatePaykitCacheData()
             val status = CompletableDeferred<IdentityStatus>()
             whenever(paykitSdkService.identityStatus()) doSuspendableAnswer { status.await() }
@@ -501,7 +636,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `publication rechecks identity after wallet reservation`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         val address = CompletableDeferred<String>()
         whenever(addressReservationRepo.currentOrRotatedAddress(CONTACT_KEY)) doSuspendableAnswer {
             Result.success(address.await())
@@ -562,7 +701,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `explicit publication retries queue failures after its priority window expires`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(clock.now()).thenAnswer {
             Instant.fromEpochSeconds(NOW_SECONDS) + testDispatcher.scheduler.currentTime.milliseconds
         }
@@ -711,7 +854,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `unavailable peer retains queued delivery until drained`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(clock.now()).thenAnswer {
             Instant.fromEpochSeconds(NOW_SECONDS) + testDispatcher.scheduler.currentTime.milliseconds
         }
@@ -751,8 +898,121 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `unavailable peer that links during queued delivery retries failed intake`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(clock.now()).thenAnswer {
+            Instant.fromEpochSeconds(NOW_SECONDS) + testDispatcher.scheduler.currentTime.milliseconds
+        }
+        var peerState = LinkedPeerState.NOT_LINKED
+        whenever(paykitSdkService.linkedPeers()).thenAnswer { listOf(linkedPeer(CONTACT_KEY, peerState)) }
+        whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY))
+            .thenAnswer { throw PaykitException.NotFound("not_found", "No App Registry") }
+        var deliveryPending = true
+        whenever(paykitSdkService.pendingOutboundPrivateCounterparties()).thenAnswer {
+            if (deliveryPending) listOf(CONTACT_KEY) else emptyList()
+        }
+        whenever(paykitSdkService.processOutboundPrivateMessages(CONTACT_KEY)).thenAnswer {
+            if (peerState != LinkedPeerState.LINKED) {
+                throw PaykitException.Transport("offline", "Unavailable homeserver")
+            }
+            deliveryPending = false
+            mock<OutboundPrivateSendReport>()
+        }
+        whenever(paykitSdkService.receivePrivateMessages(CONTACT_KEY))
+            .thenAnswer { throw PaykitException.Transport("offline", "Unavailable homeserver") }
+            .thenReturn(mock())
+
+        try {
+            sut.refreshSavedContactEndpoints(CONTACT_KEY, listOf(CONTACT_KEY)).getOrThrow()
+            runCurrent()
+            advanceTimeBy(1_000)
+            runCurrent()
+            assertTrue(deliveryPending)
+            verify(paykitSdkService).processOutboundPrivateMessages(CONTACT_KEY, Priority.Interactive)
+
+            peerState = LinkedPeerState.LINKED
+            advanceTimeBy(3_000)
+            runCurrent()
+            assertFalse(deliveryPending)
+            verify(paykitSdkService).receivePrivateMessages(CONTACT_KEY, Priority.Interactive)
+            verifyNoInteractions(paymentRequestRepo)
+
+            advanceTimeBy(8_000)
+            runCurrent()
+            verify(paykitSdkService, times(2)).receivePrivateMessages(CONTACT_KEY, Priority.Interactive)
+            verify(paymentRequestRepo).refreshEligibleTarget(CONTACT_KEY)
+            clearInvocations(paykitSdkService, paymentRequestRepo)
+            advanceTimeBy(600_000)
+            runCurrent()
+            verifyNoInteractions(paykitSdkService, paymentRequestRepo)
+        } finally {
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
+    fun `unavailable peer that links after identity check failure retries failed intake`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(clock.now()).thenAnswer {
+            Instant.fromEpochSeconds(NOW_SECONDS) + testDispatcher.scheduler.currentTime.milliseconds
+        }
+        var peerState = LinkedPeerState.NOT_LINKED
+        var failIdentityCheck = false
+        whenever(paykitSdkService.linkedPeers()).thenAnswer { listOf(linkedPeer(CONTACT_KEY, peerState)) }
+        whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)).thenAnswer {
+            failIdentityCheck = true
+            throw PaykitException.NotFound("not_found", "No App Registry")
+        }
+        whenever(paykitSdkService.identityStatus()).thenAnswer {
+            if (failIdentityCheck) throw PaykitException.Transport("offline", "Unavailable identity")
+            IdentityStatus(OWN_KEY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+        }
+        whenever(paykitSdkService.receivePrivateMessages(CONTACT_KEY))
+            .thenAnswer { throw PaykitException.Transport("offline", "Unavailable homeserver") }
+            .thenReturn(mock())
+
+        try {
+            sut.refreshSavedContactEndpoints(CONTACT_KEY, listOf(CONTACT_KEY)).getOrThrow()
+            runCurrent()
+            assertTrue(failIdentityCheck)
+            verifyNoInteractions(paymentRequestRepo)
+
+            failIdentityCheck = false
+            peerState = LinkedPeerState.LINKED
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(paykitSdkService).receivePrivateMessages(CONTACT_KEY, Priority.Interactive)
+            verifyNoInteractions(paymentRequestRepo)
+
+            advanceTimeBy(3_000)
+            runCurrent()
+            verify(paykitSdkService, times(2)).receivePrivateMessages(CONTACT_KEY, Priority.Interactive)
+            verify(paymentRequestRepo).refreshEligibleTarget(CONTACT_KEY)
+            verify(paykitSdkService, never()).processOutboundPrivateMessages(any(), any())
+            clearInvocations(paykitSdkService, paymentRequestRepo)
+            advanceTimeBy(600_000)
+            runCurrent()
+            verifyNoInteractions(paykitSdkService, paymentRequestRepo)
+        } finally {
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
     fun `blocked peer retires an unpublished explicit retry`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.BLOCKED)))
 
         try {
@@ -797,6 +1057,9 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val pending = mutableSetOf<String>()
         whenever(paykitSdkService.linkedPeers()).thenAnswer { states.map { linkedPeer(it.key, it.value) } }
         whenever(paykitSdkService.pendingOutboundPrivateCounterparties()).thenAnswer { pending.toList() }
+        doSuspendableAnswer {
+            PrivateMessageSchedulingSnapshot(states.map { linkedPeer(it.key, it.value) }, pending.toList())
+        }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
         sut.prepareSavedContacts(keys).getOrThrow()
         clearInvocations(paykitSdkService)
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)).thenAnswer {
@@ -812,8 +1075,9 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         try {
             advanceTimeBy(1_000)
             runCurrent()
-            verify(paykitSdkService, times(6)).linkedPeers(Priority.Background)
-            verify(paykitSdkService, times(4)).pendingOutboundPrivateCounterparties(Priority.Background)
+            verify(paykitSdkService, times(2)).privateMessageSchedulingSnapshot(Priority.Background)
+            verify(paykitSdkService, times(4)).linkedPeers(Priority.Background)
+            verify(paykitSdkService, times(2)).pendingOutboundPrivateCounterparties(Priority.Background)
             verify(paykitSdkService).processOutboundPrivateMessages(CONTACT_KEY, Priority.Background)
             verify(paykitSdkService).receivePrivateMessages(CONTACT_KEY, Priority.Background)
             verify(paykitSdkService, never()).receivePrivateMessages(OTHER_CONTACT_KEY, Priority.Background)
@@ -824,6 +1088,42 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             verify(paykitSdkService, never()).ensureLinkWithPeer(eq(CONTACT_KEY), any(), any())
             verify(paykitSdkService).ensureLinkWithPeer(OTHER_CONTACT_KEY, priority = Priority.Background)
             states[OTHER_CONTACT_KEY] = LinkedPeerState.BLOCKED
+            advanceTimeBy(8_000)
+            runCurrent()
+            clearInvocations(paykitSdkService)
+            advanceTimeBy(120_000)
+            runCurrent()
+            verifyNoInteractions(paykitSdkService)
+        } finally {
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
+    fun `failed scheduling snapshot retains retry intent until a fresh read succeeds`() = test {
+        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = false)
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKING)))
+        sut.prepareSavedContacts(listOf(CONTACT_KEY)).getOrThrow()
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
+        doSuspendableAnswer {
+            throw IllegalStateException("Scheduling unavailable")
+        }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
+        try {
+            advanceTimeBy(1_000)
+            runCurrent()
+            clearInvocations(paykitSdkService)
+            doSuspendableAnswer {
+                throw PaykitPaymentRequestError.OperationInProgress
+            }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
+            advanceTimeBy(3_000)
+            runCurrent()
+            verify(paykitSdkService, atLeast(1)).privateMessageSchedulingSnapshot(Priority.Background)
+            verify(paykitSdkService, never()).ensureLinkWithPeer(any(), any(), any())
+            verify(paykitSdkService, never()).receivePrivateMessages(any(), any())
+            verify(paykitSdkService, never()).processOutboundPrivateMessages(any(), any())
+            doSuspendableAnswer {
+                PrivateMessageSchedulingSnapshot(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)), emptyList())
+            }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
             advanceTimeBy(8_000)
             runCurrent()
             clearInvocations(paykitSdkService)
@@ -863,20 +1163,27 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val keys = listOf(CONTACT_KEY, OTHER_CONTACT_KEY)
         for (invalidation in listOf("background", "identity", "deletion")) {
             settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = false)
+            doSuspendableAnswer {
+                val priority = it.getArgument<Priority>(0)
+                PrivateMessageSchedulingSnapshot(
+                    paykitSdkService.linkedPeers(priority),
+                    paykitSdkService.pendingOutboundPrivateCounterparties(priority),
+                )
+            }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(any())
             whenever(paykitSdkService.linkedPeers(any())).doSuspendableAnswer { paykitSdkService.linkedPeers() }
             whenever(paykitSdkService.linkedPeers()).thenReturn(keys.map { linkedPeer(it, LinkedPeerState.LINKING) })
             sut.prepareSavedContacts(keys).getOrThrow()
             val completion = CompletableDeferred<Unit>()
-            whenever(paykitSdkService.linkedPeers(Priority.Background)).doSuspendableAnswer {
+            doSuspendableAnswer {
                 withContext(NonCancellable) { completion.await() }
-                keys.map { linkedPeer(it, LinkedPeerState.LINKING) }
-            }
+                PrivateMessageSchedulingSnapshot(keys.map { linkedPeer(it, LinkedPeerState.LINKING) }, emptyList())
+            }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(Priority.Background)
             clearInvocations(paykitSdkService)
 
             try {
                 advanceTimeBy(1_000)
                 runCurrent()
-                verify(paykitSdkService).linkedPeers(Priority.Background)
+                verify(paykitSdkService).privateMessageSchedulingSnapshot(Priority.Background)
                 when (invalidation) {
                     "background" -> sut.setContactPreparationActive(false)
                     "identity" -> whenever(paykitSdkService.identityStatus()).thenReturn(
@@ -915,10 +1222,10 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         sut.prepareSavedContacts(keys).getOrThrow()
         whenever(paykitSdkService.clearPrivatePaymentLists(listOf(CONTACT_KEY))).thenReturn(privateListDeliveryReport())
         val completion = CompletableDeferred<Unit>()
-        whenever(paykitSdkService.linkedPeers(Priority.Background)).doSuspendableAnswer {
+        doSuspendableAnswer {
             completion.await()
-            keys.map { linkedPeer(it, LinkedPeerState.LINKING) }
-        }
+            PrivateMessageSchedulingSnapshot(keys.map { linkedPeer(it, LinkedPeerState.LINKING) }, emptyList())
+        }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(Priority.Background)
         try {
             advanceTimeBy(1_000)
             runCurrent()
@@ -947,16 +1254,17 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         states[OTHER_CONTACT_KEY] = LinkedPeerState.LINKED
         val completion = CompletableDeferred<Unit>()
         var reads = 0
-        whenever(paykitSdkService.pendingOutboundPrivateCounterparties(Priority.Background)).doSuspendableAnswer {
+        doSuspendableAnswer {
+            val snapshot = PrivateMessageSchedulingSnapshot(states.map { linkedPeer(it.key, it.value) }, emptyList())
             if (++reads == 1) completion.await()
-            emptyList()
-        }
+            snapshot
+        }.whenever(paykitSdkService).privateMessageSchedulingSnapshot(Priority.Background)
         clearInvocations(paykitSdkService)
 
         try {
             advanceTimeBy(500)
             runCurrent()
-            verify(paykitSdkService).linkedPeers(Priority.Background)
+            verify(paykitSdkService).privateMessageSchedulingSnapshot(Priority.Background)
             states[OTHER_CONTACT_KEY] = LinkedPeerState.LINKING
             advanceTimeBy(500)
             runCurrent()
@@ -1208,7 +1516,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `backgrounding queued retry publication does not block explicit publication`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
         val completion = CompletableDeferred<Unit>()
         var firstLookup = true
@@ -1288,6 +1600,118 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `queued automatic publication reads retain contacts when payment starts`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
+        for (read in listOf("capability", "identity")) {
+            sut = createSut()
+            val queued = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            var paymentActive = false
+            suspend fun awaitAdmission(priority: Priority) {
+                queued.complete(Unit)
+                release.await()
+                if (paymentActive && priority == Priority.Background) {
+                    throw PaykitPaymentRequestError.OperationInProgress
+                }
+            }
+            doSuspendableAnswer {
+                if (read == "capability") awaitAdmission(it.getArgument(0))
+                paykitSdkService.hasPrivatePaymentAccess()
+            }.whenever(paykitSdkService).hasPrivatePaymentAccess(any())
+            doSuspendableAnswer {
+                if (read == "identity") awaitAdmission(it.getArgument(0))
+                paykitSdkService.identityStatus()
+            }.whenever(paykitSdkService).identityStatus(any())
+            clearInvocations(paykitSdkService, addressReservationRepo)
+
+            sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+            runCurrent()
+            assertTrue(queued.isCompleted, read)
+            paymentActive = true
+            release.complete(Unit)
+            runCurrent()
+
+            verify(paykitSdkService, never()).syncPrivatePaymentListsWithReservations(any(), any(), any())
+            verify(addressReservationRepo, never()).currentOrRotatedAddress(any())
+            assertEquals(0L, sut.backupStateVersion.value)
+            assertFalse(cacheData.value.contacts[CONTACT_KEY]?.hasPublishedPrivatePaymentList == true)
+
+            sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+            verify(paykitSdkService).identityStatus(Priority.Ordered)
+            verify(paykitSdkService).syncPrivatePaymentListsWithReservations(any(), eq(false), eq(false))
+
+            paymentActive = false
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(paykitSdkService).syncPrivatePaymentListsWithReservations(any(), eq(false), eq(true))
+            assertTrue(cacheData.value.contacts.getValue(CONTACT_KEY).hasPublishedPrivatePaymentList)
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
+    fun `deferred automatic publication retains contacts and releases explicit publication`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
+        var automaticCalls = 0
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), eq(false), eq(true)))
+            .doSuspendableAnswer {
+                automaticCalls++
+                if (automaticCalls == 1) throw PaykitPaymentRequestError.OperationInProgress
+                privateListDeliveryReport(queuedCounterparties = listOf(CONTACT_KEY))
+            }
+        sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+        assertEquals(1, automaticCalls)
+        assertEquals(0L, sut.backupStateVersion.value)
+        assertFalse(cacheData.value.contacts[CONTACT_KEY]?.hasPublishedPrivatePaymentList == true)
+
+        sut.refreshSavedContactEndpoints(CONTACT_KEY, listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+        verify(paykitSdkService, atLeast(1)).linkedPeers(Priority.Interactive)
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(any(), eq(false), eq(false))
+        sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+        verify(paykitSdkService, times(2)).syncPrivatePaymentListsWithReservations(any(), eq(false), eq(false))
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(2, automaticCalls)
+        assertTrue(cacheData.value.contacts.getValue(CONTACT_KEY).hasPublishedPrivatePaymentList)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `deferred preparation cannot resume after reset or profile deletion`() = test {
+        for (close in listOf(false, true)) {
+            sut = createSut()
+            sut.setContactPreparationActive(true)
+            var blocked = true
+            doAnswer {
+                if (blocked) throw PaykitPaymentRequestError.OperationInProgress
+                Unit
+            }.whenever(paykitSdkService).checkRefreshAdmission(Priority.Background)
+            sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+            runCurrent()
+            clearInvocations(paykitSdkService)
+            if (close) sut.closeAndClear().getOrThrow() else sut.beginProfileDeletion()
+            blocked = false
+            advanceTimeBy(1_000)
+            runCurrent()
+            verify(paykitSdkService, never()).linkedPeers(any())
+            verify(paykitSdkService, never()).syncPrivatePaymentListsWithReservations(any(), any(), any())
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
     fun `scheduled preparation waits for foreground and retains selected contacts`() = test {
         sut.setContactPreparationActive(false)
         sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
@@ -1328,7 +1752,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `transport recovery waits for foreground and preserves background priority`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.linkedPeers(any())).thenReturn(emptyList())
         val completion = CompletableDeferred<Unit>()
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)).doSuspendableAnswer {
@@ -1355,7 +1783,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `profile deletion invalidates paused transport recovery`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.linkedPeers(any())).thenReturn(emptyList())
         val completion = CompletableDeferred<Unit>()
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)).doSuspendableAnswer {
@@ -1462,6 +1894,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `prepareSavedContacts defers reservations while link preparation is unavailable`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -1480,6 +1913,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `private message drain keeps retrying while link is still pending`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -1750,6 +2184,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `prepareSavedContacts includes lightning payment hash in reservation attribution`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = true,
             publicPaykitOnchainEnabled = false,
@@ -1760,6 +2195,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 amountSats = null,
                 description = "",
                 expirySeconds = PRIVATE_BOLT11_EXPIRY_SECONDS,
+                isContactEndpoint = true,
             )
         }.thenReturn(Result.success(PRIVATE_BOLT11))
         whenever(coreService.decode(PRIVATE_BOLT11))
@@ -1780,6 +2216,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `publication skips contacts without Paykit and cleanup has nothing to withdraw`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -1917,15 +2354,142 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `sharing callers retain ownership through real registry admission and cleanup acknowledgements`() = test {
+        val callers = listOf(
+            "public enable", "public refresh", "private enable", "private disable", "private rollback",
+            "selective cleanup", "cleanup retry", "enable failure", "disable failure", "rollback failure",
+        )
+        for (caller in callers) {
+            val rollback = caller.endsWith("rollback") || caller == "rollback failure"
+            val admittedFailure = caller.endsWith("failure")
+            val original = PubkySignIn(OWN_KEY, 1L)
+            var signIn = original
+            val deleting = MutableStateFlow(false)
+            val ownsOperation = { signIn === original && !deleting.value }
+            val pubkyRepo = mock<PubkyRepo>()
+            whenever(pubkyRepo.currentSignIn()).thenAnswer { signIn }
+            whenever(pubkyRepo.isCurrent(any())).thenAnswer { it.getArgument<PubkySignIn>(0) === signIn }
+            whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(OWN_KEY))
+            whenever(pubkyRepo.isRestoringSession).thenReturn(MutableStateFlow(false))
+            whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+            settingsData.value = SettingsData(
+                sharesPublicPaykitEndpoints = caller == "public refresh",
+                sharesPrivatePaykitEndpoints = caller == "private disable" || caller == "disable failure",
+                publicPaykitLightningEnabled = false,
+                publicPaykitUsdtEnabled = false,
+                publicPaykitCleanupPending = true,
+            )
+            cacheData.value = PrivatePaykitCacheData(cleanupPending = caller == "cleanup retry")
+            whenever(addressReservationRepo.currentOrRotatedPublicAddress(OWN_KEY))
+                .thenReturn(Result.success(PRIVATE_ADDRESS))
+            whenever(lightningRepo.executeWhenNodeRunning<Unit>(any(), any(), any()))
+                .thenReturn(Result.success(Unit))
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val sdk = mock<PaykitSdk>()
+            var lookups = 0
+            var writes = 0
+            whenever(sdk.identityStatus()).doSuspendableAnswer {
+                lookups++
+                if (!admittedFailure && (!rollback || lookups > 1)) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                IdentityStatus(OWN_KEY, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE)
+            }
+            whenever(sdk.publishPaykitApp(any(), any())).doSuspendableAnswer {
+                writes++
+                if (rollback && writes == 1) throw AppError("initial registration failed")
+                if (admittedFailure) {
+                    entered.complete(Unit)
+                    release.await()
+                    throw AppError("admitted registration failed")
+                }
+                mock<PaykitAppRegistry>()
+            }
+            val registryService = PaykitSdkService(mock(), mock(), mock(), settingsStore = settingsStore) { sdk }
+            val publicRepo = PublicPaykitRepo(
+                ioDispatcher = testDispatcher,
+                pubkyRepo = pubkyRepo,
+                lightningRepo = lightningRepo,
+                coreService = coreService,
+                paykitSdkService = registryService,
+                settingsStore = settingsStore,
+                clock = clock,
+                usdtRepo = usdtRepo,
+                addressReservationRepo = addressReservationRepo,
+            )
+            sut = createSut(publicRepo)
+            val privateControls = mock<PrivatePaykitRepo>()
+            whenever(privateControls.isProfileDeletionInProgress).thenReturn(deleting)
+            whenever(privateControls.hasPrivatePaymentAccess()).thenReturn(true)
+            whenever(privateControls.enableSharingAndPrepareSavedContacts(any(), any()))
+                .thenReturn(Result.success(Unit))
+            whenever(privateControls.disableSharingAndPruneUnsavedContactState(any(), any()))
+                .doSuspendableAnswer {
+                    sut.disableSharingAndPruneUnsavedContactState(it.getArgument(0), it.getArgument(1))
+                }
+            val controls = ContactPaymentSettingsRepo(
+                settingsStore,
+                publicRepo,
+                privateControls,
+                pubkyRepo,
+                testDispatcher,
+            )
+            val operation = async {
+                when (caller) {
+                    "public enable" -> controls.setPublicEnabled(true)
+                    "public refresh" -> publicRepo.syncCurrentPublishedEndpoints(canPublish = ownsOperation)
+                    "private enable", "private rollback", "enable failure", "rollback failure" ->
+                        controls.setEnabled(true)
+                    "private disable", "disable failure" -> controls.setEnabled(false)
+                    "selective cleanup" -> sut.removeSavedContacts(listOf(CONTACT_KEY), ownsOperation)
+                    else -> sut.retryPendingEndpointRemoval(emptyList(), ownsOperation)
+                }
+            }
+            entered.await()
+            assertFalse(operation.isCompleted, caller)
+            if (rollback) assertFalse(settingsData.value.sharesPrivatePaykitEndpoints, caller)
+            val writesAtBoundary = writes
+            val replacement = SettingsData(
+                sharesPrivatePaykitEndpoints = true,
+                sharesPublicPaykitEndpoints = caller != "public enable",
+                publicPaykitCleanupPending = !admittedFailure,
+                publicPaykitBolt11 = "replacement invoice",
+            )
+            val replacementCache = PrivatePaykitCacheData(
+                cleanupPending = true,
+                deletedContactCleanupPendingPublicKeys = setOf(CONTACT_KEY),
+            )
+            when (caller) {
+                "public enable" -> Unit // The same sign-in withdrew public consent while registry admission waited.
+                "private enable", "selective cleanup" -> deleting.value = true
+                else -> signIn = PubkySignIn(OWN_KEY, 2L)
+            }
+            settingsData.value = replacement
+            cacheData.value = replacementCache
+            release.complete(Unit)
+
+            assertEquals(rollback || admittedFailure, operation.await().isFailure, caller)
+            assertEquals(writesAtBoundary, writes, caller)
+            assertEquals(replacement, settingsData.value, caller)
+            assertEquals(replacementCache, cacheData.value, caller)
+            verify(privateControls, never()).enableSharingAndPrepareSavedContacts(any(), any())
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
     fun `disabled cleanup uses existing capability and retries withdrawal and registry failures`() = test {
         val publicRepo = PublicPaykitRepo(
             ioDispatcher = testDispatcher,
             pubkyRepo = mock(),
-            walletRepo = walletRepo,
+            addressReservationRepo = addressReservationRepo,
             lightningRepo = lightningRepo,
             coreService = coreService,
             paykitSdkService = paykitSdkService,
             settingsStore = settingsStore,
+            usdtRepo = mock { on { state }.thenReturn(MutableStateFlow(UsdtWalletState())) },
             clock = clock,
         )
         for (failureStage in listOf("withdraw", "disable capability")) {
@@ -1939,14 +2503,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             var registryCalls = 0
             doSuspendableAnswer {
                 registryCalls++
-                val enabled = it.getArgument<Boolean>(0)
+                val enabled = it.getArgument<Boolean?>(0) ?: settingsData.value.sharesPrivatePaykitEndpoints
                 assertFalse(enabled, "Cleanup must not enable private payments")
                 if (!failed && failureStage == "disable capability") {
                     failed = true
                     throw AppError("Registration unavailable")
                 }
                 capability = enabled
-            }.whenever(paykitSdkService).syncPaykitApp(any(), eq(Priority.Ordered))
+            }.whenever(paykitSdkService).syncPaykitApp(anyOrNull(), eq(Priority.Ordered))
             doSuspendableAnswer {
                 assertTrue(capability, "Withdrawal requires the private capability")
                 if (!failed && failureStage == "withdraw") {
@@ -1983,7 +2547,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val result = sut.removeSavedContact(CONTACT_KEY)
 
         assertEquals(failure, result.exceptionOrNull())
-        verifyBlocking(publicPaykitRepo, never()) { syncPaykitApp(anyOrNull()) }
+        verifyBlocking(publicPaykitRepo, never()) { syncPaykitApp(anyOrNull(), canSync = anyOrNull()) }
         assertTrue(settingsData.value.publicPaykitCleanupPending)
         assertTrue(CONTACT_KEY in cacheData.value.deletedContactCleanupPendingPublicKeys)
     }
@@ -2012,6 +2576,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `disable sharing removes onchain-only private publications from cache`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2029,6 +2594,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `disable sharing reports unavailable endpoint cleanup and retains retry state`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2059,6 +2625,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `enabling sharing supersedes deferred cleanup`() = test {
         cacheData.value = cacheData.value.copy(cleanupPending = true)
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2073,6 +2640,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `disabled sharing retries cached publications without cleanup marker`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2090,6 +2658,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `disabled publication recovery remains pending when local cleanup fails`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2110,8 +2679,76 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `profile deletion withdraws private lists without an intermediate registry sync`() = test {
+        cacheData.value = PrivatePaykitCacheData(contacts = mapOf(CONTACT_KEY to cachedPublishedContact()))
+        sut = createSut()
+
+        sut.removePublishedEndpointsForCleanup("profile deletion", deferAppSync = true).getOrThrow()
+
+        verify(paykitSdkService).clearPrivatePaymentLists(listOf(CONTACT_KEY))
+        verify(publicPaykitRepo, never()).syncPaykitApp()
+        assertTrue(cacheData.value.contacts.isEmpty())
+        assertTrue(cacheData.value.cleanupPending)
+
+        sut.closeAndClear().getOrThrow()
+        assertFalse(cacheData.value.cleanupPending)
+    }
+
+    @Test
+    fun `interrupted profile deletion retries registry sync from persisted cleanup state`() = test {
+        sut.removePublishedEndpointsForCleanup("profile deletion", deferAppSync = true).getOrThrow()
+        assertTrue(cacheData.value.cleanupPending)
+        sut = createSut()
+        whenever(publicPaykitRepo.syncPaykitApp()).thenReturn(Result.failure(AppError("Offline")))
+
+        assertTrue(sut.retryPendingEndpointRemoval(emptyList()).isFailure)
+        assertTrue(cacheData.value.cleanupPending)
+        assertTrue(settingsData.value.publicPaykitCleanupPending)
+
+        whenever(publicPaykitRepo.syncPaykitApp()).thenReturn(Result.success(Unit))
+        sut.retryPendingEndpointRemoval(emptyList()).getOrThrow()
+        assertFalse(cacheData.value.cleanupPending)
+        verify(publicPaykitRepo, times(2)).syncPaykitApp()
+    }
+
+    @Test
+    fun `cancelled profile withdrawal preserves cleanup for retry`() = test {
+        cacheData.value = PrivatePaykitCacheData(contacts = mapOf(CONTACT_KEY to cachedPublishedContact()))
+        sut = createSut()
+        val started = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.clearPrivatePaymentLists(listOf(CONTACT_KEY))).doSuspendableAnswer {
+            started.complete(Unit)
+            awaitCancellation()
+        }
+        val cleanup = async { sut.removePublishedEndpointsForCleanup("profile deletion", deferAppSync = true) }
+        started.await()
+        cleanup.cancel()
+        assertFailsWith<CancellationException> { cleanup.await() }
+
+        assertTrue(cacheData.value.cleanupPending)
+        assertTrue(cacheData.value.contacts.getValue(CONTACT_KEY).hasPublishedPrivatePaymentList)
+        verify(publicPaykitRepo, never()).syncPaykitApp()
+    }
+
+    @Test
+    fun `deferred registry sync does not acknowledge undelivered private withdrawals`() = test {
+        cacheData.value = PrivatePaykitCacheData(contacts = mapOf(CONTACT_KEY to cachedPublishedContact()))
+        sut = createSut()
+        whenever(paykitSdkService.pendingOutboundPrivateCounterparties()).thenReturn(listOf(CONTACT_KEY))
+
+        val result = sut.removePublishedEndpointsForCleanup("profile deletion", deferAppSync = true)
+
+        assertTrue(result.isFailure)
+        assertTrue(cacheData.value.cleanupPending)
+        assertTrue(cacheData.value.contacts.getValue(CONTACT_KEY).hasPublishedPrivatePaymentList)
+        verify(publicPaykitRepo, never()).syncPaykitApp()
+        sut.closeAndClear().getOrThrow()
+    }
+
+    @Test
     fun `cleanup removal marks cleanup pending when private endpoint removal fails`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2138,6 +2775,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `cleanup remains pending until queued clear is delivered`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2347,6 +2985,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `prepareSavedContacts records queued contacts when another contact cannot publish`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2371,6 +3010,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `prepareSavedContacts does not require a cached contact record`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2394,6 +3034,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `prepareSavedContacts does not publish while cleanup is pending`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2413,7 +3054,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `enabling returns before contact linking and repeated preparation is coalesced`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+        )
         val linkStarted = CompletableDeferred<Unit>()
         val resumeLink = CompletableDeferred<Unit>()
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)) doSuspendableAnswer {
@@ -2439,8 +3084,39 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `payment option changes requeue an active contact publication`() = test {
+        settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+        )
+        val publicationStarted = CompletableDeferred<Unit>()
+        val resumePublication = CompletableDeferred<Unit>()
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), eq(false))) doSuspendableAnswer {
+            if (!publicationStarted.isCompleted) {
+                publicationStarted.complete(Unit)
+                resumePublication.await()
+            }
+            privateListDeliveryReport()
+        }
+        sut.enableSharingAndPrepareSavedContacts({ listOf(CONTACT_KEY) }).getOrThrow()
+        runCurrent()
+        assertTrue(publicationStarted.isCompleted)
+        sut.refreshKnownSavedContactEndpoints("payment options", requeueActive = true).getOrThrow()
+        resumePublication.complete(Unit)
+        runCurrent()
+        sut.awaitContactPreparation()
+        verify(paykitSdkService, times(2)).syncPrivatePaymentListsWithReservations(any(), eq(false))
+        sut.closeAndClear()
+    }
+
+    @Test
     fun `profile deletion stops preparation and avoids repeated withdrawal`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         sut.beginProfileDeletion()
         sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY, OTHER_CONTACT_KEY)).getOrThrow()
         runCurrent()
@@ -2458,8 +3134,368 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `deferred private Lightning refresh survives cleanup and failed publication`() = test {
+        preparePrivateLightningContact()
+        sut.beginProfileDeletion()
+        clearInvocations(paykitSdkService, pubkyService)
+        sut.refreshKnownSavedContactEndpoints("channel ready", forceRefreshLightning = true).getOrThrow()
+        verifyNoInteractions(paykitSdkService, pubkyService)
+
+        whenever(paykitSdkService.clearPrivatePaymentLists(any(), anyOrNull()))
+            .thenAnswer { throw AppError("cleanup unavailable") }
+        assertTrue(sut.removePublishedEndpointsForCleanup("profile deletion").isFailure)
+        sut.endProfileDeletion()
+        settingsData.update { it.copy(sharesPrivatePaykitEndpoints = false) }
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        verify(lightningRepo).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+
+        settingsData.update { it.copy(sharesPrivatePaykitEndpoints = true) }
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).thenReturn(
+            privateListDeliveryReport(failedToQueue = listOf(privateListSyncChange(CONTACT_KEY))),
+        )
+        sut.enableSharingAndPrepareSavedContacts({ listOf(CONTACT_KEY) }).getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(2)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).thenReturn(
+            privateListDeliveryReport(queuedCounterparties = listOf(CONTACT_KEY)),
+        )
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(3)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(3)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        val publications = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService, times(3)).syncPrivatePaymentListsWithReservations(publications.capture(), eq(false))
+        assertEquals(CONTACT_KEY, publications.secondValue.single().counterparty)
+        assertEquals(MethodId.Bolt11.rawValue, publications.secondValue.single().reservations.single().identifier)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `private Lightning preparation failure does not publish a partial replacement`() = test {
+        preparePrivateLightningContact()
+        settingsData.update { it.copy(publicPaykitOnchainEnabled = true) }
+        clearInvocations(paykitSdkService)
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.failure(AppError("invoice unavailable")))
+        sut.refreshKnownSavedContactEndpoints("channel ready", forceRefreshLightning = true).getOrThrow()
+        runCurrent()
+        verify(paykitSdkService, never()).syncPrivatePaymentListsWithReservations(any(), any())
+
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        val invoices = publication.firstValue.single().reservations.filter { it.identifier == MethodId.Bolt11.rawValue }
+        assertEquals(PublicPaykitRepo.serializePayload(refreshedInvoice), invoices.single().payload)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `private Lightning invoice paid through Spark is replaced`() = test {
+        preparePrivateLightningContact()
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        whenever(sparkRepo.receivedLightningPaymentHashes()).thenReturn(setOf("090909"))
+        clearInvocations(paykitSdkService)
+
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        assertEquals(
+            PublicPaykitRepo.serializePayload(refreshedInvoice),
+            publication.firstValue.single().reservations.single().payload,
+        )
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `received payment reconciliation rotates a private invoice paid through Spark`() = test {
+        preparePrivateLightningContact()
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        whenever(sparkRepo.receivedLightningPaymentHashes()).thenReturn(setOf("090909"))
+        clearInvocations(paykitSdkService)
+
+        sut.reconcileReceivedPayments().getOrThrow()
+        runCurrent()
+
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        assertEquals(
+            PublicPaykitRepo.serializePayload(refreshedInvoice),
+            publication.firstValue.single().reservations.single().payload,
+        )
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `forced private Lightning refresh includes contacts loaded later`() = test {
+        preparePrivateLightningContact()
+        sut.scheduleSavedContactPreparation(emptyList()).getOrThrow()
+        runCurrent()
+        sut.refreshKnownSavedContactEndpoints("channel usable", forceRefreshLightning = true).getOrThrow()
+        runCurrent()
+
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        clearInvocations(paykitSdkService)
+        sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+        sut.awaitContactPreparation()
+
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        assertEquals(
+            PublicPaykitRepo.serializePayload(refreshedInvoice),
+            publication.firstValue.single().reservations.single().payload,
+        )
+        verify(lightningRepo, times(2)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+        sut.awaitContactPreparation()
+        verify(lightningRepo, times(2)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `deferred private Lightning refresh cannot consume a newer request during publication`() = test {
+        preparePrivateLightningContact()
+        val publicationStarted = CompletableDeferred<Unit>()
+        val resumePublication = CompletableDeferred<Unit>()
+        var holdPublication = true
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).doSuspendableAnswer {
+            if (holdPublication) {
+                holdPublication = false
+                publicationStarted.complete(Unit)
+                resumePublication.await()
+            }
+            privateListDeliveryReport(queuedCounterparties = listOf(CONTACT_KEY))
+        }
+        sut.refreshKnownSavedContactEndpoints("channel ready", forceRefreshLightning = true).getOrThrow()
+        runCurrent()
+        assertTrue(publicationStarted.isCompleted)
+        sut.refreshKnownSavedContactEndpoints("channel usable", forceRefreshLightning = true).getOrThrow()
+        resumePublication.complete(Unit)
+        runCurrent()
+        sut.awaitContactPreparation()
+
+        verify(lightningRepo, times(3)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(3)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `deferred private Lightning refresh does not follow a replaced sign in`() = test {
+        preparePrivateLightningContact()
+        sut.scheduleSavedContactPreparation(emptyList()).getOrThrow()
+        runCurrent()
+        var isCurrent = true
+        sut.beginProfileDeletion()
+        sut.refreshKnownSavedContactEndpoints(
+            "channel ready",
+            forceRefreshLightning = true,
+            isStillCurrent = { isCurrent },
+        ).getOrThrow()
+        isCurrent = false
+        sut.endProfileDeletion()
+        sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+
+        verify(lightningRepo).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `deferred private Lightning refresh only retries peers that failed to queue`() = test {
+        val keys = listOf(CONTACT_KEY, OTHER_CONTACT_KEY)
+        preparePrivateLightningContact(keys)
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).thenReturn(
+            privateListDeliveryReport(
+                queuedCounterparties = listOf(CONTACT_KEY),
+                failedToQueue = listOf(privateListSyncChange(OTHER_CONTACT_KEY)),
+            ),
+        )
+        sut.refreshKnownSavedContactEndpoints("channel ready", forceRefreshLightning = true).getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(4)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+
+        val refreshedInvoice = "lnbcrt1refreshed"
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(refreshedInvoice))
+        whenever(coreService.decode(refreshedInvoice))
+            .thenReturn(Scanner.Lightning(lightningInvoice(refreshedInvoice, byteArrayOf(8, 8, 8))))
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).thenReturn(
+            privateListDeliveryReport(queuedCounterparties = keys),
+        )
+        clearInvocations(paykitSdkService)
+        sut.scheduleSavedContactPreparation(keys).getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(5)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        val publication = argumentCaptor<List<PrivatePaymentListReservationUpdateInput>>()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(publication.capture(), eq(false))
+        assertEquals(
+            mapOf(CONTACT_KEY to PRIVATE_BOLT11, OTHER_CONTACT_KEY to refreshedInvoice)
+                .mapValues { PublicPaykitRepo.serializePayload(it.value) },
+            publication.firstValue.associate { it.counterparty to it.reservations.single().payload },
+        )
+        sut.refreshKnownSavedContactEndpoints("foreground").getOrThrow()
+        runCurrent()
+        verify(lightningRepo, times(5)).createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true)
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `profile deletion records received invoices without rotating private endpoints`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = true,
+            publicPaykitOnchainEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(PRIVATE_BOLT11))
+        whenever(coreService.decode(PRIVATE_BOLT11))
+            .thenReturn(Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9))))
+        sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+        sut.beginProfileDeletion()
+        clearInvocations(paykitSdkService)
+
+        sut.handleReceivedPayment("090909").getOrThrow()
+
+        assertEquals(CONTACT_KEY, sut.contactPublicKeyForPrivateInvoicePaymentHash("090909"))
+        assertEquals(listOf("090909"), cacheData.value.contacts.getValue(CONTACT_KEY).receivedInvoicePaymentHashes)
+        verifyNoInteractions(paykitSdkService)
+        sut.endProfileDeletion()
+        sut.refreshKnownSavedContactEndpoints("deletion ended").getOrThrow()
+        runCurrent()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(any(), eq(false))
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `profile deletion defers onchain rotation until the retained contacts resume`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+        whenever(addressReservationRepo.contactsWithUsedReservedAddresses()).thenReturn(listOf(CONTACT_KEY))
+        whenever(addressReservationRepo.currentContactPublicKeyForReservedAddress(PRIVATE_ADDRESS))
+            .thenReturn(CONTACT_KEY)
+        sut.beginProfileDeletion()
+        clearInvocations(paykitSdkService)
+
+        sut.handleOnchainActivity().getOrThrow()
+        sut.handleOnchainActivity(listOf(PRIVATE_ADDRESS)).getOrThrow()
+
+        verifyNoInteractions(paykitSdkService)
+        sut.endProfileDeletion()
+        sut.refreshKnownSavedContactEndpoints("deletion ended").getOrThrow()
+        runCurrent()
+        verify(paykitSdkService).syncPrivatePaymentListsWithReservations(any(), eq(false))
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `private publication rechecks deletion generation after final identity lookup`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        sut.prepareSavedContacts(listOf(CONTACT_KEY), requireImmediatePublication = true).getOrThrow()
+        whenever(addressReservationRepo.contactsWithUsedReservedAddresses()).thenReturn(listOf(CONTACT_KEY))
+        var prepared = false
+        whenever(addressReservationRepo.currentOrRotatedAddress(CONTACT_KEY)).thenAnswer {
+            prepared = true
+            Result.success(PRIVATE_ADDRESS)
+        }
+        val identityStarted = CompletableDeferred<Unit>()
+        val resumeIdentity = CompletableDeferred<Unit>()
+        whenever(pubkyService.currentPublicKey()).doSuspendableAnswer {
+            if (prepared) {
+                identityStarted.complete(Unit)
+                resumeIdentity.await()
+            }
+            OWN_KEY
+        }
+        clearInvocations(paykitSdkService)
+        val rotation = async { sut.handleOnchainActivity() }
+        runCurrent()
+        assertTrue(identityStarted.isCompleted)
+        sut.beginProfileDeletion()
+        sut.endProfileDeletion()
+        resumeIdentity.complete(Unit)
+        rotation.await().getOrThrow()
+        verify(paykitSdkService, never()).syncPrivatePaymentListsWithReservations(any(), any())
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `invalidated publication eligibility cannot fall back to new link preparation`() = test {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        val settingsStarted = CompletableDeferred<Unit>()
+        val resumeSettings = CompletableDeferred<Unit>()
+        whenever(settingsStore.data).thenReturn(
+            flow {
+                if (!settingsStarted.isCompleted) {
+                    settingsStarted.complete(Unit)
+                    resumeSettings.await()
+                }
+                emit(settingsData.value)
+            }
+        )
+        sut.scheduleSavedContactPreparation(listOf(CONTACT_KEY)).getOrThrow()
+        runCurrent()
+        assertTrue(settingsStarted.isCompleted)
+        sut.beginProfileDeletion()
+        sut.removePublishedEndpointsForCleanup("profile deletion").getOrThrow()
+        assertFalse(cacheData.value.cleanupPending)
+        clearInvocations(paykitSdkService)
+        resumeSettings.complete(Unit)
+        runCurrent()
+        sut.awaitContactPreparation()
+
+        verifyNoInteractions(paykitSdkService)
+        sut.endProfileDeletion()
+        sut.closeAndClear()
+    }
+
+    @Test
     fun `cleanup stops a stalled preparation before later contacts are visited`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         val linkStarted = CompletableDeferred<Unit>()
         val resumeLink = CompletableDeferred<Unit>()
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)) doSuspendableAnswer {
@@ -2485,7 +3521,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `preparation drops contacts removed while linking`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         val resumeLink = CompletableDeferred<Unit>()
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY)) doSuspendableAnswer {
             resumeLink.await()
@@ -2504,7 +3544,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `unavailable contacts are retried after a cooldown`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY))
             .thenAnswer { throw PaykitException.NotFound("not_found", "No App Registry") }
         repeat(3) { sut.prepareSavedContacts(listOf(CONTACT_KEY)).getOrThrow() }
@@ -2518,7 +3562,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `transport failures only defer contacts without a handshake after advancement`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         var state: LinkedPeerState? = null
         var nextState: LinkedPeerState? = null
         whenever(paykitSdkService.linkedPeers()).thenAnswer {
@@ -2555,7 +3603,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
     @Test
     fun `removed contacts do not retain unavailable link cooldown`() = test {
-        settingsData.value = SettingsData(sharesPrivatePaykitEndpoints = true, publicPaykitLightningEnabled = false)
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitLightningEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
         whenever(paykitSdkService.ensureLinkWithPeer(CONTACT_KEY))
             .thenAnswer { throw PaykitException.NotFound("not_found", "No App Registry") }
 
@@ -2579,7 +3631,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `beginSavedContactPayment uses public resolution while Noise link is not established`() = test {
+    fun `beginSavedContactPayment waits for the private link while Noise link is not established`() = test {
         sut.prepareSavedContacts(listOf(CONTACT_KEY))
         whenever {
             paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
@@ -2594,8 +3646,336 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
 
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `beginSavedContactPayment pays public endpoints only without any private payment path`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever { paykitSdkService.hasPaykitNoiseKeyAuthorization(CONTACT_KEY) }.thenReturn(false)
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
         assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
         verifyBlocking(publicPaykitRepo) { beginPayment(CONTACT_KEY) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment pays a contact without private records publicly for a public-only identity`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.identityStatus())
+            .thenReturn(IdentityStatus(OWN_KEY, PubkyIdentityCapability.PUBLIC_ONLY))
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
+        verifyBlocking(publicPaykitRepo) { beginPayment(CONTACT_KEY) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+        verifyBlocking(paykitSdkService, never()) { hasPaykitNoiseKeyAuthorization(any()) }
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails for a public-only identity when the contact has private state`() = test {
+        cacheData.update {
+            PrivatePaykitCacheData(
+                contacts = mapOf(CONTACT_KEY to PrivatePaykitContactCacheData(consumedPrivatePaymentListVersion = 3uL)),
+            )
+        }
+        sut = createSut()
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.identityStatus())
+            .thenReturn(IdentityStatus(OWN_KEY, PubkyIdentityCapability.PUBLIC_ONLY))
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertEquals(PublicPaykitError.SessionNotActive, result.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+        verifyBlocking(paykitSdkService, never()) { hasPaykitNoiseKeyAuthorization(any()) }
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails for a public-only identity when the contact has a linked peer`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.linkedPeers())
+            .thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.NOT_LINKED)))
+        whenever(paykitSdkService.identityStatus())
+            .thenReturn(IdentityStatus(OWN_KEY, PubkyIdentityCapability.PUBLIC_ONLY))
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertEquals(PublicPaykitError.SessionNotActive, result.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) { hasPaykitNoiseKeyAuthorization(any()) }
+    }
+
+    @Test
+    fun `beginSavedContactPayment keeps a signed out or unknown identity on the contact decision`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+        }.thenReturn(
+            resolution(
+                status = PrivatePaymentResolutionStatus.NO_ENDPOINT,
+                state = PrivatePaymentResolutionState.NO_PRIVATE_ENDPOINT,
+                linkState = LinkedPeerState.LINKING,
+                version = null,
+            ),
+        )
+
+        try {
+            for (capability in listOf(PubkyIdentityCapability.SIGNED_OUT, PubkyIdentityCapability.UNKNOWN)) {
+                whenever(paykitSdkService.identityStatus()).thenReturn(IdentityStatus(OWN_KEY, capability))
+
+                val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+                assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result, "Capability '$capability'")
+            }
+            verifyBlocking(paykitSdkService, times(2)) { prepareAndResolvePrivateContactPayment(CONTACT_KEY, null) }
+            verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        } finally {
+            sut.closeAndClear()
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails for a saved contact when this identity has no public key`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.identityStatus())
+            .thenReturn(IdentityStatus(null, PubkyIdentityCapability.PRIVATE_LINK_CAPABLE))
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertEquals(PublicPaykitError.SessionNotActive, result.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
+    fun `beginSavedContactPayment pays an unsaved key publicly without a contact lookup when there is no identity`() =
+        test {
+            for (identity in listOf(null, IdentityStatus(null, PubkyIdentityCapability.SIGNED_OUT))) {
+                whenever(paykitSdkService.identityStatus()).thenReturn(identity)
+
+                val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+                assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
+            }
+            verifyBlocking(publicPaykitRepo, times(2)) { beginPayment(CONTACT_KEY) }
+            verifyBlocking(paykitSdkService, never()) { contactRecord(any()) }
+        }
+
+    @Test
+    fun `beginSavedContactPayment does not register a saved contact while the profile is being deleted`() = test {
+        whenever(paykitSdkService.contactRecord(CONTACT_KEY)).thenReturn(contactRecord(CONTACT_KEY))
+        whenever(paykitSdkService.hasPaykitNoiseKeyAuthorization(CONTACT_KEY)).thenReturn(false)
+        sut.beginProfileDeletion()
+
+        repeat(2) {
+            val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+            assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
+        }
+
+        verifyBlocking(paykitSdkService, times(2)) { contactRecord(CONTACT_KEY) }
+        sut.endProfileDeletion()
+    }
+
+    @Test
+    fun `beginSavedContactPayment waits for the link when private details exist but none is payable yet`() = test {
+        whenever(paykitSdkService.contactRecord(CONTACT_KEY)).thenReturn(contactRecord(CONTACT_KEY))
+        val unestablished = listOf(
+            null,
+            LinkedPeerState.NOT_LINKED,
+            LinkedPeerState.LINKING,
+            LinkedPeerState.RECOVERY_REQUIRED,
+        )
+
+        for (linkState in unestablished + LinkedPeerState.LINKED) {
+            whenever {
+                paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+            }.thenReturn(
+                resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL, linkState = linkState),
+            )
+            clearInvocations(pubkyService)
+            try {
+                val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+                if (linkState in unestablished) {
+                    assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result, "Link state '$linkState'")
+                    verifyBlocking(pubkyService) { currentPublicKey() }
+                } else {
+                    assertEquals(PublicPaykitPaymentResult.NotOpened, result)
+                    verifyBlocking(pubkyService, never()) { currentPublicKey() }
+                }
+            } finally {
+                sut.closeAndClear()
+            }
+        }
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails without public payment when this identity cannot be read`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        var failure: Throwable? = PaykitException.Transport("transport", "Connection unavailable")
+        whenever(paykitSdkService.identityStatus()).doSuspendableAnswer {
+            failure?.let { throw it }
+            null
+        }
+
+        val unreadable = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertIs<PaykitException.Transport>(unreadable.exceptionOrNull())
+
+        failure = null
+        val missing = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertEquals(PublicPaykitError.SessionNotActive, missing.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails without public payment when the authorization lookup fails`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.hasPaykitNoiseKeyAuthorization(CONTACT_KEY)).doSuspendableAnswer {
+            throw PaykitException.Transport("transport", "Connection unavailable")
+        }
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertIs<PaykitException.Transport>(result.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment keeps a contact with past private payments on the private path`() = test {
+        cacheData.update {
+            PrivatePaykitCacheData(
+                contacts = mapOf(CONTACT_KEY to PrivatePaykitContactCacheData(consumedPrivatePaymentListVersion = 3uL)),
+            )
+        }
+        sut = createSut()
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever { paykitSdkService.hasPaykitNoiseKeyAuthorization(CONTACT_KEY) }.thenReturn(false)
+        whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKING)))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, 3uL)
+        }.thenThrow(IllegalStateException("private unavailable"))
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) { hasPaykitNoiseKeyAuthorization(any()) }
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `beginSavedContactPayment keeps a contact with an unlinked peer record on the private path`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever { paykitSdkService.hasPaykitNoiseKeyAuthorization(CONTACT_KEY) }.thenReturn(false)
+        whenever(paykitSdkService.linkedPeers())
+            .thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.NOT_LINKED)))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+        }.thenReturn(
+            resolution(
+                status = PrivatePaymentResolutionStatus.NO_ENDPOINT,
+                state = PrivatePaymentResolutionState.NO_PRIVATE_ENDPOINT,
+                linkState = LinkedPeerState.NOT_LINKED,
+                version = null,
+            ),
+        )
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `beginSavedContactPayment keeps a saved contact on the private path before contact sync`() = test {
+        whenever { paykitSdkService.contactRecord(CONTACT_KEY) }.thenReturn(contactRecord(CONTACT_KEY))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+        }.thenReturn(
+            resolution(
+                status = PrivatePaymentResolutionStatus.NO_ENDPOINT,
+                state = PrivatePaymentResolutionState.NO_PRIVATE_ENDPOINT,
+                linkState = null,
+                version = null,
+            ),
+        )
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService) { prepareAndResolvePrivateContactPayment(CONTACT_KEY, null) }
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `beginSavedContactPayment fails without public payment when the saved contact lookup fails`() = test {
+        whenever(paykitSdkService.contactRecord(CONTACT_KEY)).doSuspendableAnswer {
+            throw PaykitException.SharedStateBusy("shared_state_busy", "Contacts are busy")
+        }
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY)
+
+        assertIs<PaykitException.SharedStateBusy>(result.exceptionOrNull())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment pays an unsaved profile through public endpoints`() = test {
+        whenever { paykitSdkService.contactRecord(CONTACT_KEY) }.thenReturn(null)
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
+        verifyBlocking(publicPaykitRepo) { beginPayment(CONTACT_KEY) }
+        verifyBlocking(paykitSdkService, never()) {
+            prepareAndResolvePrivateContactPayment(any(), anyOrNull(), anyOrNull())
+        }
+    }
+
+    @Test
+    fun `beginSavedContactPayment reports no endpoint when a linked contact has no private list`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+        }.thenReturn(
+            resolution(
+                status = PrivatePaymentResolutionStatus.NO_ENDPOINT,
+                state = PrivatePaymentResolutionState.NO_PRIVATE_ENDPOINT,
+                linkState = LinkedPeerState.LINKED,
+                version = null,
+            ),
+        )
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.NoEndpoint, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
     }
 
     @Test
@@ -2614,6 +3994,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
@@ -2623,6 +4011,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `beginSavedContactPayment resolves before starting local endpoint publication`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2658,6 +4047,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `beginSavedContactPayment runs one endpoint publish per contact at a time`() = test {
         settingsData.value = SettingsData(
+            publicPaykitUsdtEnabled = false,
             sharesPrivatePaykitEndpoints = true,
             publicPaykitLightningEnabled = false,
             publicPaykitOnchainEnabled = true,
@@ -2703,10 +4093,50 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
         verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
+    fun `USDT only private contacts retain their endpoint and list version`() = test {
+        val address = "0x1111111111111111111111111111111111111111"
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<UsdtPaymentRequest> { usdtParsePaymentRequest(address) }
+                .thenReturn(UsdtPaymentRequest(address, null, null))
+            val endpoint = PaykitUsdt.endpoint(address).copy(appId = "bitkit")
+            sut.prepareSavedContacts(listOf(CONTACT_KEY))
+            whenever {
+                paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+            }.thenReturn(
+                resolution(
+                    PaykitResolvedPaymentEndpoint(
+                        appId = "bitkit",
+                        identifier = endpoint.methodId.rawValue,
+                        payload = endpoint.rawPayload,
+                    ),
+                    version = 7uL,
+                )
+            )
+
+            val result = assertIs<PublicPaykitPaymentResult.Opened>(
+                sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+            )
+
+            assertEquals(listOf(endpoint), result.endpoints)
+            assertEquals(PaykitUsdt.paymentUri(address), result.paymentRequest)
+            assertEquals(7uL, result.privatePaymentContext?.paymentListVersion)
+            verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        }
     }
 
     @Test
@@ -2761,6 +4191,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = SERVER_PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        SERVER_PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(SERVER_PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             opened,
         )
@@ -2789,6 +4227,33 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(PublicPaykitPaymentResult.NoEndpoint, result)
         verify(coreService, never()).decode(any())
         verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
+    fun `beginPaymentRequest keeps failing when preparation fails while the peer is not linked yet`() = test {
+        val request = paymentRequest()
+        whenever(
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(
+                eq(CONTACT_KEY),
+                eq("request-id"),
+                eq(null),
+            )
+        ).doSuspendableAnswer {
+            throw PaykitException.Transport("transport", "Connection unavailable")
+        }
+
+        try {
+            for (linkState in listOf(LinkedPeerState.NOT_LINKED, LinkedPeerState.LINKING)) {
+                whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer(CONTACT_KEY, linkState)))
+
+                val result = sut.beginPaymentRequest(request)
+
+                assertIs<PaykitException.Transport>(result.exceptionOrNull(), "Link state '$linkState'")
+            }
+            verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        } finally {
+            sut.closeAndClear()
+        }
     }
 
     @Test
@@ -2833,6 +4298,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
@@ -2843,7 +4316,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `beginSavedContactPayment only falls back after failure when Noise link is absent`() = test {
+    fun `beginSavedContactPayment waits for the private link after failure when Noise link is absent`() = test {
         sut.prepareSavedContacts(listOf(CONTACT_KEY))
         whenever {
             paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
@@ -2851,8 +4324,27 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
 
-        assertEquals(PublicPaykitPaymentResult.Opened("bitcoin:bcrt1qpublic"), result)
-        verifyBlocking(publicPaykitRepo) { beginPayment(CONTACT_KEY) }
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        sut.closeAndClear()
+    }
+
+    @Test
+    fun `beginSavedContactPayment waits for link recovery when a linked contact requires it`() = test {
+        sut.prepareSavedContacts(listOf(CONTACT_KEY))
+        whenever(paykitSdkService.linkedPeers())
+            .thenReturn(listOf(linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED)))
+        whenever {
+            paykitSdkService.prepareAndResolvePrivateContactPayment(CONTACT_KEY, null)
+        }.doSuspendableAnswer {
+            throw PaykitException.RecoveryRequired("recovery_required", "Handshake is in progress")
+        }
+
+        val result = sut.beginSavedContactPayment(CONTACT_KEY).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.PrivateLinkPending, result)
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+        sut.closeAndClear()
     }
 
     @Test
@@ -2884,6 +4376,59 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertFailsWith<PrivatePaykitError.PaymentListAlreadyConsumed> {
             sut.consumePrivatePaymentList(CONTACT_KEY, context).getOrThrow()
         }
+    }
+
+    @Test
+    fun `unsent hardware release preserves previously consumed boundary`() = test {
+        sut.consumePrivatePaymentList(CONTACT_KEY, PrivatePaykitPaymentContext(emptyMap(), 6uL)).getOrThrow()
+        sut.consumePrivatePaymentList(CONTACT_KEY, PrivatePaykitPaymentContext(emptyMap(), 7uL)).getOrThrow()
+        sut.releasePrivatePaymentListVersion(CONTACT_KEY, 7uL, 6uL).getOrThrow()
+        assertEquals(6uL, cacheData.value.contacts.getValue(CONTACT_KEY).consumedPrivatePaymentListVersion)
+    }
+
+    @Test
+    fun `releasePrivatePaymentList gives a list back only to the owner that consumed it`() = test {
+        val context = PrivatePaykitPaymentContext(emptyMap(), 7uL)
+        fun consumed() = cacheData.value.contacts[CONTACT_KEY]?.consumedPrivatePaymentListVersion
+
+        sut.consumePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-b").getOrThrow()
+        sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a").getOrThrow()
+        sut.releasePrivatePaymentList(CONTACT_KEY, context).getOrThrow()
+        assertEquals(7uL, consumed())
+
+        sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-b").getOrThrow()
+        assertNull(consumed())
+        assertNull(cacheData.value.contacts[CONTACT_KEY]?.consumedPrivatePaymentListOwner)
+
+        sut.consumePrivatePaymentList(CONTACT_KEY, context).getOrThrow()
+        sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a").getOrThrow()
+        assertEquals(7uL, consumed())
+    }
+
+    @Test
+    fun `a release overlapping another release's failed write still gives the list back`() = test {
+        val context = PrivatePaykitPaymentContext(emptyMap(), 7uL)
+        sut.consumePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a").getOrThrow()
+        val firstWrite = CompletableDeferred<Unit>()
+        var writes = 0
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer {
+            if (++writes == 1) {
+                firstWrite.await()
+                throw AppError("write")
+            }
+            val transform = it.getArgument<(PrivatePaykitCacheData) -> PrivatePaykitCacheData>(0)
+            cacheData.value = transform(cacheData.value)
+        }
+
+        val first = async { sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a") }
+        runCurrent()
+        val second = async { sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a") }
+        runCurrent()
+        firstWrite.complete(Unit)
+
+        assertTrue(first.await().isFailure)
+        assertTrue(second.await().isSuccess)
+        assertNull(cacheData.value.contacts[CONTACT_KEY]?.consumedPrivatePaymentListVersion)
     }
 
     @Test
@@ -2975,6 +4520,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = SERVER_PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        SERVER_PRIVATE_BOLT11,
+                        rawPayload = """{"value":"$SERVER_PRIVATE_BOLT11"}""",
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
@@ -3012,6 +4565,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
@@ -3050,6 +4611,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             PublicPaykitPaymentResult.Opened(
                 paymentRequest = SERVER_PRIVATE_BOLT11,
                 privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        SERVER_PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(SERVER_PRIVATE_BOLT11),
+                        appId = "bitkit"
+                    )
+                ),
             ),
             result,
         )
@@ -3077,7 +4646,21 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             val request = paymentRequest(listOf(MethodId.P2wpkh.rawValue)).copy(paymentRequestId = id)
             val result = sut.beginPaymentRequest(request).getOrThrow()
             val context = PrivatePaykitPaymentContext(mapOf(MethodId.P2wpkh.rawValue to "bitkit"), null)
-            assertEquals(PublicPaykitPaymentResult.Opened(addresses.getValue(id), context), result)
+            assertEquals(
+                PublicPaykitPaymentResult.Opened(
+                    addresses.getValue(id),
+                    context,
+                    listOf(
+                        Endpoint(
+                            MethodId.P2wpkh,
+                            addresses.getValue(id),
+                            rawPayload = PublicPaykitRepo.serializePayload(addresses.getValue(id)),
+                            appId = "bitkit"
+                        )
+                    )
+                ),
+                result
+            )
             sut.consumePrivatePaymentList(CONTACT_KEY, context).getOrThrow()
             sut.releasePrivatePaymentList(CONTACT_KEY, context).getOrThrow()
             assertEquals(7uL, cacheData.value.contacts.getValue(CONTACT_KEY).consumedPrivatePaymentListVersion)
@@ -3111,6 +4694,95 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `bound request opens an invoice without route hints when the payee has public channels`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever {
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
+        }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
+        whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
+            Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
+        )
+        whenever(lightningRepo.hasPublicChannels(PAYEE_NODE_ID_HEX)).thenReturn(Result.success(true))
+
+        val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
+
+        assertEquals(
+            PublicPaykitPaymentResult.Opened(
+                paymentRequest = PRIVATE_BOLT11,
+                privatePaymentContext = PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
+                endpoints = listOf(
+                    Endpoint(
+                        MethodId.Bolt11,
+                        PRIVATE_BOLT11,
+                        rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_BOLT11),
+                        appId = "bitkit",
+                    ),
+                ),
+            ),
+            result,
+        )
+    }
+
+    @Test
+    fun `bound request ignores an invoice without route hints when the payee has no public channels`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever {
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
+        }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
+        whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
+            Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
+        )
+        whenever(lightningRepo.hasPublicChannels(PAYEE_NODE_ID_HEX)).thenReturn(Result.success(false))
+
+        val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
+
+        assertEquals(PublicPaykitPaymentResult.NotOpened, result)
+        verifyBlocking(lightningRepo) { hasPublicChannels(PAYEE_NODE_ID_HEX) }
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
+    fun `bound request opens an invoice with route hints without a network graph lookup`() = test {
+        whenever {
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
+        }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
+        whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
+            Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
+        )
+
+        val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
+
+        assertEquals(PRIVATE_BOLT11, assertIs<PublicPaykitPaymentResult.Opened>(result).paymentRequest)
+        verifyBlocking(lightningRepo, never()) { hasPublicChannels(any()) }
+    }
+
+    @Test
+    fun `private endpoint candidates use one batch and reject failed address checks`() = test {
+        whenever {
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
+        }.thenReturn(
+            resolution(
+                resolvedEndpoint(MethodId.P2wpkh, PRIVATE_ADDRESS),
+                resolvedEndpoint(MethodId.P2tr, OTHER_PRIVATE_ADDRESS),
+                version = null,
+            ),
+        )
+        val request = paymentRequest(listOf(MethodId.P2wpkh.rawValue, MethodId.P2tr.rawValue))
+        for (firstUsage in listOf(Result.success(true), Result.failure(AppError("Usage unavailable")))) {
+            doSuspendableAnswer {
+                mapOf(PRIVATE_ADDRESS to firstUsage, OTHER_PRIVATE_ADDRESS to Result.success(false))
+            }.whenever(coreService).getAddressUsage(listOf(PRIVATE_ADDRESS, OTHER_PRIVATE_ADDRESS))
+
+            val result = assertIs<PublicPaykitPaymentResult.Opened>(sut.beginPaymentRequest(request).getOrThrow())
+
+            assertEquals(listOf(OTHER_PRIVATE_ADDRESS), result.endpoints.map { it.value })
+        }
+        verify(coreService, times(2)).getAddressUsage(listOf(PRIVATE_ADDRESS, OTHER_PRIVATE_ADDRESS))
+        verify(coreService, never()).isAddressUsed(any())
+        verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
+    }
+
+    @Test
     fun `recurring request can reuse its fixed onchain destination but not a consumed private list`() = test {
         val endpoint = resolvedEndpoint(MethodId.P2wpkh, PRIVATE_ADDRESS)
         whenever(
@@ -3127,6 +4799,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val expected = PublicPaykitPaymentResult.Opened(
             PRIVATE_ADDRESS,
             PrivatePaykitPaymentContext(mapOf(MethodId.P2wpkh.rawValue to "bitkit"), null),
+            endpoints = listOf(
+                Endpoint(
+                    MethodId.P2wpkh,
+                    PRIVATE_ADDRESS,
+                    rawPayload = PublicPaykitRepo.serializePayload(PRIVATE_ADDRESS),
+                    appId = "bitkit",
+                ),
+            ),
         )
         assertEquals(expected, sut.beginPaymentRequest(request).getOrThrow())
 
@@ -3186,13 +4866,14 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     @Test
     fun `backupSnapshot and restoreBackup use SDK backup state`() = test {
         val backup = "sdk-backup"
-        whenever(paykitSdkService.exportBackupState()).thenReturn(backup)
+        whenever(paykitSdkService.backupStateVersion).thenReturn(MutableStateFlow(0L))
+        whenever(paykitSdkService.exportBackupState(Priority.Interactive)).thenReturn(PaykitSdkBackupExport(backup, 0))
         sut.consumePrivatePaymentList(
             CONTACT_KEY,
             PrivatePaykitPaymentContext(mapOf(MethodId.Bolt11.rawValue to "bitkit"), 7uL),
         ).getOrThrow()
 
-        val snapshot = sut.backupSnapshot().getOrThrow()
+        val snapshot = sut.backupSnapshot().getOrThrow().state
         sut.restoreBackup(snapshot).getOrThrow()
 
         assertTrue(snapshot?.contains(backup) == true)
@@ -3204,12 +4885,48 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         verifyBlocking(paykitSdkService) { retainRecoveryBackup(backup) }
     }
 
+    @Test
+    fun `a restored payment list can still be given back by the attempt that consumed it`() = test {
+        val context = PrivatePaykitPaymentContext(emptyMap(), 7uL)
+        whenever(paykitSdkService.backupStateVersion).thenReturn(MutableStateFlow(0L))
+        whenever(paykitSdkService.exportBackupState(Priority.Interactive)).thenReturn(PaykitSdkBackupExport("sdk", 0))
+        sut.consumePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a").getOrThrow()
+
+        val snapshot = sut.backupSnapshot().getOrThrow().state
+        sut.restoreBackup(snapshot).getOrThrow()
+        sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-b").getOrThrow()
+        assertEquals(7uL, cacheData.value.contacts[CONTACT_KEY]?.consumedPrivatePaymentListVersion)
+
+        sut.releasePrivatePaymentList(CONTACT_KEY, context, owner = "attempt-a").getOrThrow()
+        assertNull(cacheData.value.contacts[CONTACT_KEY]?.consumedPrivatePaymentListVersion)
+    }
+
     private fun stubContactPreparationPriorities() {
         for (priority in listOf(Priority.Background, Priority.Interactive)) {
             whenever { paykitSdkService.ensureLinkWithPeer(any(), any(), eq(priority)) }
                 .doSuspendableAnswer { paykitSdkService.ensureLinkWithPeer(it.getArgument(0)) }
         }
         whenever { paykitSdkService.identityStatus(any()) }.doSuspendableAnswer { paykitSdkService.identityStatus() }
+        whenever { paykitSdkService.hasPrivatePaymentAccess(any()) }
+            .doSuspendableAnswer { paykitSdkService.hasPrivatePaymentAccess() }
+    }
+
+    private suspend fun preparePrivateLightningContact(keys: List<String> = listOf(CONTACT_KEY)) {
+        settingsData.value = SettingsData(
+            sharesPrivatePaykitEndpoints = true,
+            publicPaykitOnchainEnabled = false,
+            publicPaykitUsdtEnabled = false,
+        )
+        whenever(lightningRepo.canReceive()).thenReturn(true)
+        whenever(lightningRepo.createInvoice(null, "", PRIVATE_BOLT11_EXPIRY_SECONDS, true))
+            .thenReturn(Result.success(PRIVATE_BOLT11))
+        whenever(coreService.decode(PRIVATE_BOLT11))
+            .thenReturn(Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9))))
+        whenever(paykitSdkService.linkedPeers()).thenReturn(keys.map { linkedPeer(it, LinkedPeerState.LINKED) })
+        whenever(paykitSdkService.syncPrivatePaymentListsWithReservations(any(), any())).thenReturn(
+            privateListDeliveryReport(queuedCounterparties = keys),
+        )
+        sut.prepareSavedContacts(keys, requireImmediatePublication = true).getOrThrow()
     }
 
     private fun createSut(publicPaykitRepo: PublicPaykitRepo = this.publicPaykitRepo) = PrivatePaykitRepo(
@@ -3220,9 +4937,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         settingsStore = settingsStore,
         addressReservationRepo = addressReservationRepo,
         lightningRepo = lightningRepo,
+        sparkRepo = sparkRepo,
         walletRepo = walletRepo,
         publicPaykitRepo = publicPaykitRepo,
         paymentRequestRepo = paymentRequestRepo,
+        usdtRepo = usdtRepo,
         coreService = coreService,
         clock = clock,
     ).also { it.setContactPreparationActive(true) }
@@ -3267,8 +4986,8 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     ) = PaykitPaymentRequest(
         paymentRequestId = "request-id",
         counterparty = CONTACT_KEY,
-        amountValue = "0.000025",
-        amountSats = 2_500uL,
+        paymentReference = "test-reference",
+        amount = PaykitAmount(PaykitAsset.BTC, 2_500uL),
         expiresAt = Instant.fromEpochSeconds(NOW_SECONDS + 60),
         acceptedPaymentEndpointIdentifiers = acceptedEndpointIdentifiers,
     )
@@ -3295,6 +5014,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         },
         failedToQueue = failedToQueue,
         failedToDeliver = failedToDeliver,
+        acknowledged = emptyList(),
     )
 
     private fun cachedPublishedContact() = PrivatePaykitContactCacheData(
@@ -3312,6 +5032,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
             .map { privateListSyncChange(it.counterparty) },
         failedToQueue = emptyList(),
         failedToDeliver = emptyList(),
+        acknowledged = emptyList(),
     )
 
     private fun privateListSyncChange(
@@ -3351,7 +5072,11 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         remoteRecoveryMarkerObservedAt = null,
     )
 
-    private fun lightningInvoice(bolt11: String, paymentHash: ByteArray) = LightningInvoice(
+    private fun lightningInvoice(
+        bolt11: String,
+        paymentHash: ByteArray,
+        payeeNodeId: ByteArray? = null,
+    ) = LightningInvoice(
         bolt11 = bolt11,
         paymentHash = paymentHash,
         amountSatoshis = 0uL,
@@ -3360,7 +5085,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         isExpired = false,
         description = "",
         networkType = NetworkType.REGTEST,
-        payeeNodeId = null,
+        payeeNodeId = payeeNodeId,
     )
 }
 

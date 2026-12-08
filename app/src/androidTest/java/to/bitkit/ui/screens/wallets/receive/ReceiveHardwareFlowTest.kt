@@ -2,6 +2,7 @@ package to.bitkit.ui.screens.wallets.receive
 
 import androidx.compose.material3.Button
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -9,7 +10,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.isDisplayed
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -22,6 +25,9 @@ import to.bitkit.models.HwReceiveAddress
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.test.annotations.ComposeUi
+import to.bitkit.ui.LocalBottomSheetOverlayState
+import to.bitkit.ui.components.BottomSheetOverlayHost
+import to.bitkit.ui.components.BottomSheetOverlayState
 import to.bitkit.ui.theme.AppThemeSurface
 import kotlin.test.assertEquals
 
@@ -48,11 +54,9 @@ class ReceiveHardwareFlowTest {
                     }
                 } else {
                     ReceiveQrScreen(
-                        cjitInvoice = null,
                         walletState = WALLET_STATE,
                         lightningState = LightningState(),
                         onClickEditInvoice = {},
-                        onClickReceiveCjit = {},
                         onClickHardwareEditInvoice = {
                             editState.beginHardwareEdit()
                             isEditing = true
@@ -70,7 +74,9 @@ class ReceiveHardwareFlowTest {
         composeTestRule.waitForIdle()
         assertEquals(1, addressLoadCount)
 
-        composeTestRule.onNodeWithTag("SpecifyInvoiceButton").performClick()
+        val buttons = composeTestRule.onAllNodesWithTag("SpecifyInvoiceButton")
+        val displayedIndex = buttons.fetchSemanticsNodes().indices.single { buttons[it].isDisplayed() }
+        buttons[displayedIndex].performClick()
         composeTestRule.onNodeWithTag("ReturnFromHardwareEdit").performClick()
         composeTestRule.waitForIdle()
 
@@ -80,14 +86,18 @@ class ReceiveHardwareFlowTest {
     @Test
     fun receivePassphrasePromptUsesAddressVerificationCopy() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val overlayState = BottomSheetOverlayState()
 
         composeTestRule.setContent {
             AppThemeSurface {
-                ReceivePassphrasePrompt(
-                    state = HwReceiveUiState(isPassphraseRequired = true),
-                    onSubmit = {},
-                    onDismiss = {},
-                )
+                CompositionLocalProvider(LocalBottomSheetOverlayState provides overlayState) {
+                    ReceivePassphrasePrompt(
+                        state = HwReceiveUiState(isPassphraseRequired = true),
+                        onSubmit = {},
+                        onDismiss = {},
+                    )
+                    BottomSheetOverlayHost(state = overlayState)
+                }
             }
         }
 

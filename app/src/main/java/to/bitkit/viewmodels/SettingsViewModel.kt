@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -27,14 +28,14 @@ import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PublicPaykitError
+import to.bitkit.repositories.UsdtDisableError
+import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import to.bitkit.utils.SubscriptionClockOffset
 import javax.inject.Inject
 
-@Suppress("LongParameterList", "TooManyFunctions")
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -43,6 +44,7 @@ class SettingsViewModel @Inject constructor(
     private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo,
     private val widgetsStore: WidgetsStore,
     private val widgetsRepo: WidgetsRepo,
+    private val usdtPreferences: UsdtPreferencesRepo,
 ) : ViewModel() {
     private companion object {
         const val TAG = "SettingsViewModel"
@@ -60,8 +62,48 @@ class SettingsViewModel @Inject constructor(
 
     fun reset() = viewModelScope.launch { settingsStore.reset() }
 
-    val hasSeenSpendingIntro = settingsStore.data.map { it.hasSeenSpendingIntro }
-        .asStateFlow(initialValue = false)
+    private val usdtDisableChecked = MutableStateFlow(false)
+    val canDisableUsdt = combine(usdtPreferences.canDisable, usdtDisableChecked) { canDisable, checked ->
+        canDisable && checked
+    }.asStateFlow(initialValue = false)
+    val isUsdtEnabled = usdtPreferences.enabled.asStateFlow(initialValue = false)
+    private val _isUpdatingUsdt = MutableStateFlow(false)
+    val isUpdatingUsdt = _isUpdatingUsdt.asStateFlow()
+
+    fun refreshUsdtAvailability() = viewModelScope.launch {
+        usdtDisableChecked.value = false
+        if (usdtPreferences.enabled.first()) {
+            usdtDisableChecked.value = usdtPreferences.checkCanDisable().isSuccess
+        }
+    }
+
+    fun setUsdtEnabled(enabled: Boolean, onSuccess: () -> Unit = {}) {
+        if (_isUpdatingUsdt.value) return
+        _isUpdatingUsdt.update { true }
+        viewModelScope.launch {
+            try {
+                usdtPreferences.setEnabled(enabled).onSuccess {
+                    onSuccess()
+                    refreshUsdtAvailability()
+                }.onFailure {
+                    Logger.error("Failed to update USDT preference", it, context = TAG)
+                    ToastEventBus.send(
+                        type = Toast.ToastType.WARNING,
+                        title = context.getString(R.string.usdt__settings_title),
+                        description = context.getString(
+                            if (it is UsdtDisableError) {
+                                R.string.usdt__disable_pending
+                            } else {
+                                R.string.usdt__disable_unavailable
+                            }
+                        ),
+                    )
+                }
+            } finally {
+                _isUpdatingUsdt.update { false }
+            }
+        }
+    }
 
     val notificationsGranted = settingsStore.data.map { it.notificationsGranted }
         .asStateFlow(initialValue = false)
@@ -81,18 +123,21 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    fun setHasSeenSpendingIntro(value: Boolean) {
-        viewModelScope.launch {
-            settingsStore.update { it.copy(hasSeenSpendingIntro = value) }
-        }
-    }
-
     val hasSeenWidgetsIntro = settingsStore.data.map { it.hasSeenWidgetsIntro }
         .asStateFlow(initialValue = false)
 
     fun setHasSeenWidgetsIntro(value: Boolean) {
         viewModelScope.launch {
             settingsStore.update { it.copy(hasSeenWidgetsIntro = value) }
+        }
+    }
+
+    val hasSeenSpendingIntro = settingsStore.data.map { it.hasSeenSpendingIntro }
+        .asStateFlow(initialValue = false)
+
+    fun setHasSeenSpendingIntro(value: Boolean) {
+        viewModelScope.launch {
+            settingsStore.update { it.copy(hasSeenSpendingIntro = value) }
         }
     }
 
@@ -201,20 +246,18 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    val isSavingsSwapEnabled = settingsStore.data.map { it.isSavingsSwapEnabled }
-        .asStateFlow(initialValue = false)
-
-    fun setIsSavingsSwapEnabled(value: Boolean) {
-        viewModelScope.launch {
-            settingsStore.update { it.copy(isSavingsSwapEnabled = value) }
-        }
-    }
-
     val isPaykitEnabled = settingsStore.isPaykitEnabled.map { PaykitFeatureFlags.isUiEnabled(it) }
         .asStateFlow(initialValue = false)
 
     val isPaykitStateLoaded = settingsStore.isPaykitEnabled.map { true }
         .asStateFlow(initialValue = false)
+
+    val areAllowancesEnabled = settingsStore.areAllowancesEnabled
+        .asStateFlow(initialValue = PaykitFeatureFlags.areAllowancesEnabledByDefault)
+
+    fun setAreAllowancesEnabled(value: Boolean) {
+        viewModelScope.launch { settingsStore.setAreAllowancesEnabled(value) }
+    }
 
     val subscriptionClockOffsetDays = settingsStore.subscriptionClockOffsetDays
         .map { SubscriptionClockOffset.clampedOffsetDays(it) }
@@ -226,41 +269,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
-    val contactPaymentsEnabled = contactPaymentSettingsRepo.isEnabled
-        .asStateFlow(initialValue = false)
-
-    private val _isUpdatingContactPayments = MutableStateFlow(false)
-    val isUpdatingContactPayments = _isUpdatingContactPayments.asStateFlow()
-
-    fun setContactPaymentsEnabled(value: Boolean) {
-        if (_isUpdatingContactPayments.value) return
-
-        viewModelScope.launch {
-            _isUpdatingContactPayments.update { true }
-            contactPaymentSettingsRepo.setEnabled(value)
-                .onFailure {
-                    ToastEventBus.send(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.common__error),
-                        description = contactPaymentSyncErrorMessage(it),
-                    )
-                }
-            _isUpdatingContactPayments.update { false }
-        }
-    }
-
     fun setIsPaykitEnabled(value: Boolean) {
         viewModelScope.launch {
             updatePaykitEnabled(value)
         }
-    }
-
-    private fun contactPaymentSyncErrorMessage(error: Throwable): String = when (error) {
-        PublicPaykitError.InvalidPayload -> context.getString(R.string.profile__pay_contacts_error_invalid_payload)
-        PublicPaykitError.NoSupportedEndpoint -> context.getString(R.string.profile__pay_contacts_error_no_endpoint)
-        PublicPaykitError.SessionNotActive -> context.getString(R.string.profile__pay_contacts_error_session)
-        PublicPaykitError.WalletNotReady -> context.getString(R.string.profile__pay_contacts_error_wallet)
-        else -> context.getString(R.string.common__error_body)
     }
 
     private suspend fun updatePaykitEnabled(value: Boolean) {
@@ -322,27 +334,13 @@ class SettingsViewModel @Inject constructor(
     val isQuickpayEnabled = settingsStore.data.map { it.isQuickPayEnabled }
         .asStateFlow(initialValue = false)
 
-    fun setIsQuickPayEnabled(value: Boolean) {
+    // Off until the saved value loads, so Receive never advertises for a wallet that opted out.
+    val isNearbyPaymentsEnabled = settingsStore.data.map { it.isNearbyPaymentsEnabled }
+        .asStateFlow(initialValue = false)
+
+    fun setNearbyPaymentsEnabled(value: Boolean) {
         viewModelScope.launch {
-            settingsStore.update { it.copy(isQuickPayEnabled = value) }
-        }
-    }
-
-    val quickPayAmount = settingsStore.data.map { it.quickPayAmount }
-        .asStateFlow(initialValue = 5)
-
-    fun setQuickPayAmount(value: Int) {
-        viewModelScope.launch {
-            settingsStore.update { it.copy(quickPayAmount = value) }
-        }
-    }
-
-    val quickPayDailyLimitMultiplier = settingsStore.data.map { it.quickPayDailyLimitMultiplier }
-        .asStateFlow(initialValue = 5)
-
-    fun setQuickPayDailyLimitMultiplier(value: Int) {
-        viewModelScope.launch {
-            settingsStore.update { it.copy(quickPayDailyLimitMultiplier = value) }
+            settingsStore.update { it.copy(isNearbyPaymentsEnabled = value) }
         }
     }
 
