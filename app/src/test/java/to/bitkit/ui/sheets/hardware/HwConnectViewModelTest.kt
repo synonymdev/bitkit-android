@@ -425,6 +425,30 @@ class HwConnectViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `paired step knows when an empty passphrase wallet's balance is reported`() = test {
+        givenPairedDevice()
+        whenever(hwWalletRepo.connectWithPassphrase("dev1", "secret"))
+            .thenReturn(Result.success("hidden-wallet"))
+        sut.onPassphraseClick()
+        sut.onPassphraseChange("secret")
+        sut.onPassphraseSubmit()
+        runCurrent()
+
+        wallets.value = persistentListOf(
+            hwWallet("dev1", name = "Trezor Safe 3", balance = 10uL),
+            hwWallet("dev1", name = "Hidden", balance = 0uL, walletId = "hidden-wallet", isBalanceLoaded = false),
+        )
+        assertFalse(sut.uiState.value.isBalanceLoaded)
+
+        wallets.value = persistentListOf(
+            hwWallet("dev1", name = "Trezor Safe 3", balance = 10uL),
+            hwWallet("dev1", name = "Hidden", balance = 0uL, walletId = "hidden-wallet"),
+        )
+        assertTrue(sut.uiState.value.isBalanceLoaded)
+        assertEquals(0uL, sut.uiState.value.balanceSats)
+    }
+
+    @Test
     fun `reconnecting a device with several wallets shows the session identity and its saved name`() = test {
         // Both identities share the transport id, so only the live session says which one was
         // opened, and the paired step must show the name that identity was saved under.
@@ -641,6 +665,7 @@ class HwConnectViewModelTest : BaseUnitTest() {
         name: String,
         balance: ULong,
         walletId: String = "wallet-$deviceId",
+        isBalanceLoaded: Boolean = true,
     ) = HwWallet(
         id = walletId,
         name = name,
@@ -650,6 +675,7 @@ class HwConnectViewModelTest : BaseUnitTest() {
         balanceSats = balance,
         activities = persistentListOf(),
         deviceIds = persistentSetOf(deviceId),
+        isBalanceLoaded = isBalanceLoaded,
     )
 
     private companion object {
