@@ -196,10 +196,13 @@ class VssBackupClient @Inject constructor(
     }
 
     /** Records [value] as a copy of [key] this device holds, such as a restored one, so merges skip it. */
-    fun markSeen(key: String, value: ByteArray) {
-        runCatching { vssMarkSeen(key = key, value = value) }.onFailure {
+    suspend fun markSeen(key: String, value: ByteArray) = withContext(ioDispatcher) {
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) { vssMarkSeen(key = key, value = value) }
+        }.onFailure {
             Logger.warn("Failed to mark '$key' seen", it, context = TAG)
         }
+        Unit
     }
 
     private suspend fun <T> withMergeHandler(

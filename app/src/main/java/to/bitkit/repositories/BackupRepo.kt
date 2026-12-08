@@ -1440,7 +1440,8 @@ class BackupRepo @Inject constructor(
                         merge(it)
                     }.getOrThrow() ?: return@withLock
                     // A copy this phone already holds skips the lambda, so its version waits for the same check.
-                    if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                    val isStale = synchronized(lifecycleLock) { resetting || !ownsState(owner) }
+                    if (shouldSkipBackup(category) || hasPendingWalletRestore() || isStale) return@withLock
                     updateBackupStatus(category, owner) { it.copy(mergedVersion = version) }
                     Logger.info("Merged stored '$category' at version '$version'", context = TAG)
                 }

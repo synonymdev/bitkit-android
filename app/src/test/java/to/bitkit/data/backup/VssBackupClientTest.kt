@@ -70,7 +70,7 @@ class VssBackupClientTest : BaseUnitTest() {
                 else -> null
             }
         }.use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             assertEquals(listOf(Env.vssStoreIdPrefix, TEST_MNEMONIC, "test-passphrase"), deriveArguments)
             assertEquals(
                 listOf(Env.vssServerUrl, "captured-store", TEST_MNEMONIC, "test-passphrase", Env.lnurlAuthServerUrl),
@@ -99,7 +99,7 @@ class VssBackupClientTest : BaseUnitTest() {
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             whenever(vssDeriveStoreId(Env.vssStoreIdPrefix, TEST_MNEMONIC, null))
                 .thenReturn("captured-store")
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
 
             val result = sut.getObject("METADATA")
 
@@ -150,7 +150,7 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         val error = IllegalStateException("activity upload failed")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(2)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.merge("old".toByteArray()) }
@@ -224,7 +224,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `mergeStored returns the version the client merged, or null with no stored copy`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssMergeStored(eq("METADATA"), any(), any())).thenReturn(4L)
             whenever(vssMergeStored(eq("ACTIVITY"), any(), any())).thenReturn(null)
 
@@ -237,7 +237,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged reports a build that throws IllegalArgumentException as failed, not undecodable`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(2)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.build() }
