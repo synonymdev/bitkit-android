@@ -1,9 +1,11 @@
 package to.bitkit.services
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
+import com.synonym.bitkitcore.SortDirection
 import com.synonym.bitkitcore.getActivities
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -256,28 +258,25 @@ class ActivityServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a metadata merge reports moved tags only for a tagged default wallet row whose activity is here`() = test {
+    fun `the activity backup snapshot reads the default wallet's activities, tags and closed channels`() = test {
         ServiceQueue.CORE.background {
-            val getMetadata = binding.getMethod("getAllPreActivityMetadata")
-            val getTags = binding.getMethod("getTags", String::class.java, String::class.java)
+            val getActivities = binding.methods.single { it.name.startsWith("getActivities-") }
+            val getAllTags = binding.getMethod("getAllActivitiesTags")
+            val getChannels = binding.getMethod("getAllClosedChannels", SortDirection::class.java)
             val wallet = WalletScope.default
-            val tagged = tagMetadata(wallet)
+            val own = ActivityTags(walletId = wallet, activityId = ACTIVITY_ID, tags = listOf("coffee"))
+            val hardware = ActivityTags(walletId = "hardware-wallet", activityId = ACTIVITY_ID, tags = listOf("cold"))
             mockStatic(binding).use { native ->
-                native.`when`<Any?> { getActivityById.invoke(null, wallet, ACTIVITY_ID) }.thenReturn(activity())
-                native.`when`<Any?> { getMetadata.invoke(null) }.thenReturn(emptyList<PreActivityMetadata>())
-                // The tags are on the activity already, as after an activity upload that failed.
-                native.`when`<Any?> { getTags.invoke(null, wallet, ACTIVITY_ID) }.thenReturn(tagged.tags)
-                val moved: suspend (PreActivityMetadata) -> Boolean = { row ->
-                    sut.mergePreActivityMetadata { _, apply ->
-                        listOf(row).filter(apply)
-                        emptyList()
-                    }.movedToActivity
-                }
+                val noFilters = arrayOfNulls<Any>(8)
+                native.`when`<Any?> { getActivities.invoke(null, wallet, *noFilters) }.thenReturn(listOf(activity()))
+                native.`when`<Any?> { getAllTags.invoke(null) }.thenReturn(listOf(own, hardware))
+                native.`when`<Any?> { getChannels.invoke(null, SortDirection.ASC) }.thenReturn(emptyList<Any>())
 
-                assertTrue(moved(tagged))
-                assertFalse(moved(tagged.copy(tags = listOf(" "))))
-                assertFalse(moved(tagged.copy(paymentId = "elsewhere", txId = null)))
-                assertFalse(moved(tagMetadata("hardware-wallet")))
+                val snapshot = sut.backupSnapshot()
+
+                assertEquals(listOf<Activity>(activity()), snapshot.activities)
+                assertEquals(listOf(own), snapshot.activityTags)
+                assertTrue(snapshot.closedChannels.isEmpty())
             }
         }
     }

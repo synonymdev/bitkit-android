@@ -63,6 +63,8 @@ enum class BackupCategory(
  * @property required Timestamp in millis of last time the data changed
  * @property mergedVersion VSS version of the stored copy this device last wrote or merged, for the categories that
  * merge copies another device on the same wallet stored
+ * @property heldTagRowIds For [BackupCategory.METADATA], the tag rows a stored copy may still hold that no activity
+ * backup started since covers, as [tagRowIds] lists them; null when unknown
  */
 @Serializable
 data class BackupItemStatus(
@@ -70,6 +72,7 @@ data class BackupItemStatus(
     val synced: Long = 0,
     val required: Long = 0,
     val mergedVersion: Long = 0,
+    val heldTagRowIds: Set<String>? = null,
 ) {
     val isRequired: Boolean get() = synced < required
 }

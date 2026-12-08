@@ -779,6 +779,28 @@ class ActivityService(
         com.synonym.bitkitcore.getAllActivitiesTags()
     }
 
+    /**
+     * Reads what the activity backup holds in one Core-queue step that never suspends, so no payment sync writes an
+     * activity or its tags between the reads.
+     */
+    suspend fun backupSnapshot(): ActivityBackupSnapshot = ServiceQueue.CORE.background {
+        ActivityBackupSnapshot(
+            activities = getActivities(
+                walletId = defaultWalletId,
+                filter = null,
+                txType = null,
+                tags = null,
+                search = null,
+                minDate = null,
+                maxDate = null,
+                limit = null,
+                sortDirection = null,
+            ),
+            activityTags = com.synonym.bitkitcore.getAllActivitiesTags().filter { it.walletId == defaultWalletId },
+            closedChannels = getAllClosedChannels(SortDirection.ASC),
+        )
+    }
+
     suspend fun getAllPreActivityMetadata(): List<PreActivityMetadata> = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.getAllPreActivityMetadata()
     }
@@ -800,7 +822,6 @@ class ActivityService(
         ) -> List<PreActivityMetadata>,
     ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
         var applied = false
-        var moved = false
         val receivedIds by lazy {
             getActivities(
                 walletId = WalletScope.default,
@@ -827,7 +848,6 @@ class ActivityService(
                 ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
                 ?: row.address?.takeIf { row.isReceive && it.isNotEmpty() }?.let { receivedIds[row.walletId to it] }
                 ?: return false
-            if (row.tags.any { it.isNotBlank() }) moved = true
             val own = getTags(walletId = row.walletId, activityId = activityId)
             val added = row.tags.filter { it.isNotBlank() && it !in own }
             if (added.isEmpty()) return true
@@ -838,7 +858,7 @@ class ActivityService(
         }
         val changed = merge(com.synonym.bitkitcore.getAllPreActivityMetadata(), ::applyToActivity)
         if (changed.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(changed)
-        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied, movedToActivity = moved)
+        PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
     }
 
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
@@ -2576,13 +2596,12 @@ class OnchainService {
 
 // endregion
 
-/**
- * What [ActivityService.mergePreActivityMetadata] did: whether local rows changed, whether new tags went onto
- * activities, and whether a stored main-wallet row with tags went onto an activity here, whose tags then only the
- * activity backup carries.
- */
-data class PreActivityMetadataMerge(
-    val rowsChanged: Boolean,
-    val tagsApplied: Boolean,
-    val movedToActivity: Boolean = false,
+/** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
+data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)
+
+/** The default wallet's activities with their tags, and the closed channels, read in one Core-queue step. */
+data class ActivityBackupSnapshot(
+    val activities: List<Activity>,
+    val activityTags: List<ActivityTags>,
+    val closedChannels: List<ClosedChannelDetails>,
 )

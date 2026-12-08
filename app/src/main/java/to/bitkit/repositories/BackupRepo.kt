@@ -86,6 +86,7 @@ import to.bitkit.models.WalletScope
 import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.decodeBackup
 import to.bitkit.models.decodeSettingsBackup
+import to.bitkit.models.tagRowIds
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
@@ -684,7 +685,7 @@ class BackupRepo @Inject constructor(
                 BackupCategory.SPARK_EXIT -> uploadSparkExitBackup().map { true }
                 BackupCategory.ACTIVITY -> uploadActivityBackup(skipUnchangedActivity)
                 BackupCategory.METADATA -> runSuspendCatching {
-                    putMerged(category, ::mergeStoredMetadata) { getBackupDataBytes(category) }
+                    putMetadataBackup()
                     true
                 }
                 else -> runSuspendCatching {
@@ -906,7 +907,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.WALLET -> getWalletBackupDataBytes()
 
-        BackupCategory.METADATA -> getMetadataBackupDataBytes()
+        BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
         BackupCategory.BLOCKTANK -> {
             val blocktankState = blocktankRepo.blocktankState.first()
@@ -931,12 +932,15 @@ class BackupRepo @Inject constructor(
         }
     }
 
-    private suspend fun getActivityBackupPayload(): ActivityBackupV1 = ActivityBackupV1(
-        createdAt = currentTimeMillis(),
-        activities = activityRepo.getActivities().getOrThrow(),
-        activityTags = activityRepo.getAllActivitiesTags().getOrThrow(),
-        closedChannels = activityRepo.getClosedChannels().getOrThrow(),
-    )
+    private suspend fun getActivityBackupPayload(): ActivityBackupV1 {
+        val snapshot = activityRepo.getBackupSnapshot().getOrThrow()
+        return ActivityBackupV1(
+            createdAt = currentTimeMillis(),
+            activities = snapshot.activities,
+            activityTags = snapshot.activityTags,
+            closedChannels = snapshot.closedChannels,
+        )
+    }
 
     private suspend fun uploadActivityBackup(skipIfUnchanged: Boolean): Result<Boolean> = runSuspendCatching {
         activityBackupMutex.withLock { uploadActivityBackupLocked(skipIfUnchanged) }
@@ -971,6 +975,22 @@ class BackupRepo @Inject constructor(
         cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
     }
 
+    /**
+     * Uploads metadata over the stored copy. Core deletes a tag row once its payment becomes an activity, and only the
+     * activity backup then carries the tag, so a write that leaves out a row the stored copy may hold uploads the
+     * activity backup first. A row Core deletes after this read stays in this copy, and is held for the next write.
+     */
+    private suspend fun putMetadataBackup() = putMerged(BackupCategory.METADATA, ::mergeStoredMetadata) {
+        val payload = getMetadataBackupPayload()
+        val kept = payload.tagMetadata.tagRowIds()
+        val held = cacheStore.data.first().backupStatuses[BackupCategory.METADATA]?.heldTagRowIds
+        if (held == null || !kept.containsAll(held)) uploadActivityBackup(skipIfUnchanged = false).getOrThrow()
+        // Every row now gone has its tag in the activity backup, so only the kept rows stay held, whether this put
+        // stores or fails, or stores without telling.
+        cacheStore.updateBackupStatus(BackupCategory.METADATA) { it.copy(heldTagRowIds = kept) }
+        json.encodeToString(payload).toByteArray()
+    }
+
     private fun cancelMerge() {
         mergeJob?.cancel()
         mergeJob = null
@@ -985,9 +1005,11 @@ class BackupRepo @Inject constructor(
 
     private suspend fun mergeStoredCopies(): Boolean {
         val merges = listOf(
-            // Activities first: a tag row then finds its activity here and uploads it before its row goes.
+            // Activities first, so a stored tag row finds its activity here. Another device writes them in this order
+            // too, so activities are read again after metadata: a tag row this read missed is then in its activity.
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
+            Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
         )
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
@@ -1007,7 +1029,7 @@ class BackupRepo @Inject constructor(
                 }
             }.onFailure {
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
-                // Metadata waits for its activities: a tag row merged without them would miss its upload.
+                // Metadata waits for its activities, so its tag rows find them.
                 return false
             }
         }
@@ -1019,14 +1041,15 @@ class BackupRepo @Inject constructor(
             String(dataBytes),
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
-        val merged = preActivityMetadataRepo.mergeStored(decodeBackup<MetadataBackupV1>(migration.json).tagMetadata)
-            .getOrThrow()
+        val stored = decodeBackup<MetadataBackupV1>(migration.json).tagMetadata
+        // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
+        val storedRows = stored.tagRowIds()
+        cacheStore.updateBackupStatus(BackupCategory.METADATA) {
+            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows))
+        }
+        val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
-        // The next metadata write drops the stored rows that went onto activities here, and a merged copy is not merged
-        // again, so the activity backup must hold their tags first. A failed upload fails the merge, which keeps the
-        // stored rows until it runs again.
-        if (merged.movedToActivity) uploadActivityBackup(skipIfUnchanged = false).getOrThrow()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
@@ -1045,7 +1068,7 @@ class BackupRepo @Inject constructor(
         uploadedActivityDigest.set(null)
     }
 
-    private suspend fun getMetadataBackupDataBytes(): ByteArray = withContext(ioDispatcher) {
+    private suspend fun getMetadataBackupPayload(): MetadataBackupV1 = withContext(ioDispatcher) {
         check(!hasPendingWalletRestore()) { "Wallet backup restore is incomplete" }
         val walletBackupRequired = cacheStore.data.first().backupStatuses[BackupCategory.WALLET]?.isRequired == true
         if (walletBackupRequired) {
@@ -1070,7 +1093,7 @@ class BackupRepo @Inject constructor(
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrDefault(null)
 
-        val payload = MetadataBackupV1(
+        MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
             cache = cacheData,
@@ -1079,8 +1102,6 @@ class BackupRepo @Inject constructor(
             hwWalletNames = hwWalletNames,
             sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
         )
-
-        json.encodeToString(payload).toByteArray()
     }
 
     /**
@@ -1415,8 +1436,11 @@ class BackupRepo @Inject constructor(
         // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
         val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
         cacheStore.update {
+            // The stored copy holds the restored tag rows, so the first write that leaves one out backs up activities.
+            val metadataStatus = (it.backupStatuses[BackupCategory.METADATA] ?: BackupItemStatus())
+                .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
             cleanCache.copy(
-                backupStatuses = it.backupStatuses,
+                backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
                 sparkHistoryUnseededSince = restoredAt,
                 ldkHistoryUnseededSince = restoredAt,
                 sparkRestoredAt = restoredAt,
@@ -1860,4 +1884,5 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     sparkUnsavedOwnFailures = emptySet(),
     ldkSendHashes = emptyList(),
     ldkSendExpiries = emptyMap(),
+    backupStatuses = backupStatuses.mapValues { (_, status) -> status.copy(heldTagRowIds = null) },
 )

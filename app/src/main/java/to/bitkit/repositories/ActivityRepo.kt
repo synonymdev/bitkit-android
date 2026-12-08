@@ -54,6 +54,7 @@ import to.bitkit.ext.walletId
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -1022,6 +1023,12 @@ class ActivityRepo @Inject constructor(
         }.onFailure {
             Logger.error("getAllAvailableTags error", it, context = TAG)
         }
+    }
+
+    /** What the activity backup holds, read in one Core-queue step so no payment sync writes between its parts. */
+    suspend fun getBackupSnapshot(): Result<ActivityBackupSnapshot> = withContext(bgDispatcher) {
+        runSuspendCatching { coreService.activity.backupSnapshot() }
+            .onFailure { Logger.error("Failed to read the activity backup snapshot", it, context = TAG) }
     }
 
     /**
