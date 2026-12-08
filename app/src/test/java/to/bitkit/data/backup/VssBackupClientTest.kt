@@ -4,6 +4,7 @@ import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.VssMergeException
 import com.synonym.vssclient.VssMergeHandler
 import com.synonym.vssclient.VssMergeHandlerException
+import com.synonym.vssclient.VssMerged
 import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
@@ -13,6 +14,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -123,17 +125,21 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
-                val handler = call.getArgument<VssMergeHandler>(2)
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(3)
                 assertFailsWith<VssMergeHandlerException.Undecodable> { handler.merge("old".toByteArray()) }
-                2L
+                VssMerged(2L, byteArrayOf())
             }
 
-            val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = { throw SerializationException("x") }) {
+            val result = sut.putMerged(
+                "ACTIVITY",
+                seen = MergedCopy(1),
+                merge = { throw SerializationException("x") }
+            ) {
                 "new".toByteArray()
             }
 
-            assertEquals(2L, result.getOrNull())
+            assertEquals(2L, result.getOrNull()?.version)
         }
     }
 
@@ -143,13 +149,17 @@ class VssBackupClientTest : BaseUnitTest() {
         val error = IllegalStateException("activity upload failed")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
-                val handler = call.getArgument<VssMergeHandler>(2)
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.merge("old".toByteArray()) }
                 throw VssMergeException.Handler(failure.toString())
             }
 
-            val result = sut.putMerged("METADATA", seenVersion = 1, merge = { throw error }) { "new".toByteArray() }
+            val result = sut.putMerged(
+                "METADATA",
+                seen = MergedCopy(1),
+                merge = { throw error }
+            ) { "new".toByteArray() }
 
             assertSame(error, result.exceptionOrNull())
         }
@@ -161,16 +171,41 @@ class VssBackupClientTest : BaseUnitTest() {
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
             var written: String? = null
-            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
-                written = String(call.getArgument<VssMergeHandler>(2).build())
-                7L
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                written = String(call.getArgument<VssMergeHandler>(3).build())
+                VssMerged(7L, byteArrayOf(0x0f))
             }
 
-            val result = sut.putMerged("METADATA", seenVersion = 6, merge = {}) { "new".toByteArray() }
+            val result = sut.putMerged("METADATA", seen = MergedCopy(6), merge = {}) { "new".toByteArray() }
 
-            assertEquals(7L, result.getOrNull())
+            assertEquals(MergedCopy(7L, "0f"), result.getOrNull())
             assertEquals("new", written)
         }
+    }
+
+    @Test
+    fun `putMerged passes the saved version and digest to the client`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            var passed: Pair<Long, List<Byte>?>? = null
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                passed = call.getArgument<Long>(1) to call.getArgument<ByteArray?>(2)?.toList()
+                VssMerged(7L, byteArrayOf())
+            }
+
+            sut.putMerged("METADATA", seen = MergedCopy(6, "0fa0"), merge = {}) { "new".toByteArray() }
+
+            assertEquals(6L to listOf<Byte>(0x0f, 0xa0.toByte()), passed)
+        }
+    }
+
+    @Test
+    fun `a copy's digest is the hex SHA-256 of its bytes`() {
+        assertEquals(
+            MergedCopy(3, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            MergedCopy.of("abc".toByteArray(), 3),
+        )
     }
 
     @Test
@@ -178,9 +213,9 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssPutMerged(any(), any(), any())).thenThrow(VssMergeException.Conflict())
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenThrow(VssMergeException.Conflict())
 
-            val result = sut.putMerged("ACTIVITY", seenVersion = 1, merge = {}) { "own".toByteArray() }
+            val result = sut.putMerged("ACTIVITY", seen = MergedCopy(1), merge = {}) { "own".toByteArray() }
 
             assertIs<VssMergeConflict>(result.exceptionOrNull())
         }
@@ -192,15 +227,15 @@ class VssBackupClientTest : BaseUnitTest() {
         val error = SerializationException("x")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssMergeStored(any(), any(), any())).thenAnswer { call ->
-                val handler = call.getArgument<VssMergeHandler>(2)
+            whenever(vssMergeStored(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Undecodable> {
                     handler.merge("old".toByteArray())
                 }
                 throw VssMergeException.Handler(failure.toString())
             }
 
-            val result = sut.mergeStored("ACTIVITY", seenVersion = 1) { throw error }
+            val result = sut.mergeStored("ACTIVITY", seen = MergedCopy(1)) { throw error }
 
             assertSame(error, result.exceptionOrNull())
         }
@@ -211,11 +246,13 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssMergeStored(eq("METADATA"), any(), any())).thenReturn(4L)
-            whenever(vssMergeStored(eq("ACTIVITY"), any(), any())).thenReturn(null)
+            whenever(
+                vssMergeStored(eq("METADATA"), any(), anyOrNull(), any())
+            ).thenReturn(VssMerged(4L, byteArrayOf(0xab.toByte())))
+            whenever(vssMergeStored(eq("ACTIVITY"), any(), anyOrNull(), any())).thenReturn(null)
 
-            assertEquals(4L, sut.mergeStored("METADATA", seenVersion = 3) {}.getOrThrow())
-            assertNull(sut.mergeStored("ACTIVITY", seenVersion = 3) {}.getOrThrow())
+            assertEquals(MergedCopy(4L, "ab"), sut.mergeStored("METADATA", seen = MergedCopy(3)) {}.getOrThrow())
+            assertNull(sut.mergeStored("ACTIVITY", seen = MergedCopy(3)) {}.getOrThrow())
         }
     }
 
@@ -224,13 +261,13 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
-            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
-                val handler = call.getArgument<VssMergeHandler>(2)
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.build() }
                 throw VssMergeException.Handler(failure.toString())
             }
 
-            val result = sut.putMerged("METADATA", seenVersion = 1, merge = {}) {
+            val result = sut.putMerged("METADATA", seen = MergedCopy(1), merge = {}) {
                 throw IllegalArgumentException("bad snapshot")
             }
 
