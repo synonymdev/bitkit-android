@@ -3,8 +3,12 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -101,6 +105,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private var statusReads = 0
 
     /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
+    private var nodeChangesFailure: Throwable? = null
     private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
     private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))
@@ -180,6 +185,11 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 override suspend fun nodes(): List<LinkNode> {
                     nodesGate?.await()
                     return network.phone.nodes()
+                }
+
+                override val nodeChanges: Flow<Unit> = flow {
+                    nodeChangesFailure?.let { throw it }
+                    emitAll(network.phone.nodeChanges)
                 }
             },
             keys = phoneKeys,
@@ -873,6 +883,14 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         backgroundScope.launch { sut.payOnWatch(INVOICE).collect { results += it } }
         runCurrent()
         return results
+    }
+
+    @Test
+    fun `watch changes that cannot be followed end quietly`() = test {
+        nodeChangesFailure = IllegalStateException("listener not registered")
+        setUp()
+
+        assertEquals(emptyList(), sut.watchChanges.toList())
     }
 
     @Test

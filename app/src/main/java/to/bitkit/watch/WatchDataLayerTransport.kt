@@ -58,7 +58,8 @@ class WatchDataLayerTransport @Inject constructor(
 
     override val nodeChanges: Flow<Unit> = callbackFlow {
         val listener = CapabilityClient.OnCapabilityChangedListener { trySend(Unit) }
-        capabilityClient.addListener(listener, WATCH_CAPABILITY)
+        // A listener that cannot be registered ends the flow with its error, so its collector logs it.
+        capabilityClient.addListener(listener, WATCH_CAPABILITY).await()
         awaitClose { capabilityClient.removeListener(listener, WATCH_CAPABILITY) }
     }
 
