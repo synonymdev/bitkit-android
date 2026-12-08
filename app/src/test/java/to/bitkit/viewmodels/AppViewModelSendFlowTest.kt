@@ -80,6 +80,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.SpendableUtxo
@@ -248,7 +249,10 @@ import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.debitSat
+import to.bitkit.repositories.deliveredSat
 import to.bitkit.repositories.parseUsdtPaymentRequest
+import to.bitkit.repositories.paykitSats
 import to.bitkit.services.ActivityService
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.AppUpdaterService
@@ -16444,7 +16448,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a spark withdrawal is weighed against spark's balance, not the lightning limit`() = test {
-        val leg = sparkRouteLeg("bcrt1qroutedcontact").copy(deliveredSat = 999_000uL, debitSat = 999_500uL)
+        val leg = sparkRouteLeg("bcrt1qroutedcontact", deliveredSat = 999_000uL, debitSat = 999_500uL)
         balanceState.value = BalanceState(maxSendLightningSats = 997_506u)
         whenever(lightningRepo.canWithdrawWithSpark(leg.deliveredSat)).thenReturn(true)
         whenever(lightningRepo.canWithdrawWithSpark(leg.debitSat)).thenReturn(true)
@@ -16486,7 +16490,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             allowsNostr = false,
             nostrPubkey = null,
         )
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 999_000uL, debitSat = 999_500uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 999_000uL, debitSat = 999_500uL)
         whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
         whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
             Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
@@ -16523,7 +16527,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a mixed contact below its lnurl minimum takes spark's onchain leg`() = test {
         openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_000uL, debitSat = 2_300uL)
         whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
@@ -16545,7 +16549,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a mixed contact below its lnurl minimum offers the router only its onchain endpoint`() = test {
         openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_000uL, debitSat = 2_300uL)
         whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
@@ -16640,7 +16644,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a direct lnurl pick after a spark leg drops the leg's withdrawal fee`() = test {
         val lnurl = openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_000uL, debitSat = 2_300uL)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
         continueWithAmount(2_000u)
@@ -16677,7 +16681,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
         advanceUntilIdle()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_000uL, debitSat = 2_300uL)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
         continueWithAmount(2_000u)
@@ -16744,7 +16748,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request paid by a spark leg keeps the leg's fee over the invoice's estimate`() = test {
         val bolt11 = "lnbcrt1requestspark"
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_000uL, debitSat = 2_300uL)
         val endpoints = listOf(
             Endpoint(MethodId.Bolt11, bolt11, rawPayload = ""),
             Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
@@ -17623,7 +17627,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `spark leg fees count in the payment warnings`() = test {
-        val leg = sparkRouteLeg("bcrt1qroutedcontact").copy(deliveredSat = 1_000uL, debitSat = 2_000uL)
+        val leg = sparkRouteLeg("bcrt1qroutedcontact", deliveredSat = 1_000uL, debitSat = 2_000uL)
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         setSendState(
             SendUiState(
@@ -17754,11 +17758,15 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         advanceUntilIdle()
     }
 
-    private fun sparkRouteLeg(address: String) = ServiceRouteLeg(
+    private fun sparkRouteLeg(
+        address: String,
+        deliveredSat: ULong = 1_000uL,
+        debitSat: ULong = 1_300uL,
+    ) = ServiceRouteLeg(
         service = "spark",
         endpoint = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = address),
-        deliveredSat = 1_000uL,
-        debitSat = 1_300uL,
+        delivered = paykitSats(deliveredSat),
+        debit = paykitSats(debitSat),
         atomicity = "trusted",
         validUntilUnix = 0uL,
     )
@@ -24769,6 +24777,42 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     )
 
     @Test
+    fun `mainnet swap remains available for payments larger than previous claim change`() = test {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
+        val contact = ContactPaymentContext(
+            publicKey = testPublicKey,
+            endpoints = listOf(Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = "")),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 1_000u, maxSendLightningSats = 100_000u)
+
+        assertTrue(sut.requiresPaykitSwapRoute(contact, network = Network.BITCOIN))
+        assertTrue(sut.requiresPaykitSwapRoute(contact, SWAP_DELIVERED_SATS, Network.BITCOIN))
+        assertFalse(sut.requiresPaykitSwapRoute(contact, 1_000u, Network.BITCOIN))
+        assertFalse(sut.requiresPaykitSwapRoute(contact, network = Network.REGTEST))
+        assertFalse(sut.requiresPaykitSwapRoute(contact, SWAP_DELIVERED_SATS, Network.REGTEST))
+
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(false)
+        assertFalse(sut.requiresPaykitSwapRoute(contact, network = Network.BITCOIN))
+    }
+
+    @Test
+    fun `mainnet keeps direct contact routes when savings covers spending or lightning is offered`() = test {
+        whenever(pubkySwapsRouteRepo.isEnabled).thenReturn(true)
+        val contact = ContactPaymentContext(
+            publicKey = testPublicKey,
+            endpoints = listOf(Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = "")),
+        )
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u, maxSendLightningSats = 100_000u)
+        assertFalse(sut.requiresPaykitSwapRoute(contact, network = Network.BITCOIN))
+
+        balanceState.value = BalanceState(maxSendOnchainSats = 1_000u, maxSendLightningSats = 100_000u)
+        val lightning = Endpoint(MethodId.Bolt11, SWAP_HOLD_INVOICE, rawPayload = "")
+        val mixed = contact.copy(endpoints = contact.endpoints + lightning)
+        assertFalse(sut.requiresPaykitSwapRoute(mixed, network = Network.BITCOIN))
+        assertFalse(sut.requiresPaykitSwapRoute(mixed, SWAP_DELIVERED_SATS, Network.BITCOIN))
+    }
+
+    @Test
     fun `swap route answered direct switches the payment to savings`() = test {
         openSwapRoutedContactPayment(
             quote = Result.success(PaykitRoute.Direct(PaykitEndpoint(MethodId.P2wpkh.rawValue, REGTEST_ADDRESS))),
@@ -24935,6 +24979,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         destinationAddress = REGTEST_ADDRESS,
         htlcAddress = REGTEST_ADDRESS,
         timeoutBlockHeight = 0u,
+        providerTakesWake = false,
     )
 
     private fun lightningInvoice(
@@ -25541,7 +25586,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 20_000uL, debitSat = 20_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 20_000uL, debitSat = 20_300uL)
         val request = paymentRequest().copy(
             amount = PaykitAmount(PaykitAsset.BTC, 20_000u),
             acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
@@ -25579,7 +25624,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_500uL, debitSat = 2_800uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS, deliveredSat = 2_500uL, debitSat = 2_800uL)
         val request = paymentRequest().copy(
             amount = PaykitAmount(PaykitAsset.USD, 250u),
             pricing = PaykitRequestPricing(

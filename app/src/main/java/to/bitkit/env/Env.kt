@@ -84,10 +84,13 @@ internal object Env {
 
     /**
      * Whether a Paykit payment may route through a Pubky Swaps provider when no balance reaches the contact's
-     * endpoints. Regtest debug builds with `PUBKY_SWAPS_ROUTES=true` only.
+     * endpoints. Mainnet and debug regtest builds must opt in with `PUBKY_SWAPS_ROUTES=true`.
      */
     val isPubkySwapsRouteEnabled: Boolean
-        get() = isDebug && network == Network.REGTEST && BuildConfig.PUBKY_SWAPS_ROUTES
+        get() = pubkySwapsRouteEnabled(network, isDebug, BuildConfig.PUBKY_SWAPS_ROUTES)
+
+    fun pubkySwapsRouteEnabled(network: Network, isDebug: Boolean, optedIn: Boolean): Boolean =
+        optedIn && (network == Network.BITCOIN || (network == Network.REGTEST && isDebug))
 
     /** Swap providers to ask besides the user's contacts, from `PUBKY_SWAPS_PROVIDERS` (comma-separated pubkys). */
     val pubkySwapsProviders: List<String>

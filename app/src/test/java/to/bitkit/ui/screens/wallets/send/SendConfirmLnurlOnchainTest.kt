@@ -18,6 +18,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.R
+import to.bitkit.repositories.paykitSats
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.viewmodels.LnurlParams
@@ -57,8 +58,8 @@ class SendConfirmLnurlOnchainTest {
         val leg = ServiceRouteLeg(
             service = "spark",
             endpoint = endpoint,
-            deliveredSat = 2_000uL,
-            debitSat = 2_300uL,
+            delivered = paykitSats(2_000uL),
+            debit = paykitSats(2_300uL),
             atomicity = "trusted",
             validUntilUnix = 0uL,
         )
@@ -84,8 +85,8 @@ class SendConfirmLnurlOnchainTest {
         val leg = ServiceRouteLeg(
             service = "spark",
             endpoint = endpoint,
-            deliveredSat = 2_000uL,
-            debitSat = 2_300uL,
+            delivered = paykitSats(2_000uL),
+            debit = paykitSats(2_300uL),
             atomicity = "trusted",
             validUntilUnix = 0uL,
         )
