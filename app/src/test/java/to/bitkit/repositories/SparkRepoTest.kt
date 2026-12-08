@@ -3806,6 +3806,39 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
     }
 
+    @Test
+    fun `the node does not pay an invoice the paired watch has an open send of`() = test {
+        watchGuards.sends = listOf(open("hash-0", paymentHash = "HASH"))
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+
+        // Spark lists another attempt failed, and its list may be unreadable: the watch's send still holds.
+        val failed = sentPayment(fees = 0).copy(id = "other-0", status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        whenever(sparkService.isConnected).thenReturn(false)
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+    }
+
+    @Test
+    fun `the node pays an invoice whose watch send spark lists failed, or that the watch is not paying`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        watchGuards.sends = listOf(open("hash-0"))
+        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+
+        watchGuards.sends = listOf(open("other-0", paymentHash = "other"))
+        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+    }
+
     private fun open(key: String, paymentHash: String = "hash") =
         OpenSend(key, paymentHash = paymentHash, startedAtSecs = now.epochSeconds)
 

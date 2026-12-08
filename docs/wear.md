@@ -1161,8 +1161,9 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   phone's cents of the day to `QuickPaySpendStore.reserve`, and the phone's `QuickPaySpendStore` adds the watch's to
   the spend its reserve and `canApply` check, but never writes them into its own count, which is what it publishes.
   Each count has one writer, so a release on one side just publishes a lower number. A device that has counted
-  nothing publishes an empty day and 0, so a new pairing replaces any count an earlier one left. A count that
-  cannot be read
+  nothing publishes an empty day and 0, so a new pairing replaces any count an earlier one left. While paired, a
+  count that has not arrived yet, as right after the pairing or when its document was lost, fills the day
+  (`LinkGuards.pairedPeerCents`): the other may already have spent the limit. A count that cannot be read
   answers no, as the rest of QuickPay does: the payment asks for the hold or the swipe. Apart, each side uses the
   other's last count, so the two can together go over the limit by what the other spent since, at most one day's
   limit. A send the watch made under QuickPay and still watches, cut off inside the call, that the phone then pays
@@ -1170,7 +1171,8 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   it. That only refuses more, and ends with the day. A per-device cap for the watch comes with part 3.
 - **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
   again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
-  noted) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
+  noted, and `SparkRepo.earlierLightningSend` for a payment over its channels, where Spark's shared key does not
+  apply) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
   watch shows "Pending", the phone its pending screen, as for a send Spark lists as under way. It stops counting
   when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), or 5
   minutes after its start (below); the start bounds every open send, so the invoice's expiry decides nothing. A

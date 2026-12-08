@@ -2117,6 +2117,7 @@ class SparkRepo @Inject constructor(
             }
             if (payments == null) {
                 startedSend(paymentHash)?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, local = null)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
                 return@withContext null
             }
@@ -2129,11 +2130,13 @@ class SparkRepo @Inject constructor(
             if (send == null) {
                 (retried() ?: paymentHash?.lowercase()?.takeIf { it in unlisted })
                     ?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
                 return@withContext null
             }
             if (send.status == PaymentStatus.FAILED) {
                 retried()?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
             }
             val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
@@ -2143,6 +2146,16 @@ class SparkRepo @Inject constructor(
                 PaymentStatus.FAILED -> null
             }
         }
+
+    /**
+     * The paired watch's open send of [paymentHash] as pending, so the node does not pay an invoice the watch may be
+     * paying under a key Spark does not list yet, as the Spark path refuses it too; null when the watch has none.
+     */
+    private suspend fun openOnWatch(paymentHash: String?, local: List<Payment>?): EarlierSend? {
+        val hash = paymentHash?.takeIf { isOpenOnWatch(it, local) } ?: return null
+        Logger.info("Skipped node send of '$hash', open on the watch", context = TAG)
+        return EarlierSend.Pending(hash.lowercase())
+    }
 
     /** Whether a node send needs its invoice's times for the checks after a restore in [earlierLightningSend]. */
     suspend fun holdsRestoredInvoices(): Boolean {
