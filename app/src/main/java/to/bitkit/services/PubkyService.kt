@@ -390,9 +390,10 @@ class PubkyService @Inject constructor(
         paykitSdkService.saveContacts(updates, expectedIdentity, isStillCurrent)
     }
 
-    suspend fun removeContact(publicKey: String): ContactRecord? = ServiceQueue.PUBKY.background {
-        paykitSdkService.removeContact(publicKey)
-    }
+    suspend fun removeContact(publicKey: String, hasQueuedPrivateList: Boolean = false): ContactRecord? =
+        ServiceQueue.PUBKY.background {
+            paykitSdkService.removeContact(publicKey, hasQueuedPrivateList)
+        }
 
     suspend fun removeContacts(publicKeys: List<String>): List<ContactRecord> = ServiceQueue.PUBKY.background {
         paykitSdkService.removeContacts(publicKeys)

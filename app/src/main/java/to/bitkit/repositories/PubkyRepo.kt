@@ -94,6 +94,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.math.min
 import kotlin.time.Clock
@@ -213,6 +214,7 @@ class PubkyRepo @Inject constructor(
     private val httpClient: HttpClient,
     private val clock: Clock,
     private val profileRemovalStore: ProfileRemovalStore,
+    private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
 ) {
     companion object {
         private const val TAG = "PubkyRepo"
@@ -2219,7 +2221,9 @@ class PubkyRepo @Inject constructor(
     suspend fun removeContact(publicKey: String): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
-            pubkyService.removeContact(prefixedKey)
+            privatePaykitRepo.get().withQueuedPrivatePaymentList(prefixedKey) {
+                pubkyService.removeContact(prefixedKey, hasQueuedPrivateList = it)
+            }
             synchronized(contactsLock) { contactScreenLookups.remove(prefixedKey)?.cancel() }
             removeContactProfileOverride(prefixedKey)
             updateContacts { current -> current.filter { it.publicKey != prefixedKey } }

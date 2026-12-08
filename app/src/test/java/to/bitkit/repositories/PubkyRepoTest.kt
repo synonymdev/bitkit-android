@@ -110,6 +110,7 @@ import to.bitkit.services.PubkyService
 import to.bitkit.services.isWalletWipeInProgress
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
+import to.bitkit.test.noQueuedListRepo
 import to.bitkit.usecases.ProfileRemovalCoordinator
 import to.bitkit.usecases.ProfileRemovalFailure
 import to.bitkit.utils.AppError
@@ -538,6 +539,7 @@ class PubkyRepoTest : BaseUnitTest() {
         httpClient = httpClient,
         clock = clock,
         profileRemovalStore = removalStore,
+        privatePaykitRepo = { noQueuedListRepo() },
     )
 
     private fun PubkyRepo.removalCoordinatorForTest(): ProfileRemovalCoordinator {
@@ -2994,7 +2996,7 @@ class PubkyRepoTest : BaseUnitTest() {
         screenLookup.await()
         assertTrue(sut.contacts.value.isEmpty())
         verify(pubkyService).removeContactsForProfile(records.map { it.publicKey })
-        verify(pubkyService, never()).removeContact(any())
+        verify(pubkyService, never()).removeContact(any(), any())
     }
 
     @Test

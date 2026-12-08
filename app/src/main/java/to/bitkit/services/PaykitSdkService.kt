@@ -1101,7 +1101,7 @@ class PaykitSdkService @Inject constructor(
         throw PubkyContactError.ActiveProfileSubscriptions(latestEnd)
     }
 
-    suspend fun removeContact(publicKey: String): ContactRecord? {
+    suspend fun removeContact(publicKey: String, hasQueuedPrivateList: Boolean = false): ContactRecord? {
         isSetup.await()
         return operationLock.withLock {
             withStateRevisionTracking { handle ->
@@ -1113,8 +1113,12 @@ class PaykitSdkService @Inject constructor(
                     PubkyPublicKeyFormat.matches(it.counterparty, publicKey) && it.hasActiveSubscription(now)
                 }
                 if (hasActiveSubscription) throw PubkyContactError.ActiveSubscription
-                // A blocked peer gets no later withdrawal, so a list it still holds would refuse the profile's cleanup.
-                if (peers.any { it.state == LinkedPeerState.LINKED }) {
+                // A blocked peer gets no later withdrawal, so a list it still holds, or one queued while it links,
+                // would refuse the profile's cleanup.
+                val isLinking = peers.any {
+                    it.state == LinkedPeerState.LINKING || it.state == LinkedPeerState.RECOVERY_REQUIRED
+                }
+                if (peers.any { it.state == LinkedPeerState.LINKED } || (hasQueuedPrivateList && isLinking)) {
                     val report = runSuspendCatching {
                         completeSdkCall { handle.clearPrivatePaymentListAndProcessOutbound(publicKey) }
                     }.onFailure { invalidatePaykitKeyIfNeeded(it) }.getOrThrow()

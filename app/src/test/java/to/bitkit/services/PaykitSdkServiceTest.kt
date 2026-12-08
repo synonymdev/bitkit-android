@@ -3579,6 +3579,46 @@ class PaykitSdkServiceTest {
         }
     }
 
+    @Test
+    fun `deletion withdraws a list queued for a peer that is still linking`() = runTest {
+        for (state in listOf(LinkedPeerState.LINKING, LinkedPeerState.RECOVERY_REQUIRED)) {
+            val sdk = mock<PaykitSdk>()
+            whenever(sdk.paymentRequests()).thenReturn(emptyList())
+            whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(state)))
+            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY))
+                .thenReturn(acknowledgedClear().copy(acknowledged = emptyList()))
+            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+
+            val thrown = runSuspendCatching { service.removeContact(RING_PUBKY, hasQueuedPrivateList = true) }
+            assertEquals(PubkyContactError.WithdrawalFailed, thrown.exceptionOrNull())
+            verify(sdk, never()).blockPeer(any())
+
+            whenever(sdk.clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)).thenReturn(acknowledgedClear())
+            service.removeContact(RING_PUBKY, hasQueuedPrivateList = true)
+            inOrder(sdk) {
+                verify(sdk, times(2)).clearPrivatePaymentListAndProcessOutbound(RING_PUBKY)
+                verify(sdk).blockPeer(RING_PUBKY)
+                verify(sdk).removeContact(RING_PUBKY)
+            }
+        }
+    }
+
+    @Test
+    fun `deletion blocks a peer with no queued list without a withdrawal`() = runTest {
+        for ((state, hasQueuedList) in listOf(LinkedPeerState.LINKING to false, LinkedPeerState.NOT_LINKED to true)) {
+            val sdk = mock<PaykitSdk>()
+            whenever(sdk.paymentRequests()).thenReturn(emptyList())
+            whenever(sdk.linkedPeers()).thenReturn(listOf(contactPeer(state)))
+            val service = PaykitSdkService(mock(), mock(), mock(), settingsStore = mock()) { sdk }
+
+            service.removeContact(RING_PUBKY, hasQueuedPrivateList = hasQueuedList)
+
+            verify(sdk, never()).clearPrivatePaymentListAndProcessOutbound(any())
+            verify(sdk).blockPeer(RING_PUBKY)
+            verify(sdk).removeContact(RING_PUBKY)
+        }
+    }
+
     private fun acknowledgedClear() = PrivatePaymentListDeliveryReport(
         queued = emptyList(),
         cleared = listOf(PrivatePaymentListSyncChange(RING_PUBKY, 7uL, null)),

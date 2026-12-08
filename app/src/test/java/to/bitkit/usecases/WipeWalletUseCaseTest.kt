@@ -80,6 +80,7 @@ import to.bitkit.services.PaykitSdkService
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
+import to.bitkit.test.noQueuedListRepo
 import java.io.IOException
 import java.io.OutputStream
 import java.util.UUID
@@ -224,6 +225,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             httpClient = mock(),
             clock = Clock.System,
             profileRemovalStore = profileRemovalStore,
+            privatePaykitRepo = { noQueuedListRepo() },
         )
     }
 

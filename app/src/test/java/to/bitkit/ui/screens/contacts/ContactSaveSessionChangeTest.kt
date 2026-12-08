@@ -49,6 +49,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PaykitReadLane
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.noQueuedListRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.usecases.ProfileRemovalCoordinator
 import kotlin.test.assertEquals
@@ -141,6 +142,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             httpClient = mock<HttpClient>(),
             clock = clock,
             profileRemovalStore = removalStore,
+            privatePaykitRepo = { noQueuedListRepo() },
         )
     }
 

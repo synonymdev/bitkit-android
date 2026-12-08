@@ -1992,6 +1992,25 @@ class PrivatePaykitRepo @Inject constructor(
         pendingMessageDrainRetries.clear()
     }
 
+    /**
+     * Runs [block] with whether a private payment list was queued for [publicKey], even one still waiting for its link.
+     * It holds the publication lock, so no list is queued for that peer meanwhile, and an unreadable cache counts as
+     * queued.
+     */
+    suspend fun <T> withQueuedPrivatePaymentList(
+        publicKey: String,
+        block: suspend (hasQueuedList: Boolean) -> T,
+    ): T = withContext(serializedDispatcher) {
+        publicationMutex.withLock {
+            val normalizedKey = normalizedPublicKey(publicKey)
+            val hasQueuedList = normalizedKey != null && runSuspendCatching {
+                ensureState().contacts[normalizedKey]?.hasPublishedPrivatePaymentList == true ||
+                    !cacheStore.data.first().receiptSourceReadable
+            }.getOrDefault(true)
+            block(hasQueuedList)
+        }
+    }
+
     private suspend fun recordPublishedPrivatePaymentListCache(publicKey: String) {
         val contactState = ensureState().contacts.getOrPut(publicKey) { ContactState() }
         contactState.hasPublishedPrivatePaymentList = true

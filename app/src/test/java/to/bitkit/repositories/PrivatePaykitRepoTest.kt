@@ -2987,6 +2987,20 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a contact counts as having a queued list only once one was queued for it`() = test {
+        cacheData.value = PrivatePaykitCacheData(contacts = mapOf(CONTACT_KEY to cachedPublishedContact()))
+        sut = createSut()
+
+        assertTrue(sut.withQueuedPrivatePaymentList(CONTACT_KEY) { it })
+        assertFalse(sut.withQueuedPrivatePaymentList(OTHER_CONTACT_KEY) { it })
+        assertFalse(sut.withQueuedPrivatePaymentList("not a key") { it })
+
+        cacheData.value = PrivatePaykitCacheData(receiptSourceReadable = false)
+        sut = createSut()
+        assertTrue(sut.withQueuedPrivatePaymentList(OTHER_CONTACT_KEY) { it })
+    }
+
+    @Test
     fun `profile removal needs no acknowledgement from a blocked peer`() = test {
         cacheData.value = PrivatePaykitCacheData(
             contacts = mapOf(CONTACT_KEY to cachedPublishedContact(), OTHER_CONTACT_KEY to cachedPublishedContact()),
