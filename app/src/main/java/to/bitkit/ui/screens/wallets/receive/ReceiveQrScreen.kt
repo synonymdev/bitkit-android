@@ -24,8 +24,6 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -72,6 +70,7 @@ import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.WalletState
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.BodyM
+import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
 import to.bitkit.ui.components.Caption13Up
@@ -907,12 +906,9 @@ fun CopyAddressCard(
     ) {
         Caption13Up(text = title, color = Colors.White64)
         VerticalSpacer(16.dp)
-        Text(
+        BodyS(
             text = body ?: address,
-            style = AppTextStyles.BodyS.copy(
-                color = MaterialTheme.colorScheme.primary,
-                fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES,
-            ),
+            style = AppTextStyles.BodyS.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = testTag?.let { Modifier.testTag(it) } ?: Modifier
