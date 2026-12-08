@@ -1,0 +1,110 @@
+package to.bitkit.ui.screens.wallets
+
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
+import kotlinx.collections.immutable.persistentListOf
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import to.bitkit.models.BalanceState
+import to.bitkit.ui.components.hasMidWordWrap
+import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@RunWith(RobolectricTestRunner::class)
+class EmptyWalletLayoutTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    @Config(qualifiers = "fr-w360dp-h640dp")
+    fun `empty spending callout lays out below transfer button without overlap on short french screen`() {
+        composeRule.setContent {
+            AppThemeSurface {
+                Box(modifier = Modifier.size(width = 360.dp, height = 640.dp)) {
+                    SpendingWalletScreen(
+                        channels = persistentListOf(),
+                        lightningActivities = persistentListOf(),
+                        onAllActivityButtonClick = {},
+                        onActivityItemClick = {},
+                        onEmptyActivityRowClick = {},
+                        onTransferToSavingsClick = {},
+                        onTransferFromSavingsClick = {},
+                        onBackClick = {},
+                        balances = BalanceState(totalOnchainSats = 50_000u),
+                    )
+                }
+            }
+        }
+
+        val transferButtonBounds = composeRule.onNodeWithTag("TransferFromSavings")
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val headlineNode = composeRule.onNodeWithText("SOLDE DÉPENSES", substring = true, ignoreCase = true)
+        val headlineBounds = headlineNode.fetchSemanticsNode().boundsInRoot
+        val headlineLayout = headlineNode.textLayoutResult()
+
+        assertTrue(
+            transferButtonBounds.bottom <= headlineBounds.top,
+            "Expected empty Spending headline (top=${headlineBounds.top}) to lay out below " +
+                "TransferFromSavings button (bottom=${transferButtonBounds.bottom})",
+        )
+        assertFalse(hasMidWordWrap(headlineLayout.layoutInput.text.text, headlineLayout))
+    }
+
+    @Test
+    @Config(qualifiers = "fr-w360dp-h640dp")
+    fun `empty savings callout lays out below balance and incoming transfer on short french screen`() {
+        composeRule.setContent {
+            AppThemeSurface {
+                Box(modifier = Modifier.size(width = 360.dp, height = 640.dp)) {
+                    SavingsWalletScreen(
+                        onchainActivities = persistentListOf(),
+                        onAllActivityButtonClick = {},
+                        onEmptyActivityRowClick = {},
+                        onActivityItemClick = {},
+                        onTransferToSpendingClick = {},
+                        onBackClick = {},
+                        forceCloseRemainingDuration = "14d",
+                        balances = BalanceState(balanceInTransferToSavings = 25_000u),
+                    )
+                }
+            }
+        }
+
+        val incomingTransferBounds = composeRule.onNodeWithText("±14d", substring = true)
+            .fetchSemanticsNode()
+            .boundsInRoot
+        val headlineNode = composeRule.onNodeWithText("COMPTE D'ÉPARGNE", substring = true, ignoreCase = true)
+        val headlineBounds = headlineNode.fetchSemanticsNode().boundsInRoot
+        val headlineLayout = headlineNode.textLayoutResult()
+
+        assertTrue(
+            incomingTransferBounds.bottom <= headlineBounds.top,
+            "Expected empty Savings headline (top=${headlineBounds.top}) to lay out below " +
+                "IncomingTransfer row (bottom=${incomingTransferBounds.bottom})",
+        )
+        assertFalse(hasMidWordWrap(headlineLayout.layoutInput.text.text, headlineLayout))
+    }
+
+    private fun SemanticsNodeInteraction.textLayoutResult(): TextLayoutResult {
+        val results = mutableListOf<TextLayoutResult>()
+        val action = fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult].action
+        checkNotNull(action) { "Missing GetTextLayoutResult semantics action" }.invoke(results)
+        return results.single()
+    }
+}
