@@ -3093,6 +3093,34 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a startup merge that fails to apply the stored tag rows holds none of them`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(Result.failure(AppError("merge failed")))
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(preActivityMetadataRepo) { mergeStored(listOf(preActivityMetadata())) }
+            assertEquals(emptySet(), heldTagRows())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `the startup merge reads activities again after metadata`() = test {
         stubBackupObservers()
         stubActivityBackupReads()

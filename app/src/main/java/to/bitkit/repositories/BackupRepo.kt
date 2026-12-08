@@ -1042,14 +1042,15 @@ class BackupRepo @Inject constructor(
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
         val stored = decodeBackup<MetadataBackupV1>(migration.json).tagMetadata
+        val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
+        // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
+        if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
+        // Held only once their tags are written, so an activity backup a later write runs holds them.
         val storedRows = stored.tagRowIds()
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
             it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows))
         }
-        val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
-        // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
-        if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
     }
 
     private suspend fun mergeStoredActivity(dataBytes: ByteArray) {
