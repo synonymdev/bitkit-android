@@ -2987,6 +2987,47 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `profile removal needs no acknowledgement from a blocked peer`() = test {
+        cacheData.value = PrivatePaykitCacheData(
+            contacts = mapOf(CONTACT_KEY to cachedPublishedContact(), OTHER_CONTACT_KEY to cachedPublishedContact()),
+        )
+        sut = createSut()
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(
+                linkedPeer(CONTACT_KEY, LinkedPeerState.LINKED),
+                linkedPeer(OTHER_CONTACT_KEY, LinkedPeerState.BLOCKED),
+            ),
+        )
+        whenever(paykitSdkService.clearPrivatePaymentLists(listOf(CONTACT_KEY, OTHER_CONTACT_KEY))).thenReturn(
+            privateListDeliveryReport().copy(
+                cleared = listOf(PrivatePaymentListSyncChange(CONTACT_KEY, 17uL, null)),
+                acknowledged = listOf(PrivatePaymentListAcknowledgement(CONTACT_KEY, 17uL)),
+            ),
+        )
+        var acknowledged = false
+
+        sut.removePublishedEndpointsForProfileRemoval { acknowledged = true }.getOrThrow()
+
+        assertTrue(acknowledged)
+    }
+
+    @Test
+    fun `profile removal finishes when its only published peer is blocked`() = test {
+        cacheData.value = PrivatePaykitCacheData(contacts = mapOf(OTHER_CONTACT_KEY to cachedPublishedContact()))
+        sut = createSut()
+        whenever(paykitSdkService.linkedPeers()).thenReturn(
+            listOf(linkedPeer(OTHER_CONTACT_KEY, LinkedPeerState.BLOCKED)),
+        )
+        whenever(paykitSdkService.clearPrivatePaymentLists(any(), anyOrNull(), any())).thenReturn(null)
+        var acknowledged = false
+
+        sut.removePublishedEndpointsForProfileRemoval { acknowledged = true }.getOrThrow()
+
+        assertTrue(acknowledged)
+        verify(paykitSdkService).clearPrivatePaymentLists(eq(listOf(OTHER_CONTACT_KEY)), anyOrNull(), any())
+    }
+
+    @Test
     fun `profile removal refuses an unreadable linked counterparty instead of treating scope as empty`() = test {
         whenever(paykitSdkService.linkedPeers()).thenReturn(listOf(linkedPeer("invalid-key", LinkedPeerState.LINKED)))
 

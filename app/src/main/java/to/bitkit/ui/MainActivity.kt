@@ -200,6 +200,7 @@ class MainActivity : FragmentActivity() {
                         }
                         CriticalUpdateScreen()
                     },
+                    migrationCheck = { SplashScreen() },
                     migrationLoading = { MigrationLoadingScreen(isVisible = true) },
                     migrationRecovery = {
                         MigrationRecoveryScreen(onRetry = walletViewModel::refreshWalletResetRecovery)
@@ -450,6 +451,7 @@ fun RootDestination(
     walletExists: Boolean,
     isRecoveryMode: Boolean,
     criticalUpdate: @Composable () -> Unit,
+    migrationCheck: @Composable () -> Unit,
     migrationLoading: @Composable () -> Unit,
     migrationRecovery: @Composable () -> Unit,
     onboarding: @Composable () -> Unit,
@@ -461,8 +463,8 @@ fun RootDestination(
         isCriticalUpdateRequired -> criticalUpdate()
         walletResetRecovery != WalletResetRecovery.Clear -> resetRecovery()
         isRNMigrationUnavailable -> migrationRecovery()
-        isCheckingRNMigration -> migrationLoading()
         isShowingMigrationLoading && !isRecoveryMode -> migrationLoading()
+        isCheckingRNMigration -> migrationCheck()
         !walletExists && !isRecoveryMode -> onboarding()
         else -> wallet()
     }

@@ -42,6 +42,7 @@ class RootDestinationTest {
                     walletResetRecovery = walletResetRecovery,
                     resetRecovery = { Text(text = "reset", modifier = Modifier.testTag(TAG_RESET)) },
                     criticalUpdate = { Text(text = "critical", modifier = Modifier.testTag(TAG_CRITICAL)) },
+                    migrationCheck = { Text(text = "check", modifier = Modifier.testTag(TAG_MIGRATION_CHECK)) },
                     migrationLoading = { Text(text = "migration", modifier = Modifier.testTag(TAG_MIGRATION)) },
                     migrationRecovery = { MigrationRecoveryScreen(onRetry = {}) },
                     onboarding = { Text(text = "onboarding", modifier = Modifier.testTag(TAG_ONBOARDING)) },
@@ -53,7 +54,7 @@ class RootDestinationTest {
 
     private fun assertOnly(tag: String) {
         composeTestRule.onNodeWithTag(tag).assertExists()
-        listOf(TAG_CRITICAL, TAG_MIGRATION, TAG_MIGRATION_ERROR, TAG_ONBOARDING, TAG_WALLET, TAG_RESET)
+        listOf(TAG_CRITICAL, TAG_MIGRATION_CHECK, TAG_MIGRATION, TAG_MIGRATION_ERROR, TAG_ONBOARDING, TAG_WALLET, TAG_RESET)
             .filterNot { it == tag }
             .forEach { composeTestRule.onNodeWithTag(it).assertDoesNotExist() }
     }
@@ -61,13 +62,19 @@ class RootDestinationTest {
     @Test
     fun migrationAdmissionPrecedesOnboarding() {
         setContent(walletExists = false, isCheckingRNMigration = true)
+        assertOnly(TAG_MIGRATION_CHECK)
+    }
+
+    @Test
+    fun runningMigrationShowsMigrationScreenDuringAdmission() {
+        setContent(walletExists = false, isCheckingRNMigration = true, isShowingMigrationLoading = true)
         assertOnly(TAG_MIGRATION)
     }
 
     @Test
     fun recoveryModeCannotBypassMigrationAdmission() {
         setContent(walletExists = false, isRecoveryMode = true, isCheckingRNMigration = true)
-        assertOnly(TAG_MIGRATION)
+        assertOnly(TAG_MIGRATION_CHECK)
     }
 
     @Test
@@ -97,6 +104,7 @@ class RootDestinationTest {
                     walletResetRecovery = WalletResetRecovery.Clear,
                     resetRecovery = { Text("reset", Modifier.testTag(TAG_RESET)) },
                     criticalUpdate = { Text("critical", Modifier.testTag(TAG_CRITICAL)) },
+                    migrationCheck = { Text("check", Modifier.testTag(TAG_MIGRATION_CHECK)) },
                     migrationLoading = { Text("migration", Modifier.testTag(TAG_MIGRATION)) },
                     migrationRecovery = {
                         MigrationRecoveryScreen(onRetry = {
@@ -111,7 +119,7 @@ class RootDestinationTest {
         }
         assertOnly(TAG_MIGRATION_ERROR)
         composeTestRule.onNodeWithTag("MigrationReadRetry").performClick()
-        assertOnly(TAG_MIGRATION)
+        assertOnly(TAG_MIGRATION_CHECK)
         composeTestRule.runOnIdle {
             assertEquals(1, retries)
             checking.value = false
@@ -214,6 +222,7 @@ class RootDestinationTest {
 }
 
 private const val TAG_CRITICAL = "TestCriticalUpdate"
+private const val TAG_MIGRATION_CHECK = "TestMigrationCheck"
 private const val TAG_MIGRATION = "TestMigrationLoading"
 private const val TAG_MIGRATION_ERROR = "MigrationRecovery"
 private const val TAG_ONBOARDING = "TestOnboarding"

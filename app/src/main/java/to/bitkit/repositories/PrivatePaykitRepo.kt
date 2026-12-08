@@ -2198,6 +2198,9 @@ class PrivatePaykitRepo @Inject constructor(
                 throw PrivatePaykitError.PrivateUnavailable
             }
             val linkedPublicKeys = cleanupPeers.mapNotNull { normalizedPublicKey(it.counterparty) }.toSet()
+            val blockedPublicKeys = peers.filter { it.state == LinkedPeerState.BLOCKED }
+                .mapNotNull { normalizedPublicKey(it.counterparty) }
+                .toSet()
             val keys = publicKeys ?: (
                 knownSavedContactKeys + ensureState().contacts.keys + pendingDeletedContactCleanupPublicKeys() +
                     linkedPublicKeys
@@ -2219,6 +2222,7 @@ class PrivatePaykitRepo @Inject constructor(
             val preparation = clearPrivatePaymentLists(
                 normalizedKeys,
                 linkedPublicKeys,
+                blockedPublicKeys,
                 isStillCurrent,
                 requireAcknowledgement,
                 onAcknowledged,
@@ -2305,6 +2309,7 @@ class PrivatePaykitRepo @Inject constructor(
     private suspend fun clearPrivatePaymentLists(
         publicKeys: Collection<String>,
         linkedPublicKeys: Set<String>,
+        blockedPublicKeys: Set<String>,
         isStillCurrent: (() -> Boolean)? = null,
         requireAcknowledgement: Boolean = false,
         onAcknowledged: (() -> Unit)? = null,
@@ -2312,6 +2317,8 @@ class PrivatePaykitRepo @Inject constructor(
         val cleanupKeys = publicKeys.filter {
             it in linkedPublicKeys || state?.contacts?.get(it)?.hasPublishedPrivatePaymentList == true
         }
+        // A blocked peer is sent no withdrawal, so it has none to acknowledge.
+        val acknowledgementKeys = cleanupKeys.filterNot { it in blockedPublicKeys }
         if (cleanupKeys.isEmpty()) {
             if (requireAcknowledgement) onAcknowledged?.invoke()
             return PrivateEndpointCleanupPreparation(emptyList(), emptySet(), null)
@@ -2319,11 +2326,17 @@ class PrivatePaykitRepo @Inject constructor(
 
         return runSuspendCatching {
             val report = paykitSdkService.clearPrivatePaymentLists(cleanupKeys, isStillCurrent) {
-                if (requireAcknowledgement && hasAcknowledgedWithdrawals(it, cleanupKeys)) onAcknowledged?.invoke()
+                if (requireAcknowledgement && hasAcknowledgedWithdrawals(it, acknowledgementKeys)) {
+                    onAcknowledged?.invoke()
+                }
             }
             if (requireAcknowledgement) {
-                if (report == null || !hasAcknowledgedWithdrawals(report, cleanupKeys)) {
-                    throw PrivatePaykitError.PrivateUnavailable
+                when {
+                    report != null -> if (!hasAcknowledgedWithdrawals(report, acknowledgementKeys)) {
+                        throw PrivatePaykitError.PrivateUnavailable
+                    }
+                    acknowledgementKeys.isEmpty() -> onAcknowledged?.invoke()
+                    else -> throw PrivatePaykitError.PrivateUnavailable
                 }
             }
             if (report == null) {
