@@ -981,4 +981,3 @@ builds (`assembleDevRelease` of both apps with a local keystore).
       install Bitkit on it): the prompt shows within a few seconds, without leaving Home. After Later, wipe the
       phone's wallet, create one and restart the phone app: the prompt shows again.
     - Not run yet.
-
