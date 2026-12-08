@@ -35,7 +35,7 @@
       emulator UI or run: ../bitkit-docker/scripts/trezor-emulator send-json '{"type":"emulator-press-yes","id":1}'
     </action>
     <action>
-      Verify the sheet advances to the passphrase paired step (testTag "HardwareWalletPassphrasePairedScreen") headed "Passphrase funds found", showing a balance and an editable "Label Funds" field prefilled with the device name
+      Verify the sheet advances to the passphrase paired step (testTag "HardwareWalletPassphrasePairedScreen") headed "Passphrase wallet paired" with the body "No funds were found behind this passphrase yet…" when the passphrase holds no funds (a fresh passphrase such as this one), or "Passphrase funds found" once it holds funds, showing a balance and an editable "Label Funds" field prefilled with the device name
     </action>
     <action>
       Clear the "Label Funds" field (testTag "HardwareWalletLabelInput") and type "Hidden Trezor"
