@@ -3959,6 +3959,15 @@ class AppViewModel @Inject constructor(
             invoice.amountSatoshis,
         )
 
+        // The estimate holds back a worst-case fee, so a small balance or a near-max amount checks the exact
+        // maximum before it is refused.
+        if (hardwareWalletId != null && (maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain)) {
+            maxSendOnchain = maximumAvailableOnchainSats(
+                hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed),
+                hardwareWalletId,
+            )
+        }
+
         // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync. Once synced,
         // the published balance can still lag the node's, so a refusal reads the node's balances first.
         val isCachedSavings = hardwareWalletId == null &&
@@ -6451,7 +6460,8 @@ class AppViewModel @Inject constructor(
         val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL &&
             activeIncomingPaymentRequest() == null
         val selectedMaxSendOnchain = if (hardwareWalletId != null && defersHardwareMax) {
-            hardwareEstimatedAvailable(hardwareWalletId, _sendUiState.value.speed)
+            hardwareEstimatedAvailable(hardwareWalletId, _sendUiState.value.speed).takeIf { it > 0uL }
+                ?: hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else {

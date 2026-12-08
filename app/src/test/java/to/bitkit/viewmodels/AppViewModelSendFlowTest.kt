@@ -8374,6 +8374,69 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `typing an address on a balance below the fee reserve checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `typing an address with an amount above the estimate checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(49_800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 49_700uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `continue on a balance below the fee reserve opens amount with the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(800uL, sut.sendUiState.value.hardwareAvailableSats)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
         stubRetainedRecord()
         whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))
