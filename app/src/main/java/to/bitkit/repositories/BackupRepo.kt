@@ -1046,10 +1046,11 @@ class BackupRepo @Inject constructor(
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
-        // Held only once their tags are written, so an activity backup a later write runs holds them.
+        // Held only once their tags are written, so an activity backup a later write runs holds them. While the held
+        // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
         val storedRows = stored.tagRowIds()
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
-            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows))
+            it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
         }
     }
 

@@ -3104,6 +3104,39 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the startup merge holds the stored copy's rows while the held rows are unknown`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(null)
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `hardware wallet tag rows are never held`() {
+        val hardware = preActivityMetadata().copy(walletId = "trezor:wallet")
+
+        assertEquals(setOf("${WalletScope.default}/p1"), listOf(preActivityMetadata(), hardware).tagRowIds())
+    }
+
+    @Test
     fun `a startup merge that fails to apply the stored tag rows holds none of them`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
