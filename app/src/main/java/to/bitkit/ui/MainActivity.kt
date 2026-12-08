@@ -188,7 +188,18 @@ class MainActivity : FragmentActivity() {
                         }
                         CriticalUpdateScreen()
                     },
-                    migrationLoading = { MigrationLoadingScreen(isVisible = true) },
+                    migrationLoading = {
+                        // The loader hides the wallet screen, whose foreground starts the node.
+                        val lifecycle = LocalLifecycleOwner.current.lifecycle
+                        DisposableEffect(lifecycle) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                if (event == Lifecycle.Event.ON_START) walletViewModel.startAfterMigrationYield()
+                            }
+                            lifecycle.addObserver(observer)
+                            onDispose { lifecycle.removeObserver(observer) }
+                        }
+                        MigrationLoadingScreen(isVisible = true)
+                    },
                     onboarding = {
                         CompositionLocalProvider(LocalAppViewModel provides appViewModel) {
                             OnboardingNav(

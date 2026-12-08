@@ -6280,6 +6280,47 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(listOf<String?>(newUrl), builtWith)
     }
 
+    // Its count of its own stop would otherwise read as another stop, or miss the change's
+    @Test
+    fun `a restart told to keep pending stops keeps a server change out until its own stop ran`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val restart = async { sut.restartNode(shouldCancelPendingStop = false) }
+        runCurrent()
+        stopEntered.await()
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+
+        assertEquals(1, stops)
+        assertTrue(builtWith.isEmpty())
+
+        finishStop.complete(Unit)
+        restart.await()
+
+        assertTrue(change.await().isSuccess)
+        assertEquals(newUrl, builtWith.last())
+    }
+
     @Test
     fun `restartWithElectrumServer retry builds its own node over a handle another start left`() = test {
         startNodeForTesting()

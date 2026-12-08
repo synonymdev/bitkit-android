@@ -110,6 +110,10 @@ class WalletViewModel @Inject constructor(
     /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
     private var isStartQueued = false
 
+    /** Whether a migration's node start yielded because the app was off screen. */
+    @Volatile
+    private var isMigrationStartYielded = false
+
     /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
     @Volatile
     private var isStopRequested = false
@@ -433,7 +437,7 @@ class WalletViewModel @Inject constructor(
                     pendingWalletStart = true
                     return@runSuspendCatching
                 }
-                startNode(0)
+                startNode(0).onFailure { if (it is NodeStartYieldedToStopError) isMigrationStartYielded = true }
             } else {
                 migrationService.setShowingMigrationLoading(false)
             }
@@ -748,6 +752,16 @@ class WalletViewModel @Inject constructor(
         launchStart(walletIndex)
     }
 
+    /**
+     * Starts the node a migration left unstarted because the app was off screen. The migration loader hides the
+     * wallet screen whose foreground starts the node, so the loader calls this on its own foreground.
+     */
+    fun startAfterMigrationYield() {
+        if (!isMigrationStartYielded) return
+        isMigrationStartYielded = false
+        start()
+    }
+
     private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
         if (!walletExists) return
         synchronized(startLock) {
@@ -882,15 +896,28 @@ class WalletViewModel @Inject constructor(
         if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
         // A server change in progress starts the node itself, and a stop can land while this start waits for it.
         lightningRepo.awaitConfigChange()
+        // Read before the check below: the keep-alive service clears its flag before it stops the node, so a stop
+        // that check misses is counted after this reading and the start yields to it.
+        val stopRequests = lightningRepo.stopRequests()
         // Off screen only the keep-alive service holds the node. Without it nothing would stop the node this
         // starts, so the next foreground starts it.
         if (!isAppOnScreen() && !nodeServiceFgState.isForegroundServiceRunning) {
             return Result.failure(NodeStartYieldedToStopError(null))
         }
         val result = if (isRestoreRetry) {
-            lightningRepo.restartNode(channelMigration, walletIndex, shouldCancelPendingStop = false)
+            lightningRepo.restartNode(
+                channelMigration,
+                walletIndex,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         } else {
-            lightningRepo.start(walletIndex, channelMigration = channelMigration, shouldCancelPendingStop = false)
+            lightningRepo.start(
+                walletIndex,
+                channelMigration = channelMigration,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         }
         return result
             .onSuccess {

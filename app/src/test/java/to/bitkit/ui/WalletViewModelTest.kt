@@ -447,7 +447,7 @@ class WalletViewModelTest : BaseUnitTest() {
 
         assertEquals(RestoreState.Completed(), sut.restoreState.value)
         verify(backupRepo, times(2)).performFullRestoreFromLatestBackup(any(), anyOrNull())
-        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -494,7 +494,7 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.retryRecoveryConnection()
         advanceUntilIdle()
         assertTrue(sut.connectionEditor.value?.owner != null)
-        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -531,7 +531,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `ordinary startup failure can proceed only after affirmative marker clearance`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         repeat(2) {
             sut.onRestoreRetry()
@@ -551,7 +551,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `pending or unreadable markers never grant ordinary startup clearance`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         for (unreadable in listOf(false, true)) {
             whenever(backupRepo.hasPendingWalletRestore()).doSuspendableAnswer {
@@ -571,7 +571,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `failed node stop cannot acknowledge proceeding without restore`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         sut.onRestoreRetry()
         advanceUntilIdle()
@@ -590,7 +590,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `marker appearing during proceed delay retains failure and prevents dismissal`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         sut.onRestoreRetry()
         advanceUntilIdle()
@@ -614,7 +614,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `replacement during failure marker read cannot publish old clearance`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         var reads = 0
         val reading = CompletableDeferred<Unit>()
@@ -640,7 +640,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `replacement drains proceed stop without old dismissal`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         sut.onRestoreRetry()
         advanceUntilIdle()
@@ -676,7 +676,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `editor retry reports one toast and inline error without stale underlying clearance`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         sut.openConnectionRecovery()
         advanceUntilIdle()
@@ -699,7 +699,7 @@ class WalletViewModelTest : BaseUnitTest() {
             for (error in listOf(NodeStartYieldedToStopError(null), CancellationException("cancelled"))) {
                 sut.openConnectionRecovery()
                 advanceUntilIdle()
-                whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+                whenever(lightningRepo.restartNodeAny()).thenReturn(Result.failure(error))
                 sut.retryRecoveryConnection()
                 advanceUntilIdle()
                 assertFalse(checkNotNull(sut.connectionEditor.value).busy)
@@ -732,13 +732,13 @@ class WalletViewModelTest : BaseUnitTest() {
         val reopened = checkNotNull(sut.connectionEditor.value)
         assertFalse(reopened.busy)
         assertTrue(reopened.owner != null && reopened.owner !== originalOwner)
-        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
     fun `each real keychain restore marker separately denies startup clearance`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         val markers = mutableSetOf<String>()
         whenever(recoveryKeychain.exists(any())).thenAnswer { markers.contains(it.getArgument<String>(0)) }
@@ -762,7 +762,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `unavailable final marker read revokes proceed without dismissing`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("storage unavailable")))
         sut.onRestoreRetry()
         advanceUntilIdle()
@@ -784,7 +784,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `admitted editor cancellation permits explicit fresh owner capture`() = test {
         val starting = CompletableDeferred<Unit>()
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).doSuspendableAnswer {
             starting.complete(Unit)
             awaitCancellation()
         }
@@ -801,7 +801,7 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.retryRecoveryConnection()
         advanceUntilIdle()
         assertTrue(sut.connectionEditor.value?.owner != null && sut.connectionEditor.value?.owner !== originalOwner)
-        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -812,7 +812,7 @@ class WalletViewModelTest : BaseUnitTest() {
             lightningRepo.startAny()
         )
             .thenReturn(Result.failure(AppError("older failure")))
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         val reading = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         var first = true
@@ -840,7 +840,7 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `control failure retry has no ordinary toast or clearance`() = test {
         ToastEventBus.events.test {
             for (error in listOf(NodeStartYieldedToStopError(null), CancellationException("cancelled"))) {
-                whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.failure(error))
+                whenever(lightningRepo.restartNodeAny()).thenReturn(Result.failure(error))
                 sut.onRestoreRetry()
                 advanceUntilIdle()
                 assertEquals(null, sut.connectionStartupError.value)
@@ -870,7 +870,10 @@ class WalletViewModelTest : BaseUnitTest() {
         anyOrNull(),
         any(),
         any(),
+        anyOrNull(),
     )
+
+    private suspend fun LightningRepo.restartNodeAny() = restartNode(anyOrNull(), any(), any(), anyOrNull())
 
     private suspend fun stubWalletExists() {
         whenever(walletRepo.walletExists()).thenReturn(true)
@@ -1137,7 +1140,18 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
         // The foreground start cancels the deferred stop itself; the node start must not cancel a later one.
         verifyBlocking(lightningRepo) {
-            start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any(), eq(false))
+            start(
+                any(),
+                anyOrNull(),
+                any(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                anyOrNull(),
+                any(),
+                eq(false),
+                anyOrNull(),
+            )
         }
     }
 
@@ -1260,7 +1274,7 @@ class WalletViewModelTest : BaseUnitTest() {
             lightningRepo.startAny(),
         ).thenReturn(Result.failure(AppError("node unavailable")))
 
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any()))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("node unavailable")))
 
         sut.start()
@@ -1290,7 +1304,7 @@ class WalletViewModelTest : BaseUnitTest() {
     @Test
     fun `ordinary node retry failure emits one error toast per attempt`() = test {
         whenever(
-            lightningRepo.restartNode(anyOrNull(), any(), any())
+            lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())
         ).thenReturn(Result.failure(AppError("node storage unavailable")))
 
         ToastEventBus.events.test {
@@ -1309,7 +1323,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(RestoreState.Retry(1), sut.restoreState.value)
-        verify(lightningRepo).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
         verify(backupRepo, never()).performFullRestoreFromLatestBackup(any(), anyOrNull())
     }
 
@@ -1329,7 +1343,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(RestoreState.BackupFailed(2), sut.restoreState.value)
-        verify(lightningRepo).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
         verify(backupRepo).performFullRestoreFromLatestBackup(any(), anyOrNull())
     }
 
@@ -1596,6 +1610,7 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 any(),
                 any(),
+                anyOrNull(),
             ),
         ).thenReturn(Result.success(Unit))
 
@@ -1632,6 +1647,7 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             any(),
             any(),
+            anyOrNull(),
         )
         verify(testWalletRepo).refreshBip21()
     }
@@ -1663,6 +1679,7 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 any(),
                 any(),
+                anyOrNull(),
             ),
         ).doSuspendableAnswer {
             startEntered.complete(Unit)
@@ -1726,6 +1743,7 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 any(),
                 any(),
+                anyOrNull(),
             ),
         ).thenReturn(Result.success(Unit))
 
@@ -1804,14 +1822,14 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `restore retry rebuilds the node with the pending channel file`() = test {
         val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
         whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
 
         sut.onRestoreRetry()
         advanceUntilIdle()
 
         verifyNodeNotStarted(lightningRepo)
         val migration = argumentCaptor<ChannelDataMigration>()
-        verify(lightningRepo).restartNode(migration.capture(), eq(0), eq(false))
+        verify(lightningRepo).restartNode(migration.capture(), eq(0), eq(false), anyOrNull())
         assertEquals(listOf(1.toUByte()), migration.firstValue.channelManager)
         assertEquals(listOf(listOf(2.toUByte())), migration.firstValue.channelMonitors)
         inOrder(migrationService) {
@@ -1826,14 +1844,14 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `restore retry keeps pending channels when restart fails`() = test {
         val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
         whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any()))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("restart failed")))
 
         sut.onRestoreRetry()
         advanceUntilIdle()
 
         verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
         verify(migrationService, never()).consumePendingChannelMigration()
         verify(migrationService).unlockChannelMigration()
     }
@@ -1842,7 +1860,7 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `restore retry keeps pending channels when restart yields to background stop`() = test {
         val pending = PendingChannelMigration(channelManager = byteArrayOf(1), channelMonitors = listOf(byteArrayOf(2)))
         whenever(migrationService.peekPendingChannelMigration()).thenReturn(pending)
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(
             Result.failure(NodeStartYieldedToStopError(AppError("start failed"))),
         )
 
@@ -1850,7 +1868,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verifyNodeNotStarted(lightningRepo)
-        verify(lightningRepo).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
         verify(migrationService, never()).consumePendingChannelMigration()
         verify(migrationService).unlockChannelMigration()
     }
@@ -1892,6 +1910,45 @@ class WalletViewModelTest : BaseUnitTest() {
         }
     }
 
+    // The migration loader hides the wallet screen, so that screen's foreground cannot start the node
+    @Test
+    fun `rn local migration start left off screen runs on the loader's next foreground`() = test {
+        advanceUntilIdle()
+        whenever(migrationService.isMigrationChecked()).thenReturn(false)
+        whenever(migrationService.hasRNWalletData()).thenReturn(true)
+        stubWalletExists()
+        stubSuccessfulNodeStart(lightningRepo)
+        App.currentActivity?.onActivityStopped(activity)
+
+        val viewModel = WalletViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            walletRepo = walletRepo,
+            lightningRepo = lightningRepo,
+            settingsStore = settingsStore,
+            backupRepo = backupRepo,
+            blocktankRepo = blocktankRepo,
+            pubkyRepo = pubkyRepo,
+            migrationService = migrationService,
+            connectivityRepo = connectivityRepo,
+            connectionRecovery = connectionRecovery,
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
+            nodeServiceFgState = nodeServiceFgState,
+            sparkRepo = sparkRepo,
+        )
+        advanceUntilIdle()
+        verifyNodeNotStarted(lightningRepo)
+
+        App.currentActivity?.onActivityStarted(activity)
+        viewModel.startAfterMigrationYield()
+        advanceUntilIdle()
+        verifyNodeStarts(1)
+
+        viewModel.startAfterMigrationYield()
+        advanceUntilIdle()
+        verifyNodeStarts(1)
+    }
+
     private suspend fun stubSuccessfulNodeStart(repo: LightningRepo) {
         whenever(
             repo.start(
@@ -1904,6 +1961,7 @@ class WalletViewModelTest : BaseUnitTest() {
                 anyOrNull(),
                 any(),
                 any(),
+                anyOrNull(),
             ),
         ).thenReturn(Result.success(Unit))
     }
@@ -1922,6 +1980,7 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             any(),
             any(),
+            anyOrNull(),
         )
     }
 
@@ -1936,6 +1995,7 @@ class WalletViewModelTest : BaseUnitTest() {
             anyOrNull(),
             any(),
             any(),
+            anyOrNull(),
         )
     }
 
@@ -1953,7 +2013,7 @@ class WalletViewModelTest : BaseUnitTest() {
     fun `leaving recovery editor during required restore does not cancel the coordinator`() = test {
         val restoring = CompletableDeferred<Unit>()
         val releaseRestore = CompletableDeferred<Unit>()
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())).doSuspendableAnswer {
             restoring.complete(Unit)
@@ -2015,7 +2075,7 @@ class WalletViewModelTest : BaseUnitTest() {
         assertEquals("https://old-rgs.example", stored.value.rgsServerUrl)
         assertEquals("https://draft-rgs.example", sut.connectionEditor.value?.rgs)
         verify(lightningRepo, never()).validateRgsUrl(any())
-        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, never()).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -2032,7 +2092,7 @@ class WalletViewModelTest : BaseUnitTest() {
             Unit
         }
         whenever(lightningRepo.validateElectrumServer(any())).thenReturn(Result.success(Unit))
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull()))
             .thenReturn(Result.success(emptySet()))
         lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
@@ -2044,7 +2104,7 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.closeConnectionRecovery()
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo).restartNode(anyOrNull(), eq(0), any())
+        verify(lightningRepo).restartNode(anyOrNull(), eq(0), any(), anyOrNull())
         verify(backupRepo).performFullRestoreFromLatestBackup(any(), anyOrNull())
         assertEquals(RestoreState.Completed(), sut.restoreState.value)
     }
@@ -2114,7 +2174,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("vss down")))
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         whenever(
             lightningRepo.startAny(),
         ).thenReturn(Result.success(Unit))
@@ -2130,7 +2190,7 @@ class WalletViewModelTest : BaseUnitTest() {
         sut.closeConnectionRecovery()
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any(), anyOrNull())
 
         repeat(3) {
             sut.start()
@@ -2139,12 +2199,12 @@ class WalletViewModelTest : BaseUnitTest() {
             advanceUntilIdle()
         }
 
-        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
     fun `wallet removal clears startup failure before the next wallet restore`() = test {
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any()))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("storage unavailable")))
         walletState.value = walletState.value.copy(walletExists = true)
         sut.onRestoreRetry()
@@ -2176,7 +2236,7 @@ class WalletViewModelTest : BaseUnitTest() {
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
         whenever(pubkyRepo.initialize()).doSuspendableAnswer { throw AppError("profile cache unavailable") }
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
@@ -2209,7 +2269,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(backupRepo.hasPendingWalletRestore()).thenReturn(true)
         whenever(backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull()))
             .thenReturn(Result.failure(AppError("vss down")))
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         walletState.value = walletState.value.copy(walletExists = true)
         lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
         advanceUntilIdle()
@@ -2255,7 +2315,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(
             lightningRepo.startAny(),
         ).thenReturn(Result.failure(AppError("node unavailable")))
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).doSuspendableAnswer {
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).doSuspendableAnswer {
             finishRestart.await()
             Result.success(Unit)
         }
@@ -2273,7 +2333,7 @@ class WalletViewModelTest : BaseUnitTest() {
             sut.onRestoreRetry()
             runCurrent()
 
-            verify(lightningRepo).restartNode(anyOrNull(), any(), any())
+            verify(lightningRepo).restartNode(anyOrNull(), any(), any(), anyOrNull())
             assertEquals(RestoreState.Initial, sut.restoreState.value)
             assertTrue(shouldPresentWalletRecovery(false, sut.restoreState.value, sut.connectionStartupError.value))
         } finally {
@@ -2296,7 +2356,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -2307,13 +2367,13 @@ class WalletViewModelTest : BaseUnitTest() {
         connectionRecovery.withIdentityChange { }
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
     fun `failed node restart does not acknowledge the saved correction`() = test {
         preparePendingCorrection()
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(
             Result.failure(AppError("node failed")),
             Result.success(Unit),
         )
@@ -2323,7 +2383,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(2)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -2334,7 +2394,7 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
-        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any())
+        verify(lightningRepo, times(1)).restartNode(anyOrNull(), any(), any(), anyOrNull())
     }
 
     @Test
@@ -2344,7 +2404,7 @@ class WalletViewModelTest : BaseUnitTest() {
             backupRepo.performFullRestoreFromLatestBackup(any(), anyOrNull())
         ).thenReturn(Result.success(emptySet()))
         whenever(pubkyRepo.initialize()).doSuspendableAnswer { throw AppError("profile unavailable") }
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         whenever(
             lightningRepo.startAny(),
         ).thenReturn(Result.success(Unit))
@@ -2387,7 +2447,7 @@ class WalletViewModelTest : BaseUnitTest() {
         assertTrue(recoveryKeychain.loadString(WalletConnectionRecovery.KEY, 0) != null)
         verify(recoveryKeychain, never()).delete(WalletConnectionRecovery.KEY, 0)
         assertFalse(checkNotNull(sut.connectionStartupError.value).canProceedWithoutRestore)
-        whenever(lightningRepo.restartNode(anyOrNull(), any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.restartNode(anyOrNull(), any(), any(), anyOrNull())).thenReturn(Result.success(Unit))
         sut.onBackupRestoreRetry()
         advanceUntilIdle()
         sut.onProceedWithoutRestore { proceeded = true }

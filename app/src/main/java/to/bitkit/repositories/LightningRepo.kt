@@ -433,9 +433,10 @@ class LightningRepo @Inject constructor(
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
         shouldCancelPendingStop: Boolean = true,
+        stopRequestsSeen: Long? = null,
     ): Result<Unit> = whileStartPending {
-        // A caller that keeps pending stops yields to any stop requested from here on.
-        val stopRequests = if (shouldCancelPendingStop) null else stopRequestsAfterConfigChange()
+        // A caller that keeps pending stops yields to any stop requested from here on, or since its own reading.
+        val stopRequests = if (shouldCancelPendingStop) null else stopRequestsAfterConfigChange(stopRequestsSeen)
         startNode(
             walletIndex = walletIndex,
             timeout = timeout,
@@ -451,20 +452,24 @@ class LightningRepo @Inject constructor(
         )
     }
 
-    /**
-     * The count of stops requested so far, read while no server change runs. A start that keeps pending stops could
-     * otherwise run between a change's stop and its start, which leaves the change's config unapplied. A change that
-     * begins after this returns counts its stop, which that start then yields to.
-     */
     /** Waits for a server change in progress, which stops and starts the node itself, to end. */
     suspend fun awaitConfigChange() {
         if (configChangeMutex.isLocked) configChangeMutex.withLock { }
     }
 
-    private suspend fun stopRequestsAfterConfigChange(): Long {
+    /** The count of stops requested so far, for a start that yields to any requested after its caller's checks. */
+    fun stopRequests(): Long = stopRequestCount.get()
+
+    /**
+     * The count of stops requested so far, read while no server change runs, or [seen] when the caller read it. A
+     * start that keeps pending stops could otherwise run between a change's stop and its start, which leaves the
+     * change's config unapplied. A change that begins after this returns counts its stop, which that start then
+     * yields to.
+     */
+    private suspend fun stopRequestsAfterConfigChange(seen: Long?): Long {
         while (true) {
             val stopRequests = stopRequestCount.get()
-            if (!configChangeMutex.isLocked) return stopRequests
+            if (!configChangeMutex.isLocked) return seen ?: stopRequests
             configChangeMutex.withLock { }
         }
     }
@@ -3743,6 +3748,7 @@ class LightningRepo @Inject constructor(
         channelMigration: ChannelDataMigration? = null,
         walletIndex: Int = 0,
         shouldCancelPendingStop: Boolean = true,
+        stopRequestsSeen: Long? = null,
     ): Result<Unit> = withContext(bgDispatcher) {
         whileStartPending {
             Logger.info("Restarting node", context = TAG)
@@ -3753,7 +3759,7 @@ class LightningRepo @Inject constructor(
                 // Outside a server change, so none can begin between this reading and the stop it counts.
                 configChangeMutex.withLock {
                     // One more than now is this restart's own stop; any other count means another was requested.
-                    stopRequests = stopRequestCount.get() + 1
+                    stopRequests = (stopRequestsSeen ?: stopRequestCount.get()) + 1
                     stop()
                 }
             }
