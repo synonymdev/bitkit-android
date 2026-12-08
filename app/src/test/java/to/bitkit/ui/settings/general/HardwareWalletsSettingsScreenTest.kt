@@ -24,7 +24,7 @@ class HardwareWalletsSettingsScreenTest {
 
     @Config(sdk = [34], qualifiers = "w300dp-h375dp-port")
     @Test
-    fun `short window scrolls to the whole empty state text above the add button`() {
+    fun `short window scrolls to the heading and body above the add button`() {
         composeRule.setContent {
             AppThemeSurface {
                 Content(wallets = persistentListOf(), uiState = HwWalletDetailUiState())
@@ -33,6 +33,9 @@ class HardwareWalletsSettingsScreenTest {
         val body = ApplicationProvider.getApplicationContext<android.content.Context>()
             .getString(R.string.hardware__intro_text)
 
+        composeRule.onNodeWithText("Add your", substring = true, ignoreCase = true)
+            .performScrollTo()
+            .assertIsDisplayed()
         composeRule.onNodeWithText(body).performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("AddHardwareWallet").assertIsDisplayed()
     }
