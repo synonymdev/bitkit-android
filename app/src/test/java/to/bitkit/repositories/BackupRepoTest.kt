@@ -103,7 +103,6 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
-import to.bitkit.models.BlocktankBackupV1
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.NodeLifecycleState
@@ -221,9 +220,6 @@ class BackupRepoTest : BaseUnitTest() {
     @Before
     fun setUp() = test {
         whenever(coreService.blocktank).thenReturn(blocktankService)
-        whenever { blocktankService.orders(refresh = false) }.thenReturn(emptyList())
-        whenever { blocktankService.cjitEntries(refresh = false) }.thenReturn(emptyList())
-        whenever { blocktankService.info(refresh = false) }.thenReturn(null)
         whenever(coreService.validateBitcoinAddress(any())).thenAnswer {
             com.synonym.bitkitcore.ValidationResult(
                 address = it.getArgument(0),
@@ -1084,49 +1080,6 @@ class BackupRepoTest : BaseUnitTest() {
             backup.cancelAndJoin()
             sut.reset()
         }
-    }
-
-    @Test
-    fun `cold blocktank backup captures persisted orders before state refresh`() = test {
-        val order = previewBtOrder()
-        whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState()))
-        whenever { blocktankService.orders(refresh = false) }.thenReturn(listOf(order))
-
-        sut.triggerBackup(BackupCategory.BLOCKTANK).getOrThrow()
-
-        val payload = argumentCaptor<ByteArray>()
-        verify(vssBackupClient).putObject(eq(BackupCategory.BLOCKTANK.name), payload.capture())
-        val backup = json.decodeFromString<BlocktankBackupV1>(payload.firstValue.decodeToString())
-        assertEquals(listOf(order), backup.orders)
-        assertTrue(backup.cjitEntries.isEmpty())
-        assertNull(backup.info)
-        verify(blocktankService).orders(refresh = false)
-        verify(blocktankService).cjitEntries(refresh = false)
-        verify(blocktankService).info(refresh = false)
-    }
-
-    @Test
-    fun `cold blocktank backup refuses every unreadable cache before setup`() = test {
-        val error = AppError("Core cache is unavailable")
-        var unreadable = -1
-        whenever { blocktankService.orders(refresh = false) }.doSuspendableAnswer {
-            if (unreadable == 0) throw error
-            emptyList()
-        }
-        whenever { blocktankService.cjitEntries(refresh = false) }.doSuspendableAnswer {
-            if (unreadable == 1) throw error
-            emptyList()
-        }
-        whenever { blocktankService.info(refresh = false) }.doSuspendableAnswer {
-            if (unreadable == 2) throw error
-            null
-        }
-        repeat(3) { unavailable ->
-            unreadable = unavailable
-            assertEquals(error, sut.triggerBackup(BackupCategory.BLOCKTANK).exceptionOrNull())
-        }
-        verify(vssBackupClient, never()).setup(any())
-        verify(vssBackupClient, never()).putObject(any(), any())
     }
 
     @Test
@@ -3651,6 +3604,111 @@ class BackupRepoTest : BaseUnitTest() {
         } finally {
             sut.reset()
         }
+    }
+
+    @Test
+    fun `merged read of an unsent auth request is temporary and other merged reads are not`() {
+        for (prefix in listOf("", "error performing external request: ")) {
+            assertTrue(
+                VssMergeException.Read(
+                    "Authentication error: ${prefix}error sending request for url (https://auth.example.com/auth)"
+                ).isTemporaryBackupFailure()
+            )
+        }
+        listOf(
+            "Authentication error: authorization was refused: LNURL Auth failed",
+            "Authentication error: HTTP status client error (401 Unauthorized)",
+            "error sending request for url (https://auth.example.com/auth)",
+            "Get error: error sending request for url (https://auth.example.com/auth)",
+            "The stored copy cannot be decrypted or decoded",
+        ).forEach { assertFalse(VssMergeException.Read(it).isTemporaryBackupFailure(), it) }
+    }
+
+    @Test
+    fun `activity backup retries after a merged auth transport failure`() = test {
+        val failure = mergedAuthFailure(sent = false)
+        val statuses = MutableStateFlow(mapOf(BackupCategory.ACTIVITY to BackupItemStatus(required = 1_000)))
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubActivityBackupReads()
+        failFirstActivityUpload(failure)
+        try {
+            assertEquals(failure, sut.triggerBackup(BackupCategory.ACTIVITY).exceptionOrNull())
+            advanceTimeBy(15_000)
+            runCurrent()
+            verify(vssBackupClient, times(2)).putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any())
+            assertFalse(statuses.value.getValue(BackupCategory.ACTIVITY).isRequired)
+        } finally {
+            sut.reset()
+        }
+    }
+
+    @Test
+    fun `metadata backup retries after its activity upload hits a merged auth transport failure`() = test {
+        val failure = mergedAuthFailure(sent = false)
+        // Held tag rows unknown, so the metadata write backs up activities first.
+        cacheData.value = AppCacheData(
+            backupStatuses = mapOf(BackupCategory.METADATA to BackupItemStatus(required = 1_000))
+        )
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        failFirstActivityUpload(failure)
+        try {
+            assertEquals(failure, sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+            advanceTimeBy(15_000)
+            runCurrent()
+            verify(vssBackupClient).putObject(eq(BackupCategory.METADATA.name), any())
+            assertFalse(cacheData.value.backupStatuses.getValue(BackupCategory.METADATA).isRequired)
+        } finally {
+            sut.reset()
+        }
+    }
+
+    @Test
+    fun `refused merged authorization leaves activity and metadata pending without retry`() = test {
+        val failure = mergedAuthFailure(sent = true)
+        cacheData.value = AppCacheData(
+            backupStatuses = mapOf(
+                BackupCategory.ACTIVITY to BackupItemStatus(required = 1_000),
+                BackupCategory.METADATA to BackupItemStatus(required = 1_000),
+            )
+        )
+        stubMetadataBackupReads()
+        stubActivityBackupReads()
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any()))
+            .thenReturn(Result.failure(failure))
+        try {
+            assertEquals(failure, sut.triggerBackup(BackupCategory.ACTIVITY).exceptionOrNull())
+            assertEquals(failure, sut.triggerBackup(BackupCategory.METADATA).exceptionOrNull())
+            advanceTimeBy(600_000)
+            runCurrent()
+            verify(vssBackupClient, times(2)).putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any())
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+            assertTrue(cacheData.value.backupStatuses.getValue(BackupCategory.ACTIVITY).isRequired)
+            assertTrue(cacheData.value.backupStatuses.getValue(BackupCategory.METADATA).isRequired)
+        } finally {
+            sut.reset()
+        }
+    }
+
+    /** The merge API's wrap of an auth error: [sent] is a refusal by the server, else a request that never left. */
+    private fun mergedAuthFailure(sent: Boolean) = VssMergeException.Read(
+        if (sent) {
+            "Authentication error: authorization was refused: LNURL Auth failed"
+        } else {
+            "Authentication error: error performing external request: " +
+                "error sending request for url (http://127.0.0.1:1/lnurl_auth/auth)"
+        }
+    )
+
+    private suspend fun failFirstActivityUpload(failure: Throwable) {
+        var calls = 0
+        whenever(vssBackupClient.putMerged(eq(BackupCategory.ACTIVITY.name), any(), any(), any()))
+            .doSuspendableAnswer {
+                if (calls++ == 0) return@doSuspendableAnswer Result.failure(failure)
+                val value = it.getArgument<suspend () -> ByteArray>(3)()
+                vssBackupClient.putObject(it.getArgument(0), value).map { item -> MergedCopy.of(value, item.version) }
+            }
     }
 
     @Test

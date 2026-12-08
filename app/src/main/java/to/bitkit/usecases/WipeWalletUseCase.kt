@@ -134,9 +134,6 @@ class WipeWalletUseCase @Inject constructor(
         step("remove Paykit published endpoints") { privatePaykitRepo.get().removePublishedEndpointsForCleanup(TAG) }
         step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("unregister wake device") { wakeRepo.unregister() }
-        // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
-        // because the phone's wallet went.
-        step("unpair watch") { watchLinkRepo.get().forget() }
     }
 
     private suspend fun wipeLocal(
@@ -148,6 +145,9 @@ class WipeWalletUseCase @Inject constructor(
         pubkySwapsRouteRepo.resetForWipe()
         migrationService.setNeedsPostMigrationSync(false)
         migrationService.cleanupAfterMigration()
+        // The paired watch is told to unpair while the link keys exist, on a resumed wipe too, which skips the remote
+        // cleanup. It keeps its own wallet: it is never erased because the phone's wallet went.
+        step("unpair watch") { watchLinkRepo.get().forget() }
         onCredentialWipe()
         usdtRepo.wipe { keychain.wipe() }.getOrThrow()
         paykitUsdtPaymentRepo.resetForWipe()

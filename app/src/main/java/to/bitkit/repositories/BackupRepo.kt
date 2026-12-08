@@ -2305,11 +2305,18 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
         is VssException.PutException,
         -> true
         is VssException.UnknownException -> isVssRequestSendFailure(errorDetails, VSS_BACKUP_REQUEST_PATHS)
-        is VssException.AuthException -> isVssRequestSendFailure(
-            errorDetails.removePrefix("error performing external request: "),
-        )
+        is VssException.AuthException -> isVssAuthSendFailure(errorDetails)
+        // The merge API wraps every auth error as a read: retry only the auth request that was never sent.
+        is VssMergeException.Read -> errorDetails.startsWith(VSS_AUTH_ERROR_PREFIX) &&
+            isVssAuthSendFailure(errorDetails.removePrefix(VSS_AUTH_ERROR_PREFIX))
         else -> false
     }
+
+/** How the VSS library prints an auth error, as its merge API passes it on in [VssMergeException.Read]. */
+private const val VSS_AUTH_ERROR_PREFIX = "Authentication error: "
+
+private fun isVssAuthSendFailure(details: String) =
+    isVssRequestSendFailure(details.removePrefix("error performing external request: "))
 
 /** The VSS requests a backup upload sends: the plain store, read and list calls. */
 private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions")

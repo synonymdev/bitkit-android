@@ -409,7 +409,13 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         assertNull(profileRemovalStore.pendingAttempt())
         verify(privatePaykitRepo, never()).removePublishedEndpointsForCleanup(any())
         verify(pubkyRepo, never()).removeBitkitPaymentEndpoints()
+        verify(wakeRepo, never()).unregister()
         verify(privatePaykitRepo, never()).closeAndClear()
+        // The watch is still unpaired while its link keys exist.
+        inOrder(watchLinkRepo, keychain) {
+            verify(watchLinkRepo).forget()
+            verify(keychain).wipe()
+        }
     }
 
     @Test
@@ -552,11 +558,11 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(wakeRepo).unregister()
-        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
         inOrder.verify(migrationService).cleanupAfterMigration()
+        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
         inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()

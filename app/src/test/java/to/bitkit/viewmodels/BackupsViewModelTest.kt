@@ -6,6 +6,7 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.CacheStore
+import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.models.BackupCategory
 import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.LightningRepo
@@ -20,6 +21,7 @@ class BackupsViewModelTest : BaseUnitTest() {
     private val cacheStore: CacheStore = mock()
     private val backupRepo: BackupRepo = mock()
     private val lightningRepo: LightningRepo = mock()
+    private val vssClients: VssClientCoordinator = mock()
     private val sparkRepo: SparkRepo = mock()
 
     @Test
@@ -28,7 +30,7 @@ class BackupsViewModelTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isSupported = true)))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
 
-        val sut = BackupsViewModel(cacheStore, backupRepo, lightningRepo, sparkRepo)
+        val sut = BackupsViewModel(cacheStore, backupRepo, lightningRepo, vssClients, sparkRepo)
 
         val categories = sut.uiState.value.categories.map { it.category }
         assertFalse(BackupCategory.BLOCKTANK in categories)
