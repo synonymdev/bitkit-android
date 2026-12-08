@@ -80,6 +80,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.withPublicSharingDisabledForRestore
 import to.bitkit.di.json
 import to.bitkit.env.Env
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
@@ -229,9 +230,9 @@ class BackupRepoTest : BaseUnitTest() {
         }
         // The startup merge reads through getObject here, so tests stub a stored copy in one place.
         whenever { vssBackupClient.mergeStored(any(), any(), any()) }.doSuspendableAnswer {
-            runCatching {
+            runSuspendCatching {
                 val stored = vssBackupClient.getObject(it.getArgument(0)).getOrThrow()
-                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runCatching null
+                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runSuspendCatching null
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored.value)
                 stored.version
             }

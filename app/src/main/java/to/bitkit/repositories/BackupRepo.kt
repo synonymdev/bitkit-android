@@ -1027,7 +1027,8 @@ class BackupRepo @Inject constructor(
                     Logger.info("Merged stored '$category' at version '$version'", context = TAG)
                 }
             }.onFailure {
-                if (it is MergeSkipped) return@onFailure
+                // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
+                if (it is MergeSkipped) return true
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
                 // Metadata waits for its activities, so its tag rows find them.
                 return false

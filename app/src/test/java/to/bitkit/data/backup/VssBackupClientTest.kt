@@ -13,6 +13,7 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -202,6 +203,38 @@ class VssBackupClientTest : BaseUnitTest() {
             val result = sut.mergeStored("ACTIVITY", seenVersion = 1) { throw error }
 
             assertSame(error, result.exceptionOrNull())
+        }
+    }
+
+    @Test
+    fun `mergeStored returns the version the client merged, or null with no stored copy`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssMergeStored(eq("METADATA"), any(), any())).thenReturn(4L)
+            whenever(vssMergeStored(eq("ACTIVITY"), any(), any())).thenReturn(null)
+
+            assertEquals(4L, sut.mergeStored("METADATA", seenVersion = 3) {}.getOrThrow())
+            assertNull(sut.mergeStored("ACTIVITY", seenVersion = 3) {}.getOrThrow())
+        }
+    }
+
+    @Test
+    fun `putMerged reports a build that throws IllegalArgumentException as failed, not undecodable`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssPutMerged(any(), any(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(2)
+                val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.build() }
+                throw VssMergeException.Handler(failure.toString())
+            }
+
+            val result = sut.putMerged("METADATA", seenVersion = 1, merge = {}) {
+                throw IllegalArgumentException("bad snapshot")
+            }
+
+            assertIs<IllegalArgumentException>(result.exceptionOrNull())
         }
     }
 
