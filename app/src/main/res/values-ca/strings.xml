@@ -1455,6 +1455,7 @@
     <string name="hardware__paired_label">Etiquetar fons</string>
     <string name="hardware__paired_text">Bitkit ha trobat fons al teu dispositiu i els ha afegit al teu saldo.</string>
     <string name="hardware__paired_text_empty">El teu dispositiu està vinculat. Els fons que hi rebis es mostraran al teu saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit està comprovant si aquesta cartera té fons.</string>
     <string name="hardware__paired_title">Dispositiu connectat</string>
     <string name="hardware__pairing_text">Introdueix el codi de 6 dígits que es mostra al teu dispositiu de maquinari.</string>
     <string name="hardware__pairing_title">Vincular dispositiu</string>
@@ -1467,6 +1468,7 @@
     <string name="hardware__passphrase_paired_header_empty">Cartera amb frase de pas &lt;accent&gt;vinculada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trobat fons protegits amb una frase de pas i els ha afegit al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_paired_text_empty">Encara no s\'han trobat fons protegits amb aquesta frase de pas. Els fons que hi rebis es mostraran al saldo de la teva cartera.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit està comprovant si hi ha fons darrere d\'aquesta frase de pas.</string>
     <string name="hardware__passphrase_sign_text">Introdueix la frase de pas d\'aquesta cartera perquè el teu dispositiu de maquinari pugui signar la transacció.</string>
     <string name="hardware__passphrase_text">Si tens fons protegits amb una frase de pas, introdueix-la a continuació per afegir també aquests fons al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_verify_address_text">Introdueix la frase de pas d\'aquesta cartera perquè el teu dispositiu de maquinari pugui mostrar l\'adreça de recepció per verificar-la.</string>
