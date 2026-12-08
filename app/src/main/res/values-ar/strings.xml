@@ -1317,6 +1317,7 @@
     <string name="contacts__delete_confirm_text">هل أنت متأكد من رغبتك في حذف %1$s من جهات اتصالك؟</string>
     <string name="contacts__delete_confirm_title">حذف %1$s؟</string>
     <string name="contacts__delete_contact">حذف جهة الاتصال</string>
+    <string name="contacts__delete_error">فشل حذف جهة الاتصال</string>
     <string name="contacts__delete_success">تم حذف جهة الاتصال</string>
     <string name="contacts__detail_empty_state">تعذر تحميل جهة الاتصال.</string>
     <string name="contacts__edit_bio_placeholder">ملاحظة قصيرة عن جهة الاتصال هذه.</string>

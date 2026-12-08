@@ -337,12 +337,12 @@ class ContactDetailViewModel @Inject constructor(
                     _effects.emit(ContactDetailEffect.ContactDeleted)
                 }
                 .onFailure {
-                    if (it == PubkyContactError.ActiveSubscription) {
-                        ToastEventBus.send(
-                            type = Toast.ToastType.ERROR,
-                            title = context.getString(R.string.contacts__delete_active_subscription),
-                        )
+                    val error = if (it == PubkyContactError.ActiveSubscription) {
+                        R.string.contacts__delete_active_subscription
+                    } else {
+                        R.string.contacts__delete_error
                     }
+                    ToastEventBus.send(type = Toast.ToastType.ERROR, title = context.getString(error))
                     Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { state -> state.copy(isLoading = false) }
                 }

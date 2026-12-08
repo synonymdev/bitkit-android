@@ -1342,6 +1342,7 @@
     <string name="contacts__delete_confirm_text">Weet u zeker dat u %1$s uit uw contacten wilt verwijderen?</string>
     <string name="contacts__delete_confirm_title">%1$s verwijderen?</string>
     <string name="contacts__delete_contact">Contact verwijderen</string>
+    <string name="contacts__delete_error">Contact verwijderen mislukt</string>
     <string name="contacts__delete_success">Contact verwijderd</string>
     <string name="contacts__detail_empty_state">Kan contact niet laden.</string>
     <string name="contacts__detail_title">Contact</string>
