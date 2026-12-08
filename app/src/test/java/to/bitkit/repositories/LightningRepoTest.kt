@@ -1136,6 +1136,43 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start told to keep pending stops leaves a stop deferred before it to stop the node`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a restart told to keep pending stops leaves a stop deferred during its own stop to stop the node`() = test {
+        stubNodeForRestart()
+        var stops = 0
+        whenever { lightningService.stop() }.thenAnswer {
+            if (stops++ == 0) sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, stops)
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
     fun `awaitPendingStop returns once the deferred stop ran`() = test {
         startNodeForTesting()
         sut.stopDebounced()

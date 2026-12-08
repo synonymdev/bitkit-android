@@ -128,6 +128,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
                     anyOrNull(),
                     anyOrNull(),
                     any(),
+                    any(),
                 )
             } doAnswer {
                 capturedHandler = it.getArgument(5) as? NodeEventHandler
@@ -201,7 +202,17 @@ class LightningNodeServiceTest : BaseUnitTest() {
     fun `start action starts the node again after its start yielded to a stop`() = test {
         lightningRepo.stub {
             on {
-                start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+                start(
+                    any(),
+                    anyOrNull(),
+                    any(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    any(),
+                    any(),
+                )
             } doAnswer { Result.failure(NodeStartYieldedToStopError(null)) }
         }
         val service = createService()
@@ -716,6 +727,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
         )
     }
 
@@ -728,6 +740,7 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             anyOrNull(),
+            any(),
             any(),
         )
     }

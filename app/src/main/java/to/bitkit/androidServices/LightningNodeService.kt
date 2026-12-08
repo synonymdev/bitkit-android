@@ -75,6 +75,7 @@ class LightningNodeService : Service() {
     @Inject
     lateinit var nodeServiceFgState: NodeServiceFgState
 
+    @Volatile
     private var hasStartedNode = false
 
     private val nodeEventHandler: NodeEventHandler = { event ->

@@ -11019,6 +11019,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
         )
         verify(migrationService, never()).consumePendingChannelMigration()
     }

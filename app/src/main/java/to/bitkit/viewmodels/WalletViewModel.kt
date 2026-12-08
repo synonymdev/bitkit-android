@@ -868,12 +868,13 @@ class WalletViewModel @Inject constructor(
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
-        // The app left the screen while this start waited, and starting now would cancel the stop that deferred.
+        // The app left the screen while this start waited. A foreground start cancels a deferred stop itself, so
+        // the node start leaves alone one deferred since: it stops the node this starts.
         if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
         val result = if (isRestoreRetry) {
-            lightningRepo.restartNode(channelMigration, walletIndex)
+            lightningRepo.restartNode(channelMigration, walletIndex, shouldCancelPendingStop = false)
         } else {
-            lightningRepo.start(walletIndex, channelMigration = channelMigration)
+            lightningRepo.start(walletIndex, channelMigration = channelMigration, shouldCancelPendingStop = false)
         }
         return result
             .onSuccess {

@@ -428,6 +428,7 @@ class LightningRepo @Inject constructor(
         eventHandler: NodeEventHandler? = null,
         channelMigration: ChannelDataMigration? = null,
         shouldValidateGraph: Boolean = true,
+        shouldCancelPendingStop: Boolean = true,
     ): Result<Unit> = whileStartPending {
         startNode(
             walletIndex = walletIndex,
@@ -438,6 +439,7 @@ class LightningRepo @Inject constructor(
             eventHandler = eventHandler,
             channelMigration = channelMigration,
             shouldValidateGraph = shouldValidateGraph,
+            shouldCancelPendingStop = shouldCancelPendingStop,
         )
     }
 
@@ -505,7 +507,7 @@ class LightningRepo @Inject constructor(
             }
 
             runCatching {
-                _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Starting) }
+                _lightningState.update { startingState(it, isConfigChange) }
 
                 // Setup if needed
                 if (lightningService.node == null) {
@@ -681,7 +683,9 @@ class LightningRepo @Inject constructor(
     }
 
     private suspend fun adoptRunningNode(): Result<Unit> {
-        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+        _lightningState.update {
+            it.copy(nodeLifecycleState = NodeLifecycleState.Running, hasChainSourceConnected = true)
+        }
         queueWatchOnlyAccountsLoad()
         scheduleOrdinaryFollowupRetry()
         return lightningService.startEventListener(::onEvent).onFailure {
@@ -906,7 +910,9 @@ class LightningRepo @Inject constructor(
         pendingStopJob.getAndSet(job)?.cancel()
         nodeStopWork.schedule()
         // Work that never ran, without quota or network, must not start the app later for a stop long done.
-        job.invokeOnCompletion { if (pendingStopJob.get() === job) nodeStopWork.cancel() }
+        job.invokeOnCompletion {
+            synchronized(pendingStopLock) { if (pendingStopJob.get() === job) nodeStopWork.cancel() }
+        }
     }
 
     /** Waits for the stop [stopDebounced] deferred to end, also when a foreground start cancels it. */
@@ -954,6 +960,12 @@ class LightningRepo @Inject constructor(
             }
         }
     }
+
+    // A changed server has not been reached yet, whatever the last start reached.
+    private fun startingState(previous: LightningState, isConfigChange: Boolean) = previous.copy(
+        nodeLifecycleState = NodeLifecycleState.Starting,
+        hasChainSourceConnected = previous.hasChainSourceConnected && !isConfigChange,
+    )
 
     private fun stoppedState(previous: LightningState) = LightningState(
         nodeLifecycleState = NodeLifecycleState.Stopped,
@@ -3687,6 +3699,7 @@ class LightningRepo @Inject constructor(
     suspend fun restartNode(
         channelMigration: ChannelDataMigration? = null,
         walletIndex: Int = 0,
+        shouldCancelPendingStop: Boolean = true,
     ): Result<Unit> = withContext(bgDispatcher) {
         whileStartPending {
             Logger.info("Restarting node", context = TAG)
@@ -3697,6 +3710,7 @@ class LightningRepo @Inject constructor(
             startNode(
                 walletIndex = walletIndex,
                 channelMigration = channelMigration,
+                shouldCancelPendingStop = shouldCancelPendingStop,
             ).onFailure {
                 if (it is NodeStartYieldedToStopError) {
                     Logger.info("Deferred node restart to a requested stop", context = TAG)
