@@ -543,9 +543,10 @@ class LightningRepo @Inject constructor(
                     return@withLock adoptRunningNode()
                 }
 
-                _lightningState.update { it.copy(isConnectingChainSource = true) }
+                _lightningState.update { it.copy(isConnectingChainSource = true, hasChainSourceConnected = false) }
                 try {
                     lightningService.start(timeout, ::onEvent)
+                    _lightningState.update { it.copy(hasChainSourceConnected = true) }
                 } finally {
                     _lightningState.update { it.copy(isConnectingChainSource = false) }
                 }
@@ -904,6 +905,8 @@ class LightningRepo @Inject constructor(
         }
         pendingStopJob.getAndSet(job)?.cancel()
         nodeStopWork.schedule()
+        // Work that never ran, without quota or network, must not start the app later for a stop long done.
+        job.invokeOnCompletion { if (pendingStopJob.get() === job) nodeStopWork.cancel() }
     }
 
     /** Waits for the stop [stopDebounced] deferred to end, also when a foreground start cancels it. */
@@ -911,7 +914,11 @@ class LightningRepo @Inject constructor(
         pendingStopJob.get()?.join()
     }
 
-    fun cancelPendingStop() = synchronized(pendingStopLock) { pendingStopJob.getAndSet(null)?.cancel() }
+    fun cancelPendingStop() = synchronized(pendingStopLock) {
+        val job = pendingStopJob.getAndSet(null) ?: return@synchronized
+        job.cancel()
+        nodeStopWork.cancel()
+    }
 
     suspend fun stop(): Result<Unit> = withContext(bgDispatcher) {
         stopRequestCount.incrementAndGet()
@@ -932,9 +939,7 @@ class LightningRepo @Inject constructor(
                 _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopping) }
                 lightningService.stop()
                 clearProbeOutcomes()
-                _lightningState.update {
-                    LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-                }
+                _lightningState.update { stoppedState(it) }
             }
         }.onFailure {
             Logger.error("Node stop error", it, context = TAG)
@@ -945,12 +950,15 @@ class LightningRepo @Inject constructor(
                 _lightningState.update { s -> s.copy(nodeLifecycleState = NodeLifecycleState.Running) }
             } else {
                 // Node appears stopped, update state
-                _lightningState.update {
-                    LightningState(nodeLifecycleState = NodeLifecycleState.Stopped)
-                }
+                _lightningState.update { stoppedState(it) }
             }
         }
     }
+
+    private fun stoppedState(previous: LightningState) = LightningState(
+        nodeLifecycleState = NodeLifecycleState.Stopped,
+        hasChainSourceConnected = previous.hasChainSourceConnected,
+    )
 
     suspend fun resetNetworkGraph(walletIndex: Int = 0): Result<Unit> = withContext(bgDispatcher) {
         Logger.warn("Resetting network graph (manual)", context = TAG)
@@ -3727,7 +3735,7 @@ class LightningRepo @Inject constructor(
         private const val MAX_SEND_FEE_BUFFER_SATS = 2uL
         private val BACKGROUND_STOP_DELAY = 5.seconds
 
-        /** Wait before the one retry of a failed start. */
+        /** Wait before a failed start is tried again. */
         private val START_RETRY_DELAY = 2.seconds
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
@@ -3866,6 +3874,9 @@ data class LightningState(
 
     /** Whether the node, built already, is starting: this is when it first connects to Electrum. */
     val isConnectingChainSource: Boolean = false,
+
+    /** Whether the last start of a built node reached Electrum, kept while the node stops and is built again. */
+    val hasChainSourceConnected: Boolean = false,
     val lastSyncError: Throwable? = null,
     val lastSuccessfulSyncAt: Long? = null,
 ) {

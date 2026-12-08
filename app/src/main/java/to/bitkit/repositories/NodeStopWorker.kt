@@ -42,6 +42,11 @@ class NodeStopWork @Inject constructor(
         }
     }
 
+    fun cancel() {
+        runCatching { WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME) }
+            .onFailure { Logger.warn("Failed to cancel node stop work", it, context = TAG) }
+    }
+
     internal fun request() = OneTimeWorkRequestBuilder<NodeStopWorker>()
         .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
         .apply {

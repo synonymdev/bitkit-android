@@ -562,8 +562,11 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `electrum is not pending while the node is only being built`() = test {
-        val lightningState = LightningState(nodeLifecycleState = NodeLifecycleState.Starting)
+    fun `electrum stays ready while a node whose last start reached it is built again`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Starting,
+            hasChainSourceConnected = true,
+        )
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
 
         sut = createSut()
@@ -578,10 +581,26 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `electrum is pending while a node is built before any start reached it`() = test {
+        for (lifecycle in listOf(NodeLifecycleState.Initializing, NodeLifecycleState.Starting)) {
+            whenever(lightningRepo.lightningState)
+                .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = lifecycle)))
+
+            sut = createSut()
+
+            sut.healthState.test {
+                assertEquals(HealthState.PENDING, awaitItem().electrum)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+    }
+
+    @Test
     fun `electrum is pending while the built node connects to it`() = test {
         val lightningState = LightningState(
             nodeLifecycleState = NodeLifecycleState.Starting,
             isConnectingChainSource = true,
+            hasChainSourceConnected = true,
         )
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
 

@@ -1079,6 +1079,63 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a foreground that cancels the deferred stop cancels its work`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        sut.cancelPendingStop()
+        sut.cancelPendingStop()
+
+        verify(nodeStopWork, times(1)).cancel()
+    }
+
+    @Test
+    fun `the deferred stop cancels its work once it ran`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        runCurrent()
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        verify(nodeStopWork).cancel()
+    }
+
+    @Test
+    fun `a second deferred stop keeps the work it queued`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        sut.stopDebounced()
+        runCurrent()
+
+        verify(nodeStopWork, times(2)).schedule()
+        verify(nodeStopWork, never()).cancel()
+    }
+
+    @Test
+    fun `a stop keeps whether the last start reached the chain source`() = test {
+        startNodeForTesting()
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+
+        sut.stop()
+
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `a failed start clears that the chain source was reached`() = test {
+        startNodeForTesting()
+        sut.stop()
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        sut.start(shouldRetry = false)
+
+        assertFalse(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
     fun `awaitPendingStop returns once the deferred stop ran`() = test {
         startNodeForTesting()
         sut.stopDebounced()

@@ -62,6 +62,7 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.test.BaseUnitTest
@@ -194,6 +195,22 @@ class LightningNodeServiceTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         verifyLightningStart(count = 1)
+    }
+
+    @Test
+    fun `start action starts the node again after its start yielded to a stop`() = test {
+        lightningRepo.stub {
+            on {
+                start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any())
+            } doAnswer { Result.failure(NodeStartYieldedToStopError(null)) }
+        }
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
     }
 
     @Test

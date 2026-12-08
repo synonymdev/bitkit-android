@@ -897,6 +897,50 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
     }
 
+    // A start that reached the node after the app left the screen would cancel the stop that deferred
+    @Test
+    fun `a start still preparing when the app leaves the screen does not start the node`() = test {
+        stubWalletExists()
+        whenever(migrationService.peekPendingChannelMigration()).thenAnswer {
+            sut.stop()
+            null
+        }
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(0)
+        verify(lightningRepo, times(1)).cancelPendingStop()
+        assertNull(sut.connectionStartupError.value)
+
+        whenever(migrationService.peekPendingChannelMigration()).thenReturn(null)
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.failure(AppError("Connection failed")))
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
+    @Test
+    fun `a start whose later step failed on a running node is not retried when the network returns`() = test {
+        stubWalletExists()
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        whenever(
+            lightningRepo.start(any(), anyOrNull(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(), any()),
+        ).thenReturn(Result.failure(AppError("later step failed")))
+
+        sut.start()
+        advanceUntilIdle()
+        isOnline.value = ConnectivityState.DISCONNECTED
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
     @Test
     fun `a failed start runs again after a backoff when the network returns`() = test {
         stubWalletExists()

@@ -32,6 +32,7 @@ import to.bitkit.ext.activityManager
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
@@ -93,6 +94,9 @@ class LightningNodeService : Service() {
                 walletRepo.setWalletExistsState()
                 walletRepo.refreshBip21()
                 walletRepo.syncBalances()
+            }.onFailure {
+                // The start gave way to a stop, so the next start command starts the node again.
+                if (it is NodeStartYieldedToStopError) hasStartedNode = false
             }
         }
     }

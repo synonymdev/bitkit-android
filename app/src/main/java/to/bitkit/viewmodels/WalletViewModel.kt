@@ -345,6 +345,8 @@ class WalletViewModel @Inject constructor(
     }
 
     private var syncJob: Job? = null
+
+    @Volatile
     private var pendingWalletStart = false
 
     init {
@@ -792,6 +794,9 @@ class WalletViewModel @Inject constructor(
             error is RecoveryModeError || error is WipeInProgressError ||
                 error is ConnectionRecoveryOwnerChanged -> Unit
 
+            // The node started and a later step failed, which another start would skip.
+            lightningState.value.nodeLifecycleState.isRunning() -> Unit
+
             else -> {
                 startFailureCount.incrementAndGet()
                 pendingWalletStart = true
@@ -863,6 +868,8 @@ class WalletViewModel @Inject constructor(
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
+        // The app left the screen while this start waited, and starting now would cancel the stop that deferred.
+        if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
         val result = if (isRestoreRetry) {
             lightningRepo.restartNode(channelMigration, walletIndex)
         } else {
