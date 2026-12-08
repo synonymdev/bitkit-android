@@ -24,6 +24,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -163,6 +164,16 @@ fun SendAmountScreen(
 
     LaunchedEffect(amountInputUiState.sats) {
         if (!uiState.paykitUsesUsdt) currentOnEvent(SendEvent.AmountChange(amountInputUiState.sats.toULong()))
+    }
+
+    var lastHardwareAvailable by remember { mutableLongStateOf(uiState.hardwareAvailableSats.toLong()) }
+    LaunchedEffect(uiState.hardwareAvailableSats) {
+        val available = uiState.hardwareAvailableSats.toLong()
+        if (uiState.hardwareWalletId != null) {
+            followedHardwareMax(amountInputUiState.sats, lastHardwareAvailable, available)
+                ?.let { amountInputViewModel.setSats(it, currencies) }
+        }
+        lastHardwareAvailable = available
     }
 
     LaunchedEffect(Unit) {
@@ -805,3 +816,10 @@ private fun PreviewSmallScreen() {
         }
     }
 }
+
+/**
+ * Amount opens on an estimate of a hardware wallet's maximum and the exact one follows. An amount equal to the
+ * previous maximum was picked with Available, so it moves to the new maximum; any other amount stays.
+ */
+internal fun followedHardwareMax(amountSats: Long, previousAvailable: Long, available: Long): Long? =
+    available.takeIf { amountSats > 0L && amountSats == previousAvailable && available != previousAvailable }
