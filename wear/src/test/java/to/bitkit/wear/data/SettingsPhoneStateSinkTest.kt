@@ -1,5 +1,7 @@
 package to.bitkit.wear.data
 
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
@@ -82,6 +84,43 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
         sut.applySettings(ON, PhoneStateSource.Push(changedAtMs = 1_060_000), syncedAtMs = 1_000_000)
 
         assertEquals(1_060_000, store.pushedSettingsAtMs())
+    }
+
+    @Test
+    fun `a push that lands while a backup import writes is not undone by it`() = test {
+        val racing = storeWithPushBeforeNextEdit(OFF, changedAtMs = 2_000)
+
+        val isApplied = SettingsPhoneStateSink(racing)
+            .applySettings(ON, PhoneStateSource.Backup(createdAtMs = 1_000), syncedAtMs = 20)
+
+        assertFalse(isApplied)
+        assertEquals(OFF.quickPay, racing.data.first().quickPay)
+    }
+
+    @Test
+    fun `a push that lands while a missing backup is noted keeps its quickpay`() = test {
+        val racing = storeWithPushBeforeNextEdit(ON, changedAtMs = 2_000)
+
+        SettingsPhoneStateSink(racing).onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
+
+        assertEquals(ON.quickPay, racing.data.first().quickPay)
+    }
+
+    /** A store over the same file whose next edit finds a push from the phone already written, as when one lands. */
+    private fun storeWithPushBeforeNextEdit(pushed: PhoneSettings, changedAtMs: Long): SettingsStore {
+        val dataStore = settingsDataStore(CoroutineScope(Job())) { File(folder.root, "racing.preferences_pb") }
+        var isPushPending = true
+        val racing = object : DataStore<Preferences> by dataStore {
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                if (isPushPending) {
+                    isPushPending = false
+                    SettingsStore(dataStore, WipeMarker(lazy { File(folder.root, "seed") }))
+                        .applyPushedSettings(pushed, syncedAtMs = 10, changedAtMs = changedAtMs)
+                }
+                return dataStore.updateData(transform)
+            }
+        }
+        return SettingsStore(racing, WipeMarker(lazy { File(folder.root, "seed") }))
     }
 
     @Test

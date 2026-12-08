@@ -67,18 +67,13 @@ class SettingsPhoneStateSink @Inject constructor(
                 settingsStore.applyPushedSettings(settings, syncedAtMs, source.changedAtMs.coerceAtMost(latestMs))
             }
             is PhoneStateSource.Backup -> {
-                val pushedAtMs = settingsStore.pushedSettingsAtMs()
-                if (pushedAtMs != null && (source.createdAtMs ?: 0) <= pushedAtMs) return false
-                settingsStore.applyPhoneSettings(settings, syncedAtMs)
+                return settingsStore.applyBackupSettings(settings, syncedAtMs, source.createdAtMs)
             }
         }
         return true
     }
 
-    override suspend fun onSettingsMissing(source: PhoneStateSource) {
-        if (settingsStore.pushedSettingsAtMs() != null) return
-        settingsStore.clearQuickPay()
-    }
+    override suspend fun onSettingsMissing(source: PhoneStateSource) = settingsStore.clearBackupQuickPay()
 
     override suspend fun onPushSourceGone() = settingsStore.clearPushedSettingsAt()
 }

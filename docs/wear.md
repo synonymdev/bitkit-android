@@ -1111,7 +1111,8 @@ associated data. One key per direction, so a message cannot be sent back to its 
   the phone wrote in between, before the push, can pass as newer and bring the older settings back until the
   next push or the phone's next backup. Watches take their time from the phone, so this needs a watch whose
   clock is off. A backup that is missing or unreadable
-  does not turn QuickPay off while a push holds. When the pairing ends, the import holds again.
+  does not turn QuickPay off while a push holds. Each of these checks and its write are one settings edit, so a
+  push that lands while an import runs is never undone by it. When the pairing ends, the import holds again.
 - **A seam for another source.** The Data Layer is how the phone's state reaches the watch today. The watch may one
   day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings now, and in
   part 2 the invoice hashes, the QuickPay counts and the send records, land in the watch's stores through it, and

@@ -76,17 +76,26 @@ class SettingsStore @Inject constructor(
     }
 
     /**
-     * Adopts [settings], read from the phone's backup at [syncedAtMs]. A display value the backup does not hold
-     * keeps the watch's. The phone's primary display is adopted when it differs from the one last imported, so the
-     * wearer's own swap on the balance lasts until the phone's setting changes. QuickPay is replaced as a whole and
-     * is off when the backup's values cannot be read.
+     * Adopts [settings], read from the phone's backup at [syncedAtMs], unless a push the phone made at or after
+     * [createdAtMs], the backup's time by the phone's clock, holds; returns whether it did. The check and the write
+     * are one edit, so a push that lands meanwhile is never undone by the older backup. A display value the backup
+     * does not hold keeps the watch's. The phone's primary display is adopted when it differs from the one last
+     * imported, so the wearer's own swap on the balance lasts until the phone's setting changes. QuickPay is replaced
+     * as a whole and is off when the backup's values cannot be read.
      */
-    suspend fun applyPhoneSettings(settings: PhoneSettings, syncedAtMs: Long) {
-        dataStore.edit { it.adopt(settings, syncedAtMs) }
+    suspend fun applyBackupSettings(settings: PhoneSettings, syncedAtMs: Long, createdAtMs: Long?): Boolean {
+        var isApplied = false
+        dataStore.edit { prefs ->
+            val pushedAtMs = prefs[phonePushedAtKey]
+            if (pushedAtMs != null && (createdAtMs ?: 0) <= pushedAtMs) return@edit
+            prefs.adopt(settings, syncedAtMs)
+            isApplied = true
+        }
+        return isApplied
     }
 
     /**
-     * Adopts [settings] as [applyPhoneSettings] does, for settings the paired phone pushed, and notes the phone's
+     * Adopts [settings] as [applyBackupSettings] does, for settings the paired phone pushed, and notes the phone's
      * time of the change, [changedAtMs]: see [PhoneStateSink] for what that time decides.
      */
     suspend fun applyPushedSettings(settings: PhoneSettings, syncedAtMs: Long, changedAtMs: Long) {
@@ -124,10 +133,12 @@ class SettingsStore @Inject constructor(
 
     /**
      * Turns QuickPay off and forgets when the phone's settings were last read, as when the phone's backup is missing
-     * or cannot be read. The display values stay.
+     * or cannot be read, unless pushed settings hold: the check and the write are one edit, as in
+     * [applyBackupSettings]. The display values stay.
      */
-    suspend fun clearQuickPay() {
+    suspend fun clearBackupQuickPay() {
         dataStore.edit { prefs ->
+            if (prefs[phonePushedAtKey] != null) return@edit
             prefs.clearQuickPay()
             prefs.remove(phoneSyncedAtKey)
         }
