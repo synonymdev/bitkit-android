@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -139,7 +138,7 @@ private fun HardwareWalletContent(
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .offset(x = wallet.vendor.detailIllustrationOffsetX(), y = 92.dp)
+                    .offset(x = 117.dp, y = 92.dp)
                     .size(256.dp)
                     .rotate(wallet.vendor.illustrationRotation())
             )
@@ -249,11 +248,6 @@ private fun RemoveHardwareWalletButton(
             .padding(top = 8.dp)
             .testTag("RemoveHardwareWallet")
     )
-}
-
-private fun HwWalletVendor.detailIllustrationOffsetX(): Dp = when (this) {
-    HwWalletVendor.TREZOR -> 119.dp
-    HwWalletVendor.BLOCKSTREAM -> 117.dp
 }
 
 private fun previewWallet(
