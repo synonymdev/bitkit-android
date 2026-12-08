@@ -1460,6 +1460,7 @@
     <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\npareado</string>
     <string name="hardware__paired_label">Rotular Fundos</string>
     <string name="hardware__paired_text">A Bitkit encontrou fundos no seu dispositivo e os adicionou ao seu saldo.</string>
+    <string name="hardware__paired_text_empty">Seu dispositivo está pareado. Os fundos que você receber nele aparecerão no seu saldo.</string>
     <string name="hardware__paired_title">Dispositivo Conectado</string>
     <string name="hardware__pairing_text">Digite o código de 6 dígitos exibido no seu dispositivo de hardware.</string>
     <string name="hardware__pairing_title">Parear Dispositivo</string>
@@ -1469,7 +1470,9 @@
     <string name="hardware__passphrase_header">Digite a &lt;accent&gt;frase secreta&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Essa frase secreta abre uma carteira diferente. Digite aquela com a qual você pareou esta carteira.</string>
     <string name="hardware__passphrase_paired_header">Fundos da frase secreta &lt;accent&gt;encontrados&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Carteira da frase secreta &lt;accent&gt;pareada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">A Bitkit encontrou fundos protegidos por uma frase secreta e os adicionou ao saldo da sua carteira.</string>
+    <string name="hardware__passphrase_paired_text_empty">Nenhum fundo foi encontrado com esta frase secreta ainda. Os fundos que você receber aparecerão no saldo da sua carteira.</string>
     <string name="hardware__passphrase_sign_text">Digite a frase secreta desta carteira para que seu dispositivo de hardware possa assinar a transação.</string>
     <string name="hardware__passphrase_text">Se você tem fundos protegidos por uma frase secreta, digite-a abaixo para adicionar esses fundos ao saldo da sua carteira também.</string>
     <string name="hardware__passphrase_verify_address_text">Digite a frase secreta desta carteira para que seu dispositivo de hardware possa exibir o endereço de recebimento para verificação.</string>

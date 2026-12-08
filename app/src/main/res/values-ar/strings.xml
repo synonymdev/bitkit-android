@@ -1432,6 +1432,7 @@
     <string name="hardware__paired_header_jade">تم إقران\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">تسمية الأموال</string>
     <string name="hardware__paired_text">عثر Bitkit على أموال في جهازك وأضافها إلى رصيدك.</string>
+    <string name="hardware__paired_text_empty">تم إقران جهازك. ستظهر الأموال التي تستلمها عليه في رصيدك.</string>
     <string name="hardware__paired_title">تم توصيل الجهاز</string>
     <string name="hardware__pairing_text">أدخل الرمز المكون من 6 أرقام المعروض على جهازك.</string>
     <string name="hardware__pairing_title">إقران الجهاز</string>
@@ -1441,7 +1442,9 @@
     <string name="hardware__passphrase_header">أدخل &lt;accent&gt;عبارة المرور&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">عبارة المرور هذه تفتح محفظة مختلفة. أدخل العبارة التي أقرنت بها هذه المحفظة.</string>
     <string name="hardware__passphrase_paired_header">تم العثور على &lt;accent&gt;أموال عبارة المرور&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">تم إقران &lt;accent&gt;محفظة عبارة المرور&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">عثر Bitkit على أموال محمية بعبارة مرور، وأضافها إلى رصيد محفظتك.</string>
+    <string name="hardware__passphrase_paired_text_empty">لم يُعثر بعد على أموال محمية بعبارة المرور هذه. ستظهر الأموال التي تستلمها عليها في رصيد محفظتك.</string>
     <string name="hardware__passphrase_sign_text">أدخل عبارة المرور لهذه المحفظة حتى يتمكن جهازك من توقيع المعاملة.</string>
     <string name="hardware__passphrase_text">إذا كانت لديك أموال محمية بعبارة مرور، فأدخلها أدناه لإضافة هذه الأموال إلى رصيد محفظتك أيضًا.</string>
     <string name="hardware__passphrase_verify_address_text">أدخل عبارة المرور لهذه المحفظة حتى يتمكن جهازك من عرض عنوان الاستلام للتحقق منه.</string>

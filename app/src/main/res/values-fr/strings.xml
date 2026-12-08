@@ -1455,6 +1455,7 @@
     <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nassocié</string>
     <string name="hardware__paired_label">Étiqueter les fonds</string>
     <string name="hardware__paired_text">Bitkit a trouvé des fonds sur votre appareil et les a ajoutés à votre solde.</string>
+    <string name="hardware__paired_text_empty">Votre appareil est associé. Les fonds que vous y recevez s\'afficheront dans votre solde.</string>
     <string name="hardware__paired_title">Appareil connecté</string>
     <string name="hardware__pairing_text">Saisissez le code à 6 chiffres affiché sur votre appareil matériel.</string>
     <string name="hardware__pairing_title">Associer l\'appareil</string>
@@ -1464,7 +1465,9 @@
     <string name="hardware__passphrase_header">Saisissez la &lt;accent&gt;phrase secrète&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Cette phrase secrète ouvre un autre portefeuille. Saisissez celle avec laquelle vous avez associé ce portefeuille.</string>
     <string name="hardware__passphrase_paired_header">Phrase secrète : &lt;accent&gt;fonds trouvés&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Phrase secrète : &lt;accent&gt;portefeuille associé&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit a trouvé des fonds protégés par une phrase secrète et les a ajoutés au solde de votre portefeuille.</string>
+    <string name="hardware__passphrase_paired_text_empty">Aucun fonds n\'a encore été trouvé derrière cette phrase secrète. Les fonds que vous y recevez s\'afficheront dans le solde de votre portefeuille.</string>
     <string name="hardware__passphrase_sign_text">Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse signer la transaction.</string>
     <string name="hardware__passphrase_text">Si vous avez des fonds protégés par une phrase secrète, saisissez-la ci-dessous pour ajouter également ces fonds au solde de votre portefeuille.</string>
     <string name="hardware__passphrase_verify_address_text">Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse afficher l\'adresse de réception à vérifier.</string>

@@ -4,7 +4,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.tooling.preview.Preview
-import to.bitkit.R
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.theme.AppThemeSurface
@@ -25,8 +24,8 @@ fun HwPassphrasePairedSheet(
 ) {
     HwPairedContent(
         uiState = uiState,
-        header = stringResource(R.string.hardware__passphrase_paired_header).withAccent(accentColor = Colors.Blue),
-        text = stringResource(R.string.hardware__passphrase_paired_text),
+        header = stringResource(passphrasePairedHeaderRes(uiState.balanceSats)).withAccent(accentColor = Colors.Blue),
+        text = stringResource(pairedTextRes(isPassphraseWallet = true, balanceSats = uiState.balanceSats)),
         screenTag = "HardwareWalletPassphrasePairedScreen",
         onLabelChange = onLabelChange,
         onPassphrase = onPassphrase,
