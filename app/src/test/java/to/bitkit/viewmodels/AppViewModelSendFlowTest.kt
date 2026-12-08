@@ -8319,6 +8319,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `typing an address on a hardware send enables continue without composing the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(hwWalletRepo, never()).maxSpendableFunding(any(), any(), any())
+    }
+
+    @Test
     fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
         stubRetainedRecord()
         whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))

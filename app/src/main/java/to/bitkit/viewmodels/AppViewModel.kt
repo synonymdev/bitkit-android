@@ -3947,8 +3947,10 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // A hardware wallet's exact maximum composes a transaction, which syncs its wallet first: several seconds
+        // per keystroke. Typing checks the cached balance instead; Continue composes the exact amount.
         val selectedMaxSendOnchain = hardwareWalletId?.let {
-            hardwareMaxSpendable(it, invoice.address, _sendUiState.value.speed)
+            hardwareEstimatedAvailable(it, _sendUiState.value.speed)
         } ?: walletRepo.balanceState.value.maxSendOnchainSats
         var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
