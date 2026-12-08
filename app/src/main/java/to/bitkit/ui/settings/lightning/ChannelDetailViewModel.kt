@@ -120,15 +120,9 @@ class ChannelDetailViewModel @Inject constructor(
         channels: List<ChannelDetails>,
         closedChannels: List<ChannelUi>,
     ): ChannelUi {
-        val fundingTx = order.channel?.fundingTx
-        if (fundingTx != null) {
-            val isOrderOutput = { outPoint: OutPoint? ->
-                outPoint != null && outPoint.txid == fundingTx.id && outPoint.vout.toULong() == fundingTx.vout
-            }
-            val openChannel = channels.find { isOrderOutput(it.fundingTxo) }
-            if (openChannel != null) return openChannel.mapToUiModel(channels, connectionText)
-            closedChannels.find { isOrderOutput(it.details.fundingTxo) }?.let { return it }
-        }
+        val openChannel = channels.find { order.isFundingOutput(it.fundingTxo) }
+        if (openChannel != null) return openChannel.mapToUiModel(channels, connectionText)
+        closedChannels.find { order.isFundingOutput(it.details.fundingTxo) }?.let { return it }
         return createChannelDetails().copy(
             channelId = order.id,
             counterpartyNodeId = order.lspNode?.pubkey.orEmpty(),
@@ -146,6 +140,9 @@ class ChannelDetailViewModel @Inject constructor(
 
     private fun resolveActiveChannel(channelId: String, channels: List<ChannelDetails>): ChannelUi? =
         channels.find { it.channelId == channelId }?.mapToUiModel(channels, connectionText)
+
+    private fun isWatchedChannel(channelId: String, details: ChannelDetails): Boolean =
+        details.channelId == channelId || loadedOrder?.isFundingOutput(details.fundingTxo) == true
 
     private suspend fun loadClosedChannels(): List<ChannelUi> {
         val channels = lightningRepo.lastKnownChannels.value
@@ -188,7 +185,8 @@ class ChannelDetailViewModel @Inject constructor(
                 lightningRepo.lastKnownChannels,
                 blocktankRepo.blocktankState,
             ) { channels, blocktankState ->
-                val updatedChannel = resolveActiveChannel(channelId, channels)
+                val updatedChannel = channels.find { isWatchedChannel(channelId, it) }
+                    ?.mapToUiModel(channels, connectionText)
                 Pair(updatedChannel, blocktankState)
             }.collect { (updatedChannel, blocktankState) ->
                 if (updatedChannel != null) {
@@ -202,10 +200,9 @@ class ChannelDetailViewModel @Inject constructor(
                     }
                 } else {
                     val freshClosed = loadClosedChannels()
-                    val isNowClosed = freshClosed.any { it.details.channelId == channelId }
+                    val closedChannel = freshClosed.find { isWatchedChannel(channelId, it.details) }
                     val isPendingOrder = withLoadedOrder(blocktankState.orders).any { it.id == channelId }
-                    if (isNowClosed) {
-                        val closedChannel = freshClosed.first { it.details.channelId == channelId }
+                    if (closedChannel != null) {
                         _uiState.update {
                             it.copy(
                                 channelLoadState = ChannelLoadState.Success(closedChannel),
@@ -234,6 +231,11 @@ data class ChannelDetailUiState(
     val isClosedChannel: Boolean = false,
     val nodeId: String = "",
 )
+
+private fun IBtOrder.isFundingOutput(outPoint: OutPoint?): Boolean {
+    val fundingTx = channel?.fundingTx ?: return false
+    return outPoint != null && outPoint.txid == fundingTx.id && outPoint.vout.toULong() == fundingTx.vout
+}
 
 sealed interface ChannelLoadState {
     data object Loading : ChannelLoadState

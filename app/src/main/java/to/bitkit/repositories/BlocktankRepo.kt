@@ -116,24 +116,30 @@ class BlocktankRepo @Inject constructor(
             runSuspendCatching {
                 coreService.blocktank.upsertOrderList(payload.orders)
                 coreService.blocktank.upsertCjitList(payload.cjitEntries)
-
-                // The backup's info is frozen at its last upload: it only fills an empty cache, so a failed first
-                // fetch still leaves fee rates, and never replaces info already fetched.
-                infoMutex.withLock {
-                    val storedInfo = coreService.blocktank.info(refresh = false)
-                    val info = _blocktankState.value.info ?: storedInfo ?: payload.info
-                    if (info != null && storedInfo == null) coreService.blocktank.setInfo(info)
-
-                    _blocktankState.update {
-                        it.copy(
-                            orders = payload.orders.toImmutableList(),
-                            cjitEntries = payload.cjitEntries.toImmutableList(),
-                            info = info,
-                        )
-                    }
+                _blocktankState.update {
+                    it.copy(
+                        orders = payload.orders.toImmutableList(),
+                        cjitEntries = payload.cjitEntries.toImmutableList(),
+                    )
                 }
+                restoreInfo(payload.info)
             }.onSuccess {
                 Logger.debug("Restored ${payload.orders.size} orders, ${payload.cjitEntries.size} CJITs", TAG)
+            }
+        }
+    }
+
+    private suspend fun restoreInfo(backupInfo: IBtInfo?) {
+        infoMutex.withLock {
+            runSuspendCatching {
+                // The backup's info is frozen at its last upload: it only fills an empty cache, so a failed
+                // first fetch still leaves fee rates, and never replaces info already fetched.
+                val storedInfo = coreService.blocktank.info(refresh = false)
+                val info = _blocktankState.value.info ?: storedInfo ?: backupInfo
+                if (info != null && storedInfo == null) coreService.blocktank.setInfo(info)
+                _blocktankState.update { it.copy(info = info) }
+            }.onFailure {
+                Logger.warn("Failed to restore Blocktank info", it, context = TAG)
             }
         }
     }

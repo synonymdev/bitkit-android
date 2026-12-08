@@ -29,6 +29,7 @@ import to.bitkit.repositories.BlocktankState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertTrue
 
@@ -111,6 +112,37 @@ class ChannelDetailViewModelTest : BaseUnitTest() {
         val sut = createViewModel()
 
         sut.loadChannel(ORDER_ID)
+        advanceUntilIdle()
+
+        val state = assertIs<ChannelLoadState.Success>(sut.uiState.value.channelLoadState)
+        assertEquals(CLOSED_CHANNEL_ID, state.channel.details.channelId)
+        assertTrue(sut.uiState.value.isClosedChannel)
+    }
+
+    @Test
+    fun `an order's channel closing while the screen is open shows the closed channel`() = test {
+        val orderChannel = mock<IBtChannel> { on { fundingTx } doReturn FundingTx(id = FUNDING_TXID, vout = 0uL) }
+        val order = mock<IBtOrder>()
+        whenever(order.id).thenReturn(ORDER_ID)
+        whenever(order.channel).thenReturn(orderChannel)
+        whenever { blocktankRepo.getOrder(ORDER_ID) }.thenReturn(Result.success(order))
+        val noClosedChannels = Result.success(emptyList<ClosedChannelDetails>())
+        whenever { activityRepo.getClosedChannels(SortDirection.DESC) }
+            .thenReturn(noClosedChannels, noClosedChannels, Result.success(listOf(closedChannel())))
+        whenever {
+            activityRepo.getActivities(walletId = null, filter = ActivityFilter.ONCHAIN, txType = PaymentType.SENT)
+        }.thenReturn(Result.success(emptyList()))
+        whenever(lightningRepo.lastKnownChannels).thenReturn(MutableStateFlow(persistentListOf()))
+        val blocktankState = MutableStateFlow(BlocktankState())
+        whenever(blocktankRepo.blocktankState).thenReturn(blocktankState)
+        val sut = createViewModel()
+        sut.loadChannel(ORDER_ID)
+        advanceUntilIdle()
+        val opening = assertIs<ChannelLoadState.Success>(sut.uiState.value.channelLoadState)
+        assertEquals(ORDER_ID, opening.channel.details.channelId)
+        assertFalse(sut.uiState.value.isClosedChannel)
+
+        blocktankState.value = BlocktankState(info = mock())
         advanceUntilIdle()
 
         val state = assertIs<ChannelLoadState.Success>(sut.uiState.value.channelLoadState)

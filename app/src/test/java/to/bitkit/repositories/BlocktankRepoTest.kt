@@ -20,6 +20,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class BlocktankRepoTest : BaseUnitTest() {
 
@@ -170,6 +171,19 @@ class BlocktankRepoTest : BaseUnitTest() {
         verify(blocktankService, never()).setInfo(any())
         assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
         assertEquals(currentInfo, sut.blocktankState.value.info)
+    }
+
+    @Test
+    fun `restoreFromBackup still exposes the restored orders when the stored info cannot be read`() = test {
+        sut = createSut()
+        whenever(blocktankService.info(refresh = false)).thenThrow(IllegalStateException("db"))
+
+        val result = sut.restoreFromBackup(
+            BlocktankBackupV1(createdAt = 0L, orders = listOf(testOrder1), cjitEntries = emptyList(), info = null),
+        )
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf(testOrder1), sut.blocktankState.value.orders)
     }
 
     @Test
