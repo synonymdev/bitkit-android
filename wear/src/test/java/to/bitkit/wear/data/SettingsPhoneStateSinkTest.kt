@@ -94,7 +94,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     fun `a push that lands while a backup import writes is not undone by it`() = test {
         val racing = storeWithPushBeforeNextEdit(OFF, changedAtMs = 2_000)
 
-        val isApplied = SettingsPhoneStateSink(racing)
+        val isApplied = SettingsPhoneStateSink(racing, peer)
             .applySettings(ON, PhoneStateSource.Backup(createdAtMs = 1_000), syncedAtMs = 20)
 
         assertFalse(isApplied)
@@ -105,7 +105,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     fun `a push that lands while a missing backup is noted keeps its quickpay`() = test {
         val racing = storeWithPushBeforeNextEdit(ON, changedAtMs = 2_000)
 
-        SettingsPhoneStateSink(racing).onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
+        SettingsPhoneStateSink(racing, peer).onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
 
         assertEquals(ON.quickPay, racing.data.first().quickPay)
     }
