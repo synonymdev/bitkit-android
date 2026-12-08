@@ -13,7 +13,7 @@
     <action>Tap the Savings balance card (id "ActivitySavings") to open the Savings screen</action>
     <action>Verify from a screenshot that the empty Savings display headline wraps cleanly at full size and sits below the balance without overlapping it, then navigate back to Home</action>
     <action>Open the menu (id "HeaderMenu") and Settings (id "DrawerSettings"), open Language (id "LanguageSettings"), select Nederlands, and navigate back to Home</action>
-    <action>On the empty Home screen, verify from a screenshot that the empty-wallet display headline wraps "OM TE" and "BEGINNEN" cleanly across 6 full-size lines without splitting any word, while the balance amount stays fixed-size</action>
+    <action>On the empty Home screen, verify from a screenshot that the empty-wallet display headline wraps "OM TE" and "BEGINNEN" cleanly across 6 full-size lines without splitting any word and sits below the balance cards without overlapping them, while the balance amount stays fixed-size</action>
     <action>Tap the Spending balance card (id "ActivitySpending") to open the Spending screen</action>
     <action>Verify from a screenshot that the display headline renders "STUUR", "BITCOIN", "NAAR JE", and "BESTEDINGSSALDO" across 4 lines without splitting "BESTEDINGSSALDO", then navigate back to Home</action>
     <action>Open Settings, Language (id "LanguageSettings"), and restore the language recorded at the start</action>
