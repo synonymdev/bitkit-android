@@ -625,7 +625,7 @@ class PublicPaykitRepo @Inject constructor(
         if (shouldReuseCachedBolt11) {
             if (!hasLightningRouteHints(cachedBolt11)) {
                 clearPublicBolt11Metadata()
-            } else {
+            } else if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
                 return Endpoint(
                     methodId = MethodId.Bolt11,
                     value = cachedBolt11,

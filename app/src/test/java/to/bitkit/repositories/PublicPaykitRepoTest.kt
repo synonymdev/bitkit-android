@@ -90,6 +90,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         isRestoringSession.value = false
 
         whenever(pubkyRepo.publicKey).thenReturn(publicKey)
+        whenever(lightningRepo.needsSparkInvoice(any(), any())).thenReturn(false)
         whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn("pubkyself", 0L))
         whenever(pubkyRepo.isCurrent(any())).thenReturn(true)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringSession)
@@ -788,6 +789,26 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         val captor = argumentCaptor<List<Endpoint>>()
         verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
         assertEquals(PUBLIC_BOLT11, captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
+    }
+
+    @Test
+    fun `syncPublishedEndpoints replaces a cached node invoice with a spark one while the node is down`() = test {
+        settingsFlow.value = settingsFlow.value.copy(
+            publicPaykitOnchainEnabled = false,
+            publicPaykitBolt11 = "lnbc1node",
+            publicPaykitBolt11PaymentHash = "010203",
+            publicPaykitBolt11ExpiresAtMillis = freshExpiryMillis(),
+        )
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
+        whenever(lightningRepo.canReceiveWithSpark()).thenReturn(true)
+        whenever(lightningRepo.needsSparkInvoice("lnbc1node", "010203")).thenReturn(true)
+
+        sut.syncPublishedEndpoints(publish = true).getOrThrow()
+
+        val captor = argumentCaptor<List<Endpoint>>()
+        verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
+        assertEquals(PUBLIC_BOLT11, captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
+        assertEquals(PUBLIC_BOLT11, settingsFlow.value.publicPaykitBolt11)
     }
 
     @Test
