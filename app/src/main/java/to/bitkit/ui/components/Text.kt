@@ -46,6 +46,7 @@ fun Display(
     textAlign: TextAlign? = null,
     autoSize: Boolean = true,
     minFontSize: TextUnit = DISPLAY_AUTO_SIZE_MIN_FONT_SIZE,
+    preserveLineBreaks: Boolean = true,
 ) {
     DisplayText(
         text = AnnotatedString(text.uppercase()),
@@ -59,6 +60,7 @@ fun Display(
         textAlign = textAlign,
         autoSize = autoSize,
         minFontSize = minFontSize,
+        preserveLineBreaks = preserveLineBreaks,
         modifier = modifier
     )
 }
@@ -75,6 +77,7 @@ fun Display(
     textAlign: TextAlign? = null,
     autoSize: Boolean = true,
     minFontSize: TextUnit = DISPLAY_AUTO_SIZE_MIN_FONT_SIZE,
+    preserveLineBreaks: Boolean = true,
 ) {
     DisplayText(
         text = text.toUpperCase(),
@@ -88,6 +91,7 @@ fun Display(
         textAlign = textAlign,
         autoSize = autoSize,
         minFontSize = minFontSize,
+        preserveLineBreaks = preserveLineBreaks,
         modifier = modifier
     )
 }
@@ -105,16 +109,18 @@ private fun DisplayText(
     textAlign: TextAlign?,
     autoSize: Boolean,
     minFontSize: TextUnit,
+    preserveLineBreaks: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val canAutoSize = autoSize && fontSize.isSp && minFontSize.isSp && minFontSize.value < fontSize.value
     val locale = LocalLocale.current.platformLocale
-    val textAutoSize = remember(canAutoSize, minFontSize, fontSize, maxLines, locale) {
+    val textAutoSize = remember(canAutoSize, minFontSize, fontSize, maxLines, preserveLineBreaks, locale) {
         if (canAutoSize) {
             DisplayAutoSize(
                 minFontSize = minFontSize,
                 maxFontSize = fontSize,
                 maxLines = maxLines,
+                preserveLineBreaks = preserveLineBreaks,
                 locale = locale,
             )
         } else {
@@ -151,13 +157,14 @@ internal data class DisplayAutoSize(
     private val maxFontSize: TextUnit,
     private val stepSize: TextUnit = DISPLAY_AUTO_SIZE_STEP_SIZE,
     private val maxLines: Int = Int.MAX_VALUE,
+    private val preserveLineBreaks: Boolean = true,
     private val locale: Locale = Locale.getDefault(),
 ) : TextAutoSize {
     override fun TextAutoSizeLayoutScope.getFontSize(
         constraints: Constraints,
         text: AnnotatedString,
     ): TextUnit {
-        val targetMaxLines = resolveTargetMaxLines(text.text, maxLines)
+        val targetMaxLines = if (preserveLineBreaks) resolveTargetMaxLines(text.text, maxLines) else maxLines
         val lineBreaker = lazy(LazyThreadSafetyMode.NONE) {
             BreakIterator.getLineInstance(locale).apply { setText(text.text) }
         }

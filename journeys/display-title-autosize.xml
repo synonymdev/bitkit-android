@@ -1,16 +1,19 @@
 <journey name="display titles auto-size">
   <description>
-    Large display titles auto-size to preserve explicit line breaks instead of wrapping mid-line in
-    longer locales such as Dutch, while balance amounts stay fixed-size. Use a fresh onboarded
-    wallet with zero balance; no backend funds are required. Restores the original language at the
-    end.
+    Narrow empty-state display callouts wrap multi-word phrases at full display size matching Figma
+    (such as English Spending and Dutch Home) while still shrinking single long words so they do
+    not split mid-word, and balance amounts stay fixed-size. Full-width display titles preserve
+    explicit line breaks. Use a fresh onboarded wallet with zero balance; no backend funds are
+    required. Restores the original language at the end.
   </description>
   <actions>
-    <action>From Home, open the menu (id "HeaderMenu") and Settings (id "DrawerSettings"), open Language (id "LanguageSettings"), and record the currently selected language</action>
+    <action>From Home in English, tap the Spending balance card (id "ActivitySpending") to open the Spending screen</action>
+    <action>Verify from a screenshot that the empty Spending display headline renders "SEND", "BITCOIN", "TO YOUR", "SPENDING", and "BALANCE" across 5 full-size lines without shrinking, then navigate back to Home</action>
+    <action>Open the menu (id "HeaderMenu") and Settings (id "DrawerSettings"), open Language (id "LanguageSettings"), and record the currently selected language</action>
     <action>Select Nederlands and navigate back to Home</action>
-    <action>On the empty Home screen, verify from a screenshot that the empty-wallet display headline renders "OM TE BEGINNEN" on a single line (5 lines total) without wrapping mid-line</action>
+    <action>On the empty Home screen, verify from a screenshot that the empty-wallet display headline wraps "OM TE" and "BEGINNEN" cleanly across 6 full-size lines without splitting any word, while the balance amount stays fixed-size</action>
     <action>Tap the Spending balance card (id "ActivitySpending") to open the Spending screen</action>
-    <action>Verify from a screenshot that the display headline renders "STUUR", "BITCOIN", "NAAR JE", and "BESTEDINGSSALDO" across 4 lines without splitting "BESTEDINGSSALDO" or wrapping unexpectedly, then navigate back to Home</action>
+    <action>Verify from a screenshot that the display headline renders "STUUR", "BITCOIN", "NAAR JE", and "BESTEDINGSSALDO" across 4 lines without splitting "BESTEDINGSSALDO", then navigate back to Home</action>
     <action>Open Settings, Language (id "LanguageSettings"), and restore the language recorded at the start</action>
   </actions>
 </journey>
