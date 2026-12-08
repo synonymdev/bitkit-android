@@ -123,7 +123,6 @@ import to.bitkit.models.WidgetsBackupV1
 import to.bitkit.models.tagRowIds
 import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.AddressDerivationInfo
-import to.bitkit.services.BlocktankService
 import to.bitkit.services.LightningService
 import to.bitkit.services.PaykitSdkOperationLock
 import to.bitkit.services.PaykitSdkService
@@ -180,7 +179,6 @@ class BackupRepoTest : BaseUnitTest() {
     private val blocktankRepo = mock<BlocktankRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val coreService = mock<to.bitkit.services.CoreService>()
-    private val blocktankService = mock<BlocktankService>()
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val paykitSdkService = mock<PaykitSdkService>()
@@ -219,7 +217,6 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Before
     fun setUp() = test {
-        whenever(coreService.blocktank).thenReturn(blocktankService)
         whenever(coreService.validateBitcoinAddress(any())).thenAnswer {
             com.synonym.bitkitcore.ValidationResult(
                 address = it.getArgument(0),
