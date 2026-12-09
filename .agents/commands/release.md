@@ -143,7 +143,7 @@ Store the PR URL for the summary.
 
 ### 5. Tag the Candidate and Prepare the GitHub Draft
 
-Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. If a candidate tag exists only locally after an interrupted push, verify its signature and commit, then push that same tag before proceeding. Preserve every published tag.
+Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. Before tagging a replacement, verify the signed release-branch commit and push that branch to origin so the PR includes the fixes and updated build number. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. If a candidate tag exists only locally after an interrupted push, verify its signature and commit, then push that same tag before proceeding. Preserve every published tag.
 
 From the candidate commit on the release branch:
 
@@ -165,6 +165,19 @@ gh release create {rcTag} \
 ```
 
 For subsequent candidates, edit the existing draft to select `{rcTag}` and save it as a draft. Preserve approved store notes and refresh the changelog for the new candidate. Before editing, verify that the release is still a draft. If the draft already points to the final tag, resume from the promotion or publication step.
+
+### 5a. Run and Report Automated Verification for Each RC
+
+Push the candidate commit to the release branch so the open release PR records the RC head and starts its PR workflows. Confirm the PR head and RC tag before collecting runs.
+
+Use the current workflow definitions to confirm the trigger, job filters and suite coverage. The 3.2.0 RC scope provides the starting list:
+
+- **PR coverage:** Lint, CI (build, unit and Compose tests), full local E2E and standard E2E Migration.
+- **Usually dispatched:** Android Instrumented Tests (`ui-tests.yml`, `suites=all`), E2E Staging and local Spark regtest (`e2e-local-nightly.yml`).
+
+For every in-scope suite, find its runs for this PR and RC revision. Track existing queued, running and completed runs that cover the required suite. If the suite has no automatic run, allow normal PR scheduling and check the workflow trigger and job filters. Dispatch the missing suite on the exact RC tag or verified release branch head only when it has no matching run. A skipped job is not passing coverage. Check its skip reason and dispatch the supported equivalent if the intended tests never ran. For a failed run, inspect its job and evidence before retrying only the affected coverage. Keep the original result. For staging and Spark, use shared E2E `main` unless a specific test ref is needed, keep Slack reporting off, and record the resolved E2E revision from the run.
+
+Create or update one comment on the release PR for this RC, even if some runs are still pending. Key it by the RC tag and include the RC commit, build number, each workflow's trigger, run link, status and any relevant job or artifact links. Record skips, retries, test revisions and remaining gaps. Update that same comment as jobs finish. Preserve earlier candidates' comments and never report a skipped suite as passed.
 
 ### 6. Generate Store Release Notes
 
@@ -298,13 +311,13 @@ Manually run the [Release workflow](https://github.com/synonymdev/bitkit-android
 
 Download the `bitkit-release-{newVersionCode}-<run-number>` artifact from that run. Verify its source SHA against `{rcTag}` and check its `SHA256SUMS.txt`. Keep the run URL, version code and checksums with the candidate record.
 
-The workflow produces the signed APKs, the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together. It resolves upstream native debug symbol artifacts and verifies the archive matches the packaged libraries.
+The workflow produces the signed APKs, the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together. It resolves upstream native debug symbol artifacts and verifies the archive matches the packaged libraries. Play Console may only show delete/replace controls after native symbols are uploaded.
 
-### 8. Attach Candidate Assets and Prepare the Play Build
+### 8. Attach the Candidate APK for Mainnet QA
 
 Verify the draft points to `{rcTag}` before uploading the APKs and native symbols from that workflow artifact. When replacing a candidate, remove superseded candidate APKs, symbols and checksums from the draft after verifying the new assets. Keep approved notes and unrelated assets. If attaching a checksum manifest, include only attached files and retain the original workflow manifest alongside the AAB.
 
-Upload that same signed AAB to the Play testing track. Attach `native-debug-symbols-{newVersionCode}.zip` for the exact build in Play Console under App bundle explorer → Downloads → Assets and verify that Play lists it. Play Console may only show delete/replace controls after upload. Reuse this bundle from the library for production after it passes QA.
+Use the signed mainnet APK from the draft for device QA. Keep the signed AAB and its checksum from the same workflow run for Play submission once mainnet APK QA approves the candidate.
 
 ### 8a. Generate Release Sanity Plan (after candidates are available)
 
@@ -360,7 +373,7 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
 
 Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
 
-Release the approved signed AAB already prepared for the store. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
+Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols and matching manifest if the draft contains files from a later RC. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
 
 ### 10. Required Release Handoffs
 
@@ -402,8 +415,8 @@ Next steps:
 - If Slack was deferred: post once the sibling RC is ready, or choose single-platform hotfix if this cut ships alone (no TODOs in the reply)
 - Send any #bitkit-native Slack drafts from the Slack app (if not already)
 - Share the release notes doc with Jacobo for review (if domain share is still pending, apply it first)
-- QA the Android build from the Play testing track before promoting its AAB
-- If patching the release branch: increment versionCode, create the next RC tag, build it in GitHub Actions and update the draft and Play testing track
+- QA the signed mainnet APK from the release draft before submitting its matching AAB to Play
+- If patching the release branch: increment versionCode, create the next RC tag, build it in GitHub Actions and update the draft APK for mainnet QA
 - Submit to Play Store when QA passes; before each authorized submission/resubmission, complete the shared [store release-note checks](https://github.com/synonymdev/bitkit/blob/master/docs/store-release-notes.md), verify every configured console locale against approved notes, and resolve pending content/policy checks. Record the selected build/release policy and actual readback in `.ai/store-notes-check-{newVersionName}.md`
 - Promote the approved RC to the final tag and keep the GitHub release as a draft until the intended store builds are live
 - Merge release branch PR into master
