@@ -62,7 +62,7 @@ between the two.
 ## Paying
 
 `LightningRepo.shouldPayWithSpark` decides for each Lightning payment: Spark pays when the node cannot (it is not
-running, or the usable channels' outbound limit is below the amount) and Spark's sendable balance covers it. The node
+running, starting or initializing, or the usable channels' outbound limit is below the amount) and Spark's sendable balance covers it. The node
 pays otherwise. Each retry decides again; a failed Spark payment never falls back to the node in the same attempt. An
 amountless invoice with no amount entered stays on the node. LNURL pay fetches an invoice first and follows the same
 rule.
@@ -72,7 +72,7 @@ withdrawal route (see Paykit below).
 
 Fees:
 
-- Spark adds a service fee of 0.25% (`SparkRepo.SERVICE_FEE_PPM`), rounded up. The sendable balance is the largest
+- Spark adds a service fee of 0.25% (`SparkFees.SERVICE_FEE_PPM`), rounded up. The sendable balance is the largest
   amount whose amount plus service fee fits the balance.
 - The fee shown before paying comes from the SDK's `prepareSend` quote, shown as the Instant fee like a channel's
   routing fee.
@@ -154,7 +154,7 @@ MB. It lets a restored wallet run an emergency exit without the Spark operators.
   debounced by 60 s. No upload happens while an exit runs.
 - The first upload after a connection merges the stored copy into Spark before replacing it, so no stored exit data is
   lost.
-- Restore runs before the other categories: it stages the data under `spark-restore/`, connects Spark and imports it.
+- Restore runs after metadata, settings and widgets, and before the wallet, Blocktank and activity categories: it stages the data under `spark-restore/`, connects Spark and imports it.
   If Spark cannot connect yet, the data stays staged for the next start. Data from another network is skipped.
 - A backup Spark cannot import is kept aside under `SPARK_EXIT_REJECTED_<hash>` (the same key as iOS) and never
   overwritten, and the next upload replaces the main copy.

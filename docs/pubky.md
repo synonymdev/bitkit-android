@@ -126,7 +126,8 @@ balance counts as Lightning balance, so a Lightning endpoint is paid from Spark 
 ([spark.md](spark.md#paying)). When nothing can be paid directly and the contact published an on-chain endpoint, the app
 quotes a Spark withdrawal route (the amount plus Spark's fee plus the on-chain broadcast fee) and routes again; paying
 it withdraws from Spark to the contact's address. Only one contact withdrawal can be pending at a time. Swap routes
-through Pubky Swaps are limited to regtest debug builds (`Env.isPubkySwapsRouteEnabled`).
+through Pubky Swaps are limited to regtest debug builds with `PUBKY_SWAPS_ROUTES=true`
+(`Env.isPubkySwapsRouteEnabled`).
 
 ## PubkyImage Component
 

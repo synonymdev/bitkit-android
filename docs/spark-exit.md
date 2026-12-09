@@ -13,7 +13,7 @@ skill shows how to read a running exit's state on a device.
 - `SparkExitDriver`: one tick of the state machine: build, broadcast, check, rebuild and sweep.
 - `SparkExitRecord` and `SparkExitStore`: the exit record, saved as JSON; also the lost-leaf store.
 - `EsploraSparkExitChain` and `SparkExitHosts`: chain reads and broadcasts.
-- `SparkExitFunding`, `SparkExitFundingRelease`, `SparkExitSweep`, `SparkExitEarlierAddress`: the funding key and fee
+- `SparkExitFundingKey` and `SparkExitMath` (in `SparkExitFunding.kt`), `SparkExitFundingRelease`, `SparkExitSweep`, `SparkExitEarlierAddress`: the funding key and fee
   math, when funding is let go, the leftover sweep, and earlier funding addresses to keep watching.
 - `SparkExitWork`, `SparkExitWorker`, `SparkExitReceiver`: the background tick, the deadline alarm and the exit's
   notifications.
@@ -30,8 +30,10 @@ exit). The user pays that address from Savings, which needs `Env.sparkSharesNode
 funding screen polls every 15 s. Starting an exit creates a `SPARK_EXIT` transfer record, which `SparkExitRepo` settles
 when the exit ends.
 
-An exit can be cancelled only while it waits for funding and nothing was paid or seen at the funding address; coins
-that arrive later are swept back to Savings. A cancelled exit's address stays watched for 28 days.
+An exit can be cancelled only while it waits for funding and nothing was paid or seen at the funding address. If
+coins reached the address by the time of the cancel, they are swept back to Savings. Otherwise the record is deleted
+and the address stays watched for 28 days; a later payment to it shows with its balance on the Spark detail, and is
+not swept automatically.
 
 ## State machine
 
@@ -45,15 +47,16 @@ The record's phase is one of:
 
 Each tick, by phase:
 
-- Waiting for funding: once the funding is known and the SDK is connected, the driver builds the exit: the SDK
+- Waiting for funding: once the funding has confirmed and the SDK is connected, the driver builds the exit: the SDK
   prepares the chosen leaves and signs the transactions with their CPFP children. The record is saved before anything
-  is broadcast. Leaves the SDK refuses are left behind and retried later.
+  is broadcast. Leaves the SDK refuses are left behind: dropped from this exit and left on Spark. Waiting and failed
+  leaves are retried later.
 - Running: the driver asks the SDK to check the exit. Valid broadcasts the ready steps; Done ends the exit; Redo
   rebuilds it.
 - Done or Failed: the driver watches for late payments and sweeps leftover funding back to Savings.
 
-A step is broadcast once it is ready (its parent confirmed and its timelock passed) and rebroadcast every 10 minutes
-until accepted. The timelocks come from the SDK; the app adds none.
+A step is broadcast once it is ready (its parent confirmed and its timelock passed), on every tick until a host accepts
+it, and then again every 10 minutes until it confirms, in case a node dropped it. The timelocks come from the SDK; the app adds none.
 
 ## Broadcast and read hosts
 
@@ -80,7 +83,7 @@ tells the user it is not moving.
 
 ## Without the SDK
 
-The foreground tick reconnects Spark first. Without it, the driver still broadcasts each step that is due, checking
+The tick reconnects Spark first if an earlier reconnect for the exit failed. Without it, the driver still broadcasts each step that is due, checking
 dependencies and timelocks against the chain, and ends the exit once every step confirmed. Building and rebuilding wait
 for the SDK, and fee rates come from the chain host. The background worker runs every 15 minutes with a network
 connection; it ticks without the SDK first, then starts Spark (never the Lightning node) and ticks again. A deadline
@@ -88,7 +91,8 @@ alarm fires if the exit falls behind before the operators' window closes.
 
 ## What the UI blocks
 
-`SparkRepo.holdForExit` refuses to start while a send is in flight. During an exit:
+Starting an exit waits up to 2 minutes for sends in flight (`SparkRepo.awaitSpendsIdle`) and refuses to start if one
+is still sending. During an exit:
 
 - Spark's sendable and Spending balances are zero and Spark is not usable.
 - Sends, withdrawals and receives on Spark are refused.
@@ -107,4 +111,4 @@ Under `{network}/wallet{n}/` in the app's files directory:
 - `spark-exit-lost-leaves.json` and `spark-exit-earlier-addresses.json`.
 
 The record is not in any backup category: a restored wallet rebuilds an exit from the `SPARK_EXIT` exit state. The
-funding address indexes travel in the wallet backup.
+funding address indexes travel in the metadata backup.

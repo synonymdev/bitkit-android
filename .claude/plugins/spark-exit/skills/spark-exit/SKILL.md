@@ -23,7 +23,7 @@ Read in this order:
 
 - `phase`, tagged by its name: `{"awaitingFunding":{"requiredSats":…}}`, `needsFunding` (same shape), `running`,
   `done`, or `failed` with its `reason`. Optional fields are left out when unset.
-- `funding`: the coins seen at the funding address; `fundingPaymentTxid` and `savingsSendStarted` for a payment from
+- `funding`: the funding address and the confirmed coins adopted from it; `fundingPaymentTxid` and `savingsSendStarted` for a payment from
   Savings, `savingsRefusal` when its fee rose and the user must pay again.
 - `generation` and `recovery`: the current build. `recovery` holds the SDK's signed transactions per leaf in the SDK's
   JSON shape; the Breez CLI's `check-recover-funds` reads the same record.
@@ -31,7 +31,7 @@ Read in this order:
   `lastOutcome`, `isAccepted`, `isInputSpent`, `feeChainFailures` and `acceptedAtHeight`.
 - Rebuild state: `isRebuilding`, `isRedoRebuild`, `isRebuiltFromChain`, `stallRebuilds` (3 means it stopped
   rebuilding and shows "not moving"), `isFeeBumpPending`.
-- Leaves: `leafIds`, `leftBehindLeaves` (the SDK refused them for now), `waitingLeafIds`, `failedLeaves`, `lostLeaves`.
+- Leaves: `leafIds`, `leftBehindLeaves` (the SDK refused them: dropped from this exit, left on Spark), `waitingLeafIds`, `failedLeaves`, `lostLeaves`.
 - After the end: `leftover` and `leftoverSweep`, the sweep of unused fee funding back to Savings.
 
 Next to it, `spark-exit-lost-leaves.json` and `spark-exit-earlier-addresses.json`. A `spark-exit.unreadable-*.json`
@@ -60,7 +60,7 @@ adb shell "run-as to.bitkit.dev cat files/logs/<newest>.log" | grep -E 'SparkExi
 Tags: `SparkExitRepo`, `SparkExitDriver`, `SparkExitWork`, `SparkExitWorker`, `SparkExitReceiver`, `SparkService`. The
 lines that tell the story:
 
-- `Driving Spark exit in phase '…'`: a foreground tick ran.
+- `Driving Spark exit in phase '…'`: a tick ran, in the foreground or from the background worker.
 - `Needs '<n>' sats of fee funding in total for the Spark exit`: waiting for funding.
 - `Built Spark exit generation '<n>' of '<k>' transactions`: a build or rebuild.
 - `Broadcast Spark exit '<kind>' '<txid>': '<outcome>'`: `accepted`, `retry: …`, `not mature: …`,
@@ -80,8 +80,9 @@ adb shell "run-as to.bitkit.dev cat shared_prefs/spark-exit-work.xml"
 ```
 
 The periodic work `spark-exit-tick` runs every 15 minutes with a network connection, and `spark-exit-catch-up` once
-after events. `spark-exit-work` holds the alarm times (`warn-at`, `deadline-at`) and the last alert posted. Battery
-optimization or background restrictions show as the exit's Battery and Restricted alerts.
+when the deadline alarm fires. Boot and app updates schedule the periodic work again. `spark-exit-work` holds the alarm times (`warn-at`, `deadline-at`) and the last alert posted. Power
+Save Mode shows as the exit's Battery alert and background restrictions as its Restricted alert; battery optimization
+alone raises no alert.
 
 ## Common states
 
