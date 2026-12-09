@@ -2,19 +2,25 @@ package to.bitkit.ui.screens.wallets
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -30,6 +36,7 @@ import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.synonym.bitkitcore.Activity
+import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeEffect
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.rememberHazeState
@@ -127,53 +134,52 @@ fun SpendingWalletScreen(
                 .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Vertical))
         )
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp)
-        ) {
-            item { StatusBarSpacer() }
-            item { TopBarSpacer() }
-            item {
-                BalanceHeaderView(
-                    sats = balances.totalLightningSats.toLong(),
-                    testTag = "TotalBalance",
+        if (showEmptyState) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                Column(
+                    verticalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("TotalBalance")
-                )
-            }
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                    ) {
+                        SpendingWalletHeader(
+                            balances = balances,
+                            canTransferFromSavings = canTransferFromSavings,
+                            hazeState = hazeState,
+                            onTransferFromSavingsClick = onTransferFromSavingsClick,
+                        )
+                    }
 
-            if (balances.balanceInTransferToSpending > 0u) {
-                item {
-                    IncomingTransfer(
-                        amount = balances.balanceInTransferToSpending,
-                        modifier = Modifier.padding(vertical = 8.dp)
+                    EmptyStateView(
+                        text = stringResource(R.string.wallet__spending__onboarding)
+                            .withAccent(accentColor = Colors.Purple),
+                        modifier = Modifier
+                            .padding(top = 24.dp)
+                            .navigationBarsPadding()
                     )
                 }
             }
-
-            if (canTransferFromSavings) {
-                item { VerticalSpacer(32.dp) }
-
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
                 item {
-                    SecondaryButton(
-                        onClick = onTransferFromSavingsClick,
-                        text = stringResource(R.string.lightning__transfer_from_savings_button),
-                        icon = {
-                            Icon(
-                                painter = painterResource(R.drawable.ic_transfer),
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        },
+                    SpendingWalletHeader(
+                        balances = balances,
+                        canTransferFromSavings = false,
                         hazeState = hazeState,
-                        modifier = Modifier.testTag("TransferFromSavings")
+                        onTransferFromSavingsClick = onTransferFromSavingsClick,
                     )
                 }
-            }
 
-            if (!showEmptyState) {
                 item { VerticalSpacer(32.dp) }
 
                 if (canTransfer) {
@@ -204,15 +210,48 @@ fun SpendingWalletScreen(
                 )
             }
         }
+    }
+}
 
-        if (showEmptyState) {
-            EmptyStateView(
-                text = stringResource(R.string.wallet__spending__onboarding).withAccent(accentColor = Colors.Purple),
-                modifier = Modifier
-                    .systemBarsPadding()
-                    .align(Alignment.BottomCenter)
-            )
-        }
+@Composable
+private fun SpendingWalletHeader(
+    balances: BalanceState,
+    canTransferFromSavings: Boolean,
+    hazeState: HazeState,
+    onTransferFromSavingsClick: () -> Unit,
+) {
+    StatusBarSpacer()
+    TopBarSpacer()
+    BalanceHeaderView(
+        sats = balances.totalLightningSats.toLong(),
+        testTag = "TotalBalance",
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("TotalBalance")
+    )
+
+    if (balances.balanceInTransferToSpending > 0u) {
+        IncomingTransfer(
+            amount = balances.balanceInTransferToSpending,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
+    }
+
+    if (canTransferFromSavings) {
+        VerticalSpacer(32.dp)
+        SecondaryButton(
+            onClick = onTransferFromSavingsClick,
+            text = stringResource(R.string.lightning__transfer_from_savings_button),
+            icon = {
+                Icon(
+                    painter = painterResource(R.drawable.ic_transfer),
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+            },
+            hazeState = hazeState,
+            modifier = Modifier.testTag("TransferFromSavings")
+        )
     }
 }
 

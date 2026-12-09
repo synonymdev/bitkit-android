@@ -218,6 +218,7 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `transfer/savings-select-funds.xml` | same file and steps — iOS runs it as J8 on synonymdev/bitkit-ios#1128 |
 | `transfer/spark-transfer-status.xml` | same file and steps — the Wait and Approve identifiers differ (Android `SettingUpWait` and `SettingUpPay`, iOS `SparkDepositWait` and `SparkDepositPay`), and each names its own unit tests |
 | `transfer/fast-transfer-relaunch.xml` | same file and steps — the Wait and Approve identifiers differ as in `spark-transfer-status.xml`, and each names its own unit tests |
+| `display-title-autosize.xml` | same file, journey name and actions — checks full-size word wrapping on empty Spending and Dutch Home, mid-word shrink on Dutch Spending, and fixed-size balance display on both platforms |
 | `settings/quickpay-payment-pin.xml` | same file and steps, paired with synonymdev/bitkit-ios#1326 — on iOS the PIN pad is a sheet whose back control is `NavigationBack`, and a failed biometric check counts as not approved instead of falling back to the PIN pad |
 | — | `hardware-wallet/transfer-to-spending-over-max.xml` exists only on iOS |
 | `wear/*` | not ported — Android only for now; bitkit-ios has no watch app yet, and the watch journeys port with that follow-up |
