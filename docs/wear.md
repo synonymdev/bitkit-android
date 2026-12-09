@@ -300,8 +300,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
     or one that was already under way, from the watch or the phone, shows a clock, "Pending" and the amount
     (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One found already under way is watched for its
     outcome from then on (`SendOutcomeRepo.watch`), as nothing may have noted it yet: the phone made it, or the process
-    that sent it ended first. An outcome Spark could not report shows "Check activity", never a failure; both stay for 5
-    s. An outcome that arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing
+    that sent it ended first. An outcome Spark could not report shows "Check activity", never a failure; both stay for
+    5 s. An outcome that arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing
     2 s later, or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched:
     in ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
     gone, the outcome is left to the outcome overlay, as a later one is (see Pending payments). The result and failure
@@ -799,7 +799,10 @@ from VSS and never writes there.
   - `selectedCurrency`, the fiat currency.
   - `isQuickPayEnabled`, `quickPayAmount` (US dollars) and `quickPayDailyLimitMultiplier`.
 
-  The phone stores no other QuickPay value and no watch-specific limit; none is invented here.
+  The phone stores no other QuickPay value and no watch-specific limit; none is invented here. A backup or a pushed
+  settings document from an earlier build can still carry that build's watch QuickPay keys
+  (`isWatchQuickPayEnabled` and `watchQuickPay*`); both apps ignore unknown keys, so they are read as if absent, and
+  the watch's own earlier `watch_quickpay_*` values stay unread in its settings file until the wallet is wiped.
 - **Access.** `VssPhoneBackupReader` sets vss-client up exactly as the phone's `VssBackupClient` and
   `VssStoreIdProvider` do: the server (`Env.vssServerUrl`), the store id derived from the recovery phrase and
   passphrase with the prefix `bitkit_v1_` plus the network name, and the LNURL-auth sign-in
@@ -1327,7 +1330,9 @@ When it shows again:
   again. A watch that dies between the note and the acknowledgement finishes the wipe at its next process start, which
   takes the link keys with it, so the phone is not told and keeps showing the erase as waiting until the user
   stops waiting. The command is authenticated by the link key and its counter: one from an earlier pairing does
-  nothing. It is best effort, and the phone says so: a watch that never reconnects keeps its wallet.
+  nothing. It is best effort, and the phone says so: a watch that never reconnects keeps its wallet. A pairing that an
+  earlier build was unpairing without erasing is read without that pending command (`LinkDocs.kt`'s lenient
+  removal), so the phone shows the watch as paired again, and its Unpair then erases it.
 - **Stop waiting.** A removal the watch never acknowledged stays listed with "Stop Waiting", which drops the
   record and keys on the phone. The stored command stays, so a watch that returns later still reads it.
 - **Unpair from the watch**, from the Phone row in its settings: it tells the phone and forgets it.

@@ -487,7 +487,8 @@ keep:
   wallet: `../bitkit-docker/spark down`, then `up`, and [Fresh app](#fresh-app) on both devices.
 
 The pairing these journeys need is one wallet on both devices, paired: `pair-receive-wallet.xml` alone leaves
-that, and so does `pair-same-wallet.xml` after it and `pair-unpair-from-watch.xml`.
+that, and so does `pair-same-wallet.xml` after it. `pair-unpair-from-watch.xml` leaves the same wallet on both
+devices but unpaired: pair again with `pair-same-wallet.xml` before these journeys.
 
 ### Restart
 
