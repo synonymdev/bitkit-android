@@ -1,13 +1,25 @@
 package to.bitkit.ui.settings.lightning
 
 import android.content.Intent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -22,8 +34,12 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.net.toUri
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.chrisbanes.haze.hazeEffect
+import dev.chrisbanes.haze.hazeSource
+import dev.chrisbanes.haze.rememberHazeState
 import to.bitkit.R
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.models.BITCOIN_SYMBOL
@@ -42,9 +58,13 @@ import to.bitkit.ui.components.CaptionB
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.rememberMoneyText
+import to.bitkit.ui.scaffold.AppTopBar
+import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.screens.wallets.activity.Section
 import to.bitkit.ui.shared.modifiers.clickableAlpha
+import to.bitkit.ui.shared.util.screen
 import to.bitkit.ui.theme.Colors
+import to.bitkit.ui.theme.TopBarGradient
 import to.bitkit.ui.utils.copyToClipboard
 import to.bitkit.ui.utils.getBlockExplorerUrl
 import to.bitkit.ui.utils.withAccent
@@ -95,6 +115,50 @@ internal fun String.withAccentBoldRed() =
 
 /** A force transfer headline: its accent is yellow, the force transfer's colour on every one of its screens. */
 internal fun String.withExitAccent() = withAccent(accentColor = Colors.Yellow)
+
+/**
+ * A force transfer screen: its [content] scrolls behind the translucent, blurred top bar and its [footer] stays pinned
+ * below. The scrolling content starts with `StatusBarSpacer()` and `TopBarSpacer()`, so it begins under the bar.
+ */
+@Composable
+internal fun SparkExitScreen(
+    title: String,
+    onBackClick: (() -> Unit)?,
+    actions: @Composable RowScope.() -> Unit = { DrawerNavIcon() },
+    footer: @Composable ColumnScope.() -> Unit,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val hazeState = rememberHazeState()
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier.screen(
+                insets = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+            )
+        ) {
+            // The content is the blur's source: a sibling of the bar's hazeEffect, never its parent.
+            Box(
+                content = content,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .hazeSource(hazeState)
+            )
+            footer()
+        }
+        AppTopBar(
+            titleText = title,
+            onBackClick = onBackClick,
+            actions = actions,
+            modifier = Modifier
+                .hazeEffect(state = hazeState) {
+                    mask = TopBarGradient
+                }
+                .background(TopBarGradient)
+                .zIndex(1f)
+                .windowInsetsPadding(WindowInsets.statusBars.only(WindowInsetsSides.Vertical))
+        )
+    }
+}
 
 /** The caption heading a table of a force transfer screen. */
 @Composable
