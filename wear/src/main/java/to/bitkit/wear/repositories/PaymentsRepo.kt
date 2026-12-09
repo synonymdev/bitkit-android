@@ -48,6 +48,7 @@ import to.bitkit.wear.models.ReceiveInvoice
 import to.bitkit.wear.models.SendError
 import to.bitkit.wear.models.SendRequest
 import to.bitkit.wear.models.WatchPayment
+import to.bitkit.wear.nfc.isRefusedScan
 import to.bitkit.wear.services.InputDecoder
 import to.bitkit.wear.services.SelfSendGuard
 import to.bitkit.wear.services.SparkError
@@ -266,6 +267,7 @@ class PaymentsRepo @Inject constructor(
     suspend fun parse(input: String): Result<SendRequest> = withContext(ioDispatcher) {
         runSuspendCatching {
             val text = decoderInput(input)
+            if (isRefusedScan(text)) throw SendError.Invalid()
             val sparkAddress = sparkAddressOrNull(text)
             val request = if (sparkAddress != null) SendRequest.SparkAddress(sparkAddress) else decode(text)
             when (request) {
