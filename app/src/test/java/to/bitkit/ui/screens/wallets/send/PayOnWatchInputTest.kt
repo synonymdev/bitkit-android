@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.ServiceRouteLeg
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Test
+import to.bitkit.ext.paykitSats
 import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.PaykitRouteUi
 import to.bitkit.viewmodels.PaykitSwapRouteUi
@@ -103,8 +104,8 @@ class PayOnWatchInputTest {
         val leg = ServiceRouteLeg(
             service = "spark",
             endpoint = ENDPOINT,
-            deliveredSat = SATS,
-            debitSat = SATS,
+            delivered = paykitSats(SATS),
+            debit = paykitSats(SATS),
             atomicity = "trusted",
             validUntilUnix = 0uL,
         )
