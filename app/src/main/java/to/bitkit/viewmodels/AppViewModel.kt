@@ -502,6 +502,9 @@ class AppViewModel @Inject constructor(
 
     private val sendEvents = MutableSharedFlow<SendEvent>()
     private var amountContinuePending = false
+
+    /** Bumped when Amount is left, before the queue reaches the reset, so a Continue still waiting can tell. */
+    private var amountResets = 0L
     private var fundingSourceSwitchPending = false
     private var onchainSendRefreshJob: Job? = null
     private var sendStateGeneration = 0L
@@ -529,6 +532,8 @@ class AppViewModel @Inject constructor(
                 if (amountContinuePending) return
                 amountContinuePending = true
             }
+
+            SendEvent.AmountReset -> amountResets++
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -5358,6 +5363,12 @@ class AppViewModel @Inject constructor(
     private suspend fun onAmountContinue() {
         if (_sendUiState.value.isLoading || !reviewPaykitAmount()) return
         if (!isAmountlessInvoiceWithinLimit()) return
+        val session = sendSession
+        val resets = amountResets
+
+        // Back or a dismiss while Continue waits leaves this amount behind, so Continue stops.
+        fun isAmountLeft() = session != sendSession || resets != amountResets
+
         // A Max amount is the estimate until the exact maximum lands; the fee is quoted for the exact one.
         if (_sendUiState.value.isHardwareMax && hardwareAvailableRefresh?.isActive == true) {
             _sendUiState.update { it.copy(isLoading = true) }
@@ -5366,6 +5377,7 @@ class AppViewModel @Inject constructor(
             } finally {
                 _sendUiState.update { it.copy(isLoading = false) }
             }
+            if (isAmountLeft()) return
         }
         _sendUiState.update {
             it.copy(
@@ -5405,7 +5417,7 @@ class AppViewModel @Inject constructor(
         updateCanSwitchWallet()
 
         setSendEffect(SendEffect.NavigateToConfirm) {
-            isAmountlessInvoiceWithinLimit().also { isAccepted ->
+            !isAmountLeft() && isAmountlessInvoiceWithinLimit().also { isAccepted ->
                 // Amount stays composed until Confirm replaces it: its quotes meanwhile must not reprice the amount
                 val bolt11 = _sendUiState.value.decodedInvoice?.bolt11
                 if (isAccepted && bolt11 != null) acceptedAmountInvoice = sendSession to bolt11
