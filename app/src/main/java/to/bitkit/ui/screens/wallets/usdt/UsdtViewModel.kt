@@ -348,6 +348,8 @@ class UsdtViewModel @Inject constructor(
     fun edit() {
         spendingTracking?.cancel()
         requotedExpiredSubmission = false
+        // A route lookup still running for the review being left never decides the next one.
+        quoteGeneration++
         // Leaving the review or the send pays from USDT again; the review offers Spending once more.
         _state.update { it.reset().copy(source = UsdtPaySource.USDT) }
     }
@@ -527,7 +529,7 @@ class UsdtViewModel @Inject constructor(
                         requoteSpending(quote)
                         return@onFailure
                     }
-                    _state.update { it.failedQuote(error) }
+                    _state.update { it.failedSpendingQuote(error) }
                 }
         } finally {
             isSendingFromSpending = false
@@ -554,7 +556,13 @@ class UsdtViewModel @Inject constructor(
         }
         result.onSuccess { quote ->
             _state.update {
-                it.copy(spendingQuote = quote, busy = false, error = R.string.usdt__error_quote_refreshed)
+                // The new quote's fee or debit may be higher, so its warnings are confirmed again.
+                it.copy(
+                    spendingQuote = quote,
+                    busy = false,
+                    error = R.string.usdt__error_quote_refreshed,
+                    confirmedWarnings = persistentListOf(),
+                )
             }
         }.onFailure { error -> _state.update { it.failedSpendingQuote(error) } }
     }
@@ -584,8 +592,10 @@ class UsdtViewModel @Inject constructor(
             it.copy(spendingPayment = payment.copy(transfer = payment.transfer ?: it.spendingPayment.transfer))
         }
         if (payment.transfer?.status != CrossChainTransferRecordStatus.REFUND_NEEDED || refundRequested) return
-        // A failed request is made again on the next update or poll.
-        sparkRepo.refundPendingConversions().onSuccess { refundRequested = true }
+        // Set before the request, so an update and a poll arriving together ask once; a failed request is made again
+        // on the next update or poll.
+        refundRequested = true
+        sparkRepo.refundPendingConversions().onFailure { refundRequested = false }
     }
 
     private fun send(quote: UsdtQuote) = viewModelScope.launch {

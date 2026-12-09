@@ -148,7 +148,7 @@ fun UsdtWalletScreen(
     val sparkSendableSats by viewModel.spendingSendableSats.collectAsStateWithLifecycle()
     var destination by rememberSaveable { mutableStateOf(UsdtDestination.ARBITRUM) }
     InitialUsdtQuoteEffect(
-        payment = InitialUsdtPayment(page, recipient, amount, destination, hasQuote = state.quote != null),
+        payment = InitialUsdtPayment(page, recipient, amount, destination, hasQuote = state.hasQuote),
         initialRecipient = initialRecipient,
         initialAmount = initialAmount,
         onQuote = { viewModel.quote(recipient, amount, destination) },
@@ -379,7 +379,7 @@ internal fun fixedUsdtAmountRecipient(recipient: String, requestAmount: String?,
 
 @Composable
 internal fun rememberUsdtPage(initialRecipient: String, state: UsdtSendState): MutableState<UsdtPage> {
-    val paymentInProgress = state.submitted || (state.busy && state.quote != null)
+    val paymentInProgress = state.submitted || (state.busy && state.hasQuote)
     return rememberSaveable(
         stateSaver = Saver(
             save = { if (paymentInProgress) UsdtPage.WALLET.name else it.name },

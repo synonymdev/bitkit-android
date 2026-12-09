@@ -84,6 +84,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         coreService = { mock<CoreService>() },
         settingsStore = settingsStore,
         payoutChain = mock<SparkPayoutChain>(),
+        watchGuards = mock(),
     )
 
     @Before
@@ -170,7 +171,12 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         isListReadable = true
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
 
-        // Synced since the send and still unlisted, it never went out, so the journal drops.
+        // A sync from within the grace, when the send call may still have been running, doesn't count.
+        whenever { sparkService.getInfo() }
+            .thenReturn(info().copy(lastSyncedAt = (now - 10.minutes).epochSeconds.toULong()))
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+
+        // Synced after the grace and still unlisted, it never went out, so the journal drops.
         whenever { sparkService.getInfo() }.thenReturn(info().copy(lastSyncedAt = now.epochSeconds.toULong()))
         assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
     }

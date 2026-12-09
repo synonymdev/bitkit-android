@@ -1730,20 +1730,23 @@ class SparkRepo @Inject constructor(
     }
 
     /**
-     * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list after
-     * [UNLISTED_WITHDRAWAL_GRACE], in a list read after a sync since the send started, never went out. Returns whether
-     * a journal is still open.
+     * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list, in a list read after
+     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out. Returns
+     * whether a journal is still open.
      */
     private suspend fun settleUsdtSendJournal(): Boolean {
         val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return false
+        // The sync is checked before the list is read, so a sync ending between the two never drops a listed send, and
+        // only a sync started after the grace, when the send call has ended, counts.
+        val graceEnd = journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds
+        val isSynced = clock.now().epochSeconds >= graceEnd && hasSyncedSince(graceEnd.toULong())
         val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
             if (!recordActivity(payment)) return true
             clearUsdtSendJournal(journal)
             return false
         }
-        if (clock.now().epochSeconds < journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds) return true
-        if (!hasSyncedSince(journal.startedAt.toULong())) return true
+        if (!isSynced) return true
         Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
         clearUsdtSendJournal(journal)
         return false

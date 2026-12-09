@@ -2,6 +2,7 @@ package to.bitkit.repositories
 
 import breez_sdk_spark.ConversionStatus
 import breez_sdk_spark.CrossChainProvider
+import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.PaymentType
 import breez_sdk_spark.SdkException
@@ -52,7 +53,7 @@ class UsdtSpendingTest : BaseUnitTest() {
             listOf(UsdtSpendingFixtures.route(chainId = "1", asset = "USDC")).usdtRoute(UsdtDestination.ETHEREUM)
         )
         assertNull(listOf(UsdtSpendingFixtures.route(chainId = "42161")).usdtRoute(UsdtDestination.TRON))
-        assertNull(emptyList<breez_sdk_spark.CrossChainRoutePair>().usdtRoute(UsdtDestination.ARBITRUM))
+        assertNull(emptyList<CrossChainRoutePair>().usdtRoute(UsdtDestination.ARBITRUM))
     }
 
     @Test
