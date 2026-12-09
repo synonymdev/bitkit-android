@@ -761,7 +761,8 @@ class WalletViewModel @Inject constructor(
      */
     fun startAfterMigration() {
         if (!hasMigrationStartEnded) return
-        if (lightningState.value.nodeLifecycleState.isRunningOrStarting()) return
+        // Also with the node running: this cancels the stop the loader's background deferred, and a running
+        // node's start is skipped.
         start()
     }
 

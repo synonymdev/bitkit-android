@@ -2024,6 +2024,25 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(1)
     }
 
+    // The stop the loader's background deferred would otherwise fire on screen and stop the running node
+    @Test
+    fun `the loader's foreground cancels its background stop when the node is running`() = test {
+        stubRnMigration()
+        val viewModel = migratingViewModel()
+        advanceUntilIdle()
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+
+        viewModel.stop()
+        viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).stopDebounced()
+            verify(lightningRepo).cancelPendingStop()
+        }
+        verify(lightningRepo, never()).stop()
+    }
+
     // The loader's foreground can come before the migration's start ends, and no other follows it
     @Test
     fun `rn local migration start that yields as the app returns to the screen runs again`() = test {
