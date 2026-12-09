@@ -72,7 +72,7 @@ class NativeReleaseConfigTest {
 
         assertTrue(
             releaseCommand.contains(
-                "native-debug-symbols-{newVersionCode}.zip",
+                "the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together.",
             ),
             "Release command must name the native debug symbols archive from the workflow artifact.",
         )

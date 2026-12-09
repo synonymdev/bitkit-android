@@ -143,7 +143,7 @@ Store the PR URL for the summary.
 
 ### 5. Tag the Candidate and Prepare the GitHub Draft
 
-Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. Preserve every published tag.
+Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. If a candidate tag exists only locally after an interrupted push, verify its signature and commit, then push that same tag before proceeding. Preserve every published tag.
 
 From the candidate commit on the release branch:
 
@@ -153,7 +153,7 @@ git tag -s {rcTag} -m "{rcTag}" &&
   git push origin refs/tags/{rcTag}
 ```
 
-For the first candidate, create the release draft with the final version title:
+After the first candidate tag passes signature verification and is available on GitHub, create the draft with the final version title:
 
 ```bash
 gh release create {rcTag} \
@@ -350,7 +350,7 @@ Before drafting a reply, recheck step 8a if candidate availability or the intend
 
 ### 9. Promote the Candidate and Publish After Store Rollout
 
-When QA approves a candidate, record its tag, commit and tested store build. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag.
+When QA approves a candidate, record its tag, commit and tested store build. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft.
 
 ```bash
 git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
@@ -358,7 +358,7 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
   git push origin refs/tags/v{newVersionName}
 ```
 
-Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
+Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
 
 Release the approved signed AAB already prepared for the store. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
 
