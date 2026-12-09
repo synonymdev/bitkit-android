@@ -12,7 +12,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.DpRect
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.collections.immutable.persistentListOf
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -22,6 +21,7 @@ import org.robolectric.annotation.GraphicsMode
 import to.bitkit.R
 import to.bitkit.ui.screens.wallets.HwWalletDetailUiState
 import to.bitkit.ui.theme.AppThemeSurface
+import kotlin.test.assertTrue
 
 @Config(sdk = [34])
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -41,14 +41,20 @@ class HardwareWalletsSettingsScreenTest {
         val body = ApplicationProvider.getApplicationContext<Context>().getString(R.string.hardware__intro_text)
         val scroller = composeRule.onNode(hasScrollAction())
         val range = scroller.fetchSemanticsNode().config[SemanticsProperties.VerticalScrollAxisRange]
-        assertTrue("the empty state should overflow this window", range.maxValue() > 0f)
+        assertTrue(range.maxValue() > 0f, "the empty state should overflow this window")
 
         val heading = composeRule.onNodeWithText("Add your", substring = true, ignoreCase = true)
         heading.performScrollTo().assertIsDisplayed()
-        assertTrue(scroller.getUnclippedBoundsInRoot().contains(heading.getUnclippedBoundsInRoot()))
+        assertTrue(
+            scroller.getUnclippedBoundsInRoot().contains(heading.getUnclippedBoundsInRoot()),
+            "the heading is clipped by the scroller",
+        )
         val bodyNode = composeRule.onNodeWithText(body)
         bodyNode.performScrollTo().assertIsDisplayed()
-        assertTrue(scroller.getUnclippedBoundsInRoot().contains(bodyNode.getUnclippedBoundsInRoot()))
+        assertTrue(
+            scroller.getUnclippedBoundsInRoot().contains(bodyNode.getUnclippedBoundsInRoot()),
+            "the body is clipped by the scroller",
+        )
         composeRule.onNodeWithTag("AddHardwareWallet").assertIsDisplayed()
     }
 }
