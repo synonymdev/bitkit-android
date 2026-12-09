@@ -89,9 +89,10 @@ internal fun ActivityDetailContent(
     modifier: Modifier = Modifier,
 ) {
     val is24Hour = rememberIs24HourFormat()
+    val zone = rememberTimeZone()
     // The phone's activity detail writes the day and the time, without the year.
-    val time = remember(payment.timestampSecs, is24Hour) {
-        uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, is24Hour)
+    val time = remember(payment.timestampSecs, is24Hour, zone) {
+        uiDateText(payment.timestampSecs, UiDateStyle.DATE_TIME, is24Hour, zone = zone)
     }
     ListScreen(isCentered = true, modifier = modifier) { spec ->
         if (!isAmbient) {

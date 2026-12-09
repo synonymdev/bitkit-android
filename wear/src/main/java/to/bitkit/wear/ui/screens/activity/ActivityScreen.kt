@@ -155,10 +155,9 @@ private fun List(
     modifier: Modifier = Modifier,
 ) {
     val is24Hour = rememberIs24HourFormat()
-    // A row's time depends on the day only, so each is written again when the day or the time format changes.
-    val today = remember(uiState.nowSecs) {
-        Instant.ofEpochSecond(uiState.nowSecs).atZone(ZoneId.systemDefault()).toLocalDate()
-    }
+    val zone = rememberTimeZone()
+    // A row's time depends on the day only, so each is written again when the day, the zone or the format changes.
+    val today = remember(uiState.nowSecs, zone) { Instant.ofEpochSecond(uiState.nowSecs).atZone(zone).toLocalDate() }
     Box(modifier = modifier.fillMaxSize()) {
         ListScreen { spec ->
             item {
@@ -171,8 +170,8 @@ private fun List(
             }
             uiState.payments.forEachIndexed { index, payment ->
                 item(key = payment.id) {
-                    val time = remember(payment.timestampSecs, today, is24Hour) {
-                        activityTimeText(payment.timestampSecs.toLong(), uiState.nowSecs, is24Hour)
+                    val time = remember(payment.timestampSecs, today, is24Hour, zone) {
+                        activityTimeText(payment.timestampSecs.toLong(), uiState.nowSecs, is24Hour, zone = zone)
                     }
                     FilledTonalButton(
                         onClick = { onPaymentClick(payment.id) },
@@ -298,3 +297,32 @@ internal val PreviewPayment = WatchPayment(
     timestampSecs = 3_400uL,
     state = PaymentState.Completed,
 )
+
+/**
+ * The watch's time zone, read again whenever it changes, so the times are written in the zone the wearer is in now and
+ * not the one the screen opened in.
+ */
+@Composable
+internal fun rememberTimeZone(context: Context = LocalContext.current): ZoneId {
+    var zone by remember(context) { mutableStateOf(ZoneId.systemDefault()) }
+
+    DisposableEffect(context) {
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receiverContext: Context?, intent: Intent?) = run {
+                zone = intent?.getStringExtra(Intent.EXTRA_TIMEZONE)
+                    ?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                    ?: ZoneId.systemDefault()
+            }
+        }
+        ContextCompat.registerReceiver(
+            context,
+            receiver,
+            IntentFilter(Intent.ACTION_TIMEZONE_CHANGED),
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+
+        onDispose { context.unregisterReceiver(receiver) }
+    }
+
+    return zone
+}

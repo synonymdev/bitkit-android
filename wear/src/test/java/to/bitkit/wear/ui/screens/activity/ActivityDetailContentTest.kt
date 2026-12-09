@@ -1,5 +1,7 @@
 package to.bitkit.wear.ui.screens.activity
 
+import android.content.Intent
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,10 +19,16 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import to.bitkit.wear.ext.UiDateStyle
+import to.bitkit.wear.ext.is24HourTimeFormat
+import to.bitkit.wear.ext.uiDateText
 import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.WatchPayment
 import to.bitkit.wear.ui.components.WearPreview
+import java.time.ZoneId
+import java.util.TimeZone
 import kotlin.test.assertTrue
 
 /**
@@ -68,6 +76,31 @@ class ActivityDetailContentTest {
         composeRule.onNodeWithTag("WatchActivityDetailAmount", useUnmergedTree = true).assertDoesNotExist()
         composeRule.onNodeWithTag("WatchActivityDetailStatus").assertIsDisplayed()
     }
+
+    @Test
+    fun `the time is written again in the zone the watch moves to`() {
+        val before = TimeZone.getDefault()
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("UTC"))
+            setContent(SHORT)
+            val is24Hour = composeRule.activity.is24HourTimeFormat
+            composeRule.onNodeWithTag("WatchActivityDetailTime").assertTextEquals(timeIn(ZoneId.of("UTC"), is24Hour))
+
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Tokyo"))
+            composeRule.activity.sendBroadcast(
+                Intent(Intent.ACTION_TIMEZONE_CHANGED).putExtra(Intent.EXTRA_TIMEZONE, "Asia/Tokyo"),
+            )
+            shadowOf(Looper.getMainLooper()).idle()
+
+            composeRule.onNodeWithTag("WatchActivityDetailTime")
+                .assertTextEquals(timeIn(ZoneId.of("Asia/Tokyo"), is24Hour))
+        } finally {
+            TimeZone.setDefault(before)
+        }
+    }
+
+    private fun timeIn(zone: ZoneId, is24Hour: Boolean) =
+        uiDateText(SHORT.timestampSecs, UiDateStyle.DATE_TIME, is24Hour, zone = zone)
 
     private fun assertStatusReached() {
         setContent()
