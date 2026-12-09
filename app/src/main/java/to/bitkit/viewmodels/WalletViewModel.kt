@@ -827,6 +827,9 @@ class WalletViewModel @Inject constructor(
             else -> {
                 startFailureCount.incrementAndGet()
                 pendingWalletStart = true
+                // A foreground asked for a start while this one ran. With the network up nothing else would run
+                // it; a further one needs a new request, so this does not repeat on its own.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
             }
         }
     }

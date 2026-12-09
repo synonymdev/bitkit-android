@@ -931,6 +931,41 @@ class WalletViewModelTest : BaseUnitTest() {
         verifyNodeStarts(2)
     }
 
+    // The network is up, so nothing else would start the node until the next foreground
+    @Test
+    fun `a foreground start asked for during a start that fails runs after it`() = test {
+        stubWalletExists()
+        val startEntered = CompletableDeferred<Unit>()
+        val finishStart = CompletableDeferred<Unit>()
+        var starts = 0
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            if (starts++ == 0) {
+                startEntered.complete(Unit)
+                finishStart.await()
+            }
+            Result.failure(AppError("Connection failed"))
+        }
+
+        sut.start()
+        startEntered.await()
+        sut.start()
+        finishStart.complete(Unit)
+        advanceUntilIdle()
+
+        verifyNodeStarts(2)
+    }
+
+    @Test
+    fun `a start that fails with no foreground start asked for meanwhile runs once`() = test {
+        stubWalletExists()
+        whenever(lightningRepo.startAny()).thenReturn(Result.failure(AppError("Connection failed")))
+
+        sut.start()
+        advanceUntilIdle()
+
+        verifyNodeStarts(1)
+    }
+
     @Test
     fun `a start that succeeds with no foreground start asked for meanwhile runs once`() = test {
         stubWalletExists()
