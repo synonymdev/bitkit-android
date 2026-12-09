@@ -175,7 +175,9 @@ Use the current workflow definitions to confirm the trigger, job filters and sui
 - **PR coverage:** Lint, CI (build, unit and Compose tests), full local E2E and standard E2E Migration.
 - **Usually dispatched:** Android Instrumented Tests (`ui-tests.yml`, `suites=all`), E2E Staging and local Spark regtest (`e2e-local-nightly.yml`).
 
-For every in-scope suite, find its runs for this PR and RC revision. Track existing queued, running and completed runs that cover the required suite. If the suite has no automatic run, allow normal PR scheduling and check the workflow trigger and job filters. Dispatch the missing suite on the exact RC tag or verified release branch head only when it has no matching run. A skipped job is not passing coverage. Check its skip reason and dispatch the supported equivalent if the intended tests never ran. For a failed run, inspect its job and evidence before retrying only the affected coverage. Keep the original result. For staging and Spark, use shared E2E `main` unless a specific test ref is needed, keep Slack reporting off, and record the resolved E2E revision from the run.
+For every in-scope suite, match PR runs to this PR and its RC head. If CI checks out a generated merge commit, record that SHA alongside the RC head. Match manual and scheduled runs by the app SHA actually checked out and the requested suite and inputs. Track existing queued, running and completed runs that cover the required suite.
+
+Allow normal PR scheduling and check the workflow trigger and job filters before dispatching missing coverage. Dispatch a supported equivalent on the exact RC tag or verified release branch head only when there is no matching run that executes that coverage. Investigate skipped or failed jobs before taking action. For retries, keep the original result and retry only the affected coverage. Verify equivalent suite inputs and migration baselines. When dispatching local E2E or migration on the RC tag, select the intended shared E2E ref explicitly so the tag's name cannot select different tests from the release branch. Use shared E2E `main` for staging and Spark unless a specific test ref is needed. Keep Slack reporting off for these dispatches and record each resolved E2E revision.
 
 Create or update one comment on the release PR for this RC, even if some runs are still pending. Key it by the RC tag and include the RC commit, build number, each workflow's trigger, run link, status and any relevant job or artifact links. Record skips, retries, test revisions and remaining gaps. Update that same comment as jobs finish. Preserve earlier candidates' comments and never report a skipped suite as passed.
 
@@ -309,7 +311,7 @@ Print the path to the local draft. Store it for the summary. Slack posting is de
 
 Manually run the [Release workflow](https://github.com/synonymdev/bitkit-android/actions/workflows/release.yml) on tag `{rcTag}` and wait for it to pass. The workflow accepts the tag as the build ref and runs on `workflow_dispatch`. Pushing the RC tag or the final tag just creates a Git ref.
 
-Download the `bitkit-release-{newVersionCode}-<run-number>` artifact from that run. Verify its source SHA against `{rcTag}` and check its `SHA256SUMS.txt`. Keep the run URL, version code and checksums with the candidate record.
+Download the `bitkit-release-{newVersionCode}-<run-number>` artifact from that run. Verify its source SHA against `{rcTag}` and check its `SHA256SUMS.txt`. Retain the complete verified download (APKs, AAB, native symbols and original manifest) in internal release storage per RC before replacing any draft assets. Record the run URL, source SHA, version code and checksums with it. GitHub Actions artifacts expire.
 
 The workflow produces the signed APKs, the Play Store AAB and `native-debug-symbols-{newVersionCode}.zip` together. It resolves upstream native debug symbol artifacts and verifies the archive matches the packaged libraries. Play Console may only show delete/replace controls after native symbols are uploaded.
 
@@ -363,7 +365,7 @@ Before drafting a reply, recheck step 8a if candidate availability or the intend
 
 ### 9. Promote the Candidate and Publish After Store Rollout
 
-When QA approves a candidate, record its tag, commit and tested store build. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft.
+When mainnet QA approves the signed APK, record its tag, commit, version code and APK checksum. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag. If the verified final tag exists only locally after an interrupted push, push it before editing the draft.
 
 ```bash
 git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
@@ -373,7 +375,7 @@ git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
 
 Confirm the remote final tag resolves to the approved RC commit. Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
 
-Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols and matching manifest if the draft contains files from a later RC. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
+Compare the draft assets with the approved candidate’s workflow checksums and restore that candidate’s APKs, symbols and matching manifest if any are missing or differ. Remove superseded candidate assets and verify the restored checksums. After mainnet APK QA approves the candidate, submit the signed AAB from that same workflow run to Google Play. Upload its matching native symbols in App bundle explorer → Downloads → Assets and verify that Play lists them. Wait for the approved builds to be live in the public stores for all platforms in scope, then verify the store versions and build numbers before publishing the GitHub drafts. For an explicitly scoped single-platform hotfix, verify that platform's public store first. Store review approval and beta availability are earlier milestones. Publish only as part of the authorized release, after checking public availability.
 
 ### 10. Required Release Handoffs
 
