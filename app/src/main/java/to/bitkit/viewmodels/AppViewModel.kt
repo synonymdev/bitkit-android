@@ -121,6 +121,8 @@ import to.bitkit.ext.amountSats
 import to.bitkit.ext.callbackAmountMsats
 import to.bitkit.ext.channelId
 import to.bitkit.ext.claimableAtHeight
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.isFixedAmount
@@ -5523,14 +5525,12 @@ class AppViewModel @Inject constructor(
         _sendUiState.update { it.copy(isLoading = true) }
         // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
-        // An LNURL pays through the node, so Spark's balance above the node's limit never pays one.
-        val lnurlOverNodeLimit = fromSpending && state.amount > maxSendableLightningSats()
+        val skipsLnurl = refusingLnurl != null || isLnurlOverNodeLimit(fromSpending, state.amount)
         val result = paykitRouteRepo.route(
             amountSats = state.amount,
             endpoints = when {
                 !fromSpending -> route.endpoints.filter { it.isOnchain() }
-                refusingLnurl != null || lnurlOverNodeLimit ->
-                    route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
+                skipsLnurl -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
                 else -> route.endpoints
             },
             lightningSpendableSats = lightningSpendable,
@@ -5875,10 +5875,14 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * What Spending can pay [amount] from, for Amount and the Paykit router alike: the cached limit, which is re-derived
-     * only once the node runs and so can trail Spark's balance, or the amount itself when Spark's live balance covers it
-     * with the routing fee, which Spark keeps on top.
+     * What Spending can pay [amount] from, for Amount and the Paykit router alike: the cached limit, which is
+     * re-derived only once the node runs and so can trail Spark's balance, or the amount itself when Spark's live
+     * balance covers it with the routing fee, which Spark keeps on top.
      */
+    /** An LNURL pays through the node, so Spark's balance above the node's limit never pays one. */
+    private fun isLnurlOverNodeLimit(fromSpending: Boolean, amount: ULong) =
+        fromSpending && amount > maxSendableLightningSats()
+
     private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val cached = maxSendableLightningSats(fee)
         return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
