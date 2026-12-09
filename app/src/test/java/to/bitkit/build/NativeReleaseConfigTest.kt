@@ -72,9 +72,9 @@ class NativeReleaseConfigTest {
 
         assertTrue(
             releaseCommand.contains(
-                "app/build/outputs/native-debug-symbols/mainnetRelease/native-debug-symbols-{newVersionCode}.zip",
+                "native-debug-symbols-{newVersionCode}.zip",
             ),
-            "Release command must include the native debug symbols archive path.",
+            "Release command must name the native debug symbols archive from the workflow artifact.",
         )
         assertTrue(
             releaseCommand.contains("Native debug symbols uploaded: native-debug-symbols-{newVersionCode}.zip"),

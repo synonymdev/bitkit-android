@@ -168,7 +168,9 @@ Example for dev: `app/build/outputs/bitkit/devRelease/bitkit-dev-release-{versio
 
 ### Build for Release
 
-To build the mainnet flavor for release run:
+For a store release, follow [the release command](.agents/commands/release.md) and manually run the [Release workflow](.github/workflows/release.yml) on the candidate tag. The workflow publishes a signed AAB, APKs and native symbols as one artifact.
+
+To build the mainnet flavor locally, run:
 
 ```sh
 just release
