@@ -5542,9 +5542,10 @@ class AppViewModel @Inject constructor(
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
         val isLnurlOverLimit = isLnurlOverNodeLimit(route, fromSpending, state.amount)
         val skipsLnurl = refusingLnurl != null || isLnurlOverLimit
+        val endpoints = routeEndpoints(route, fromSpending, skipsLnurl)
         val result = paykitRouteRepo.route(
             amountSats = state.amount,
-            endpoints = routeEndpoints(route, fromSpending, skipsLnurl),
+            endpoints = endpoints,
             lightningSpendableSats = lightningSpendable,
             onchainSpendableSats = onchainSpendable,
             quoteServiceLegs = fromSpending && route.offersSparkLeg,
@@ -5616,8 +5617,8 @@ class AppViewModel @Inject constructor(
                     validateLnurlAmount(refusingLnurl, state.amount)
                     return PaykitRouteOutcome.Refused
                 }
-                // A withdrawal still settling says why over the node's limit on the LNURL.
-                val isBalanceShort = isAmountShort || isLegOverBalance || (isLnurlOverLimit && !isLegSettling)
+                // The node's limit says why only when it dropped the contact's last endpoint, an LNURL.
+                val isBalanceShort = isAmountShort || isLegOverBalance || (isLnurlOverLimit && endpoints.isEmpty())
                 toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(

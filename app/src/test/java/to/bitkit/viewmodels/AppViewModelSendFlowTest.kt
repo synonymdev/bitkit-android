@@ -16577,6 +16577,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `router none for a contact with an endpoint left after the node limit drops its lnurl says no route`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteNoneToast", it.testTag) })
+    }
+
+    @Test
     fun `a settling withdrawal still says so when the node limit drops the lnurl`() = test {
         val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
         val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
