@@ -88,9 +88,14 @@ Add `--push_amt <sats>` to also give the wallet a Spending balance without spend
   close. Once the cooperative close gives up, the Force Transfer sheet shows (`ForceTransferButton`). The retry
   interval and give-up time are `TransferViewModel`'s constants (1 min and 30 min); shorten them locally to test
   faster. Then `./bitcoin-cli mine 144` for the timelock, and one more block for the sweep.
-- From LND: `lncli listchannels` gives the `channel_point` (`<funding txid>:<index>`), then
-  `lncli closechannel --funding_txid <txid> --output_index <index>` (add `--force` for a force close), and mine as
-  above.
+- From LND: `listchannels` gives the `channel_point` (`<funding txid>:<index>`), then `closechannel` closes it (add
+  `--force` for a force close), and mine as above:
+
+  ```sh
+  docker compose exec -T lnd lncli --lnddir /home/lnd/.lnd --network regtest listchannels
+  docker compose exec -T lnd lncli --lnddir /home/lnd/.lnd --network regtest \
+    closechannel --funding_txid <txid> --output_index <index>
+  ```
 
 ## Reset
 
