@@ -2694,7 +2694,8 @@ class SparkRepo @Inject constructor(
                         syncActivities(settleJournal = hasSyncedSince(it.startedAt.toULong()))
                     }
                     // Under the send lock, so a send going out now is never settled from under it.
-                    if (isSendingUsdt.compareAndSet(false, true)) {
+                    val hasUsdtJournal = cacheStore.data.first().pendingUsdtSpendingSend != null
+                    if (hasUsdtJournal && isSendingUsdt.compareAndSet(false, true)) {
                         try {
                             settleUsdtSendJournal()
                         } finally {
