@@ -155,7 +155,7 @@ class PhoneSettingsParserTest {
 
     @Test
     fun `pushed settings are held to the same rules as a backup`() {
-        val settings = PhoneSettingsParser.fromPush("fiat", "CLASSIC", "EUR", true, 10, 3)
+        val settings = PhoneSettingsParser.fromPush("fiat", "CLASSIC", "EUR", true, 10, 3, false, 0, 0)
 
         assertEquals(PrimaryDisplay.FIAT, settings.primaryDisplay)
         assertEquals(BitcoinDisplayUnit.CLASSIC, settings.displayUnit)
@@ -165,12 +165,75 @@ class PhoneSettingsParserTest {
 
     @Test
     fun `pushed values the phone cannot have are dropped, and QuickPay outside its sliders is off`() {
-        val settings = PhoneSettingsParser.fromPush("sideways", null, "euro", true, 51, 3)
+        val settings = PhoneSettingsParser.fromPush("sideways", null, "euro", true, 51, 3, true, 5, 5)
 
         assertEquals(null, settings.primaryDisplay)
         assertEquals(null, settings.displayUnit)
         assertEquals(null, settings.selectedCurrency)
         assertEquals(null, settings.quickPay)
-        assertEquals(null, PhoneSettingsParser.fromPush(null, null, null, true, 10, 0).quickPay)
+        assertEquals(null, PhoneSettingsParser.fromPush(null, null, null, true, 10, 0, true, 5, 5).quickPay)
     }
+
+    // region the watch's own quickpay
+
+    @Test
+    fun `the watch's own quickpay is read with the phone's`() {
+        val settings = parse(watchQuickPay("true", "1", "5"))
+
+        val watch = WatchQuickPayLimits(isEnabled = true, amountUsd = 1, dailyMultiplier = 5)
+        assertEquals(watch, settings.quickPay?.watch)
+        assertEquals(watch, settings.quickPay?.watchLimits)
+        assertEquals(100L, watch.thresholdCents)
+        assertEquals(500L, watch.dailyCapCents)
+    }
+
+    @Test
+    fun `a backup without the watch's values, as from an older phone or bitkit-ios, leaves watch quickpay off`() {
+        val settings = parse(ANDROID_BACKUP)
+
+        assertNull(settings.quickPay?.watch)
+        assertNull(settings.quickPay?.watchLimits)
+    }
+
+    @Test
+    fun `watch quickpay with a missing, mistyped or out of range value is off, the phone's stays`() {
+        for ((isEnabled, amount, multiplier) in listOf(
+            Triple("\"true\"", "1", "5"),
+            Triple("true", "0", "5"),
+            Triple("true", "51", "5"),
+            Triple("true", "1", "0"),
+            Triple("true", "1", "\"5\""),
+            Triple("null", "1", "5"),
+        )) {
+            val settings = parse(watchQuickPay(isEnabled, amount, multiplier))
+            assertNull(settings.quickPay?.watch, "$isEnabled $amount $multiplier")
+            assertEquals(QuickPayLimits(isEnabled = true, amountUsd = 10, dailyMultiplier = 3), settings.quickPay)
+        }
+    }
+
+    @Test
+    fun `watch quickpay counts only while the phone's own is on`() {
+        val watch = WatchQuickPayLimits(isEnabled = true, amountUsd = 1, dailyMultiplier = 5)
+
+        assertNull(QuickPayLimits(isEnabled = false, amountUsd = 10, dailyMultiplier = 3, watch = watch).watchLimits)
+        assertNull(QuickPayLimits(true, 10, 3, watch.copy(isEnabled = false)).watchLimits)
+    }
+
+    @Test
+    fun `pushed watch limits are held to the phone's sliders`() {
+        fun push(amount: Int, multiplier: Int) =
+            PhoneSettingsParser.fromPush(null, null, null, true, 10, 3, true, amount, multiplier).quickPay?.watch
+
+        assertEquals(WatchQuickPayLimits(isEnabled = true, amountUsd = 50, dailyMultiplier = 50), push(50, 50))
+        assertNull(push(0, 0))
+        assertNull(push(51, 5))
+        assertNull(push(5, 51))
+    }
+
+    private fun watchQuickPay(isEnabled: String, amount: String, multiplier: String) =
+        """{"version":1,"settings":{"isQuickPayEnabled":true,"quickPayAmount":10,"quickPayDailyLimitMultiplier":3,""" +
+            """"isWatchQuickPayEnabled":$isEnabled,"watchQuickPayAmount":$amount,""" +
+            """"watchQuickPayDailyLimitMultiplier":$multiplier}}"""
+
+    // endregion
 }

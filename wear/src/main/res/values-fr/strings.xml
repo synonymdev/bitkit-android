@@ -19,9 +19,10 @@
     <string name="home__toggle_unit">Changer d\'unité</string>
     <string name="nfc__open_settings">Ouvrir les réglages NFC</string>
     <string name="nfc__service_description">Demande de paiement Bitkit</string>
-    <string name="onboarding__from_phone">Depuis le téléphone</string>
     <string name="onboarding__restore">Restaurer</string>
+    <string name="onboarding__start_on_phone">Depuis le téléphone</string>
     <string name="pair__confirm">Identiques</string>
+    <string name="pair__connecting">Connexion…</string>
     <string name="pair__done">Associée</string>
     <string name="pair__error_cancelled">Annulé</string>
     <string name="pair__error_different_wallet">Autre wallet</string>
@@ -29,7 +30,6 @@
     <string name="pair__error_timeout">Délai dépassé</string>
     <string name="pair__error_unverified">Montre non vérifiée</string>
     <string name="pair__error_update">Mettre à jour Bitkit</string>
-    <string name="pair__waiting">Depuis le téléphone</string>
     <string name="receive__error">Facture non créée</string>
     <string name="receive__hidden">QR masqué</string>
     <string name="receive__new">Nouvelle facture</string>
@@ -79,7 +79,6 @@
     <string name="send__sent">Envoyé</string>
     <string name="send__unknown">Voir l\'activité</string>
     <string name="send__waiting">En attente du réseau</string>
-    <string name="settings__pair">Associer le téléphone</string>
     <string name="settings__phone">Téléphone</string>
     <string name="settings__phone_settings">Paramètres du téléphone</string>
     <string name="settings__phone_settings_failed">Échec de l\'importation</string>

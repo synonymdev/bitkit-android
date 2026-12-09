@@ -35,6 +35,7 @@ import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
+import to.bitkit.wear.data.FakePeerGuardStore
 import to.bitkit.wear.data.FakeUncertainSendStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
@@ -64,6 +65,8 @@ import to.bitkit.wear.services.WalletSelfSendGuard
 import to.bitkit.wear.services.WatchSparkService
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wear.ui.LaunchRequest
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.OpenSend
 import java.math.BigInteger
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -80,6 +83,9 @@ class PaymentsRepoTest : BaseUnitTest() {
         const val BALANCE = 10_000uL
         const val FEE = 4uL
         val RESERVATION = QuickPayReservation("2026-11-28", cents = 50)
+
+        /** An invoice expiry no test reaches. */
+        const val FAR_FUTURE = 4_000_000_000L
     }
 
     private val sparkService = mock<WatchSparkService>()
@@ -88,6 +94,7 @@ class PaymentsRepoTest : BaseUnitTest() {
     private val walletState = MutableStateFlow(WalletState(WalletStatus.Ready, BALANCE, hasSynced = true))
     private val ownInvoices = FakeOwnInvoiceStore()
     private val uncertainSends = FakeUncertainSendStore()
+    private val phone = FakePeerGuardStore()
     private val decoder = FakeInputDecoder()
     private val quickPayRepo = mock<QuickPayRepo>()
     private val sendMonitor = SendMonitor()
@@ -121,12 +128,13 @@ class PaymentsRepoTest : BaseUnitTest() {
             sparkService,
             walletRepo,
             decoder,
-            WalletSelfSendGuard(sparkService, ownInvoices),
+            WalletSelfSendGuard(sparkService, ownInvoices, phone),
             ownInvoices,
             uncertainSends,
             quickPayRepo,
             sendMonitor,
             sendOutcomeRepo,
+            phone,
         )
     }
 
@@ -145,12 +153,13 @@ class PaymentsRepoTest : BaseUnitTest() {
             sparkService,
             walletRepo,
             decoder,
-            WalletSelfSendGuard(sparkService, ownInvoices),
+            WalletSelfSendGuard(sparkService, ownInvoices, phone),
             ownInvoices,
             uncertainSends,
             quickPayRepo,
             sendMonitor,
             sendOutcomeRepo,
+            phone,
         )
     }
 
@@ -1409,7 +1418,11 @@ class PaymentsRepoTest : BaseUnitTest() {
         error = SdkException.NetworkException("reset")
         sut.send(preparedSend())
         assertEquals(
-            UncertainSend("key-0", expiresAtSecs = SparkFixtures.TIMESTAMP + SparkFixtures.EXPIRY),
+            UncertainSend(
+                "key-0",
+                expiresAtSecs = SparkFixtures.TIMESTAMP + SparkFixtures.EXPIRY,
+                paymentHash = PAYMENT_HASH,
+            ),
             uncertainSends.sends.values.single(),
         )
     }
@@ -1822,6 +1835,119 @@ class PaymentsRepoTest : BaseUnitTest() {
         assertEquals(2, changes)
         collecting.cancel()
     }
+
+    // region the paired phone's open sends
+
+    @Test
+    fun `an invoice the phone has an open send of is pending, before the review and at the send`() = test {
+        val prepared = preparedSend()
+        phone.sends = listOf(openByPhone("key-0", paymentHash = PAYMENT_HASH.uppercase()))
+
+        assertIs<SendError.InFlight>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+        assertIs<SendError.InFlight>(sut.send(prepared).exceptionOrNull())
+
+        verify(sparkService, never()).send(any(), any())
+        assertTrue(uncertainSends.sends.isEmpty())
+    }
+
+    @Test
+    fun `a phone send whose attempt spark lists failed no longer holds the invoice, which goes out next`() = test {
+        phone.sends = listOf(openByPhone("key-0"))
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("key-0", PaymentStatus.FAILED)))
+        whenever(sparkService.send(any(), eq("key-1"))).thenReturn(payment("key-1", PaymentStatus.COMPLETED))
+
+        sut.send(preparedSend()).getOrThrow()
+
+        verify(sparkService).send(any(), eq("key-1"))
+    }
+
+    @Test
+    fun `a phone send of another invoice holds nothing`() = test {
+        phone.sends = listOf(openByPhone("other", paymentHash = "cc".repeat(32)))
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
+
+        sut.send(preparedSend()).getOrThrow()
+    }
+
+    @Test
+    fun `a phone send spark never listed stops holding the invoice five minutes after its start`() = test {
+        val started = System.currentTimeMillis() / 1_000 - LinkGuards.OPEN_SEND_HOLD_SECS
+        phone.sends = listOf(openByPhone("key-0").copy(startedAtSecs = started + 60))
+        assertIs<SendError.InFlight>(sut.prepare(SendRequest.Invoice(BOLT11, 500uL, null)).exceptionOrNull())
+
+        phone.sends = listOf(openByPhone("key-0").copy(startedAtSecs = started))
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
+
+        sut.send(preparedSend()).getOrThrow()
+
+        verify(sparkService).send(any(), eq("key-0"))
+    }
+
+    @Test
+    fun `a phone list that cannot be read holds nothing`() = test {
+        val prepared = preparedSend()
+        phone.failure = IllegalStateException("disk")
+        whenever(sparkService.send(any(), eq("key-0"))).thenReturn(payment("key-0", PaymentStatus.COMPLETED))
+
+        sut.send(prepared).getOrThrow()
+    }
+
+    @Test
+    fun `an invoice send is noted with its payment hash, so the phone learns which invoice it pays`() = test {
+        var noted: List<OpenSend>? = null
+        whenever(sparkService.send(any(), eq("key-0"))).doSuspendableAnswer {
+            noted = uncertainSends.open.value
+            payment("key-0", PaymentStatus.COMPLETED)
+        }
+
+        sut.send(preparedSend()).getOrThrow()
+
+        assertEquals(PAYMENT_HASH, noted?.single()?.paymentHash)
+        assertEquals("key-0", noted?.single()?.key)
+    }
+
+    @Test
+    fun `a transfer the phone has open to the same payee is told as under way, paid or over`() = test {
+        stubTransfer()
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+        val nowSecs = System.currentTimeMillis() / 1_000
+        phone.sends = listOf(OpenSend("phone-key", sparkPayee = OTHER_IDENTITY.uppercase(), startedAtSecs = nowSecs))
+
+        assertIs<SendError.InFlight>(sut.prepare(request, 500uL).exceptionOrNull())
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("phone-key", PaymentStatus.COMPLETED, paymentHash = null)))
+        assertIs<SendError.AlreadyPaid>(sut.prepare(request, 500uL).exceptionOrNull())
+
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("phone-key", PaymentStatus.FAILED, paymentHash = null)))
+        sut.prepare(request, 500uL).getOrThrow()
+    }
+
+    @Test
+    fun `a phone transfer spark never listed stops holding the payee five minutes after its start`() = test {
+        stubTransfer()
+        val request = SendRequest.SparkAddress(SPARK_ADDRESS)
+        val started = System.currentTimeMillis() / 1_000 - LinkGuards.OPEN_SEND_HOLD_SECS
+        phone.sends = listOf(OpenSend("phone-key", sparkPayee = OTHER_IDENTITY, startedAtSecs = started))
+
+        sut.prepare(request, 500uL).getOrThrow()
+
+        // One Spark does list as pending is under way however old its note is.
+        whenever(sparkService.listPayments(anyOrNull()))
+            .thenReturn(listOf(payment("phone-key", PaymentStatus.PENDING, paymentHash = null)))
+        assertIs<SendError.InFlight>(sut.prepare(request, 500uL).exceptionOrNull())
+    }
+
+    // endregion
+
+    private fun openByPhone(key: String, paymentHash: String = PAYMENT_HASH) = OpenSend(
+        key = key,
+        paymentHash = paymentHash,
+        expiresAtSecs = FAR_FUTURE,
+        startedAtSecs = System.currentTimeMillis() / 1_000,
+    )
 
     private suspend fun stubLnurlInvoice() {
         decoder.lnurlInvoices[15_000uL] = LNURL_BOLT11

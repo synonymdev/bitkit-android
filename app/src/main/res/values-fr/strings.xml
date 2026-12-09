@@ -757,6 +757,11 @@
     <string name="settings__watch__error_unverified">Le matériel sécurisé de cette montre n\'a pas pu être vérifié, votre portefeuille n\'a donc pas été envoyé.</string>
     <string name="settings__watch__error_update">Mettez à jour Bitkit sur votre téléphone et votre montre.</string>
     <string name="settings__watch__full_wallet">Cette montre contient votre portefeuille complet et peut dépenser vos fonds.</string>
+    <string name="settings__watch__install_button">Installer</string>
+    <string name="settings__watch__install_on_watch">Installer sur la montre</string>
+    <string name="settings__watch__install_opened">Continuez sur votre montre.</string>
+    <string name="settings__watch__install_text">Bitkit n\'est pas encore installé sur {name}. Installez-le pour payer depuis votre poignet.</string>
+    <string name="settings__watch__install_title">Bitkit sur votre montre</string>
     <string name="settings__watch__key_strongbox">Clés de la montre vérifiées dans StrongBox.</string>
     <string name="settings__watch__key_tee">Clés de la montre vérifiées dans le matériel sécurisé.</string>
     <string name="settings__watch__key_unverified">Matériel sécurisé de la montre non vérifié.</string>
@@ -770,10 +775,17 @@
     <string name="settings__watch__pair_confirm">Associer</string>
     <string name="settings__watch__pair_connecting">Ouvrez Bitkit sur votre montre.</string>
     <string name="settings__watch__pair_done">Votre montre est associée.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit est sur votre montre. Associez-la à ce téléphone pour y utiliser votre portefeuille et garder ses réglages synchronisés.</string>
+    <string name="settings__watch__pair_prompt_title">Associez votre montre</string>
     <string name="settings__watch__pair_sending">Envoi de votre portefeuille à la montre…</string>
     <string name="settings__watch__pair_sends_wallet">Cette montre n\'a pas de portefeuille. L\'association lui envoie votre phrase de récupération : elle contiendra donc votre portefeuille complet.</string>
     <string name="settings__watch__pair_title">Associer la montre</string>
     <string name="settings__watch__pair_waiting">Confirmez le code sur votre montre.</string>
+    <string name="settings__watch__quickpay">QuickPay sur la montre</string>
+    <string name="settings__watch__quickpay_daily_text">Votre montre paie ainsi jusqu\'à ${limit} par jour. Avec ce téléphone, elle reste dans la limite QuickPay quotidienne de ce téléphone.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay est désactivé sur ce téléphone, donc aussi sur votre montre.</string>
+    <string name="settings__watch__quickpay_spent">Dépensé avec QuickPay sur votre montre aujourd\'hui : ${spent}</string>
+    <string name="settings__watch__quickpay_text">Les paiements jusqu\'à ${amount} sur votre montre se passent du maintien pour payer. Votre montre n\'a pas de PIN : gardez ce montant bas.</string>
     <string name="settings__watch__ready">Vous pouvez associer {name}.</string>
     <string name="settings__watch__settings_pending">Paramètres pas encore sur la montre.</string>
     <string name="settings__watch__settings_synced">Paramètres de la montre à jour.</string>
@@ -1087,6 +1099,11 @@
     <string name="wallet__send">Envoyer</string>
     <string name="wallet__receive">Recevoir</string>
     <string name="wallet__send_bitcoin">Envoyer des bitcoins</string>
+    <string name="wallet__send_pay_on_watch">Payer sur la montre</string>
+    <string name="wallet__send_pay_on_watch_busy">Votre montre traite un autre paiement.</string>
+    <string name="wallet__send_pay_on_watch_refused">Votre montre n\'a pas pu prendre ce paiement.</string>
+    <string name="wallet__send_pay_on_watch_sent">Envoyé à votre montre. Maintenez pour payer sur la montre.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Votre montre est injoignable.</string>
     <string name="wallet__send_paykit_no_route__description">Ce contact n\'a aucun moyen de paiement que Bitkit peut utiliser pour le moment.</string>
     <string name="wallet__send_paykit_no_route__title">Impossible de payer ce contact</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un retrait précédent de votre solde dépenses est encore en cours de règlement. Réessayez une fois terminé.</string>
@@ -1463,6 +1480,7 @@
     <string name="hardware__paired_label">Étiqueter les fonds</string>
     <string name="hardware__paired_text">Bitkit a trouvé des fonds sur votre appareil et les a ajoutés à votre solde.</string>
     <string name="hardware__paired_text_empty">Votre appareil est associé. Les fonds que vous y recevez s\'afficheront dans votre solde.</string>
+    <string name="hardware__paired_text_loading">Bitkit recherche des fonds sur ce portefeuille.</string>
     <string name="hardware__paired_title">Appareil connecté</string>
     <string name="hardware__pairing_text">Saisissez le code à 6 chiffres affiché sur votre appareil matériel.</string>
     <string name="hardware__pairing_title">Associer l\'appareil</string>
@@ -1475,6 +1493,7 @@
     <string name="hardware__passphrase_paired_header_empty">Phrase secrète : &lt;accent&gt;portefeuille associé&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit a trouvé des fonds protégés par une phrase secrète et les a ajoutés au solde de votre portefeuille.</string>
     <string name="hardware__passphrase_paired_text_empty">Aucun fonds n\'a encore été trouvé derrière cette phrase secrète. Les fonds que vous y recevez s\'afficheront dans le solde de votre portefeuille.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit recherche des fonds derrière cette phrase secrète.</string>
     <string name="hardware__passphrase_sign_text">Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse signer la transaction.</string>
     <string name="hardware__passphrase_text">Si vous avez des fonds protégés par une phrase secrète, saisissez-la ci-dessous pour ajouter également ces fonds au solde de votre portefeuille.</string>
     <string name="hardware__passphrase_verify_address_text">Saisissez la phrase secrète de ce portefeuille pour que votre appareil matériel puisse afficher l\'adresse de réception à vérifier.</string>

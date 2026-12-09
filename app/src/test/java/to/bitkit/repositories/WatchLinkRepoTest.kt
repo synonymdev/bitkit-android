@@ -3,32 +3,50 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
 import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.AppCacheData
+import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WatchLinkData
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.models.QuickPayLedger
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.wearlink.AttestationFailure
 import to.bitkit.wearlink.Handshake
+import to.bitkit.wearlink.InvoicesDoc
 import to.bitkit.wearlink.LinkError
+import to.bitkit.wearlink.LinkGuards
 import to.bitkit.wearlink.LinkNode
 import to.bitkit.wearlink.LinkPaths
+import to.bitkit.wearlink.LinkRole
 import to.bitkit.wearlink.LinkTransport
+import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingState
 import to.bitkit.wearlink.PairingThrottle
+import to.bitkit.wearlink.PayRequestDoc
+import to.bitkit.wearlink.PayResult
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.Removal
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SeedStoreResult
@@ -64,6 +82,9 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         const val NOW = 1_800_000_000_000L
         const val MNEMONIC = "abandon abandon about"
         const val PASSPHRASE = "pass"
+        const val INVOICE = "lnbcrt10u1pexample"
+        val HASH = "ab".repeat(32)
+        val OWN_HASH = "cd".repeat(32)
 
         /** The network name of this build, as `Env.network` gives it. */
         const val NETWORK = "REGTEST"
@@ -83,9 +104,24 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private var statusList: suspend () -> String = { """{"entries":{}}""" }
     private var statusReads = 0
 
+    /** What following the connected watches fails with, when set. */
+    private var nodeChangesFailure: Throwable? = null
+
     /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
     private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
+    private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))
+
+    /** What the watch received of the phone's guard documents. */
+    private val watchGot = object {
+        var invoices: List<PeerInvoice>? = null
+        var quickPay: QuickPayDoc? = null
+        var sends: List<OpenSend>? = null
+    }
+
+    /** The payment requests the watch was handed, and what it answers. */
+    private val payRequests = mutableListOf<PayRequestDoc>()
+    private var payAnswer = PayResult.Received
     private val storedSeeds = mutableListOf<SeedPayload>()
     private var erases = 0
     private var nowMs = NOW
@@ -97,13 +133,15 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private var hasWatchWallet = true
 
     private lateinit var network: FakeLinkNetwork
+    private lateinit var linkData: InMemoryDataStore<WatchLinkData>
     private lateinit var store: WatchLinkStore
     private lateinit var watchLink: WatchLink
     private lateinit var sut: WatchLinkRepo
 
     private fun TestScope.setUp(isUnverifiedTransferAllowed: Boolean = true) {
         network = FakeLinkNetwork(backgroundScope)
-        store = WatchLinkStore(InMemoryDataStore(WatchLinkData()))
+        linkData = InMemoryDataStore(WatchLinkData())
+        store = WatchLinkStore(linkData)
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(MNEMONIC)
         whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(PASSPHRASE)
         whenever(settingsStore.data).thenReturn(settings)
@@ -123,6 +161,21 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 }
 
                 override suspend fun onUnpaired() = Unit
+
+                override suspend fun applyInvoices(invoices: List<PeerInvoice>) = run { watchGot.invoices = invoices }
+
+                override suspend fun applyQuickPay(quickPay: QuickPayDoc) = run { watchGot.quickPay = quickPay }
+
+                override suspend fun applySends(sends: List<OpenSend>) = run { watchGot.sends = sends }
+
+                override suspend fun clearPeerState() = Unit
+
+                override fun onPhonePaired() = Unit
+
+                override suspend fun onPayRequest(request: PayRequestDoc): PayResult {
+                    payRequests += request
+                    return payAnswer
+                }
             },
             info = { WatchInfo("1.0", isLockSet = false) },
             nowMs = { nowMs },
@@ -135,11 +188,17 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                     nodesGate?.await()
                     return network.phone.nodes()
                 }
+
+                override val nodeChanges: Flow<Unit> = flow {
+                    nodeChangesFailure?.let { throw it }
+                    emitAll(network.phone.nodeChanges)
+                }
             },
             keys = phoneKeys,
             store = store,
             keychain = keychain,
             settingsStore = settingsStore,
+            cacheStore = cacheStore,
             clock = clock,
             appId = APP_ID,
             signingDigests = { setOf("00") },
@@ -182,10 +241,10 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     /** Runs a pairing from the repository against a watch, confirming on both sides. */
-    private suspend fun TestScope.pair(isAuthenticated: Boolean = true): WatchPairingStatus {
+    private suspend fun TestScope.pair(isAuthenticated: Boolean = true, nodeId: String? = null): WatchPairingStatus {
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
-        sut.startPairing()
+        sut.startPairing(nodeId)
         val confirming = async {
             session.confirmShown()
             sut.confirmPairing(awaitCode(), isAuthenticated)
@@ -237,6 +296,40 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(true, false), appliedSettings.map { it.isQuickPayEnabled })
         assertEquals(NOW + 5_000, appliedSettings.last().changedAtMs)
+    }
+
+    @Test
+    fun `the watch's own quickpay limits are pushed with the settings`() = test {
+        setUp()
+        pair()
+        nowMs += 5_000
+
+        settings.update { it.copy(isWatchQuickPayEnabled = true, watchQuickPayAmount = 1) }
+        runCurrent()
+        settings.update { it.copy(watchQuickPayDailyLimitMultiplier = 3) }
+        runCurrent()
+
+        assertEquals(listOf(false, true, true), appliedSettings.map { it.isWatchQuickPayEnabled })
+        assertEquals(5, appliedSettings.first().watchQuickPayAmount)
+        assertEquals(1, appliedSettings.last().watchQuickPayAmount)
+        assertEquals(3, appliedSettings.last().watchQuickPayDailyLimitMultiplier)
+    }
+
+    @Test
+    fun `the watch's spend today is what it said for the phone's day, and nothing without a pairing`() = test {
+        setUp()
+        assertNull(sut.watchSpentTodayCents.first())
+        pair()
+        assertEquals(0L, sut.watchSpentTodayCents.first())
+        val today = clock.now().toLocalDateTime(TimeZone.currentSystemDefault()).date.toString()
+
+        watchLink.publishQuickPay(QuickPayDoc(today, 250))
+        runCurrent()
+        assertEquals(250L, sut.watchSpentTodayCents.first())
+
+        watchLink.publishQuickPay(QuickPayDoc("2000-01-01", 900))
+        runCurrent()
+        assertEquals(0L, sut.watchSpentTodayCents.first())
     }
 
     @Test
@@ -556,6 +649,22 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(shown.none { it is WatchPairingStatus.Failed })
     }
 
+    @Test
+    fun `a pairing queued while the cancelled one is still ending keeps the watch it was started for`() = test {
+        setUp()
+        val first = watchSession()
+        val firstWatch = async { runCatching { first.run() } }
+        sut.startPairing()
+        awaitCode()
+
+        sut.cancelPairing()
+        sut.startPairing("another-watch")
+        assertIs<LinkError.PeerAborted>(firstWatch.await().exceptionOrNull())
+        runCurrent()
+
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+    }
+
     // endregion
 
     @Test
@@ -602,6 +711,163 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         verify(keychain, never()).wipe()
     }
 
+    // region shared guards
+
+    @Test
+    fun `pairing publishes the phone's own invoices, quickpay count and open sends to the watch`() = test {
+        setUp()
+        val nowSecs = NOW / 1_000
+        cacheStore.addSparkOwnInvoice(HASH, nowSecs + 3_600, nowSecs)
+        cacheStore.update { it.copy(quickPayLedger = QuickPayLedger(1, "2026-11-28", 250)) }
+        cacheStore.addSparkUncertainSend(HASH, nowSecs - 10, "attempt-0")
+
+        pair()
+
+        assertEquals(listOf(PeerInvoice(HASH, nowSecs + 3_600)), watchGot.invoices)
+        assertEquals(QuickPayDoc("2026-11-28", 250), watchGot.quickPay)
+        assertEquals(listOf(OpenSend("attempt-0", HASH, startedAtSecs = nowSecs - 10)), watchGot.sends)
+    }
+
+    @Test
+    fun `a send the phone settles is withdrawn from the watch's list`() = test {
+        setUp()
+        cacheStore.addSparkUncertainSend(HASH, 1, "attempt-0")
+        pair()
+
+        cacheStore.removeSparkUncertainSend(HASH)
+        runCurrent()
+
+        assertEquals(emptyList(), watchGot.sends)
+    }
+
+    @Test
+    fun `the phone publishes its guard documents again once the watch's first status shows it noted the pairing`() =
+        test {
+            setUp()
+            cacheStore.update { it.copy(quickPayLedger = QuickPayLedger(1, "2026-11-28", 250)) }
+
+            // The phone notes the pairing first, so the watch drops what the phone publishes at once.
+            pair()
+
+            val quickPay = LinkPaths.guard(LinkRole.Phone, LinkGuards.QUICKPAY)
+            assertEquals(2, network.sent.count { it.isState && it.path.endsWith(quickPay) })
+            assertEquals(QuickPayDoc("2026-11-28", 250), watchGot.quickPay)
+            assertEquals(emptyList(), watchGot.invoices)
+            assertEquals(emptyList(), watchGot.sends)
+        }
+
+    @Test
+    fun `the watch's invoices, count and open sends are kept for the guards, apart from the phone's own`() = test {
+        setUp()
+        pair()
+        val nowSecs = NOW / 1_000
+        val send = OpenSend("key-0", paymentHash = HASH, expiresAtSecs = nowSecs + 60, startedAtSecs = nowSecs)
+
+        watchLink.publishInvoices(listOf(PeerInvoice(HASH.uppercase(), nowSecs + 3_600)))
+        watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 400))
+        watchLink.publishSends(listOf(send))
+        runCurrent()
+
+        assertTrue(store.hasWatchInvoice(HASH, nowSecs))
+        assertFalse(store.hasWatchInvoice(HASH, nowSecs + 3_600))
+        assertTrue(cacheStore.data.first().sparkOwnInvoices.isEmpty())
+        assertEquals(QuickPayDoc("2026-11-28", 400), store.watchQuickPay())
+        assertEquals(listOf(send), store.watchSends())
+    }
+
+    @Test
+    fun `a send the watch lists again keeps the start it had when it first arrived`() = test {
+        setUp()
+        pair()
+        val nowSecs = NOW / 1_000
+        val send = OpenSend("key-0", paymentHash = HASH, startedAtSecs = nowSecs + 9_000)
+        watchLink.publishSends(listOf(send))
+        runCurrent()
+
+        nowMs += 60_000
+        watchLink.publishSends(listOf(send, OpenSend("key-1", paymentHash = OWN_HASH, startedAtSecs = nowSecs)))
+        runCurrent()
+
+        assertEquals(listOf(nowSecs, nowSecs), store.watchSends().map { it.startedAtSecs })
+    }
+
+    @Test
+    fun `the phone publishes a count of no day before it spent anything under quickpay`() = test {
+        setUp()
+
+        pair()
+
+        assertEquals(QuickPayDoc(LinkGuards.NO_DAY, 0), watchGot.quickPay)
+    }
+
+    @Test
+    fun `a full watch document with endless expiries leaves the phone's own invoices, and the next replaces it`() =
+        test {
+            setUp()
+            val nowSecs = NOW / 1_000
+            cacheStore.addSparkOwnInvoice(OWN_HASH, nowSecs + 3_600, nowSecs)
+            pair()
+            val forged = List(2 * InvoicesDoc.MAX_INVOICES) { PeerInvoice("%064x".format(it), Long.MAX_VALUE) }
+
+            forged.chunked(InvoicesDoc.MAX_INVOICES).forEach { watchLink.publishInvoices(it) }
+            runCurrent()
+
+            val kept = linkData.data.first().watchInvoices
+            assertEquals(InvoicesDoc.MAX_INVOICES, kept.size)
+            assertTrue(kept.values.all { it == nowSecs + LinkGuards.MAX_EXPIRY_AHEAD_SECS })
+            assertEquals(mapOf(OWN_HASH to nowSecs + 3_600), cacheStore.data.first().sparkOwnInvoices)
+            assertTrue(cacheStore.hasSparkOwnInvoice(OWN_HASH, nowSecs))
+
+            watchLink.publishInvoices(listOf(PeerInvoice(HASH, nowSecs + 60)))
+            runCurrent()
+
+            assertEquals(mapOf(HASH to nowSecs + 60), linkData.data.first().watchInvoices)
+            // The watch's hashes are never sent back to it as the phone's.
+            assertEquals(listOf(PeerInvoice(OWN_HASH, nowSecs + 3_600)), watchGot.invoices)
+        }
+
+    @Test
+    fun `unpairing drops the watch's invoices, count and open sends`() = test {
+        setUp()
+        pair()
+        val nowSecs = NOW / 1_000
+        watchLink.publishInvoices(listOf(PeerInvoice(HASH, nowSecs + 3_600)))
+        watchLink.publishQuickPay(QuickPayDoc("2026-11-28", 400))
+        watchLink.publishSends(listOf(OpenSend("key-0", paymentHash = HASH)))
+        runCurrent()
+
+        sut.remove(isErase = false).getOrThrow()
+        runCurrent()
+
+        assertNull(store.load())
+        assertNull(store.watchQuickPay())
+        assertTrue(store.watchSends().isEmpty())
+        assertFalse(store.hasWatchInvoice(HASH, nowSecs))
+        // Only the install id and the note that the watch was paired, which keeps the pair prompt away, are left.
+        val expected = WatchLinkData(
+            installId = linkData.data.first().installId,
+            pairPromptNodeIds = listOf(network.watch.nodeId),
+        )
+        assertEquals(expected, linkData.data.first())
+    }
+
+    @Test
+    fun `what a watch said holds nothing without a pairing, as when its state could not be cleared`() = test {
+        val left = WatchLinkData(
+            watchInvoices = mapOf(HASH to Long.MAX_VALUE),
+            watchQuickPay = QuickPayDoc("2026-11-28", 400),
+            watchSends = listOf(OpenSend("key-0", paymentHash = HASH)),
+        )
+
+        val unpaired = WatchLinkStore(InMemoryDataStore(left))
+
+        assertFalse(unpaired.hasWatchInvoice(HASH, 0))
+        assertNull(unpaired.watchQuickPay())
+        assertTrue(unpaired.watchSends().isEmpty())
+    }
+
+    // endregion
+
     @Test
     fun `the install id is made once and kept`() = test {
         setUp()
@@ -611,4 +877,247 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(Handshake.ID_BYTES, first.size)
         assertTrue(first.contentEquals(store.installId()))
     }
+
+    // region payment handoff
+
+    private fun TestScope.handOff(): MutableList<PayOnWatchResult> {
+        val results = mutableListOf<PayOnWatchResult>()
+        backgroundScope.launch { sut.payOnWatch(INVOICE).collect { results += it } }
+        runCurrent()
+        return results
+    }
+
+    @Test
+    fun `watch changes that cannot be followed end quietly`() = test {
+        nodeChangesFailure = IllegalStateException("listener not registered")
+        setUp()
+
+        assertEquals(emptyList(), sut.watchChanges.toList())
+    }
+
+    @Test
+    fun `the paired watch is reachable only while it is paired and connected`() = test {
+        setUp()
+        assertFalse(sut.isWatchReachable())
+
+        pair()
+        assertTrue(sut.isWatchReachable())
+
+        network.isConnected = false
+        assertFalse(sut.isWatchReachable())
+    }
+
+    @Test
+    fun `a handed-off request reaches the watch and its link opens there`() = test {
+        setUp()
+        pair()
+
+        val results = handOff()
+
+        assertEquals(listOf(PayOnWatchResult.Sent), results)
+        val request = payRequests.single()
+        assertEquals(INVOICE, request.input)
+        assertEquals(LinkPaths.payUri(request.id), network.opened.last())
+    }
+
+    @Test
+    fun `a busy watch is said to be busy, and nothing opens on it`() = test {
+        setUp()
+        pair()
+        payAnswer = PayResult.Busy
+        val opened = network.opened.size
+
+        assertEquals(listOf(PayOnWatchResult.Busy), handOff())
+        assertEquals(opened, network.opened.size)
+    }
+
+    @Test
+    fun `a watch that refuses is said to have refused, and one that is away is not reachable`() = test {
+        setUp()
+        pair()
+        payAnswer = PayResult.Refused
+        val opened = network.opened.size
+        assertEquals(listOf(PayOnWatchResult.Refused), handOff())
+        assertEquals(opened, network.opened.size)
+
+        network.isConnected = false
+        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+    }
+
+    @Test
+    fun `a watch that never answers is not reachable once the wait ends`() = test {
+        setUp()
+        pair()
+        network.intercept = { if (it.path.endsWith(LinkPaths.PAY_RESULT)) null else it.payload }
+
+        val results = handOff()
+        assertTrue(results.isEmpty())
+        testScheduler.advanceTimeBy(11_000)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Unreachable), results)
+    }
+
+    @Test
+    fun `a request the watch dropped later for a send under way turns the line to busy`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay(payRequests.single().id, PayResult.Busy)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent, PayOnWatchResult.Busy), results)
+    }
+
+    @Test
+    fun `a request the watch dropped later where it cannot show it turns the line to refused`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay(payRequests.single().id, PayResult.Refused)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent, PayOnWatchResult.Refused), results)
+    }
+
+    @Test
+    fun `the answer to another request never turns the line`() = test {
+        setUp()
+        pair()
+        val results = handOff()
+
+        watchLink.answerPay("ef".repeat(16), PayResult.Refused)
+        runCurrent()
+
+        assertEquals(listOf(PayOnWatchResult.Sent), results)
+    }
+
+    @Test
+    fun `no request is handed over without a pairing`() = test {
+        setUp()
+
+        assertEquals(listOf(PayOnWatchResult.Unreachable), handOff())
+        assertTrue(payRequests.isEmpty())
+    }
+
+    // endregion
+
+    // region install prompt
+
+    @Test
+    fun `a connected watch without bitkit is found, and the play listing opens on it`() = test {
+        setUp()
+        network.hasWatchApp = false
+
+        val watch = assertNotNull(sut.watchWithoutApp())
+        sut.installOnWatch(watch.id).getOrThrow()
+
+        assertEquals("market://details?id=$APP_ID", network.opened.last())
+    }
+
+    @Test
+    fun `a watch with bitkit, or none, is no watch to install on`() = test {
+        setUp()
+        assertNull(sut.watchWithoutApp())
+
+        network.isConnected = false
+        assertNull(sut.watchWithoutApp())
+        assertTrue(sut.installOnWatch("watch-node").isFailure)
+    }
+
+    // endregion
+
+    // region pair prompt
+
+    @Test
+    fun `a connected watch with bitkit nearby is offered to pair until it was offered once`() = test {
+        setUp()
+
+        val watch = assertNotNull(sut.watchToOfferPairing())
+        assertEquals(network.watch.nodeId, watch.id)
+
+        sut.notePairPrompt(watch.id)
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a watch without bitkit, one reached through the cloud, or none is not offered to pair`() = test {
+        setUp()
+
+        network.hasWatchApp = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.hasWatchApp = true
+        network.isWatchNearby = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.isConnected = false
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `no watch is offered to pair while one is paired, nor once it was unpaired`() = test {
+        setUp()
+        pair()
+
+        assertNull(sut.watchToOfferPairing())
+
+        sut.forget().getOrThrow()
+        runCurrent()
+        assertNull(store.load())
+        assertEquals(listOf(network.watch.nodeId), store.pairPromptNodeIds())
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a pairing for the watch the prompt offered pairs that watch, and no other`() = test {
+        setUp()
+
+        sut.startPairing("another-watch")
+        runCurrent()
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+        sut.cancelPairing()
+
+        assertEquals(WatchPairingStatus.Paired, pair(nodeId = network.watch.nodeId))
+    }
+
+    @Test
+    fun `a pairing that fails leaves the watch to be offered again`() = test {
+        hasWatchWallet = false
+        setUp()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        assertIs<LinkError.PinRequired>(failure(pair(nodeId = network.watch.nodeId)))
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
+    }
+
+    @Test
+    fun `a wiped phone offers the watches again`() = test {
+        setUp()
+        sut.notePairPrompt(network.watch.nodeId)
+
+        sut.clearPairPrompts().getOrThrow()
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
+    }
+
+    @Test
+    fun `only the latest watches offered are remembered`() = test {
+        setUp()
+
+        repeat(WatchLinkStore.PAIR_PROMPTS_KEPT) { sut.notePairPrompt("other-$it") }
+        sut.notePairPrompt("other-0")
+        sut.notePairPrompt(network.watch.nodeId)
+
+        val kept = store.pairPromptNodeIds()
+        assertEquals(WatchLinkStore.PAIR_PROMPTS_KEPT, kept.size)
+        assertEquals(network.watch.nodeId, kept.last())
+        assertTrue("other-0" in kept)
+        assertFalse("other-1" in kept)
+    }
+
+    // endregion
 }

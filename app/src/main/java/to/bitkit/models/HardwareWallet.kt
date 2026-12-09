@@ -27,6 +27,8 @@ data class HwWallet(
     val deviceIds: ImmutableSet<String> = persistentSetOf(id),
     val passphraseProtected: Boolean = false,
     val vendor: HwWalletVendor = HwWalletVendor.TREZOR,
+    /** A watcher has reported this wallet's balance; until then [balanceSats] reads 0 whatever it holds. */
+    val isBalanceLoaded: Boolean = true,
 )
 
 /** Serializable per-device balance snapshot carried by [BalanceState]. */

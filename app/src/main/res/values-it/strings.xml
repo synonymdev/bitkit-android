@@ -917,6 +917,11 @@
     <string name="settings__watch__error_unverified">Non è stato possibile verificare l\'hardware sicuro di questo orologio, quindi il tuo wallet non è stato inviato.</string>
     <string name="settings__watch__error_update">Aggiorna Bitkit sul telefono e sull\'orologio.</string>
     <string name="settings__watch__full_wallet">Questo orologio contiene il tuo wallet completo e può spenderne i fondi.</string>
+    <string name="settings__watch__install_button">Installa</string>
+    <string name="settings__watch__install_on_watch">Installa sull\'orologio</string>
+    <string name="settings__watch__install_opened">Continua sull\'orologio.</string>
+    <string name="settings__watch__install_text">{name} non ha ancora Bitkit. Installalo per pagare dal polso.</string>
+    <string name="settings__watch__install_title">Bitkit sul tuo orologio</string>
     <string name="settings__watch__key_strongbox">Chiavi dell\'orologio verificate in StrongBox.</string>
     <string name="settings__watch__key_tee">Chiavi dell\'orologio verificate nell\'hardware sicuro.</string>
     <string name="settings__watch__key_unverified">Hardware sicuro dell\'orologio non verificato.</string>
@@ -930,10 +935,17 @@
     <string name="settings__watch__pair_confirm">Associa</string>
     <string name="settings__watch__pair_connecting">Apri Bitkit sul tuo orologio.</string>
     <string name="settings__watch__pair_done">Il tuo orologio è associato.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit è sul tuo orologio. Associalo a questo telefono per usare lì il tuo wallet e mantenerne sincronizzate le impostazioni.</string>
+    <string name="settings__watch__pair_prompt_title">Associa il tuo orologio</string>
     <string name="settings__watch__pair_sending">Invio del tuo wallet all\'orologio…</string>
     <string name="settings__watch__pair_sends_wallet">Questo orologio non ha un wallet. L\'associazione gli invia la tua frase di ripristino, quindi conterrà il tuo wallet completo.</string>
     <string name="settings__watch__pair_title">Associa Orologio</string>
     <string name="settings__watch__pair_waiting">Conferma il codice sul tuo orologio.</string>
+    <string name="settings__watch__quickpay">QuickPay sull\'orologio</string>
+    <string name="settings__watch__quickpay_daily_text">L\'orologio paga così fino a ${limit} al giorno. Insieme a questo telefono resta entro il limite giornaliero QuickPay di questo telefono.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay è disattivato su questo telefono, quindi anche sull\'orologio.</string>
+    <string name="settings__watch__quickpay_spent">Speso oggi con QuickPay sull\'orologio: ${spent}</string>
+    <string name="settings__watch__quickpay_text">I pagamenti fino a ${amount} sull\'orologio non richiedono di tenere premuto per pagare. L\'orologio non ha un PIN, quindi tieni basso questo importo.</string>
     <string name="settings__watch__ready">{name} è pronto per l\'associazione.</string>
     <string name="settings__watch__settings_pending">Impostazioni non ancora sull\'orologio.</string>
     <string name="settings__watch__settings_synced">Impostazioni dell\'orologio aggiornate.</string>
@@ -1249,6 +1261,11 @@
     <string name="wallet__send_invoice_expiration">Scadenza invoice</string>
     <string name="wallet__send_max_spending__description">L\'importo massimo spendibile e\' leggermente inferiore a causa di un saldo di riserva richiesto.</string>
     <string name="wallet__send_max_spending__title">Saldo di Riserva</string>
+    <string name="wallet__send_pay_on_watch">Paga sull\'orologio</string>
+    <string name="wallet__send_pay_on_watch_busy">L\'orologio è impegnato con un altro pagamento.</string>
+    <string name="wallet__send_pay_on_watch_refused">L\'orologio non ha potuto accettare questo pagamento.</string>
+    <string name="wallet__send_pay_on_watch_sent">Inviato all\'orologio. Tieni premuto lì per pagare.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">L\'orologio non è raggiungibile.</string>
     <string name="wallet__send_paykit_no_route__description">Questo contatto non ha alcun metodo di pagamento che Bitkit possa usare ora.</string>
     <string name="wallet__send_paykit_no_route__title">Impossibile pagare questo contatto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Un precedente prelievo dal tuo saldo di spesa è ancora in fase di regolamento. Riprova al termine.</string>
@@ -1463,6 +1480,7 @@
     <string name="hardware__paired_label">Etichetta Fondi</string>
     <string name="hardware__paired_text">Bitkit ha trovato fondi sul tuo dispositivo e li ha aggiunti al tuo saldo.</string>
     <string name="hardware__paired_text_empty">Il tuo dispositivo è associato. I fondi che ricevi su di esso appariranno nel tuo saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit sta cercando fondi in questo wallet.</string>
     <string name="hardware__paired_title">Dispositivo Connesso</string>
     <string name="hardware__pairing_text">Inserisci il codice a 6 cifre mostrato sul tuo dispositivo hardware.</string>
     <string name="hardware__pairing_title">Associa Dispositivo</string>
@@ -1476,6 +1494,7 @@
     <string name="hardware__passphrase_paired_header_empty">Passphrase: &lt;accent&gt;wallet associato&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trovato fondi protetti da passphrase e li ha aggiunti al saldo del tuo wallet.</string>
     <string name="hardware__passphrase_paired_text_empty">Nessun fondo trovato per ora con questa passphrase. I fondi che ricevi appariranno nel saldo del tuo wallet.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit sta cercando fondi dietro questa passphrase.</string>
     <string name="hardware__passphrase_sign_text">Inserisci la passphrase di questo wallet affinché il tuo dispositivo hardware possa firmare la transazione.</string>
     <string name="hardware__passphrase_text">Se hai fondi protetti da una passphrase, inseriscila qui sotto per aggiungere anche questi fondi al saldo del tuo wallet.</string>
     <string name="hardware__passphrase_title">Passphrase</string>

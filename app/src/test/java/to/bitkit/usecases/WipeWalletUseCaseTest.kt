@@ -575,6 +575,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(cacheStore).reset()
         inOrder.verify(watchOnlyAccountRepo).clear()
         inOrder.verify(widgetsStore).reset()
+        inOrder.verify(watchLinkRepo).clearPairPrompts()
         inOrder.verify(blocktankRepo).resetState()
         inOrder.verify(activityRepo).resetState()
         inOrder.verify(hwWalletRepo).resetState()

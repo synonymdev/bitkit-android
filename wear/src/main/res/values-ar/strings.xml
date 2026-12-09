@@ -19,9 +19,10 @@
     <string name="home__toggle_unit">تبديل الوحدة</string>
     <string name="nfc__open_settings">فتح إعدادات NFC</string>
     <string name="nfc__service_description">طلب دفع Bitkit</string>
-    <string name="onboarding__from_phone">من الهاتف</string>
     <string name="onboarding__restore">استعادة</string>
+    <string name="onboarding__start_on_phone">ابدأ من الهاتف</string>
     <string name="pair__confirm">متطابقة</string>
+    <string name="pair__connecting">جارٍ الاتصال…</string>
     <string name="pair__done">تم الإقران</string>
     <string name="pair__error_cancelled">تم الإلغاء</string>
     <string name="pair__error_different_wallet">محفظة مختلفة</string>
@@ -29,7 +30,6 @@
     <string name="pair__error_timeout">انتهت المهلة</string>
     <string name="pair__error_unverified">الساعة غير موثّقة</string>
     <string name="pair__error_update">تحديث Bitkit</string>
-    <string name="pair__waiting">ابدأ من الهاتف</string>
     <string name="receive__error">تعذّر إنشاء الفاتورة</string>
     <string name="receive__hidden">رمز QR مخفي</string>
     <string name="receive__new">فاتورة جديدة</string>
@@ -82,7 +82,6 @@
     <string name="send__sent">تم الإرسال</string>
     <string name="send__unknown">تحقق من النشاط</string>
     <string name="send__waiting">في انتظار الشبكة</string>
-    <string name="settings__pair">إقران الهاتف</string>
     <string name="settings__phone">الهاتف</string>
     <string name="settings__phone_settings">إعدادات الهاتف</string>
     <string name="settings__phone_settings_failed">تعذّر الاستيراد</string>

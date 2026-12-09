@@ -74,7 +74,30 @@ class LinkHarness(scope: CoroutineScope) {
     var sentAtErase = emptyList<FakeLinkNetwork.Sent>()
 
     var missedSettings = 0
-    val phoneLink = PhoneLink(network.phone, phoneKeys, phoneStore, onSettingsMissed = { missedSettings++ }) { now }
+
+    /** How often the watch heard that the phone noted the pairing. */
+    var phonePaired = 0
+
+    /** How often the phone heard, from a pairing's first status, that the watch noted it. */
+    var watchPaired = 0
+
+    /** The payment requests the watch was handed, and what it answers to them. */
+    val payRequests = mutableListOf<PayRequestDoc>()
+    var payAnswer: (PayRequestDoc) -> PayResult = { PayResult.Received }
+
+    /** What each side holds of the other's guard documents. */
+    val phonePeer = RecordingPeer()
+    val watchPeer = RecordingPeer()
+
+    val phoneLink = PhoneLink(
+        transport = network.phone,
+        keys = phoneKeys,
+        store = phoneStore,
+        peer = phonePeer,
+        onSettingsMissed = { missedSettings++ },
+        onWatchPaired = { watchPaired++ },
+        nowMs = { now },
+    )
     val watchLink = WatchLink(
         transport = network.watch,
         keys = watchKeys,
@@ -99,6 +122,23 @@ class LinkHarness(scope: CoroutineScope) {
 
             override suspend fun onUnpaired() {
                 unpairs++
+            }
+
+            override suspend fun applyInvoices(invoices: List<PeerInvoice>) = watchPeer.applyInvoices(invoices)
+
+            override suspend fun applyQuickPay(quickPay: QuickPayDoc) = watchPeer.applyQuickPay(quickPay)
+
+            override suspend fun applySends(sends: List<OpenSend>) = watchPeer.applySends(sends)
+
+            override suspend fun clearPeerState() = watchPeer.clearPeerState()
+
+            override fun onPhonePaired() {
+                phonePaired++
+            }
+
+            override suspend fun onPayRequest(request: PayRequestDoc): PayResult {
+                payRequests += request
+                return payAnswer(request)
             }
         },
         info = { WatchInfo("1.0 (1)", isLockSet = true) },
@@ -164,3 +204,28 @@ fun PairingSession.confirmShown(isAuthenticated: Boolean = false) =
     confirm((state.value as PairingState.Code).code, isAuthenticated)
 
 fun statusList(json: String): AttestationStatusList = AttestationStatusList.parse(json.encodeToByteArray())
+
+/** A [PeerStateListener] that keeps the last of each guard document, as an app's store does. */
+class RecordingPeer : PeerStateListener {
+    var invoices: List<PeerInvoice>? = null
+    var quickPay: QuickPayDoc? = null
+    var sends: List<OpenSend>? = null
+    var clears = 0
+
+    /** Makes [clearPeerState] fail, as a store that cannot be written does. */
+    var clearFailure: Throwable? = null
+
+    override suspend fun applyInvoices(invoices: List<PeerInvoice>) = run { this.invoices = invoices }
+
+    override suspend fun applyQuickPay(quickPay: QuickPayDoc) = run { this.quickPay = quickPay }
+
+    override suspend fun applySends(sends: List<OpenSend>) = run { this.sends = sends }
+
+    override suspend fun clearPeerState() {
+        clearFailure?.let { throw it }
+        invoices = null
+        quickPay = null
+        sends = null
+        clears++
+    }
+}

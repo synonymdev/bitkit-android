@@ -47,10 +47,13 @@ import to.bitkit.models.QuickPayRecordPhase
 import to.bitkit.models.USD
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.QuickPayDoc
 import java.io.IOException
 import java.math.BigDecimal
 import java.util.Locale
@@ -116,6 +119,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     }
     private val dataStore = RefundFailingDataStore(InMemoryDataStore(AppCacheData()))
     private val cacheStore = CacheStore(dataStore)
+    private val watchGuards = FakeWatchGuardState()
     private val settingsStore: SettingsStore = mock()
     private val currencyRepo: CurrencyRepo = mock()
     private val lightningRepo: LightningRepo = mock()
@@ -223,6 +227,88 @@ class QuickPayRepoTest : BaseUnitTest() {
             assertEquals(50, settingsData.value.quickPayAmount)
             assertEquals(10, settingsData.value.quickPayDailyLimitMultiplier)
         }
+    }
+
+    @Test
+    fun `turning on or raising the watch's quickpay asks for the pin while payments need it`() = test {
+        stubSettingsUpdate()
+        listOf(pinSettings(isBiometricEnabled = true), pinSettings()).forEach { start ->
+            settingsData.value = start
+            listOf(
+                QuickPayChange.WatchEnabled(true),
+                QuickPayChange.WatchAmount(20),
+                QuickPayChange.WatchDailyLimitMultiplier(10),
+            ).forEach {
+                sut.requestSettingsChange(it).await().getOrThrow()
+                assertEquals(it, assertNotNull(sut.pendingSettingsChange.value).change)
+                sut.cancelSettingsChange()
+            }
+
+            assertEquals(start, settingsData.value)
+        }
+    }
+
+    @Test
+    fun `turning off or lowering the watch's quickpay saves at once`() = test {
+        stubSettingsUpdate()
+        val gated = pinSettings().copy(
+            isWatchQuickPayEnabled = true,
+            watchQuickPayAmount = 20,
+            watchQuickPayDailyLimitMultiplier = 10,
+        )
+        settingsData.value = gated
+
+        sut.requestSettingsChange(QuickPayChange.WatchEnabled(false)).await().getOrThrow()
+        sut.requestSettingsChange(QuickPayChange.WatchAmount(1)).await().getOrThrow()
+        sut.requestSettingsChange(QuickPayChange.WatchDailyLimitMultiplier(1)).await().getOrThrow()
+
+        assertNull(sut.pendingSettingsChange.value)
+        assertEquals(
+            gated.copy(isWatchQuickPayEnabled = false, watchQuickPayAmount = 1, watchQuickPayDailyLimitMultiplier = 1),
+            settingsData.value,
+        )
+    }
+
+    @Test
+    fun `a raise of the watch's quickpay follows the phone's own rule and saves at once without pin for payments`() =
+        test {
+            stubSettingsUpdate()
+            listOf(
+                SettingsData(isPinEnabled = false),
+                SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = false),
+                SettingsData(isPinEnabled = false, isPinForPaymentsEnabled = true),
+            ).forEach { start ->
+                settingsData.value = start
+                // The phone's own switch and the watch's are decided alike.
+                sut.requestSettingsChange(QuickPayChange.Enabled(true)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchEnabled(true)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchAmount(50)).await().getOrThrow()
+                sut.requestSettingsChange(QuickPayChange.WatchDailyLimitMultiplier(50)).await().getOrThrow()
+
+                assertNull(sut.pendingSettingsChange.value)
+                assertEquals(
+                    start.copy(
+                        isQuickPayEnabled = true,
+                        isWatchQuickPayEnabled = true,
+                        watchQuickPayAmount = 50,
+                        watchQuickPayDailyLimitMultiplier = 50,
+                    ),
+                    settingsData.value,
+                )
+            }
+        }
+
+    @Test
+    fun `an authorized watch change saves only that change`() = test {
+        stubSettingsUpdate()
+        settingsData.value = pinSettings()
+        sut.requestSettingsChange(QuickPayChange.WatchEnabled(true)).await().getOrThrow()
+        val check = assertNotNull(sut.pendingSettingsChange.value)
+
+        sut.applyAuthorizedSettingsChange(check).getOrThrow()
+
+        assertNull(sut.pendingSettingsChange.value)
+        assertEquals(pinSettings().copy(isWatchQuickPayEnabled = true), settingsData.value)
     }
 
     @Test
@@ -598,6 +684,58 @@ class QuickPayRepoTest : BaseUnitTest() {
         assertEquals(500L, spentCents())
         assertEquals(1, cacheStore.data.first().quickPayLedger!!.records.size)
     }
+
+    @Test
+    fun `what the paired watch spent today counts against the daily limit, and only the phone's is counted`() =
+        test {
+            watchGuards.quickPay = QuickPayDoc("2026-08-15", 2_000)
+
+            assertNotNull(sut.reserveBound("a", 1000u).getOrThrow())
+            assertNull(sut.reserveBound("b", 1u).getOrThrow())
+            assertFalse(sut.canApply(1u).getOrThrow())
+            assertEquals(500L, spentCents())
+        }
+
+    @Test
+    fun `what the paired watch spent on another day counts for nothing`() = test {
+        watchGuards.quickPay = QuickPayDoc("2026-08-14", 2_500)
+
+        assertTrue(sut.canApply(1000u).getOrThrow())
+        assertNotNull(sut.reserveBound("a", 1000u).getOrThrow())
+    }
+
+    @Test
+    fun `a day that turns between reading the watch's count and counting counts nothing`() = test {
+        val store = QuickPaySpendStore(cacheStore, clock) {
+            clock.instant = Instant.parse("2026-08-16T12:00:00Z")
+            0
+        }
+
+        assertNull(store.reserve("a", amountCents = 100, capCents = 1_000))
+        assertNull(cacheStore.data.first().quickPayLedger?.records?.singleOrNull())
+
+        assertNotNull(store.reserve("a", amountCents = 100, capCents = 1_000))
+    }
+
+    @Test
+    fun `a watch count that cannot be read lets nothing skip the swipe`() = test {
+        watchGuards.failure = IllegalStateException("disk")
+
+        assertFalse(sut.canApply(1u).getOrThrow())
+        assertNull(sut.reserveBound("a", 1u).getOrThrow())
+    }
+
+    @Test
+    fun `a paired watch whose count has not arrived lets nothing skip the swipe, until its first count does`() =
+        test {
+            watchGuards.isPaired = true
+
+            assertFalse(sut.canApply(1u).getOrThrow())
+            assertNull(sut.reserveBound("a", 1u).getOrThrow())
+
+            watchGuards.quickPay = QuickPayDoc(LinkGuards.NO_DAY, 0)
+            assertTrue(sut.canApply(1u).getOrThrow())
+        }
 
     @Test
     fun `canApply is true under threshold and cap`() = test {
@@ -2217,6 +2355,7 @@ class QuickPayRepoTest : BaseUnitTest() {
             paymentLookup = paymentLookup,
             ioDispatcher = testDispatcher,
             clock = clock,
+            watchGuards = watchGuards,
         )
     }
 

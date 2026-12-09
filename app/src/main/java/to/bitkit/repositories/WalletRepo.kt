@@ -266,11 +266,13 @@ class WalletRepo @Inject constructor(
                     val paymentHash = cacheData.bolt11PaymentHash.ifEmpty {
                         cacheData.bolt11.takeIf { it.isNotEmpty() }?.let { invoiceParser.parse(it) }.orEmpty()
                     }
+                    val isBolt11OnSpark = isSparkInvoice(cacheData.bolt11, paymentHash)
                     _walletState.update {
                         it.copy(
                             onchainAddress = cacheData.onchainAddress,
                             bolt11 = cacheData.bolt11,
                             bolt11PaymentHash = paymentHash,
+                            isBolt11OnSpark = isBolt11OnSpark,
                             bip21 = cacheData.bip21,
                         )
                     }
@@ -718,7 +720,7 @@ class WalletRepo @Inject constructor(
         while (true) {
             val state = _walletState.value
             if (state.bolt11 != settledBolt11) return false
-            val invalidated = state.copy(bolt11 = "", bolt11PaymentHash = "", bip21 = "")
+            val invalidated = state.copy(bolt11 = "", bolt11PaymentHash = "", isBolt11OnSpark = false, bip21 = "")
             if (_walletState.compareAndSet(state, invalidated)) return true
         }
     }
@@ -914,7 +916,9 @@ class WalletRepo @Inject constructor(
     suspend fun refreshReceiveAddressAfterTypeChange(): Result<Unit> = updateReceiveState {
         runSuspendCatching {
             cacheStore.update { it.resetBip21() }
-            _walletState.update { it.copy(onchainAddress = "", bolt11 = "", bolt11PaymentHash = "", bip21 = "") }
+            _walletState.update {
+                it.copy(onchainAddress = "", bolt11 = "", bolt11PaymentHash = "", isBolt11OnSpark = false, bip21 = "")
+            }
             newAddress().getOrThrow()
             updateBip21InvoiceLocked().getOrThrow()
             Unit
@@ -1010,10 +1014,20 @@ class WalletRepo @Inject constructor(
         }
         cacheStore.update { it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash, bip21 = bip21) }
         committedReceiveBip21 = bip21
+        val isBolt11OnSpark = isSparkInvoice(bolt11, paymentHash)
         _walletState.update {
-            it.copy(bolt11 = bolt11, bolt11PaymentHash = paymentHash, bip21 = bip21, hasReceiveInvoiceError = false)
+            it.copy(
+                bolt11 = bolt11,
+                bolt11PaymentHash = paymentHash,
+                isBolt11OnSpark = isBolt11OnSpark,
+                bip21 = bip21,
+                hasReceiveInvoiceError = false,
+            )
         }
     }
+
+    private suspend fun isSparkInvoice(bolt11: String, paymentHash: String): Boolean =
+        bolt11.isNotEmpty() && sparkRepo.madeInvoice(bolt11, paymentHash)
 
     suspend fun setBip21(bip21: String) = updateReceiveState(trackPending = false) { setBip21Locked(bip21) }
 
@@ -1234,6 +1248,8 @@ data class WalletState(
     val onchainAddress: String = "",
     val bolt11: String = "",
     val bolt11PaymentHash: String = "",
+    /** Whether Spark made [bolt11], so it can be paid while the node isn't running. */
+    val isBolt11OnSpark: Boolean = false,
     val bip21: String = "",
     val hasReceiveInvoiceError: Boolean = false,
     val isReceiveInvoiceUpdating: Boolean = false,

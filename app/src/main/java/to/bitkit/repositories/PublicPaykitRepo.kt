@@ -566,7 +566,9 @@ class PublicPaykitRepo @Inject constructor(
         val includeLightning = isLightningPaymentOptionEnabled(settings)
         val includeOnchain = isOnchainPaymentOptionEnabled(settings)
 
-        if (refresh) {
+        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address,
+        // whose balance check needs it, or a Lightning invoice Spark can't make.
+        if (refresh && (includeOnchain || includeLightning && !lightningRepo.canReceiveWithSpark())) {
             lightningRepo.executeWhenNodeRunning(
                 operationName = "sync public Paykit endpoints",
             ) {

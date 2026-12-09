@@ -36,6 +36,7 @@ import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchGuardState
 import to.bitkit.data.requiresPaymentAuth
 import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.callbackAmountMsats
@@ -52,6 +53,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.asNodeException
 import to.bitkit.utils.isStoppedAtSubmission
+import to.bitkit.wearlink.LinkGuards
 import java.io.IOException
 import java.math.BigDecimal
 import java.util.UUID
@@ -71,12 +73,14 @@ class QuickPayRepo @Inject constructor(
     private val paymentLookup: QuickPayPaymentLookup,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
     clock: Clock,
+    private val watchGuards: WatchGuardState,
 ) {
     companion object {
         private const val TAG = "QuickPayRepo"
     }
 
-    private val spend = QuickPaySpendStore(cacheStore, clock)
+    /** The daily limit is the wallet's: what a paired watch spent under QuickPay on the phone's day counts too. */
+    private val spend = QuickPaySpendStore(cacheStore, clock) { day -> watchCents(day) }
     private val scope = appScope(ioDispatcher, TAG)
     private val mutex = Mutex()
     private val opsByKey = mutableMapOf<String, InFlightOp>()
@@ -985,6 +989,15 @@ class QuickPayRepo @Inject constructor(
         return notified
     }
 
+    /**
+     * What the paired watch spent on [day]; a count that cannot be read, or that a paired watch has not sent yet,
+     * fills the day, so the user swipes.
+     */
+    private suspend fun watchCents(day: String): Long = runSuspendCatching {
+        LinkGuards.pairedPeerCents(watchGuards.isWatchPaired(), watchGuards.watchQuickPay(), day)
+    }.onFailure { Logger.warn("Failed to read the watch's QuickPay count", it, context = TAG) }
+        .getOrDefault(LinkGuards.MAX_CENTS)
+
     private suspend fun readSettings(): SettingsData? = runSuspendCatching { settingsStore.data.first() }
         .onFailure { Logger.warn("Failed to read QuickPay settings", it, context = TAG) }
         .getOrNull()
@@ -1092,7 +1105,10 @@ class QuickPayAuthorization(
     val useBiometrics: Boolean,
 )
 
-/** One QuickPay setting the user asked to change, with its new value. */
+/**
+ * One QuickPay setting the user asked to change, with its new value: the phone's own QuickPay or the watch's. Both
+ * follow one rule: a raise asks for the PIN or biometric check while payments need the PIN.
+ */
 sealed interface QuickPayChange {
     fun isRaise(settings: SettingsData): Boolean
     fun applyTo(settings: SettingsData): SettingsData
@@ -1110,6 +1126,21 @@ sealed interface QuickPayChange {
     data class DailyLimitMultiplier(val value: Int) : QuickPayChange {
         override fun isRaise(settings: SettingsData) = value > settings.quickPayDailyLimitMultiplier
         override fun applyTo(settings: SettingsData) = settings.copy(quickPayDailyLimitMultiplier = value)
+    }
+
+    data class WatchEnabled(val value: Boolean) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value && !settings.isWatchQuickPayEnabled
+        override fun applyTo(settings: SettingsData) = settings.copy(isWatchQuickPayEnabled = value)
+    }
+
+    data class WatchAmount(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayAmount
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayAmount = value)
+    }
+
+    data class WatchDailyLimitMultiplier(val value: Int) : QuickPayChange {
+        override fun isRaise(settings: SettingsData) = value > settings.watchQuickPayDailyLimitMultiplier
+        override fun applyTo(settings: SettingsData) = settings.copy(watchQuickPayDailyLimitMultiplier = value)
     }
 }
 

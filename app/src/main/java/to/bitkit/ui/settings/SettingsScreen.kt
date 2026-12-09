@@ -184,7 +184,7 @@ fun SettingsScreen(
                     }
                 }
                 SettingsEvent.HardwareWalletsClick -> navController.navigateTo(Routes.HardwareWalletsSettings)
-                SettingsEvent.WatchClick -> app.showSheet(Sheet.Watch)
+                SettingsEvent.WatchClick -> app.showSheet(Sheet.Watch())
                 SettingsEvent.BackupWalletClick -> app.showSheet(Sheet.Backup())
                 SettingsEvent.DataBackupsClick -> navController.navigateTo(Routes.BackupSettings)
                 SettingsEvent.ResetWalletClick ->

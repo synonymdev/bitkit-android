@@ -6,6 +6,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.wear.data.FakeOwnInvoiceStore
+import to.bitkit.wear.data.FakePeerGuardStore
 import to.bitkit.wear.services.SparkFixtures.IDENTITY
 import to.bitkit.wear.services.SparkFixtures.OTHER_IDENTITY
 import to.bitkit.wear.services.SparkFixtures.PAYMENT_HASH
@@ -15,6 +16,7 @@ import to.bitkit.wear.services.SparkFixtures.SPARK_ADDRESS_HINT
 import to.bitkit.wear.services.SparkFixtures.hint
 import to.bitkit.wear.services.SparkFixtures.invoiceInput
 import to.bitkit.wear.services.SparkFixtures.sparkAddressInput
+import to.bitkit.wearlink.PeerInvoice
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -22,7 +24,8 @@ import kotlin.test.assertTrue
 class SelfSendGuardTest {
     private val sparkService = mock<WatchSparkService>()
     private val store = FakeOwnInvoiceStore()
-    private val sut = WalletSelfSendGuard(sparkService, store)
+    private val phone = FakePeerGuardStore()
+    private val sut = WalletSelfSendGuard(sparkService, store, phone)
 
     @Test
     fun `a spark address of this wallet's identity is its own, in either case`() = runTest {
@@ -89,5 +92,23 @@ class SelfSendGuardTest {
 
         assertFailsWith<SparkError.NotConnected> { sut.isOwn(invoiceInput()) }
         assertFailsWith<SparkError.NotConnected> { sut.isOwn(sparkAddressInput()) }
+    }
+
+    @Test
+    fun `an invoice the paired phone created is its own`() = runTest {
+        whenever(sparkService.identityPubkey()).thenReturn(IDENTITY)
+        phone.invoices = listOf(PeerInvoice(PAYMENT_HASH.uppercase(), Long.MAX_VALUE))
+
+        assertTrue(sut.isOwn(invoiceInput()))
+    }
+
+    @Test
+    fun `a phone set that cannot be read refuses nothing more than an unpaired watch`() = runTest {
+        whenever(sparkService.identityPubkey()).thenReturn(IDENTITY)
+        phone.failure = IllegalStateException("disk")
+
+        assertFalse(sut.isOwn(invoiceInput()))
+        store.add(PAYMENT_HASH, ULong.MAX_VALUE)
+        assertTrue(sut.isOwn(invoiceInput()))
     }
 }

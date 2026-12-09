@@ -920,6 +920,11 @@
     <string name="settings__watch__error_unverified">Bezpečný hardware těchto hodinek se nepodařilo ověřit, proto vaše peněženka nebyla odeslána.</string>
     <string name="settings__watch__error_update">Aktualizujte Bitkit v telefonu i v hodinkách.</string>
     <string name="settings__watch__full_wallet">Tyto hodinky obsahují vaši celou peněženku a mohou z ní utrácet.</string>
+    <string name="settings__watch__install_button">Instalovat</string>
+    <string name="settings__watch__install_on_watch">Instalovat na hodinky</string>
+    <string name="settings__watch__install_opened">Pokračujte na hodinkách.</string>
+    <string name="settings__watch__install_text">{name} zatím nemá Bitkit. Nainstalujte ho a plaťte ze zápěstí.</string>
+    <string name="settings__watch__install_title">Bitkit na vašich hodinkách</string>
     <string name="settings__watch__key_strongbox">Klíče hodinek ověřeny ve StrongBox.</string>
     <string name="settings__watch__key_tee">Klíče hodinek ověřeny v bezpečném hardwaru.</string>
     <string name="settings__watch__key_unverified">Bezpečný hardware hodinek nebyl ověřen.</string>
@@ -933,10 +938,17 @@
     <string name="settings__watch__pair_confirm">Spárovat</string>
     <string name="settings__watch__pair_connecting">Otevřete Bitkit v hodinkách.</string>
     <string name="settings__watch__pair_done">Hodinky jsou spárovány.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit je na vašich hodinkách. Spárujte je s tímto telefonem, abyste na nich mohli používat peněženku a mít nastavení synchronizované.</string>
+    <string name="settings__watch__pair_prompt_title">Spárujte hodinky</string>
     <string name="settings__watch__pair_sending">Odesílání peněženky do hodinek…</string>
     <string name="settings__watch__pair_sends_wallet">Tyto hodinky nemají peněženku. Spárováním se do nich odešle vaše fráze pro obnovení, takže budou obsahovat vaši celou peněženku.</string>
     <string name="settings__watch__pair_title">Spárovat hodinky</string>
     <string name="settings__watch__pair_waiting">Potvrďte kód na hodinkách.</string>
+    <string name="settings__watch__quickpay">QuickPay na hodinkách</string>
+    <string name="settings__watch__quickpay_daily_text">Hodinky takto zaplatí až ${limit} denně. Spolu s tímto telefonem zůstávají v denním limitu QuickPay tohoto telefonu.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay je na tomto telefonu vypnutý, takže i na hodinkách.</string>
+    <string name="settings__watch__quickpay_spent">Dnes utraceno přes QuickPay na hodinkách: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Platby do ${amount} na hodinkách nevyžadují podržení. Hodinky nemají PIN, proto nechte částku nízkou.</string>
     <string name="settings__watch__ready">Zařízení {name} je připraveno ke spárování.</string>
     <string name="settings__watch__settings_pending">Nastavení zatím není v hodinkách.</string>
     <string name="settings__watch__settings_synced">Nastavení hodinek je aktuální.</string>
@@ -1251,6 +1263,11 @@
     <string name="wallet__send_invoice_expiration">Expirace faktury</string>
     <string name="wallet__send_max_spending__description">Maximální částka, kterou lze utratit, je o něco nižší kvůli požadovanému zůstatku rezervy.</string>
     <string name="wallet__send_max_spending__title">Zůstatek rezervy</string>
+    <string name="wallet__send_pay_on_watch">Zaplatit na hodinkách</string>
+    <string name="wallet__send_pay_on_watch_busy">Hodinky zpracovávají jinou platbu.</string>
+    <string name="wallet__send_pay_on_watch_refused">Hodinky tuto platbu nemohly přijmout.</string>
+    <string name="wallet__send_pay_on_watch_sent">Odesláno do hodinek. Podržením na nich zaplatíte.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Hodinky nejsou dostupné.</string>
     <string name="wallet__send_paykit_no_route__description">Tento kontakt nemá žádnou platební metodu, kterou by Bitkit mohl nyní použít.</string>
     <string name="wallet__send_paykit_no_route__title">Tomuto kontaktu nelze zaplatit</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Dřívější výběr z vašeho zůstatku pro výdaje se stále vypořádává. Zkuste to znovu, až se dokončí.</string>
@@ -1468,6 +1485,7 @@
     <string name="hardware__paired_label">Označit prostředky</string>
     <string name="hardware__paired_text">Bitkit našel na vašem zařízení prostředky a přidal je k vašemu zůstatku.</string>
     <string name="hardware__paired_text_empty">Vaše zařízení je spárováno. Prostředky, které na něj přijmete, se zobrazí ve vašem zůstatku.</string>
+    <string name="hardware__paired_text_loading">Bitkit zjišťuje, zda jsou v této peněžence prostředky.</string>
     <string name="hardware__paired_title">Zařízení připojeno</string>
     <string name="hardware__pairing_text">Zadejte 6místný kód zobrazený na vašem hardwarovém zařízení.</string>
     <string name="hardware__pairing_title">Spárovat zařízení</string>
@@ -1480,6 +1498,7 @@
     <string name="hardware__passphrase_paired_header_empty">Spárována &lt;accent&gt;peněženka s přístupovou frází&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit našel prostředky chráněné přístupovou frází a přidal je k zůstatku vaší peněženky.</string>
     <string name="hardware__passphrase_paired_text_empty">S touto přístupovou frází zatím nebyly nalezeny žádné prostředky. Prostředky, které na ni přijmete, se zobrazí v zůstatku vaší peněženky.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit zjišťuje, zda jsou za touto přístupovou frází prostředky.</string>
     <string name="hardware__passphrase_sign_text">Zadejte přístupovou frázi této peněženky, aby hardwarové zařízení mohlo podepsat transakci.</string>
     <string name="hardware__passphrase_text">Pokud máte prostředky chráněné přístupovou frází, zadejte ji níže a přidejte i tyto prostředky k zůstatku peněženky.</string>
     <string name="hardware__passphrase_verify_address_text">Zadejte přístupovou frázi této peněženky, aby hardwarové zařízení mohlo zobrazit adresu pro příjem k ověření.</string>

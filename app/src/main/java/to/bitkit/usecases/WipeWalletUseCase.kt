@@ -163,6 +163,7 @@ class WipeWalletUseCase @Inject constructor(
         cacheStore.reset()
         watchOnlyAccountRepo.clear()
         widgetsStore.reset()
+        step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }
         blocktankRepo.resetState()
         activityRepo.resetState()
         hwWalletRepo.resetState()

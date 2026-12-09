@@ -287,6 +287,7 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -414,6 +415,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val watchPairSheet = mock<WatchPairTimedSheet> {
+        on { type } doReturn TimedSheetType.WATCH_PAIR
+        on { priority } doReturn TimedSheetType.WATCH_PAIR.priority
+        on { watchChanges() } doReturn watchChanges
+        onBlocking { shouldShow() } doReturn false
+    }
     private fun presentTimedSheet(type: TimedSheetType): Boolean {
         val method = AppViewModel::class.java.getDeclaredMethod("tryShowTimedSheet", TimedSheetType::class.java)
         method.isAccessible = true
@@ -1170,6 +1178,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         usdtPreferences = usdtPreferences,
         highBalanceSheet = mock { on { type } doReturn TimedSheetType.HIGH_BALANCE },
+        watchPairSheet = watchPairSheet,
+        watchInstallSheet = mock { on { type } doReturn TimedSheetType.WATCH_INSTALL },
         formatMoneyValue = formatMoneyValue,
         widgetsRepo = widgetsRepo,
         wakeRepo = wakeRepo,
@@ -15031,6 +15041,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertTrue(sut.isAuthenticated.value)
         assertEquals(Sheet.TimedSheet(TimedSheetType.BACKUP), sut.currentSheet.value)
         verify(backupSheet).onShown()
+    }
+
+    @Test
+    fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
+        clearInvocations(timedSheetManager)
+
+        watchChanges.emit(Unit)
+        runCurrent()
+
+        verify(timedSheetManager).reevaluate()
+    }
+
+    @Test
+    fun `pair on the prompt opens the watch sheet on the watch it offered`() = test {
+        whenever(watchPairSheet.takeOfferedNodeId()).thenReturn("node")
+
+        sut.pairPromptedWatch()
+
+        assertEquals(Sheet.Watch(pairNodeId = "node"), sut.currentSheet.value)
     }
 
     @Test

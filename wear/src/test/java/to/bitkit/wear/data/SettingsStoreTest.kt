@@ -12,6 +12,7 @@ import to.bitkit.wear.models.BitcoinDisplayUnit
 import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
+import to.bitkit.wear.models.WatchQuickPayLimits
 import to.bitkit.wear.security.FakeDeviceLock
 import to.bitkit.wear.security.FakeSeedKey
 import to.bitkit.wear.security.KeystoreSeedStore
@@ -31,7 +32,12 @@ import kotlin.test.assertTrue
  */
 class SettingsStoreTest : BaseUnitTest() {
     private companion object {
-        val QUICK_PAY = QuickPayLimits(isEnabled = true, amountUsd = 10, dailyMultiplier = 3)
+        val QUICK_PAY = QuickPayLimits(
+            isEnabled = true,
+            amountUsd = 10,
+            dailyMultiplier = 3,
+            watch = WatchQuickPayLimits(isEnabled = true, amountUsd = 1, dailyMultiplier = 5),
+        )
         val PHONE_SETTINGS = PhoneSettings(PrimaryDisplay.FIAT, BitcoinDisplayUnit.CLASSIC, "EUR", QUICK_PAY)
     }
 
@@ -136,6 +142,21 @@ class SettingsStoreTest : BaseUnitTest() {
         assertEquals("EUR", settings.selectedCurrency)
         assertNull(settings.quickPay)
         assertEquals(6_000L, settings.phoneSyncedAtMs)
+        close()
+    }
+
+    @Test
+    fun `settings without the watch's own quickpay turn it off, the phone's stays`() = test {
+        val sut = open()
+        sut.applyBackupSettings(PHONE_SETTINGS, syncedAtMs = 5_000L, createdAtMs = null)
+
+        sut.applyBackupSettings(
+            PHONE_SETTINGS.copy(quickPay = QUICK_PAY.copy(watch = null)),
+            syncedAtMs = 6_000L,
+            createdAtMs = null,
+        )
+
+        assertEquals(QUICK_PAY.copy(watch = null), sut.data.first().quickPay)
         close()
     }
 

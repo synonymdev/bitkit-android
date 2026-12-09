@@ -1,7 +1,9 @@
 package to.bitkit.ui.sheets
 
+import com.synonym.bitkitcore.LnurlWithdrawData
 import org.junit.Test
 import to.bitkit.repositories.SparkState
+import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
@@ -99,6 +101,35 @@ class SendSheetSyncOverlayTest {
         assertEquals(100_000uL, lightningAmountLimit(100_000u, 40_000u, hasUsableChannels = true))
         assertEquals(100_000uL, lightningAmountLimit(100_000u, null, hasUsableChannels = true))
     }
+
+    @Test
+    fun `a withdrawal spark receives skips the wait for the node`() {
+        val variable = withdraw(minWithdrawable = 1_000uL, maxWithdrawable = 50_000uL)
+        val fixedSubSat = withdraw(minWithdrawable = 222_538uL, maxWithdrawable = 222_538uL)
+
+        val fixedWholeSat = withdraw(minWithdrawable = 222_000uL, maxWithdrawable = 222_000uL)
+
+        assertTrue(sparkTakesWithdraw(variable, funded, isNodeRunning = false))
+        assertTrue(sparkTakesWithdraw(fixedWholeSat, funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(fixedSubSat, funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(withdraw(0uL, 500uL), funded, isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(variable, funded.copy(isReady = false), isNodeRunning = false))
+        assertFalse(sparkTakesWithdraw(null, funded, isNodeRunning = false))
+        // A running node's channels may take it, so the sheet keeps its usual wait
+        assertFalse(sparkTakesWithdraw(variable, funded, isNodeRunning = true))
+    }
+
+    private fun withdraw(minWithdrawable: ULong, maxWithdrawable: ULong) = LnurlParams.LnurlWithdraw(
+        LnurlWithdrawData(
+            uri = "lnurl",
+            callback = "callback",
+            k1 = "k1",
+            defaultDescription = "desc",
+            minWithdrawable = minWithdrawable,
+            maxWithdrawable = maxWithdrawable,
+            tag = "withdraw",
+        )
+    )
 
     private fun polls(running: Boolean, overlay: Boolean, any: Boolean, usable: Boolean, submitted: Boolean = false) =
         pollsChannels(
