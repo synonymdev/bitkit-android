@@ -180,6 +180,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
@@ -3831,7 +3832,10 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
-        val scanResult = runCatching { coreService.decode(input.removeLightningSchemes()) }
+        val scanResult = runCatching {
+            check(!isRefusedScan(input)) { "Refused address-less request" }
+            coreService.decode(input.removeLightningSchemes())
+        }
 
         if (scanResult.isFailure) {
             showAddressValidationError(
@@ -6078,7 +6082,10 @@ class AppViewModel @Inject constructor(
             }
         }
 
-        val scan = runSuspendCatching { coreService.decode(input) }
+        val scan = runSuspendCatching {
+            check(!isRefusedScan(input)) { "Refused address-less request" }
+            coreService.decode(input)
+        }
             .onFailure {
                 if (isPaymentRequest) {
                     Logger.error("Failed to decode incoming Paykit payment request target", context = TAG)
