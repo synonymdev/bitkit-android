@@ -48,6 +48,9 @@
       (testTag "HardwareSendOpenTrezorConnect")
     </action>
     <action>
+      Verify by screenshot that the sign screen shows the angled Trezor illustration (blank black screen, no logo text on it)
+    </action>
+    <action>
       Tap "Open Trezor Connect" and approve every transaction prompt shown by the Bridge emulator
     </action>
     <action>

@@ -180,13 +180,9 @@ import to.bitkit.ui.screens.wallets.usdt.UsdtDepositsScreen
 import to.bitkit.ui.screens.wallets.usdt.UsdtWalletScreen
 import to.bitkit.ui.screens.widgets.WidgetsIntroScreen
 import to.bitkit.ui.settings.BackupSettingsScreen
-import to.bitkit.ui.settings.BlocktankRegtestScreen
-import to.bitkit.ui.settings.CJitDetailScreen
-import to.bitkit.ui.settings.ChannelOrdersScreen
 import to.bitkit.ui.settings.LanguageSettingsScreen
 import to.bitkit.ui.settings.LogDetailScreen
 import to.bitkit.ui.settings.LogsScreen
-import to.bitkit.ui.settings.OrderDetailScreen
 import to.bitkit.ui.settings.SettingsScreen
 import to.bitkit.ui.settings.advanced.AddressTypePreferenceScreen
 import to.bitkit.ui.settings.advanced.AddressViewerScreen
@@ -246,6 +242,7 @@ import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.watch.WatchSheet
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.AutoReadClipboardHandler
 import to.bitkit.ui.utils.RequestNotificationPermissions
@@ -340,7 +337,6 @@ fun ContentView(
                     appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
                     appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
                     currencyViewModel.triggerRefresh()
-                    blocktankViewModel.refreshOrders()
                     appViewModel.checkAdoptedPubkySource()
                     appViewModel.refreshPrivatePaykitEndpoints()
                     appViewModel.startPaykitPaymentRequestPolling()
@@ -723,6 +719,7 @@ fun ContentView(
                         }
                         is Sheet.LnurlAuth -> LnurlAuthSheet(sheet, appViewModel)
                         Sheet.ForceTransfer -> ForceTransferSheet(appViewModel, transferViewModel)
+                        Sheet.Watch -> WatchSheet(appViewModel)
                         Sheet.ConnectionClosed -> ConnectionClosedSheet(
                             onDismiss = { appViewModel.hideSheet() },
                         )
@@ -1069,9 +1066,6 @@ private fun RootNavHost(
         localCurrencySettings(currencyViewModel, navController)
         backupSettings(navController)
         resetAndRestoreSettings(navController)
-        channelOrdersSettings(navController)
-        orderDetailSettings(navController)
-        cjitDetailSettings(navController)
         lightningConnections(
             navController,
             walletViewModel,
@@ -1555,9 +1549,6 @@ private fun NavGraphBuilder.settings(
     deepLinkableComposable<Routes.FeeSettings> {
         FeeSettingsScreen(navController)
     }
-    deepLinkableComposable<Routes.RegtestSettings> {
-        BlocktankRegtestScreen(navController)
-    }
     deepLinkableComposable<Routes.LanguageSettings> {
         LanguageSettingsScreen(
             onBackClick = { navController.popBackStack() },
@@ -2017,40 +2008,6 @@ private fun NavGraphBuilder.resetAndRestoreSettings(
     }
 }
 
-private fun NavGraphBuilder.channelOrdersSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.ChannelOrdersSettings> {
-        ChannelOrdersScreen(
-            onBackClick = { navController.popBackStack() },
-            onOrderItemClick = { navController.navigateToOrderDetail(it) },
-            onCjitItemClick = { navController.navigateToCjitDetail(it) },
-        )
-    }
-}
-
-private fun NavGraphBuilder.orderDetailSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.OrderDetail> {
-        OrderDetailScreen(
-            orderItem = it.toRoute(),
-            onBackClick = { navController.popBackStack() },
-        )
-    }
-}
-
-private fun NavGraphBuilder.cjitDetailSettings(
-    navController: NavHostController,
-) {
-    deepLinkableComposable<Routes.CjitDetail> {
-        CJitDetailScreen(
-            cjitItem = it.toRoute(),
-            onBackClick = { navController.popBackStack() },
-        )
-    }
-}
-
 private fun NavGraphBuilder.lightningConnections(
     navController: NavHostController,
     walletViewModel: WalletViewModel,
@@ -2417,10 +2374,6 @@ fun NavController.navigateToLocalCurrencySettings() = navigateTo(Routes.LocalCur
 
 fun NavController.navigateToBackupSettings() = navigateTo(Routes.BackupSettings)
 
-fun NavController.navigateToOrderDetail(id: String) = navigateTo(Routes.OrderDetail(id))
-
-fun NavController.navigateToCjitDetail(id: String) = navigateTo(Routes.CjitDetail(id))
-
 fun NavController.navigateToDevSettings() = navigateTo(Routes.DevSettings)
 
 fun NavController.navigateToTransferSavingsIntro() = navigateTo(Routes.SavingsIntro)
@@ -2623,19 +2576,10 @@ sealed interface Routes {
     data object ResetAndRestoreSettings : Routes.DeepLinkable
 
     @Serializable
-    data object ChannelOrdersSettings : Routes.DeepLinkable
-
-    @Serializable
     data object Logs : Routes.DeepLinkable
 
     @Serializable
     data class LogDetail(val fileName: String) : Routes.DeepLinkable
-
-    @Serializable
-    data class OrderDetail(val id: String) : Routes.DeepLinkable
-
-    @Serializable
-    data class CjitDetail(val id: String) : Routes.DeepLinkable
 
     @Serializable
     data object ConnectionsNav : Routes.DeepLinkable
@@ -2690,9 +2634,6 @@ sealed interface Routes {
 
     @Serializable
     data object FeeSettings : Routes.DeepLinkable
-
-    @Serializable
-    data object RegtestSettings : Routes.DeepLinkable
 
     @Serializable
     data object TransferRoot : Routes.DeepLinkable

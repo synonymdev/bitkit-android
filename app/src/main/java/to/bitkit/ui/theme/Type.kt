@@ -46,6 +46,9 @@ val Typography by lazy {
 }
 
 object AppTextStyles {
+    /** Inter draws an x between digits as ×: addresses turn it off so they show the characters they hold. */
+    const val NO_CONTEXTUAL_ALTERNATES = "calt 0"
+
     val Display = TextStyle(
         fontWeight = FontWeight.Black,
         fontSize = 44.sp,

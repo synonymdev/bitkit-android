@@ -1,0 +1,494 @@
+package to.bitkit.ui.sheets.watch
+
+import androidx.activity.compose.BackHandler
+import androidx.annotation.DrawableRes
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.tooling.preview.Preview
+import androidx.compose.ui.unit.dp
+import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import to.bitkit.R
+import to.bitkit.ui.components.AuthCheckView
+import to.bitkit.ui.components.BodyM
+import to.bitkit.ui.components.BodyMSB
+import to.bitkit.ui.components.BottomSheetPreview
+import to.bitkit.ui.components.Display
+import to.bitkit.ui.components.PrimaryButton
+import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.SheetSize
+import to.bitkit.ui.components.Title
+import to.bitkit.ui.components.VerticalSpacer
+import to.bitkit.ui.scaffold.AppAlertDialog
+import to.bitkit.ui.scaffold.SheetTopBar
+import to.bitkit.ui.settingsViewModel
+import to.bitkit.ui.shared.modifiers.sheetHeight
+import to.bitkit.ui.shared.util.gradientBackground
+import to.bitkit.ui.theme.AppThemeSurface
+import to.bitkit.ui.theme.Colors
+import to.bitkit.viewmodels.AppViewModel
+import to.bitkit.wearlink.KeyLevel
+import kotlin.time.Duration.Companion.seconds
+
+/** How often the sheet looks for a connected watch while it has none to pair. */
+private val REFRESH_INTERVAL = 3.seconds
+
+/**
+ * Everything about the Wear OS watch in one sheet, opened from Settings › General › Watch. It shows the connected
+ * watch with Pair, or what is missing; then the pairing: one code on both screens, the app's PIN or biometric check
+ * when confirming sends the watch this phone's wallet, the transfer, and its end; and for a paired watch its state
+ * with Unpair and Erase. A phone without a PIN sends no wallet: that pairing ends on a line that says to set one.
+ * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way.
+ */
+@Composable
+fun WatchSheet(
+    app: AppViewModel,
+    viewModel: WatchSheetViewModel = hiltViewModel(),
+) {
+    val settings = settingsViewModel ?: return
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
+
+    LaunchedEffect(viewModel) { viewModel.onSheetOpen() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(viewModel, isWaitingForWatch, lifecycleOwner) {
+        if (!isWaitingForWatch) return@LaunchedEffect
+        // Only while the app shows: nothing looks for a watch from the background.
+        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(REFRESH_INTERVAL)
+                viewModel.refresh()
+            }
+        }
+    }
+    DisposableEffect(viewModel) {
+        onDispose { viewModel.onSheetClose() }
+    }
+
+    Box {
+        Content(
+            uiState = uiState,
+            onPairClick = viewModel::onPairClick,
+            onPairClose = viewModel::onPairClose,
+            onPairConfirm = viewModel::onPairConfirm,
+            onUnpairClick = viewModel::onUnpairClick,
+            onEraseClick = viewModel::onEraseClick,
+            onStopWaitingClick = viewModel::onStopWaitingClick,
+            onDialogConfirm = viewModel::onDialogConfirm,
+            onDialogDismiss = viewModel::onDialogDismiss,
+            onDismiss = { app.hideSheet() },
+        )
+        if (uiState.isAuthShown) {
+            AuthCheckView(
+                appViewModel = app,
+                settingsViewModel = settings,
+                onSuccess = viewModel::onAuthSuccess,
+                onBack = viewModel::onAuthDismiss,
+            )
+        }
+        // Back leaves the check for the code; without this it would close the sheet and cancel the pairing.
+        BackHandler(enabled = uiState.isAuthShown, onBack = viewModel::onAuthDismiss)
+    }
+}
+
+@Suppress("LongParameterList")
+@Composable
+private fun Content(
+    uiState: WatchSheetUiState,
+    modifier: Modifier = Modifier,
+    onPairClick: () -> Unit = {},
+    onPairClose: () -> Unit = {},
+    onPairConfirm: () -> Unit = {},
+    onUnpairClick: () -> Unit = {},
+    onEraseClick: () -> Unit = {},
+    onStopWaitingClick: () -> Unit = {},
+    onDialogConfirm: () -> Unit = {},
+    onDialogDismiss: () -> Unit = {},
+    onDismiss: () -> Unit = {},
+) {
+    val pairing = uiState.pairing
+    val paired = uiState.paired
+    Column(
+        modifier = modifier
+            .sheetHeight(SheetSize.LARGE)
+            .gradientBackground()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp)
+            .testTag("PairedWatchSheet")
+    ) {
+        SheetTopBar(
+            titleText = stringResource(
+                if (pairing == null) R.string.settings__watch__nav_title else R.string.settings__watch__pair_title,
+            ),
+        )
+        VerticalSpacer(16.dp)
+        when {
+            pairing != null -> Pairing(step = pairing, onClose = onPairClose, onConfirm = onPairConfirm)
+            paired != null -> Paired(
+                watch = paired,
+                onUnpairClick = onUnpairClick,
+                onEraseClick = onEraseClick,
+                onStopWaitingClick = onStopWaitingClick,
+                onDismiss = onDismiss,
+            )
+            else -> Unpaired(uiState = uiState, onPairClick = onPairClick)
+        }
+        VerticalSpacer(16.dp)
+    }
+
+    uiState.dialog?.let { dialog ->
+        val isErase = dialog == WatchRemoveDialog.Erase
+        AppAlertDialog(
+            title = stringResource(
+                if (isErase) R.string.settings__watch__erase_title else R.string.settings__watch__unpair_title,
+            ),
+            text = stringResource(
+                if (isErase) R.string.settings__watch__erase_text else R.string.settings__watch__unpair_text,
+            ),
+            confirmText = stringResource(
+                if (isErase) R.string.settings__watch__erase_confirm else R.string.settings__watch__unpair,
+            ),
+            confirmTextColor = if (isErase) Colors.Red else Colors.Brand,
+            onConfirm = onDialogConfirm,
+            onDismiss = onDialogDismiss,
+            modifier = Modifier.testTag("PairedWatchRemoveDialog")
+        )
+    }
+}
+
+@Composable
+private fun ColumnScope.Unpaired(
+    uiState: WatchSheetUiState,
+    onPairClick: () -> Unit,
+) {
+    val connected = uiState.connected
+    val text = when {
+        uiState.isLoading -> stringResource(R.string.settings__watch__looking)
+        connected == null -> stringResource(R.string.settings__watch__no_watch)
+        !connected.hasApp -> stringResource(R.string.settings__watch__no_app).replace("{name}", connected.name)
+        !connected.isNearby -> stringResource(R.string.settings__watch__error_unreachable)
+        else -> stringResource(R.string.settings__watch__ready).replace("{name}", connected.name)
+    }
+    BodyM(
+        text = text,
+        color = Colors.White64,
+        modifier = Modifier.testTag("PairedWatchStatus")
+    )
+    Illustration(R.drawable.phone)
+    PrimaryButton(
+        text = stringResource(R.string.settings__watch__pair_button),
+        onClick = onPairClick,
+        enabled = connected?.canPair == true,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("PairedWatchPair")
+    )
+}
+
+@Composable
+private fun ColumnScope.Paired(
+    watch: PairedWatch,
+    onUnpairClick: () -> Unit,
+    onEraseClick: () -> Unit,
+    onStopWaitingClick: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Title(text = watch.name, modifier = Modifier.testTag("PairedWatchName"))
+    VerticalSpacer(16.dp)
+    BodyMSB(
+        text = stringResource(R.string.settings__watch__full_wallet),
+        modifier = Modifier.testTag("PairedWatchFullWallet")
+    )
+    VerticalSpacer(8.dp)
+    BodyM(
+        text = stringResource(
+            when (watch.keyLevel) {
+                KeyLevel.StrongBox -> R.string.settings__watch__key_strongbox
+                KeyLevel.TrustedEnvironment -> R.string.settings__watch__key_tee
+                null -> R.string.settings__watch__key_unverified
+            },
+        ),
+        color = Colors.White64,
+        modifier = Modifier.testTag("PairedWatchKeyLevel")
+    )
+    VerticalSpacer(8.dp)
+    BodyM(
+        text = stringResource(
+            if (watch.isSettingsUpToDate) {
+                R.string.settings__watch__settings_synced
+            } else {
+                R.string.settings__watch__settings_pending
+            },
+        ),
+        color = Colors.White64,
+        modifier = Modifier.testTag("PairedWatchSettingsState")
+    )
+    if (watch.isRemoving) {
+        VerticalSpacer(16.dp)
+        BodyM(
+            text = stringResource(
+                if (watch.isErasing) {
+                    R.string.settings__watch__erase_pending
+                } else {
+                    R.string.settings__watch__unpair_pending
+                },
+            ),
+            color = Colors.White64,
+            modifier = Modifier.testTag("PairedWatchRemovePending")
+        )
+        Illustration(R.drawable.hourglass)
+        SecondaryButton(
+            text = stringResource(R.string.settings__watch__stop_waiting),
+            onClick = onStopWaitingClick,
+            modifier = Modifier.fillMaxWidth(),
+            testTag = "PairedWatchStopWaiting",
+        )
+        return
+    }
+    Illustration(if (watch.keyLevel == null) R.drawable.shield else R.drawable.shield_check)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SecondaryButton(
+            text = stringResource(R.string.settings__watch__unpair),
+            onClick = onUnpairClick,
+            fullWidth = false,
+            modifier = Modifier.weight(1f),
+            testTag = "PairedWatchUnpair",
+        )
+        PrimaryButton(
+            text = stringResource(R.string.common__ok),
+            onClick = onDismiss,
+            fullWidth = false,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("PairedWatchClose")
+        )
+    }
+    VerticalSpacer(16.dp)
+    SecondaryButton(
+        text = stringResource(R.string.settings__watch__erase),
+        onClick = onEraseClick,
+        modifier = Modifier.fillMaxWidth(),
+        testTag = "PairedWatchErase",
+    )
+}
+
+@Composable
+private fun ColumnScope.Pairing(
+    step: WatchPairStep,
+    onClose: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    when (step) {
+        WatchPairStep.Connecting -> {
+            Message(R.string.settings__watch__pair_connecting, "PairedWatchPairConnecting")
+            Illustration(R.drawable.phone)
+            SecondaryButton(
+                text = stringResource(R.string.common__cancel),
+                onClick = onClose,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = "PairedWatchCodeCancel",
+            )
+        }
+        is WatchPairStep.Code -> Code(step = step, onCancel = onClose, onConfirm = onConfirm)
+        WatchPairStep.Sending -> {
+            Message(R.string.settings__watch__pair_sending, "PairedWatchPairSending")
+            Illustration(R.drawable.transfer)
+        }
+        WatchPairStep.Done -> {
+            Message(R.string.settings__watch__pair_done, "PairedWatchPairDone")
+            Illustration(R.drawable.check)
+            CloseButton(onClose)
+        }
+        is WatchPairStep.Failed -> {
+            Message(step.message, "PairedWatchPairError")
+            Illustration(R.drawable.cross)
+            CloseButton(onClose)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.Code(
+    step: WatchPairStep.Code,
+    onCancel: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    BodyM(
+        text = stringResource(R.string.settings__watch__pair_code_text).replace("{name}", step.watchName),
+        color = Colors.White64,
+    )
+    VerticalSpacer(32.dp)
+    Display(
+        text = step.code,
+        textAlign = TextAlign.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("PairedWatchCode")
+    )
+    VerticalSpacer(32.dp)
+    if (step.sendsWallet) {
+        BodyMSB(
+            text = stringResource(R.string.settings__watch__pair_sends_wallet),
+            modifier = Modifier.testTag("PairedWatchSendsWallet")
+        )
+        VerticalSpacer(8.dp)
+    }
+    if (step.sendsWallet && !step.isVerified) {
+        // Only a debug build gets this far with an unverified watch, so the line is not localized.
+        BodyM(
+            text = "Debug build: this watch's secure hardware was not verified.",
+            color = Colors.Red,
+            modifier = Modifier.testTag("PairedWatchUnverified")
+        )
+        VerticalSpacer(8.dp)
+    }
+    if (step.isConfirmed) {
+        BodyM(
+            text = stringResource(R.string.settings__watch__pair_waiting),
+            color = Colors.White64,
+            modifier = Modifier.testTag("PairedWatchPairWaiting")
+        )
+    }
+    Illustration(R.drawable.keyring)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        SecondaryButton(
+            text = stringResource(R.string.common__cancel),
+            onClick = onCancel,
+            fullWidth = false,
+            modifier = Modifier.weight(1f),
+            testTag = "PairedWatchCodeCancel",
+        )
+        PrimaryButton(
+            text = stringResource(R.string.settings__watch__pair_confirm),
+            onClick = onConfirm,
+            enabled = !step.isConfirmed,
+            fullWidth = false,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("PairedWatchCodeConfirm")
+        )
+    }
+}
+
+@Composable
+private fun CloseButton(onClick: () -> Unit) {
+    PrimaryButton(
+        text = stringResource(R.string.common__ok),
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("PairedWatchPairClose")
+    )
+}
+
+@Composable
+private fun Message(
+    text: Int,
+    testTag: String,
+) {
+    BodyM(
+        text = stringResource(text),
+        color = Colors.White64,
+        modifier = Modifier.testTag(testTag)
+    )
+}
+
+@Composable
+private fun ColumnScope.Illustration(@DrawableRes image: Int) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+    ) {
+        Image(
+            painter = painterResource(image),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.size(200.dp)
+        )
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewUnpaired() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            Content(
+                uiState = WatchSheetUiState(
+                    isLoading = false,
+                    connected = ConnectedWatch("Pixel Watch 3", hasApp = true, isNearby = true),
+                ),
+                modifier = Modifier.sheetHeight(),
+            )
+        }
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewCode() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            Content(
+                uiState = WatchSheetUiState(
+                    isLoading = false,
+                    pairing = WatchPairStep.Code(
+                        code = "048213",
+                        watchName = "Pixel Watch 3",
+                        sendsWallet = true,
+                        isVerified = true,
+                        isConfirmed = false,
+                    ),
+                ),
+                modifier = Modifier.sheetHeight(),
+            )
+        }
+    }
+}
+
+@Preview(showSystemUi = true)
+@Composable
+private fun PreviewPaired() {
+    AppThemeSurface {
+        BottomSheetPreview {
+            Content(
+                uiState = WatchSheetUiState(
+                    isLoading = false,
+                    paired = PairedWatch(
+                        name = "Pixel Watch 3",
+                        keyLevel = KeyLevel.StrongBox,
+                        isSettingsUpToDate = false,
+                        isRemoving = false,
+                        isErasing = false,
+                    ),
+                ),
+                modifier = Modifier.sheetHeight(),
+            )
+        }
+    }
+}

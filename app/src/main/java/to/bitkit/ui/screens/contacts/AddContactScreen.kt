@@ -331,6 +331,7 @@ private fun LoadingContent(publicKey: String) {
             Display(
                 text = publicKey.take(1).uppercase(),
                 fontSize = 28.sp,
+                autoSize = false,
             )
         }
 

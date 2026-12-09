@@ -253,8 +253,6 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | BackupSettingsScreen.kt | Back up wallet › Data Backups |
-| BlocktankRegtestScreen.kt | `n/a` |
-| ChannelOrdersScreen.kt | `n/a` |
 | LanguageSettingsScreen.kt | Settings > General › Settings Language |
 | LogsScreen.kt | `n/a` |
 | SettingsScreen.kt | Settings Categories › Settings General |
@@ -368,6 +366,10 @@ Amount entry stays in dollars with a BTC equivalent; QR and shared payment amoun
 
 `UsdtNetworkPicker.kt` shares the receive network rows with the [send network sheet](https://www.figma.com/design/ltqvnKiejWj0JQiqtDf2JJ/Bitkit-Wallet?node-id=50231-146880); all available routes remain scrollable.
 
+### Watch pairing
+
+`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch and shows the paired one; see `docs/wear.md`, Pairing. No design exists yet. Covered by `journeys/settings/watch-no-watch-connected.xml` and `journeys/wear/pair-*.xml`.
+
 ## Wear OS
 
 The watch app's screens, under `wear/src/main/java/to/bitkit/wear`. None has a design yet. `HomeScreen.kt`, `SettingsScreen.kt`, `ActivityDetailScreen.kt` and `ReceiveQrScreen.kt` share their file names with phone screens and have their own rows here.
@@ -400,6 +402,12 @@ Layout scaffolds that other screens build on, not screens of their own.
 | Android | Figma |
 | - | - |
 | OnboardingScreen.kt | `todo` |
+
+### ui/screens/pair
+
+| Android | Figma |
+| - | - |
+| PairScreen.kt | `todo` |
 
 ### ui/screens/receive
 

@@ -153,6 +153,7 @@ private fun PinInput(
                     Display(
                         text = digit ?: "•",
                         color = if (digit != null) Colors.White else Colors.White32,
+                        autoSize = false,
                     )
                 }
             }

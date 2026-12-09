@@ -1,0 +1,20 @@
+<journey name="wear pair different wallet">
+  <description>
+    A watch that holds another wallet than the phone's does not pair: both screens say so, and nothing is paired.
+    Two emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket. Watch: Restored wallet (the
+    public test phrase), on the Balance page. Phone: a dev build with a wallet of its own, not the test phrase, on
+    Home.
+  </description>
+  <actions>
+    <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
+    <action>Tap Pair phone (tag "WatchSettingsPair") and verify "WatchPairWaiting" is listed</action>
+    <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchPairError"</action>
+    <action>Verify "PairedWatchPairError" reads "The watch holds a different wallet."</action>
+    <action>Verify the watch lists "WatchPairError" reading "Different wallet", or already "WatchSettingsPair" again</action>
+    <action>On the phone, tap OK (tag "PairedWatchPairClose") and verify "PairedWatchPair" is listed, not "PairedWatchName"</action>
+    <action>Verify the watch lists "WatchSettingsPair" within 5 s: it is not paired</action>
+  </actions>
+</journey>

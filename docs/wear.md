@@ -1,10 +1,14 @@
 # Bitkit on Wear OS
 
-> Do not publish the watch app yet: two live Spark instances on one seed are unsafe until #2152 is resolved.
+> Do not publish the watch app yet: two live Spark instances on one seed are unsafe until #2152 is resolved. The
+> phone and the watch are opened on one seed together only for the journeys `journeys/wear/README.md` › Two apps on
+> one wallet allows: the pairing journeys on a throwaway wallet with no funds, and the shared-guard journeys on the
+> local `./spark` stack only.
 
 The `:wear` module is a standalone Wear OS app (issue #2105, epic #2077). It runs its own Spark wallet through the
 Breez SDK, with no LDK node, no Room database and no Firebase. It needs no phone nearby: it adopts the phone's
-settings by reading the phone's backup (see Settings sync).
+settings by reading the phone's backup (see Settings sync). A watch that is paired with the phone also gets them
+pushed live, and can be set up, unpaired and erased from the phone (see Pairing).
 
 ## Module overview
 
@@ -48,7 +52,7 @@ settings by reading the phone's backup (see Settings sync).
   components into the manifest: three activities and two services, one of them exported
   (`RevocationBoundService`). The watch app uses none of them, so its manifest removes them
   (`tools:node="remove"`), and the merged manifest lists only `MainActivity`, the balance tile's service, the NFC
-  tag service and the androidx startup and profile components. The libraries themselves stay on the classpath, since Breez's classes load them.
+  tag service, the phone link's listener service and the androidx startup and profile components. The libraries themselves stay on the classpath, since Breez's classes load them.
 - **Main thread.** Nothing reads the disk, the network or a system service on the main thread at launch or while
   a screen composes. `NetworkMonitor`, `DeviceLock` and `NfcMonitor` are created empty and register with the system
   on the IO dispatcher; the HTTP client, the settings file and the seed directory are opened on first use there.
@@ -75,7 +79,8 @@ settings by reading the phone's backup (see Settings sync).
 - `repositories`: `WalletRepo` (wallet state and balance, restore, start, lock, background and network handling,
   wipe and its recovery at launch), `PaymentsRepo` (receive, read an input, price, send, recent payments; see
   Payments), `CurrencyRepo` (Blocktank rates and the unit shown first), `SettingsSyncRepo` (the import of the
-  phone's settings) and `QuickPayRepo` (whether a send may skip the hold to pay).
+  phone's settings), `QuickPayRepo` (whether a send may skip the hold to pay) and `SendOutcomeRepo` (how a
+  payment reported as pending or unknown ended; see Pending payments).
 - `data`: `SettingsStore` (display settings, what was imported from the phone and the wipe's notes, with
   `WipeMarker` for the note itself), `OwnInvoiceStore` (the invoices this wallet created, in the settings file),
   `QuickPaySpendStore` (the day's QuickPay spend, in the settings file), the rates
@@ -88,11 +93,16 @@ settings by reading the phone's backup (see Settings sync).
   tap, one request; `ui/LaunchGate` asks the filter and `SendMonitor` for the whole process). See NFC below.
 - `tile`: `BalanceTileService` (the balance tile), `TileState` (what it shows) and `TileUpdates` (asks the system
   to draw it again). See Tile below.
+- `link`: the watch's adapters for the phone link, whose protocol is the shared `:wearlink` module:
+  `DataLayerTransport` and `LinkListenerService` (the Wear Data Layer), `KeystoreAgreementKey` and `KeystoreLinkKeys`
+  (AndroidKeyStore) and `WatchLinkStore` (the pairing's record, in the settings file). `PhoneLinkRepo` in
+  `repositories` runs the pairing and takes what the paired phone sends; `PhoneStateSink` in `data` is where the
+  phone's state lands, whichever way it travelled. See Pairing below.
 - `models`: among others `PhoneSettingsParser`, the reader of the phone's settings backup.
 - `ui`: one `MainActivity` with `testTagsAsResourceId`, a `SwipeDismissableNavHost` with the routes Onboarding,
-  the Restore graph, Wallet removed, Home, About, Receive QR, Send, Activity detail and Not supported, and the M3
+  the Restore graph, Pair, Wallet removed, Home, About, Receive QR, Send, Activity detail and Not supported, and the M3
   Expressive theme (black background, Brand orange, Inter Tight). `LaunchRequest` reads what an intent asks for
-  beyond opening the app: a payment link, a tapped NFC tag or the tile's Receive. The splash screen stays while the first screen is picked, for at most about a second;
+  beyond opening the app: a payment link, a tapped NFC tag, the tile's Receive or the phone's pair link. The splash screen stays while the first screen is picked, for at most about a second;
   after that the loading ring shows until it is. When the wallet storage cannot be recovered at launch, the start
   error (`WatchStartError` with `WatchStartRetry`) shows instead of a first screen.
 
@@ -145,7 +155,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   start ends in the error with its retry (`WatchHomeError`, `WatchHomeRetry`). Once a sync of this session has
   reached Spark, losing the network, or a later sync that does not reach Spark, keeps the last balance with a small
   no-network icon (`WatchHomeOffline`, no text). `NetworkMonitor` counts a network as online only once the system
-  validated that it reaches the internet. When it reports the network back and the app is on screen, the wallet
+  validated that it reaches the internet. A sync that reaches Spark while `NetworkMonitor` reports no network, as
+  over the local stack's `adb reverse` ports, which airplane mode leaves up, ends offline too, with its balance:
+  the wallet is ready only with a network, whatever it was when the network went (ready, paused, locked or
+  starting). When it reports the network back and the app is on screen, the wallet
   syncs again under the loading ring. A wallet that stays offline although the watch has a network tries again by
   itself while the app is on screen: after 5 s, then 15 s, then every 60 s, starting over once a sync succeeds. A
   tap on the offline icon tries at once. The error does not retry by itself; the wearer taps retry.
@@ -161,9 +174,18 @@ On-screen copy stays short: a title or one line of at most about six words per s
   background: not the network coming back, not an unlock, not a retry. A start asked for there is put off, and a
   start that the app left while it ran is disconnected and put off too. Returning to the app connects and syncs
   again under the loading ring, over the last balance. Returning within the 10 s only cancels the wait; a
-  disconnect that already began always finishes, and the wallet then connects again. When Spark cannot be
+  disconnect that already began always finishes, and the wallet then connects again. The wallet stops being ready
+  before that disconnect starts (it reads as connecting until it is paused), so an app that returns while Spark is
+  still disconnecting, as for a tapped tag, prices and sends nothing on it and shows the loading ring. When Spark cannot be
   disconnected, the app keeps hold of it so the next lock, pause or wipe tries again: each of them disconnects
-  whatever the wallet's status says, as does a start that finds the watch locked. Ambient mode is not the
+  whatever the wallet's status says, as does a start that finds the watch locked. One thing puts the pause off: a
+  payment sent from this watch that is still settling keeps Spark connected for up to 3 minutes after the send, and
+  the 10 s count from when it settled or that time ran out (see Pending payments). A send still running
+  when that count ends is waited for to its end, which its own time limits bound, since it can come back pending and
+  start to settle; the count then runs again. The disconnect checks once more, after its own wait for a send: a send
+  that is running or settling by then, as one a tag began meanwhile, keeps Spark connected and the count starts
+  over. A lock never waits for it.
+  Ambient mode is not the
   background: the app stays on screen and connected. `AmbientMonitor` carries it from the activity to what runs
   outside the screens: in ambient mode the phone's settings are not imported and no send goes out under QuickPay.
 - **Receive.** The Receive page is one large round QR button (`WatchReceiveOpen`); it has no amount entry. It opens
@@ -182,9 +204,10 @@ On-screen copy stays short: a title or one line of at most about six words per s
   a payer who scanned the earlier QR gets the check too. An
   invoice shows for at least 30 s, also when the watch's clock runs ahead. Paid, the QR turns into a
   check with the amount (`WatchReceivePaid`, `WatchReceivePaidAmount`) and a firm click (the `LongPress` haptic), unlike
-  the confirm pattern that ends a send; a tap on the check shows a new invoice. In ambient mode the QR is replaced by
-  a dimmed QR icon (`WatchReceiveHidden`), and an invoice paid meanwhile shows the check dimmed and without the
-  amount, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
+  the confirm pattern that ends a send. The check is a status and takes no tap: the `EdgeButton` below it, "New
+  invoice" (`WatchReceiveNew`), shows a new invoice. In ambient mode the QR is replaced by
+  a dimmed QR icon (`WatchReceiveHidden`), and an invoice paid meanwhile shows the check dimmed, without the
+  amount and without the button, with the same haptic, so the always-on screen shows no amount; the amount shows once the watch wakes. Debug builds log each invoice shown (`Showing invoice`), which is how the
   journeys read it. While the QR shows, the watch also offers the invoice as an NFC tag, with the NFC hint below the
   QR (`WatchReceiveNfc`, or `WatchReceiveNfcOff` with NFC off): see NFC › Receive by tap.
 - **Tile.** The Bitkit tile (`BalanceTileService`) uses the tiles and ProtoLayout Material 3 libraries: a primary
@@ -246,18 +269,33 @@ On-screen copy stays short: a title or one line of at most about six words per s
     offers "Pay" as a custom accessibility action, picked from the actions menu, and as its long click (a double
     tap and hold); both only while the hold is enabled. `SendReviewTest` checks the three; the actions menu of
     TalkBack on a watch has not been tried on a device. The Receive button reads "Receive".
-  - Ambient: the amount entry, the review and the result are replaced by a dimmed bolt (`WatchSendHidden`), so
-    the always-on screen shows no amount; the hold starts over when the watch wakes.
-  - Sending: the loading ring, with "Waiting for network" after 3 s. The screen stays on and the flow cannot be
-    swiped away or left with Back while the send runs.
+  - Ambient: the amount entry, the review and a sent result are replaced by a dimmed bolt (`WatchSendHidden`), so
+    the always-on screen shows no amount; the hold starts over when the watch wakes. A pending or unknown result
+    stays readable there, its icon and word without the amount (`SendResultTest`).
+  - Sending: the loading ring. "Waiting for network" (`WatchSendWaiting`) shows only for a wait that is the
+    network's, from 3 s into the send: while the sync that comes before the send is still trying to reach Spark,
+    and while the wallet is offline (`WalletStatus.Offline`), as when the network drops after that sync. With the
+    wallet online and the payment handed to Spark the ring shows alone, also while a hold invoice settles. The
+    screen stays on and the flow cannot be swiped away or left with Back while the send runs.
   - Result: sent shows a check, "Sent" and the amount with the confirm haptic, and closes after 2 s. A payment that
-    did not settle in time, or one that was already under way, from the watch or the phone, shows a clock and
-    "Pending"; an outcome Spark could not report shows "Check activity", never a failure; both close after 3 s. The
-    amount is the one Spark paid. A request that was not sent because another send still holds the wallet shows
-    "Wallet busy" as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending",
-    since that call may still pay. A refusal or a failure shows a cross, one line of at most four words and
-    an OK button (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or
-    unreadable invoice and an own invoice end there before any hold.
+    did not settle within 10 s, as on the phone, or one that was already under way, from the watch or the phone,
+    shows a clock, "Pending" and the amount (`WatchSendPending`, `WatchSendResultAmount`) with a soft click. One
+    found already under way is watched for its outcome from then on (`SendOutcomeRepo.watch`), as nothing may have
+    noted it yet: the phone made it, or the process that sent it ended first. An
+    outcome Spark could not report shows "Check activity", never a failure; both stay for 5 s. An outcome that
+    arrives while they show replaces them at once: the check, "Sent" and the confirm haptic, closing 2 s later,
+    or the cross, "Payment failed", the reject haptic and OK. Only a result the wearer can read is switched: in
+    ambient mode, with the app off screen or its activity paused, with the watch locked or with the flow's screen
+    gone, the outcome is
+    left to the outcome overlay, as a later one is (see Pending payments). The result and failure line is one
+    element that is a polite live region, and the switch changes its text, so it is designed to be said by a screen
+    reader; `SendResultTest` checks that the line stays the same element, and whether TalkBack on a watch says it is
+    a manual test, not tried yet. A line that only appears with its screen is not announced by this. The amount is
+    the one Spark paid. A request that was not sent because another send still holds the wallet shows "Wallet busy"
+    as a failure, never "Pending"; the request whose own stalled call Spark still holds shows "Pending", since that
+    call may still pay. A refusal or a failure shows a cross, one line of at most four words and an OK button
+    (`WatchSendError`, `WatchSendClose`), with the reject haptic. Insufficient funds, an expired or unreadable
+    invoice and an own invoice end there before any hold.
 - **Activity.** The Activity page lists the newest 20 payments from Spark's local list: a direction icon (or a
   clock for pending, a cross for failed), the amount with its sign and how long ago (`WatchActivityItem-0` onwards).
   An amount too long for one line, as with eight decimals on a small screen, takes a second line.
@@ -275,7 +313,8 @@ On-screen copy stays short: a title or one line of at most about six words per s
   import, or after the phone's backup was found missing or unreadable; it moves on every minute while the page is
   open), and a tap imports them now under the loading ring. An import from the tap that fails shows one line under
   the row (`WatchSettingsSyncFailed`). Tapping the balance still swaps which unit shows first, and the choice is kept across restarts until the
-  phone's own setting changes. Remove wallet asks with a one-line title and the two round ✕/✓ buttons.
+  phone's own setting changes. Remove wallet asks with a one-line title above one `EdgeButton` in the error colours
+  that says "Remove" (`WatchSettingsRemoveConfirm`); swiping the dialog away cancels.
 - **Loading.** Every wait shows `BezelLoading`: an indeterminate ring around the screen edge (test tag
   `BezelLoading`), with the screen's content readable inside it. It covers connecting and syncing on Balance, saving
   the restored wallet, removing the wallet, importing the phone's settings from the Settings page, making an
@@ -286,7 +325,11 @@ On-screen copy stays short: a title or one line of at most about six words per s
   rings, such as hold-to-pay.
 - **Style.** Black background; Brand orange only on the one primary action (an `EdgeButton`) and accents; Inter
   Tight; content centered inside the round screen and clear of the time; icons rather than labels where the icon is
-  clear; no stacked button lists. Icon and text buttons morph their shape on press and the theme uses the expressive
+  clear; no stacked button lists. A check icon is a success status (Sent, Paid, Paired) and never a screen's
+  button, anywhere on the watch: a confirm action is a short text `EdgeButton` named by what it does ("Match",
+  "OK", "Remove", "Unpair", "New invoice"), and cancelling is the watch's swipe-to-dismiss.
+  The two questions asked in a dialog (Remove wallet, Unpair phone) are the platform's alert dialog with that one
+  button. Icon and text buttons morph their shape on press and the theme uses the expressive
   (spring) motion scheme. Icons are vector drawables in `res/drawable`, with no icon library.
 
 ## Payments
@@ -312,12 +355,82 @@ in any other state.
   a minute ends as an unknown outcome, and nothing else is sent until Spark returns that call: another request is
   refused as busy (`SendError.Busy`, "Wallet busy"), since nothing of it went out, and the same request (the same
   invoice, or a transfer to the same Spark wallet) is reported as under way (`SendError.InFlight`, "Pending"). The result then waits
-  up to a minute for the payment to settle and reports it as pending after that. A lock, a pause or a wipe waits up to 10 s for a send before it
+  up to 10 s for the payment to settle (`PaymentsRepo.SETTLE_TIMEOUT`, the phone's time) and reports it as pending
+  after that; the payment goes on settling (see Pending payments). A lock, a pause or a wipe waits up to 10 s for a send before it
   disconnects, from the moment the send is noted until Spark returns its call; a wallet that is disconnected before
-  Spark got the call, or wiped before the note was written, sent nothing: "Wallet not ready", and no note stays. The send screen keeps the screen on, so the app stays on screen and connected while it waits.
-  **Known gap:** a wearer who leaves the app during that wait pauses the wallet 10 s later (see Background); the
-  settlement is then not seen and the send reports pending after the minute, although it may have completed. The
-  activity list shows the real state once the app is back.
+  Spark got the call, or wiped before the note was written, sent nothing, and no note stays. A hold that finds
+  the wallet not ready like this does not end on an error: the flow returns to the review with the hold off under
+  the loading ring, the wallet is started again, and the hold comes back when it is ready (or the flow ends on
+  "Can't pay offline" when it is offline). "Wallet not ready" (`WatchSendError`) is left for a request that cannot
+  be read or priced. The send screen keeps the screen on, so the app stays on screen and connected while it waits.
+- **Pending payments.** A payment can stay pending for long: a hold invoice settles when its receiver decides,
+  after seconds or days, and a route can be slow. Spark takes the amount and the fee out of the balance while the
+  payment is pending and puts them back when it fails.
+  - Followed after the result. A payment the watch reported as pending or unknown is remembered by its id in
+    `UncertainSendStore` (the settings file, so the wipe clears it; the newest 20, each for 30 days), with what
+    QuickPay counted for it. `SendOutcomeRepo` learns how it ended when Spark shows it completed or failed: by
+    the SDK's payment event while the app is open, or by Spark's list, which is compared after every sync and
+    whenever the wallet becomes ready. The list is what covers a reopen: the SDK's first sync after a reconnect
+    updates it without an event. With the outcome the wallet syncs once more and loads its balance
+    (`WalletRepo.syncBalance`): Spark's stored balance gives a failed payment's amount back only with its next
+    sync, after the event. The outcome is written beside the payment's id and stays there until the wearer
+    was shown it; only then is the payment forgotten. So an outcome found while the app was off screen, in
+    ambient mode or behind another screen is still told when Android stops the process first: the next run reads
+    it from the file, with no wallet connected. Its QuickPay count is taken out when the outcome is found, once.
+    A wallet that is being wiped or is gone has nothing remembered and nothing told. Only payments this watch
+    sent or reported are followed. One exception: a send that timed out before it reached Spark is followed
+    under its idempotency key, which the phone derives too for the same invoice, so when the phone then pays
+    that invoice the watch tells it as sent. That is true of the invoice the wearer tried to pay.
+  - A retry tells once. A send that goes out again under the id of a watched payment, as a retry of one whose
+    outcome was unknown, and ends sent or failed within its own 10 s shows that on its own result. The watched
+    payment is resolved with that outcome (`SendOutcomeRepo.settle`), which the send screen takes out once its
+    wearer read it (the result shown, the activity resumed, not ambient, unlocked); a wearer who left during the
+    retry is told by the overlay on return. QuickPay keeps one count for the one payment when both attempts were
+    counted on the same day: the earlier attempt's, with the retry's taken out, or none when it failed. A retry on
+    a later day keeps its own count, as that day's cap is the one that applies, and so does a pending one, whose
+    watched entry then follows the later day.
+  - Told once. The outcome shows for 2 s, with a haptic: a check in Brand orange for sent (`WatchOutcomeSent`)
+    or a cross for failed (`WatchOutcomeFailed`), and the amount. It is an overlay in `MainActivity`
+    (`SendOutcomeOverlay`), not a screen and not a button: touches and Back do nothing until it is gone (turning
+    the crown only scrolls the list beneath, and pressing it leaves the app as always). It shows only with the app
+    on screen, its activity resumed (`ScreenMonitor`, which follows a leave at once, where the app's foreground
+    state stops about 0.7 s later), out of ambient mode and with the watch unlocked (the lock screen covers the app
+    without stopping it): until then it waits, and one that was cut short shows again in full. Only an
+    outcome that showed for its 2 s is forgotten. Several show one after the other. The pending result itself
+    takes the outcome in place of the overlay while it is on screen. There is no system notification and nothing
+    runs in the background, so an outcome that arrives while the app is closed is told at the next open.
+  - Never over a payment. The overlay does not cover a screen where it could be taken for something else
+    (`SendMonitor.isOutcomeHeld`): a send flow with its amount entry, review and hold, send or result, and the
+    receive QR with its paid check, which a payer may be scanning. It waits until that screen is left. A send
+    flow in turn waits at its start, under the loading ring and before it reads its request, until the wearer
+    was shown every outcome known by then (`SendOutcomeRepo.awaitTold`, which compares Spark's list first), and
+    the overlay may show over that ring. So the end of an earlier payment always comes before the next one's
+    review or result, also under QuickPay, which pays only after it: a cross for a payment known to have failed
+    by then does not follow the check of the retry that paid. A wallet that stopped being ready during that wait
+    is waited for again before the request is read. An outcome that arrives once the flow is past its start
+    waits for the flow to close, so an earlier payment that ends in those seconds is told after the new result.
+  - Screen readers. The overlay is one element whose description is the status and the amount, such as "Sent,
+    ₿ 1 000" (`send__outcome_description`), and a pane with that title, which is designed to have TalkBack say
+    it when it appears (a live region is announced only on an element that was already there); the haptic alone
+    would tell a blind wearer nothing. While it shows, the screen beneath is taken out of the accessibility
+    tree, so its buttons cannot be reached or run unseen. `SendOutcomeOverlayTest` checks the description and
+    the pane title; that TalkBack on a watch says it, and says it once, is a manual test, not tried yet.
+  - Connected while it settles. Spark stays connected for a payment it took from this watch until the payment
+    settles, for 3 minutes after the send at most (`SendOutcomeRepo.SETTLE_HOLD`), also when the wearer leaves
+    the app; the SDK itself checks a Lightning payment for about that long. After that the usual 10 s pause
+    applies. It is held only for a payment sent from this watch in this run of the app, never for one the list
+    merely shows pending. A lock of the watch still disconnects at once, for the wallet's safety, and the outcome
+    is then found at the next unlock. Android may also stop the app's process in the background before the hold
+    ends; the next open finds the outcome all the same, from Spark's list when the payment ended after the
+    process did, and from the settings file when it ended before.
+  - Asked before the review. Pricing reads Spark's list as it is on the watch for the invoice's payment hash: an
+    invoice this wallet is paying ends on "Pending" with that payment's amount, and one it paid on "Already
+    paid", with no review, no hold and no QuickPay count. The list is not synced for it, so a payment the phone
+    started moments ago is still caught where it always was, by the sync before the send.
+  - QuickPay. A QuickPay payment that was reported as pending or unknown stays in the day's count, and is taken
+    out when Spark later shows it failed (see QuickPay).
+  - **Known gap:** a payment whose outcome is unknown and that never reached Spark is never listed, so nothing is
+    told about it; it is forgotten after 30 days, and its QuickPay count stays.
 - **LNURL.** LNURL-pay and Lightning addresses are covered by unit tests only: the local stack's LNURL server serves
   only addresses its own wallets registered, so no journey pays one.
 - **Paying once.** An invoice is sent under an idempotency key derived from the wallet seed, the payment hash and
@@ -357,8 +470,9 @@ in any other state.
   attempt number than the phone: when the phone's attempt failed before it reached the operators and its next
   attempt is in flight, unseen by the watch's sync, the watch's send under the first key is a second payment of
   the invoice. The same holds the other way round for a send of unknown outcome on the watch that the phone's list
-  does not show. A transfer to a Spark address has no shared key at all: the phone and the watch each pay it when
-  asked. Pairing closes both by sharing the send records.
+  does not show. A transfer to a Spark address has no shared key at all. A paired phone and watch share their open
+  sends, and each refuses an invoice the other lists as open, for 5 minutes from its start (Pairing › Shared
+  guards); an unpaired pair keeps this gap, and so does a paired one for a send started while the two were apart.
 - **QuickPay.** `PaymentsRepo.skipConfirmation` is the one place that decides whether a send skips the review and
   the hold to pay. See QuickPay below.
 
@@ -384,8 +498,9 @@ usual result screens, only when every one of these holds:
   turned into sats at the dollar rate, rounded half up, and the invoice's sats are compared with that. The
   invoice's unrounded dollar value is compared with the QuickPay amount too, which is the phone's check when it
   pays: where the sats rounded up, the last sat is worth a fraction of a cent too much and is reviewed.
-- Today's QuickPay payments from this watch, with this one, stay within the daily limit. The payment counts as its
-  dollar value in cents, rounded half up and at least one cent, as on the phone.
+- Today's QuickPay payments from this watch, with this one, and those a paired phone last said it made today stay
+  within the daily limit. The payment counts as its dollar value in cents, rounded half up and at least one cent, as
+  on the phone.
 - The wearer is there: the first of the two differences below.
 
 The rate is the last one the watch fetched, whatever its age: the phone has no age limit on its rates either. The
@@ -434,17 +549,19 @@ or a count that cannot be read.
   again when it did not go out, as when the wearer turned out to have looked away meanwhile, and when it failed
   (`PaymentsRepo.send`), and when the send flow was closed while QuickPay was decided. It stays counted when it
   was paid, when it is still pending, when its outcome is unknown and when the send ended in an error the watch
-  does not know. The phone goes on to take out a pending payment that fails later, from its ledger; the watch keeps no
-  ledger, so that one stays counted, and so does a payment the app was closed during. The count can only run ahead
+  does not know. As on the phone, a payment reported as pending or unknown that fails later is taken out then:
+  its count is remembered with the payment (see Pending payments) and released when Spark shows it failed, also
+  when that is found at the next open. A payment the app was closed during, before any result, stays counted. The count can only run ahead
   of what was paid, never behind. The day is the watch's local date; a date earlier than the one last counted
   starts no new count, so setting the watch's clock back frees nothing.
 - **Known gap: a change on the phone takes an import to arrive.** QuickPay turned off or lowered on the phone
   applies on the watch from the first import after the phone uploaded its settings. A watch that cannot read the
   backup, as without a network, and a phone that could not upload it, leave the old settings in force. The Phone
   settings row shows when they were last imported.
-- **Known gap: two counts.** The phone keeps its own count of the day's QuickPay payments and the watch cannot read
-  it, so the phone and the watch each allow the daily limit: together up to twice the limit a day. Pairing (a later PR)
-  is where the two can share one count.
+- **Two counts, one limit when paired.** Each device keeps its own count of the day's QuickPay payments. A paired
+  phone and watch tell each other theirs and stay together within the phone's daily limit (Pairing › Shared
+  guards). **Known gap:** unpaired, each allows the daily limit, together up to twice it a day; paired but apart,
+  the two can go over it by what the other spent since they last reached each other.
 - **Known limit: a link sent from the phone.** Being there is measured as the watch unlocked, the app on screen
   and out of ambient mode. It is not measured as a look or a touch: the watch has no sensor it could ask. An app on
   the paired phone can open a `lightning:` link on the watch (`RemoteActivityHelper`) while the wearer looks at the
@@ -721,9 +838,14 @@ from VSS and never writes there.
   debug dex. It ships its own R8 rules, and `:wear:minifyDevReleaseWithR8` passes with it.
 - **Checked on the emulator.** On the API 37 emulator a dev build signed in to the staging VSS and imported the
   settings backup of its restored wallet 1.8 s after the wallet synced (2026-11-28).
-- **Known gap: a stale backup.** The watch sees a change only once the phone uploaded it. A phone that is offline,
-  or whose backup fails, leaves the old settings on VSS, and the watch keeps following them.
-- **Later.** Pairing (a later PR) adds a live push from the phone over the Data Layer and the watch-specific limits.
+- **Known gap: a stale backup.** An unpaired watch sees a change only once the phone uploaded it. A phone that is
+  offline, or whose backup fails, leaves the old settings on VSS, and the watch keeps following them. A paired watch
+  does not depend on the backup: the phone pushes each change to it (see Pairing › Settings push), and a backup
+  older than the last push is not applied.
+- **One sink.** The import does not write the settings itself: it hands what it read to `PhoneStateSink`, as the
+  paired phone's push does. The sink decides which version holds, and whatever reads the settings afterwards never
+  learns where they came from.
+- **Later.** The watch-specific limits come with a later part of the pairing work.
 
 ### Self-send guard
 
@@ -747,12 +869,484 @@ the local regtest stack on 2026-11-27: with the setting off the invoice had the 
 on it gained the hint above, whose node equalled the identity key. The SDK itself prices a payment of the wallet's
 own invoice without complaint.
 
-**Known gap.** A device does not know the invoices the other one created: the watch pays an invoice the phone made,
-and the phone one the watch made, until the two share their hashes. Both stores take hashes from outside
-(`OwnInvoiceStore.add`, `CacheStore.addSparkOwnInvoice`), which the pairing work (a later PR) uses to merge them. An
-unpaired watch has no way to learn the phone's invoices. The watch runs the guard when an input is read, if the
+**Paired devices share their invoices** (Pairing › Shared guards): each keeps the other's hashes apart from its
+own. **Known gap:** an unpaired watch has no way to learn the phone's
+invoices, and a paired one learns of an invoice made while the two were apart only once they reconnect. The watch runs the guard when an input is read, if the
 wallet is ready then, and always before a send is priced, also on the invoice an LNURL service returns; a guard
 that cannot tell refuses the send.
+
+## Pairing
+
+The phone app and the watch app can be linked. Pairing does three things: it lets the phone set a watch up by
+sending it the wallet, it gives the phone a live, authenticated way to push its settings to the watch, and it lets
+the phone unpair the watch or erase its wallet. The watch still works without it, by the backup import above.
+
+Part 2 of the pairing work adds the shared guards: the self-send guard's invoice hashes, the QuickPay counts and
+the open sends travel both ways (Shared guards, below). Part 3, a later PR, adds watch-specific limits, a payment
+handed from the phone to the watch and the prompt to install the watch app.
+
+- **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
+  phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
+  listener service, which is in every flavor's manifest, drops every packet it is handed. A debug build on mainnet
+  sends no wallet to an unverified watch either. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
+- **One watch.** The phone keeps one paired watch and the watch one paired phone. Pairing again replaces the
+  earlier pairing and deletes its keys.
+
+### Where the code is
+
+- **`:wearlink`** is a plain JVM module with no Android, no UI and no Play services, used by both apps. It holds
+  the whole protocol: the handshake of both roles (`PhonePairing`, `WatchPairing`), the key schedule, the key
+  attestation check (`AttestationVerifier`), the envelope every later message travels in (`LinkChannel`), the
+  documents, and both ends after pairing (`PhoneLink`, `WatchLink`). One copy means a phone and a watch can never
+  disagree about a byte, and its tests run the phone's side against the watch's in one process.
+- **Seams.** The module reaches the outside through four interfaces: `LinkTransport` (the carrier),
+  `LinkKeyStore` (the two long-term keys), `WatchAgreementKey` (the watch's key agreement key) and
+  `LinkRecordStore` (the pairing's record). Each app supplies the Android side: the Wear Data Layer, AndroidKeyStore
+  and a DataStore. The module's test fixtures supply in-memory ones, and the debug socket carrier.
+- **Phone:** `WatchLinkRepo`, `WatchLinkStore`, the `watch` package (`WatchDataLayerTransport`,
+  `WatchLinkListenerService`, `KeystoreLinkKeys`) and `ui/sheets/watch`.
+- **Watch:** `PhoneLinkRepo`, the `link` package and `ui/screens/pair`.
+- **Crypto.** Everything is the platform's or BouncyCastle's: P-256 key agreement (`KeyAgreement`), AES-256-GCM
+  (`Cipher`), HMAC-SHA256 and SHA-256 from the platform; HKDF-SHA256 and the ASN.1 reader of the attestation record
+  from BouncyCastle (`bcprov-jdk18on`, which the phone already shipped and the watch now ships too). Nothing
+  implements an algorithm. `LinkCryptoTest` holds RFC 5869's HKDF vectors and one vector of the key schedule that
+  was computed independently of the module.
+
+### The carrier
+
+- **Wear Data Layer.** Each app declares one capability in `res/values/wear.xml`: the phone `bitkit_phone_v1`,
+  the watch `bitkit_watch_v1`. The phone lists the connected nodes and those with the watch's capability; a node
+  without it is a watch without Bitkit. Only a node the Data Layer reports as nearby, so not one reached through
+  the cloud, is offered for pairing. The Data Layer itself only connects apps with the same application id and
+  signing certificate.
+- **Untrusted.** The link treats the carrier as a relay that can read, drop, delay, repeat, reorder and alter
+  everything. Nothing the listener services receive is trusted until the link has authenticated it.
+- **Two kinds of delivery, one rule.** One-shot messages (`MessageClient`) are never stored and only arrive while
+  the two are connected. State documents (`DataClient`) are stored and replicated by Play services, and delivered
+  after a reconnect. The handshake and the wallet seed only ever travel as one-shot messages. `DataClient` only
+  carries documents the link has encrypted, and never a seed. In the code the pairing sessions can only call the
+  transport's send; `WatchLinkSourcesTest` and `LinkSourcesTest` pin that, and that only two files in each app
+  name the Data Layer's classes.
+- **Listener services.** Each app has one `WearableListenerService`, exported because Play services binds it,
+  filtered to the `wear` scheme and the `/bitkit/v1` path prefix. It handles each event to its end on its own
+  thread, so a command also lands while the app is closed. The phone's only writes the link's store and starts
+  neither the Lightning node nor Spark.
+- **Release build.** The watch's release build shrinks resources, and nothing in the code refers to the
+  capability array, so `res/raw/keep.xml` keeps it; without that rule the capability would vanish from release
+  builds only. The phone's release build does not shrink resources.
+- **Opening the watch app.** The phone opens the watch's Pair screen with a `bitkitwear://pair` link through
+  `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. The wearer can also open
+  it from the watch's settings or onboarding. The link only shows a screen, so any app may send it.
+- **Debug socket.** Two emulators cannot pair over the Data Layer without a Google account. A debug build
+  therefore swaps the carrier for one TCP connection on the loopback interface when the file `wearlink-socket`
+  exists in its files directory: the watch listens, the phone connects, and `adb forward` with `adb reverse`
+  bridge the two on the host (`journeys/wear/README.md` has the commands). The class lives in `:wearlink`'s test
+  fixtures, which only the debug variants and the tests depend on, and the transport binding lives in each app's
+  `debug` and `release` source sets, so no release build contains it. The protocol above the carrier is unchanged
+  and trusts the socket no more than the Data Layer.
+
+### The ceremony
+
+Both ways of pairing run the same handshake. Which one follows is decided by one bit in the watch's reply: whether
+it holds a wallet.
+
+1. **Hello** (phone to watch, in clear). The phone makes a fresh P-256 key pair and sends its install id, a nonce,
+   its name and a commitment: the hash of its public key and a nonce. It repeats the hello every 2 s until a reply
+   arrives. The watch answers only while its Pair screen is up.
+2. **Reply** (watch to phone, in clear). The watch's Keystore generates a P-256 key for this handshake whose only
+   purpose is a key agreement, attested with a challenge that is the hash of the hello. The watch sends its
+   install id, a nonce, its model name, whether it holds a wallet, the key and the attestation's certificate chain.
+3. **Attestation check.** The phone verifies the chain and, for a chain that passes, reads Google's list of
+   revoked attestation certificates (see Key attestation). For a watch without a wallet, which is to receive the
+   seed, a failed check, a listed certificate or a list that cannot be read ends the pairing here: before the
+   phone has revealed its key, and long before any seed is read. A debug build alone goes on, and says so in the
+   sheet. A phone whose app has no PIN ends here too, for such a watch: see The phone's check.
+4. **Reveal** (phone to watch, in clear). The phone sends the public key it committed to. The watch checks the
+   commitment, so a relay cannot have picked the phone's key after seeing the watch's.
+5. **Keys.** Both run the key agreement and derive, with HKDF-SHA256 over the shared secret, salted with the hash
+   of the three messages above exactly as sent: two handshake keys (one per direction), a confirmation key, the
+   two long-term link keys, the pairing id and a 6-digit code.
+6. **Proofs.** Each side proves it derived the same keys. A watch that holds a wallet must also prove it is the
+   phone's, and the phone proves the same to it first: an HMAC keyed from the wallet's link secret over the
+   transcript and the role. The link secret is an HMAC-SHA256 of a label and the network name, keyed with the
+   BIP39 seed, as `SparkSendKey.secret` is under another label. A watch with another wallet ends here with
+   "Different wallet" on both screens.
+7. **The code on both screens.** Each user confirms that the two codes match, and each confirmation sends an
+   encrypted accept. Nothing more happens until both arrived.
+8. **Only for a watch without a wallet: the seed.** The phone's Pair button first runs the app's PIN or
+   biometric check. Then the phone reads the recovery phrase and passphrase from its keychain, encrypts them with
+   AES-256-GCM under its handshake key with the transcript as associated data, and sends that one message. The
+   watch decrypts it, checks the network and the BIP39 checksum, stores it through `WalletRepo.restore`, which is
+   the door a typed phrase goes through (`KeystoreSeedStore`), and answers with a proof made from the stored
+   wallet's link secret. The phone checks that proof: the wallet that landed is the one it sent.
+9. **Stored.** Both import the two link keys into their Keystore and write their record. The phone pushes its
+   settings at once.
+
+A ceremony lasts at most 90 s. Either side can cancel at any step, which tells the other; the other shows one line.
+On the phone a cancel also ends a pairing that is still looking for the watch, before anything was opened or sent
+on it, and one that waits for Google's list. A pairing started while the cancelled one is still ending (its abort
+is on its way) starts as soon as that has ended, and the cancelled one's end is never shown; `WatchLinkRepo` and
+`PhoneLinkRepo` both keep this under one lock.
+
+**What the code is for.** Between two holders of one wallet (step 6) the code is not what keeps a stranger out:
+without the seed nobody passes the proof. It tells each user which device answered. For a watch without a wallet
+the code is what tells the watch from a relay in the middle: a relay that runs its own key agreement with each
+side makes the two screens show different codes, except by a chance of one in a million per try.
+
+**Tries are counted.** `PairingThrottle` counts every seed transfer when it starts, before the reveal, and only a
+finished transfer clears the count. After three unfinished ones nothing starts for 10 minutes; the sheet says to
+try again later. The count is in
+the phone's link store, so a restart does not clear it.
+
+### Seed transfer: the controls
+
+Sending the seed is the one step whose failure costs the wallet, so each control is enforced in the code and has a
+test.
+
+| Control | Where | Test |
+|---|---|---|
+| Both users confirm one code before anything is sent | `PairingSession.exchangeAccepts`; the phone reads the seed only after both accepts | `PairingTest`: "no seed is read or sent before the watch confirmed", "…before the phone's user confirmed" |
+| The watch's key is attested before any seed leaves | `PhonePairing`, before the reveal | `PairingTest`: "an unverified attestation refuses the transfer before the phone reveals its key", and one test per reason; `AttestationVerifierTest` |
+| No certificate of the chain is revoked | `PhonePairing.checkStatus`, before the reveal, against `AttestationStatusList` read by `WatchLinkRepo` | `PairingTest`: revoked, suspended, a status this version does not know, and a list that cannot be read each refuse the transfer; `AttestationStatusListTest` |
+| A release build never sends to an unverified watch | `WatchLinkRepo` passes a debug build off mainnet as the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…" |
+| The seed is encrypted to a key that exists only in the watch's Keystore | The watch's half of the key agreement is `KeystoreAgreementKey`: generated in StrongBox or the TEE, agreement-only, not extractable, deleted when the ceremony ends | The attestation check requires exactly that key; on-device behaviour is a manual test |
+| Never in the Data Layer's storage | The sessions can only send one-shot messages | `PairingTest`: "the seed never crosses the carrier in clear, and never as a stored document"; `WatchLinkSourcesTest` |
+| The app's PIN or biometric check first | `WatchSheetViewModel` decides to ask and only `onAuthSuccess` reports a pass; `WatchLinkRepo.confirmPairing` counts it only while a PIN is set; without it the session ends | `WatchSheetViewModelTest`: the check is asked before a wallet is sent, never for a watch that holds it, and a pass nothing asked for confirms nothing; `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed", "a check claimed on a phone whose PIN is gone sends no phrase" |
+| A confirmation counts only for the code the user saw | `PairingSession.confirm` takes the code and does nothing unless the session shows that code; `WatchLinkRepo.confirmPairing` and `PhoneLinkRepo.confirmPairing` pass the code their screen showed | `PairingTest`: "a confirmation made before the code shows, or of another code, sends no seed"; `WatchLinkRepoTest`: "a confirmation of another code than the one that shows confirms nothing" |
+| A phone without a PIN sends no seed | `PhonePairing`, before the reveal (`PhonePairingEnv.isPinSet`) | `PairingTest`: "a phone without a PIN sends no seed, and ends before it reveals its key"; `WatchLinkRepoTest`: "a phone without a PIN sends no phrase, and says a PIN is needed" |
+| Not in logs | `:wearlink` logs nothing; `SeedPayload.toString` prints nothing; the apps log event names | `WatchLinkSourcesTest` |
+| Stored through the seed store | `PhoneLinkRepo.storeSeed` calls `WalletRepo.restore` | `PhoneLinkRepoTest`: stored through the restore; invalid checksum, other network and insecure key refused |
+| One use | Keys are per handshake; a seed message of another handshake does not open | `PairingTest`: "a seed message of an earlier transfer is not taken by a later one" |
+| A watch with a wallet is never sent one | The watch's reply decides, and the transcript binds it | `PairingTest`: "two holders of one wallet pair without the seed being sent" |
+
+Everything fails closed: a message that is malformed, altered, early, repeated or from another device ends the
+ceremony or is dropped, and no partial pairing is kept.
+
+**The phone's check.** Sending the wallet needs the app's PIN to be set. The sheet's view model asks for the check
+the app's other protected actions use (`AuthCheckView`: biometrics when they are on and available, else the PIN
+pad) and tells the repository the check was passed only from its success. A phone without a PIN has no check to
+run, so it sends no wallet: the pairing with a watch that holds none ends before the reveal with "Set a PIN in
+Bitkit first, then pair your watch." Such a phone still pairs with a watch that already holds its wallet, and
+pushes it the settings, since neither sends anything secret: the wallet proof shows the watch has the seed
+already, and the settings are display values and the QuickPay limits.
+
+**Zeroing.** The shared secret, the session keys, the link secret and the encoded seed are byte arrays and are
+zeroed after use. The recovery phrase itself is a `String` on both sides, as in the rest of both apps (#2179).
+
+### Key attestation
+
+The phone accepts the watch's key agreement key as hardware-held only when all of this holds
+(`AttestationVerifier`):
+
+- each certificate of the chain is valid now and signed by the next, every certificate but the first is a CA whose
+  key usage, when it names one, allows signing certificates, and none but the first carries an attestation
+  record, so a key attested for signing cannot issue a forged record below itself;
+- the last certificate's public key is one of Google's two hardware attestation roots, pinned by key hash (the RSA
+  root and the P-384 root that replaces it; read from Google's published list on 2026-11-28, and kept equal to it
+  by a test over the two published certificates);
+- the attested key is the key the watch offered, on P-256;
+- the record's challenge is the hash of this handshake's hello;
+- both the attestation and the key are in the TEE or StrongBox, the key was generated there, and its only purpose
+  is a key agreement;
+- the device is locked with a verified boot state;
+- the app is Bitkit's package, signed with the certificate that signed the phone app.
+
+**Revocation.** Attestation keys leak from devices, and a leaked one attests anything. Google lists the serial
+numbers of the certificates it has revoked or suspended at `https://android.googleapis.com/attestation/status`.
+For a chain that passed the checks above, the phone reads that list (`WatchLinkRepo`, with the app's own HTTP
+client, at most 10 s; `AttestationStatusList` in `:wearlink` parses it) and looks up every certificate of the
+chain. A listed certificate, whatever its status, makes the watch unverified. So does a list that cannot be
+fetched or read, since a response that is not the list is never taken for an empty one: a release build then
+sends no wallet and says "Could not check the watch's secure hardware. Connect to the internet and try again.",
+and a debug build goes on, logs it and shows the watch as unverified. The request is one GET of a public file that
+is the same for everyone and names no user, wallet or watch. The list is read once per pairing and not kept; no
+snapshot is bundled, as it would be out of date by the first release.
+
+**Limits.** An emulator's Keystore attests with a software root, so a release build never sends a seed to one, and
+the list is not read for it. Between two wallet holders the verdict is shown and stored, and refuses nothing: a
+seed holder is trusted already. A watch whose list could not be read then shows as "secure hardware not
+verified".
+
+### Keys and records
+
+| What | Phone | Watch |
+|---|---|---|
+| Two AES-256-GCM link keys | AndroidKeyStore, imported, not extractable; StrongBox when it takes them (Android 12 and later), else the TEE | AndroidKeyStore, imported, not extractable; StrongBox when it takes them, else the TEE |
+| Pairing record | `watch_link.json`, device-local, in no backup: a restored phone pairs again | The settings file, which the wallet's wipe clears |
+| Install id | The same file | The settings file |
+| Count of unfinished transfers | The same file | — |
+| Seed | Unchanged | Unchanged (`KeystoreSeedStore`) |
+
+The link keys are not bound to an unlocked device, unlike the seed key, so an erase command can be read on a
+locked, lost watch. They protect settings and commands, never funds. Link keys that no record owns, as after a
+wipe took the record with the settings, are deleted when the watch app starts.
+
+### After pairing: envelopes and documents
+
+Everything after the handshake travels in an envelope: a header in clear (magic, version, the writer's role, the
+pairing id, a counter) and the body under the writer's link key, with the header and the Data Layer path as
+associated data. One key per direction, so a message cannot be sent back to its writer.
+
+- **Order and replay.** The writer stores its counter before it uses it. At each path the reader takes only a
+  counter higher than the last one it applied, so an old "QuickPay on" never replaces a newer "QuickPay off",
+  whatever the carrier does. The reader records a counter after it applied the body, so a document whose effect a
+  crash cut short is applied again when it is delivered again.
+- **Documents**, each a full snapshot with one writer: `p2w/control` (paired, revoked, erase), `p2w/settings`
+  (the six settings and the phone's time of the change) and `w2p/status` (the settings counter the watch applied,
+  whether it still holds the pairing). Each is stored for delivery after a reconnect and also sent at once.
+- **A new pairing** has new keys and a new id, so nothing of an earlier one opens.
+
+### Settings push
+
+- The phone publishes the six settings the watch adopts when the pairing is made, at each app start and whenever
+  one of them changes, with the phone's time of the change, made strictly later than the last one sent.
+- The phone finishes a pairing a moment before the watch has noted it, so the watch may drop that first push. Its
+  first status then says it has applied none, and the phone publishes again; this happens at most once per pairing.
+- The watch applies a push through the same rules as a backup (`PhoneSettingsParser.fromPush`: a value the phone
+  cannot have is dropped, QuickPay values outside the phone's sliders turn QuickPay off), also while its app is
+  closed, and reports the counter it applied.
+- The phone's Watch sheet shows "Settings not on watch yet" until that report covers the last push.
+- **Push against import.** Both feed `PhoneStateSink`. A push always holds: the link has put pushes in order. A
+  backup holds only when the phone wrote it after the last push the watch applied, by the phone's own clock on
+  both, so an older backup never undoes a change that already arrived live. The push's time the watch keeps is
+  never more than 5 minutes ahead of the watch's own clock: a push from a phone whose clock ran ahead is still
+  adopted, and does not shadow the backups that phone writes later, as it would once the phone lost the pairing.
+  The limit of that cap: the watch cannot tell a phone that runs ahead from its own clock running behind. On a
+  watch whose clock is more than 5 minutes behind the phone's, a push is kept as older than it is, so a backup
+  the phone wrote in between, before the push, can pass as newer and bring the older settings back until the
+  next push or the phone's next backup. Watches take their time from the phone, so this needs a watch whose
+  clock is off. A backup that is missing or unreadable
+  does not turn QuickPay off while a push holds. Each of these checks and its write are one settings edit, so a
+  push that lands while an import runs is never undone by it. When the pairing ends, the import holds again.
+- **A seam for another source.** The Data Layer is how the phone's state reaches the watch today. The watch may one
+  day read it from VSS instead, which is not possible yet. The sink is the seam for that: the settings, the invoice
+  hashes, the QuickPay count and the open sends land in the watch's stores through it, and the guards read the
+  stores. A source can be added or replaced without touching a guard. On the phone,
+  `WatchLinkRepo` is the one place that publishes them. The watch stays read-only on VSS.
+
+### Shared guards
+
+The phone and the watch spend from one Spark wallet. Three guards would each work on one device alone; paired, each
+device tells the other what it needs, as three more documents per direction (`:wearlink` `LinkGuards`). Each is a
+full snapshot with one writer, the device it describes, encrypted in the envelope above and stored by the carrier
+for delivery after a reconnect. Each device publishes its three when the pairing is made and whenever one changes.
+
+| Document | Writer's content | Reader's rule |
+|---|---|---|
+| `p2w/invoices`, `w2p/invoices` | the payment hashes and expiries of its own unexpired invoices, the 1 000 that expire last: a format byte, the count, then 40 bytes each | refuses to pay them: the phone's toast "Cannot Pay Own Invoice", the watch's "Can't pay own invoice" |
+| `p2w/quickpay`, `w2p/quickpay` | the day it last counted, as an ISO date of its own clock, and the US cents it spent under QuickPay that day; before it counted anything, an empty day and 0 | adds the cents to its own count when the day equals its own, and ignores them otherwise |
+| `p2w/sends`, `w2p/sends` | its open sends: noted before they go out and kept until it learned their outcome, each with the idempotency key it went out under, the invoice's payment hash and expiry (which no reader uses), or the Spark payee of a transfer, and its start time; the newest 200 | refuses to send an invoice the other lists as open, for 5 minutes from its start: "Pending" |
+
+- **Invoices.** Each device keeps the other's hashes apart from its own, and each document replaces the last: the
+  watch in `PeerGuardStore` (in the settings file), never in `OwnInvoiceStore`, whose 200 entries the phone's could
+  push out; the phone in `WatchLinkStore`, never in `CacheStore.sparkOwnInvoices`, which is in the phone's backup
+  and whose entries a document full of far expiries could push out for good. `WalletSelfSendGuard` on the watch
+  and `SparkRepo.isOwnInvoice` on the phone ask both sets. Each publishes only its own, so no hash is sent back to
+  the device that made it. A peer's set that never arrived, or cannot be read, refuses nothing: the guard then
+  works as for an unpaired device. The own store's rule, a guard that cannot tell refuses, is unchanged. An invoice
+  made while the two are apart is unknown to the other until they reconnect.
+- **Bounded by the reader's clock.** What a peer says is cut to the reader's clock when it arrives
+  (`LinkGuards`): no invoice expiry is taken further ahead than 7 days (`MAX_EXPIRY_AHEAD_SECS`, above the day a
+  phone invoice and the hour a watch invoice live), and no send's start later than now. A send the next document
+  lists again keeps the start it was stored with (`LinkGuards.keptStarts`), so a writer whose clock runs ahead does
+  not renew it each time its document arrives. A stored start later than the reader's now means the reader's clock
+  went back since, and the send is then stale (`LinkGuards.isStale`). So a peer whose clock runs ahead, or a
+  document forged with the link key, cannot leave anything that holds for good: an invoice is refused for a week at
+  most, an open send holds for minutes, a count for its day.
+- **Versions.** The invoices document is binary and starts with a format byte. A reader refuses another format and
+  ignores whatever follows the invoices the count declares, which is where a later build adds to the format. The
+  other two are JSON, read with unknown fields ignored.
+- **QuickPay count: one daily limit for the wallet.** The phone's daily limit (the QuickPay amount times the
+  multiplier) is the wallet's: phone and watch together stay within it. The watch's `QuickPayRepo` passes the
+  phone's cents of the day to `QuickPaySpendStore.reserve`, and the phone's `QuickPaySpendStore` adds the watch's to
+  the spend its reserve and `canApply` check, but never writes them into its own count, which is what it publishes.
+  Each count has one writer, so a release on one side just publishes a lower number. A device that has counted
+  nothing publishes an empty day and 0, so a new pairing replaces any count an earlier one left. While paired, a
+  count that has not arrived yet, as right after the pairing or when its document was lost, fills the day
+  (`LinkGuards.pairedPeerCents`): the other may already have spent the limit. A count that cannot be read
+  answers no, as the rest of QuickPay does: the payment asks for the hold or the swipe. Apart, each side uses the
+  other's last count, so the two can together go over the limit by what the other spent since, at most one day's
+  limit. A send the watch made under QuickPay and still watches, cut off inside the call, that the phone then pays
+  under QuickPay after the 5 minutes below, is one payment both count, so the day's shared limit is used twice for
+  it. That only refuses more, and ends with the day. A per-device cap for the watch comes with part 3.
+- **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
+  again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
+  noted, and `SparkRepo.earlierLightningSend` for a payment over its channels, where Spark's shared key does not
+  apply) look up the other's open sends of that payment hash. One that counts refuses the send as pending: the
+  watch shows "Pending", the phone its pending screen, as for a send Spark lists as under way. It stops counting
+  when the other drops it, when Spark's own list shows that attempt failed (the key is the payment's id), or 5
+  minutes after its start (below); the start bounds every open send, so the invoice's expiry decides nothing. A
+  list that cannot be read refuses nothing: the two
+  derive the same idempotency key for an invoice's attempt (`SparkSendKey`), so Spark pays it once anyway; the rule
+  closes the window in which the other's send is out and not yet listed, and spares the second device a send of
+  unknown outcome.
+- **An open send holds the other device for 5 minutes** (`LinkGuards.OPEN_SEND_HOLD_SECS`). A send that is cut off
+  inside the SDK call, the usual way a watch send fails, leaves its note on the device and nothing on Spark, so
+  nothing would ever release it on the other device, and "it did not work on the watch, pay with the phone" would
+  show Pending until the invoice expired. Spark lists a send it took within moments, and both devices read the
+  same list, which then decides: pending holds, completed is paid, failed frees it. So the peer's note is needed
+  only until Spark could have listed the send. The SDK itself settles a Lightning payment within about 3 minutes
+  (the watch's `SETTLE_HOLD`); 5 minutes adds time for the document to cross and for the two clocks to differ.
+  After that the other device may send: it does so under the idempotency key both derive for the invoice, which
+  Spark pays once. The age is counted from the send's start by the writer's clock, cut to the reader's on arrival;
+  a writer whose clock runs behind by minutes holds the reader for that much less.
+- **Spark-address transfers.** The watch adds the phone's open transfers to the same payee to the lookup it makes
+  before such a send: completed is "Already paid", failed is over, pending is "Pending", and one Spark does not
+  list is "Pending" for the same 5 minutes from its start and nothing after. The phone sends no transfers to Spark
+  addresses today, so it publishes none, and reads the watch's only for invoices. A transfer's key is random per
+  device, not shared as an invoice's is, so before the phone publishes transfers the watch has to reuse a stale
+  phone transfer's listed key, or hold transfers without the time limit; otherwise both could pay.
+- **The phone's open sends** are its Spark sends held as of unknown outcome (`sparkUncertainSends`, with
+  `sparkSendAttemptIds` and the attempt's expiry). A hold an older build left without its key goes out with an
+  empty key, which no failed payment matches, so it holds for its 5 minutes. **The watch's** are
+  `UncertainSendStore`'s notes, which now keep the invoice's payment hash; a note written before that is read as
+  before and published without one.
+- **One publisher for each document.** Each app has one coroutine per document, which publishes it when the pairing
+  is made, when its content changes, and when it is asked to publish again; so a newer document is never followed
+  by an older snapshot. A publish that fails is logged and made again at the next change or request, or when the
+  app starts: no retry runs in between, so a new invoice whose publish failed stays unknown to the other until
+  then, and a "settled" that did not go out holds the other for its 5 minutes at most.
+- **Arriving before the other noted the pairing.** A document sent before the other side noted the pairing is
+  dropped there, and the carrier does not replay it. So each side publishes its three again once it knows the
+  other has noted the pairing: the phone at the watch's first status of the pairing (`PhoneLink`'s
+  `onWatchPaired`), whatever that status says of the settings, and the watch when the phone's `p2w/control` says
+  paired (`onPhonePaired`). Separately, the phone publishes its settings again when a status shows none applied.
+- **Unpair, re-pair, wipe.** The end of a pairing, either side's, clears the other's invoice hashes, count and open
+  sends on both devices, and withdraws the documents from the carrier; a new pairing clears them again before its
+  first document. A clear that fails is logged and does not stop the pairing's end: the record, the published
+  documents and the keys still go, and the watch still lets the backup import hold again. Each device reads what
+  the other said only while it has a pairing. After an unpair, what a failed clear left is not read. After a
+  re-pair, it holds until the new peer's documents replace it, which they do as the pairing is noted, a count
+  included, and until then it only refuses more. Once unpaired, a device that still holds the wallet can pay the
+  other's invoices again, at a fee, as for any unpaired pair (Self-send guard). The watch's wipe clears all of it with the settings file;
+  the phone's reset forgets the watch, which clears the link store's.
+- **Size on the watch.** The phone's up to 1 000 invoices are one string set of about 75 KB in the watch's
+  settings file, which every settings write rewrites. They stay there, so the one wipe note covers them; a file of
+  their own is the change to make if the writes ever show.
+- **One writer, one seam.** On the phone `WatchLinkRepo` publishes the phone's documents and stores the watch's
+  (`WatchLinkStore` as `WatchGuardState`, read by `QuickPayRepo` and `SparkRepo`); on the watch `PhoneLinkRepo` does
+  the same through `PhoneStateSink`. A later source of the same state, such as VSS, would feed the same stores.
+- **Not logged:** invoices, hashes and keys. The apps log the number of invoices or sends that arrived.
+- **Tests.** `LinkGuardsTest` (both roles over the in-process carrier: delivery, replay, reflection, encryption,
+  malformed counts and sends, the bounds on arrival, the first status, a clear that fails, the rules and the
+  invoices encoding), `PhoneLinkRepoTest` and `WatchLinkRepoTest` (each app's repository against the other role,
+  with the publishing again and a full forged invoices document), `SelfSendGuardTest`, `PaymentsRepoTest`,
+  `QuickPayRepoTest` and the store tests on the watch (the spend store reading the phone's count from the same
+  settings file), and `QuickPayRepoTest` and `SparkRepoTest` on the phone. Journeys:
+  `send-phone-invoice-guard.xml` and `quickpay-shared-daily-limit.xml` over the debug socket, on the local
+  `./spark` stack only (see the note on #2152 in `journeys/wear/README.md`).
+
+### Unpair, erase and wipe
+
+- **Unpair from the phone.** The phone publishes "revoked" and marks its record. The watch forgets the phone,
+  deletes its link keys and answers; the phone then deletes its record and keys. The wallet stays on the watch.
+- **Erase from the phone.** The phone publishes "erase" and keeps that command stored until the watch
+  acknowledges. The watch first writes the wipe's note to disk (`WalletRepo.noteEraseByPhone`), then acknowledges
+  while its keys still exist, then runs the wallet's own wipe (`WalletRepo.eraseByPhone`), which leaves the Wallet
+  removed notice and takes the pairing's record with the settings. From the note on, the wipe is finished when the
+  app's process next starts at the latest, whatever starts it (`PhoneLinkRepo` runs `WalletRepo.recover` at its
+  start when the note exists, so a message from the phone, the tile or a tap on the app all do), so the phone is
+  never told "erased" about a wallet that stays. A note that cannot be
+  written, or a watch that dies before it, acknowledges nothing: the command is still stored and is delivered
+  again. A watch that dies between the note and the acknowledgement finishes the wipe at its next process start, which
+  takes the link keys with it, so the phone is not told and keeps showing the erase as waiting until the user
+  stops waiting. The command is authenticated by the link key and its counter: one from an earlier pairing does
+  nothing. It is best effort, and the phone says so: a watch that never reconnects keeps its wallet.
+- **Stop waiting.** A removal the watch never acknowledged stays listed with "Stop Waiting", which drops the
+  record and keys on the phone. The stored command stays, so a watch that returns later still reads it.
+- **Unpair from the watch**, from the Phone row in its settings: it tells the phone and forgets it.
+- **Removing the wallet on the watch** tells the phone first; the wipe then clears the record.
+- **Wiping or replacing the wallet on the phone** (`WipeWalletUseCase`) tells the watch to unpair and forgets it.
+  The watch is never erased by this: it holds its wallet in its own right.
+
+### Screens
+
+Phone: Settings › General has one row, Watch (`PairedWatchSettings`), after Hardware Wallets, with the paired
+watch's name or "Not paired". It opens one bottom sheet (`WatchSheet`; its container's tag `PairedWatchSheet` has no
+text, so `android layout` does not list it), in the app's sheet host
+like Send and Receive, that holds the whole flow:
+
+- **Watch found.** One line about the connected watch (`PairedWatchStatus`): ready to pair, Bitkit missing on it,
+  has Bitkit but is not reached directly ("Keep it nearby with Bluetooth on"), or none connected; and Pair Watch
+  (`PairedWatchPair`), disabled unless a watch with Bitkit is nearby. Of several watches the one that can pair is
+  named, then one that has Bitkit. Each opening looks from scratch, and while the sheet shows this state and the
+  app is on screen it looks again every 3 s, so a watch that connects later shows up. One look runs at a time,
+  and closing the sheet drops the one under way.
+- **Code.** The six digits (`PairedWatchCode`), the warning that confirming sends the wallet
+  (`PairedWatchSendsWallet`), Cancel and Pair (`PairedWatchCodeCancel`, `PairedWatchCodeConfirm`), and "Confirm
+  the code on your watch" once the phone confirmed (`PairedWatchPairWaiting`).
+- **Authenticate.** When confirming sends the wallet, the app's PIN pad or biometric prompt covers the sheet
+  first. Leaving it, by its back arrow or the system Back, returns to the code with nothing sent and the pairing
+  still running. It goes away by itself when the pairing ends under it.
+- **Transfer and end.** "Sending your wallet…" (`PairedWatchPairSending`), then `PairedWatchPairDone` or one line
+  (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state. A phone
+  without a PIN gets its line here: "Set a PIN in Bitkit first, then pair your watch."
+- **Paired watch.** Its name (`PairedWatchName`), "holds your full wallet" (`PairedWatchFullWallet`), its key's
+  verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`), Unpair (`PairedWatchUnpair`),
+  OK (`PairedWatchClose`) and Unpair and Erase Watch (`PairedWatchErase`), each removal behind a dialog
+  (`DialogConfirm`, `DialogCancel`); or a pending removal (`PairedWatchRemovePending`, `PairedWatchStopWaiting`).
+  A watch whose secure hardware was not verified shows a plain shield instead of the checked one. A dialog stays
+  open while the watch's reports rewrite its record, and closes when that watch is gone.
+
+Closing the sheet cancels a pairing under way, at any step, except while the wallet is on its way to the watch:
+that transfer is left to finish, so the two devices agree on how it ended, and the sheet shows it again when
+reopened: still sending, the line that says why it failed, or the paired watch.
+
+The phone's tags start with `PairedWatch` because the watch app's own start with `Watch`.
+
+Watch:
+
+- **Pair** (`PairScreen`, `WatchPairScreen`): "Start on phone" (`WatchPairWaiting`), then the phone's name
+  (`WatchPairPhone`), the code (`WatchPairCode`) and one `EdgeButton` that says "Match" (`WatchPairConfirm`), then
+  the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`). There is no cancel
+  button: swiping the screen away cancels, at every step. The code and the button are hidden in ambient mode, and
+  the code from screenshots in release builds. The pairing is cancelled when the screen closes or the app leaves
+  the screen. A Pair screen opened while a cancelled pairing is still ending waits anew and never shows that one's code. The end of
+  a failed pairing shows for 3 s; when the phone starts another pairing meanwhile, the screen stays and waits
+  anew, so the phone's retry is answered. A request that comes while a pairing runs past the phone's hello never
+  interrupts it; it is kept, and when that pairing fails or the phone aborts it the screen waits anew. It is
+  dropped when the wearer swipes the pairing away or it pairs.
+- **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
+- **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
+  (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
+  says "Unpair" (`WatchPhoneUnpairConfirm`); swiping the dialog away cancels. An unpair that fails shows one line
+  under the row (`WatchPhoneUnpairFailed`) while the phone stays paired; the line goes when the pairing changes.
+
+### Checked where
+
+- **Unit tests**, both roles in one process over an in-process carrier that drops, alters and replays
+  (`:wearlink`): every step of the ceremony, every refusal, the attestation check against test certificate chains,
+  replay and rollback of documents, unpair, erase and the settings push. `WatchLinkRepoTest` (phone) and
+  `PhoneLinkRepoTest` (watch) run each app's repository against the other role.
+- **Two emulators** over the debug socket: the journeys named in `journeys/wear/README.md`.
+- **Driven on the two emulators** (API 36 phone, API 37 watch, debug socket, 2026-11-28): pairing by proof with the
+  same code on both screens, the settings push arriving on the watch, erase from the phone ending on Wallet removed
+  with the seed file gone, a watch without a wallet receiving the phone's through the watch's real Keystore
+  agreement key (unattested there, so the debug-only path) and opening Home, cancel on the watch, unpair from the
+  phone and from the watch, and the phone's sheet through each of those. PlayStore-less emulators make no Google
+  attestation, so the verified path and the release-build refusal were not run.
+- **Not checked without physical devices:** the Data Layer carrier itself, discovery by capability and `isNearby`,
+  the remote launch of the Pair screen, delivery to a closed app and a locked watch, the Keystore's agreement key
+  and its attestation on real hardware, and so the whole release-build seed transfer. These are manual tests.
+
+### Known gaps
+
+- Key attestation revocation needs the internet on the phone: without it a release build sends no wallet. The
+  list is Google's alone; a leaked key Google has not listed yet still passes.
+- A watch that dies between noting an erase and acknowledging it erases at its next launch without telling the
+  phone, which shows the erase as waiting until the user stops waiting.
+- An abort tells the other side why in clear, and nothing authenticates it: a relay can end a ceremony or change
+  the line shown, and nothing else.
+- When the watch stored the seed and its answer is lost, the phone reports a failure while the watch holds the
+  wallet. Pairing again then succeeds by proof.
+- The phone publishes its settings to the watch; the wearer's own unit swap still lasts only until the phone's
+  setting changes, as for the import.
+- The shared guards hold only while the two reach each other: what one device did while apart reaches the other on
+  reconnect (Shared guards). A send started on both within the moment it takes a document to cross is refused by
+  neither, and neither is one started more than 5 minutes after the other's that Spark never listed; Spark's shared
+  idempotency key for an invoice still pays it once.
+- Not in this part: watch-specific limits, the payment handoff and the install prompt (part 3). Until part 3 the
+  watch's QuickPay follows the phone's, within the one daily limit the two share.
 
 ## Seed storage
 
@@ -790,7 +1384,11 @@ The watch holds the full recovery phrase and passphrase, because Breez needs the
   unlock while the app is on screen. The system does not announce every lock, so the app reads the lock state when the
   screen turns off, a few seconds later, whenever the app comes on screen and whenever its window regains focus. A
   lock that happens while the screen is already off is noticed at the next of these moments. A lock that lands while
-  the wallet is starting wins: the start ends locked and disconnected, never ready.
+  the wallet is starting wins: the start ends locked and disconnected, never ready. The wallet reads locked from
+  before that disconnect starts, as a pause stops it being ready before its own, so nothing is priced or sent on a
+  wallet that is going away while Spark takes its seconds to disconnect, and it is marked locked again once the
+  disconnect is over: a start that an unlock began meanwhile, which found Spark still connected, is not left
+  ready on a disconnected wallet, and the unlock then starts the wallet fresh.
 - **Plaintext in memory.** The store encodes and decrypts through byte arrays that it zeroes after use. The phrase
   and passphrase themselves are JVM strings, which Compose text input, bitkit-core and Breez all require; they cannot
   be zeroed and live until garbage collection. The restore screens keep the words only in their view model, never in
@@ -859,8 +1457,9 @@ still works if it ever happens.
 
 ## Restoring with a recovery phrase
 
-Onboarding leads to the length choice (12 or 24 words), then one screen per word, the checksum check, the optional
-passphrase and Home.
+Onboarding's Restore leads to the length choice (12 or 24 words), then one screen per word, the checksum check, the
+optional passphrase and Home. Its other way in, From phone, receives the wallet from the paired phone instead (see
+Pairing).
 
 - The length is one control: tapping 12 or 24 starts typing.
 - Each word screen shows the progress, such as 3/12, and a text field. After two letters up to six wordlist words
@@ -885,9 +1484,9 @@ passphrase and Home.
 - While the wallet is saved, the passphrase screen cannot be left by a swipe or the back button, so the wearer
   never lands on an earlier screen with a wallet stored behind it. Onboarding checks for a stored wallet each time
   it comes on screen and opens Home when there is one, as after a save that finished while the wearer was away.
-- The word and passphrase screens set `FLAG_SECURE` while shown, in debug builds too (the phone's
-  `BlockScreenshots` exempts debug builds). Screenshots and screen recordings of them come out black, so journeys
-  check these screens with `android layout` only.
+- The word and passphrase screens set `FLAG_SECURE` while shown, in release builds only, as the phone's
+  `BlockScreenshots` does. Screenshots and screen recordings of them come out black there; debug builds capture
+  them, so journeys can screenshot them, and never with a recovery phrase on screen.
 - The text fields ask the keyboard for plain text without suggestions, personalized learning or dictation. A keyboard
   may ignore these hints: the Wear OS keyboard on the API 37 emulator still shows its own dictionary strip and
   microphone key. A password input type would silence it, but Wear OS apps must not show password fields (lint
@@ -963,5 +1562,9 @@ Measured on the emulator (Wear OS 7, API 37, 454×454 round, x86_64) unless note
   exists.
 - Whether Wear OS watches read NFC tags and dispatch them with the screen on, which Pay by tap counts on: see NFC ›
   Open questions.
+- Pairing on physical devices: whether `isNearby` excludes a cloud-routed node, whether a Wear OS Keystore makes an
+  attested key-agreement key in StrongBox or only in the TEE, how long a Data Layer state document waits for a watch
+  that is away, and whether the listener service is started on a locked watch.
+- Whether the phone should keep more than one paired watch.
 - Whether bitkit-ios writes all three QuickPay keys into its settings backup: the watch needs all three and leaves
   QuickPay off when one is missing.

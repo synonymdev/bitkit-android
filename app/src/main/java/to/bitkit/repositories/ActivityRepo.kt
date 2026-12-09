@@ -6,10 +6,7 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
-import com.synonym.bitkitcore.IcJitEntry
-import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
-import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.SortDirection
@@ -30,7 +27,6 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
-import org.lightningdevkit.ldknode.ChannelDetails
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -39,9 +35,7 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.di.BgDispatcher
 import to.bitkit.di.IoDispatcher
-import to.bitkit.ext.amountOnClose
 import to.bitkit.ext.contact
-import to.bitkit.ext.create
 import to.bitkit.ext.isReplacedSentTransaction
 import to.bitkit.ext.matchesPaymentId
 import to.bitkit.ext.nowMillis
@@ -49,10 +43,12 @@ import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.rawId
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.scopedActivityId
+import to.bitkit.ext.scopedId
 import to.bitkit.ext.walletId
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.WalletScope
+import to.bitkit.services.ActivityBackupSnapshot
 import to.bitkit.services.CoreService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -882,51 +878,6 @@ class ActivityRepo @Inject constructor(
         }
     }
 
-    /**
-     * Inserts a new activity for a fulfilled (channel ready) CJIT order.
-     *
-     * Returns `true` when a new activity was inserted and `false` when one already existed for the
-     * channel. Callers use this to deduplicate repeated channel ready events so the same CJIT receive
-     * is not reported twice.
-     */
-    suspend fun insertActivityFromCjit(
-        cjitEntry: IcJitEntry?,
-        channel: ChannelDetails,
-    ): Result<Boolean> = withContext(bgDispatcher) {
-        runCatching {
-            requireNotNull(cjitEntry)
-            val id = channel.fundingTxo?.txid.orEmpty()
-            if (coreService.activity.getActivity(id, WalletScope.default) != null) {
-                Logger.debug("Skipping CJIT activity insert: already exists for '$id'", context = TAG)
-                return@runCatching false
-            }
-            val amount = channel.amountOnClose
-            val now = nowTimestamp().epochSecond.toULong()
-            insertActivity(
-                Activity.Lightning(
-                    LightningActivity.create(
-                        id = id,
-                        txType = PaymentType.RECEIVED,
-                        status = PaymentState.SUCCEEDED,
-                        value = amount,
-                        fee = 0U,
-                        invoice = cjitEntry.invoice.request,
-                        message = "",
-                        timestamp = now,
-                        preimage = null,
-                        contact = null,
-                        createdAt = now,
-                        updatedAt = null,
-                        seenAt = null,
-                    )
-                )
-            ).getOrThrow()
-            true
-        }.onFailure {
-            Logger.error("insertActivity error", it, context = TAG)
-        }
-    }
-
     suspend fun addActivityToPendingBoost(pendingBoostActivity: PendingBoostActivity) = withContext(bgDispatcher) {
         cacheStore.addActivityToPendingBoost(pendingBoostActivity)
     }
@@ -1021,6 +972,12 @@ class ActivityRepo @Inject constructor(
         }.onFailure {
             Logger.error("getAllAvailableTags error", it, context = TAG)
         }
+    }
+
+    /** What the activity backup holds, read in one Core-queue step so no payment sync writes between its parts. */
+    suspend fun getBackupSnapshot(): Result<ActivityBackupSnapshot> = withContext(bgDispatcher) {
+        runSuspendCatching { coreService.activity.backupSnapshot() }
+            .onFailure { Logger.error("Failed to read the activity backup snapshot", it, context = TAG) }
     }
 
     /**
@@ -1140,10 +1097,18 @@ class ActivityRepo @Inject constructor(
      * A restored on-chain activity whose transaction the node sync already stored under another id (bitkit-ios keys
      * sends by txid) replaces that row, which is deleted only after the restored one is saved and takes its tags.
      */
-    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = withContext(bgDispatcher) {
+    suspend fun restoreFromBackup(payload: ActivityBackupV1): Result<Unit> = restore(payload, onlyMissing = false)
+
+    private suspend fun restore(payload: ActivityBackupV1, onlyMissing: Boolean): Result<Unit> = withContext(
+        bgDispatcher
+    ) {
         val activities = runSuspendCatching {
             val syncedDuplicates = findSyncedOnchainDuplicates(payload.activities)
-            coreService.activity.upsertList(payload.activities)
+            if (onlyMissing) {
+                coreService.activity.insertMissing(payload.activities)
+            } else {
+                coreService.activity.upsertList(payload.activities)
+            }
             syncedDuplicates
         }
         val activityTags = runSuspendCatching { coreService.activity.upsertTags(payload.activityTags) }
@@ -1174,6 +1139,62 @@ class ActivityRepo @Inject constructor(
             context = TAG,
         )
         return@withContext Result.success(Unit)
+    }
+
+    /**
+     * Merges [stored], an activity backup another device on the same wallet stored, without replacing anything here:
+     * activities missing here are added unless deleted here, a Lightning activity without a note takes the stored
+     * note, and the stored tags and closed channels are added to the ones here. Returns whether anything changed.
+     */
+    suspend fun mergeStoredBackup(stored: ActivityBackupV1): Result<Boolean> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val cache = cacheStore.data.first()
+            val local = getActivities().getOrThrow().associateBy { it.scopedId() }
+            // bitkit-ios keys on-chain sends by txid, so its copy of a transaction held here is left out and its tags
+            // move to the id this device uses.
+            val localByTx = local.values.filterIsInstance<Activity.Onchain>()
+                .associateBy { Triple(it.v1.walletId, it.v1.txId, it.v1.txType) }
+            val localIdByStoredId = stored.activities.filterIsInstance<Activity.Onchain>().mapNotNull { remote ->
+                val key = Triple(remote.v1.walletId, remote.v1.txId, remote.v1.txType)
+                val own = localByTx[key] ?: return@mapNotNull null
+                (remote.scopedId() to own.v1.id).takeIf { own.v1.id != remote.v1.id }
+            }.toMap()
+            val missing = stored.activities.filter {
+                it.scopedId() !in local && it.scopedId() !in localIdByStoredId &&
+                    !cache.isActivityDeleted(it.rawId(), it.walletId())
+            }
+            val notes = stored.activities.filterIsInstance<Activity.Lightning>()
+                .filter { remote ->
+                    val own = local[remote.scopedId()] as? Activity.Lightning
+                    remote.v1.message.isNotEmpty() && own != null && own.v1.message != remote.v1.message
+                }
+            val localTags = getAllActivitiesTags().getOrThrow()
+                .flatMap { entry -> entry.tags.map { Triple(entry.walletId, entry.activityId, it) } }
+                .toSet()
+            val known = local.keys + missing.map { it.scopedId() }
+            val tags = stored.activityTags.map { entry ->
+                localIdByStoredId[scopedActivityId(entry.walletId, entry.activityId)]
+                    ?.let { entry.copy(activityId = it) } ?: entry
+            }.filter { entry ->
+                scopedActivityId(entry.walletId, entry.activityId) in known &&
+                    entry.tags.any { Triple(entry.walletId, entry.activityId, it) !in localTags }
+            }
+            val localChannels = getClosedChannels().getOrThrow().map { it.channelId }.toSet()
+            val channels = stored.closedChannels.filter { it.channelId !in localChannels }
+            if (missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty()) {
+                restore(
+                    stored.copy(activities = missing, activityTags = tags, closedChannels = channels),
+                    onlyMissing = true,
+                ).getOrThrow()
+            }
+            // A payment sync can store a missing activity first, so its stored note is offered too.
+            val missingNotes = missing.filterIsInstance<Activity.Lightning>().filter { it.v1.message.isNotEmpty() }
+            val noted = (notes + missingNotes).filter {
+                coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
+            }
+            if (noted.isNotEmpty()) notifyActivitiesChanged()
+            missing.isNotEmpty() || tags.isNotEmpty() || channels.isNotEmpty() || noted.isNotEmpty()
+        }
     }
 
     private suspend fun findSyncedOnchainDuplicates(activities: List<Activity>): List<SyncedDuplicate> {

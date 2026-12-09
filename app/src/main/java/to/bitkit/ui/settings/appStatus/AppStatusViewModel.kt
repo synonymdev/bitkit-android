@@ -76,7 +76,7 @@ class AppStatusViewModel @Inject constructor(
         HealthState.ERROR -> context.getString(R.string.settings__status__backup__error)
         else -> {
             val syncTimes = BackupCategory.entries
-                .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+                .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
                 .map { category -> backupStatuses[category]?.synced ?: 0L }
 
             when (val maxSyncTime = syncTimes.max()) {

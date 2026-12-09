@@ -29,10 +29,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.wear.compose.material3.EdgeButton
+import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.FilledTonalIconButton
 import androidx.wear.compose.material3.Icon
 import androidx.wear.compose.material3.IconButtonDefaults
@@ -119,8 +123,8 @@ internal fun receiveNfcHintState(
  * shows. After [QR_AWAKE_LIMIT] without a touch it rests: the QR hides behind a dimmed icon and the screen may turn
  * off again, so a forgotten QR does not drain the battery; a tap, or waking the watch from ambient mode, shows it
  * again, as does a tap anywhere on the resting screen. Ambient mode hides it. A paid invoice turns into a check with
- * the amount and its own haptic; a tap on the check makes a new invoice. In ambient mode the check shows without
- * the amount, as the always-on screen shows no amount.
+ * the amount and its own haptic, above the button that makes a new invoice; the check itself is no button. In
+ * ambient mode the check shows without the amount and without the button, as the always-on screen shows no amount.
  *
  * While the QR shows, the watch also offers the invoice as an NFC tag, as the phone's Receive does, with the NFC
  * hint below the QR: see [receiveTagUri].
@@ -157,6 +161,11 @@ fun ReceiveQrScreen(
         onPauseOrDispose {}
     }
     LaunchedEffect(isAmbient) { if (!isAmbient) viewModel.onShow() }
+    // The outcome of an earlier payment waits until this screen is left, so it never covers the QR.
+    LifecycleStartEffect(viewModel) {
+        viewModel.onShownChange(true)
+        onStopOrDispose { viewModel.onShownChange(false) }
+    }
     var isTagOffered by remember { mutableStateOf(false) }
     NfcTagEffect(
         uri = receiveTagUri(uiState, nfc, hasCardEmulation, isAmbient, isResting, isReaderHeld),
@@ -311,12 +320,15 @@ private fun Paid(
     modifier: Modifier = Modifier,
 ) {
     val isDimmed = amount == null
-    CenteredScreen(modifier = modifier) {
+    CenteredScreen(
+        edgeButton = amount?.let { { NewInvoiceButton(onClick) } },
+        modifier = modifier
+    ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
             modifier = Modifier
-                .clickableAlpha(onClickLabel = stringResource(R.string.receive__new), onClick = onClick)
+                .semantics(mergeDescendants = true) {}
                 .testTag("WatchReceivePaid")
         ) {
             Icon(
@@ -327,6 +339,17 @@ private fun Paid(
             )
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
         }
+    }
+}
+
+@Composable
+private fun NewInvoiceButton(onClick: () -> Unit) {
+    EdgeButton(
+        onClick = onClick,
+        buttonSize = EdgeButtonSize.Small,
+        modifier = Modifier.testTag("WatchReceiveNew")
+    ) {
+        Text(text = stringResource(R.string.receive__new), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

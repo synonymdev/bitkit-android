@@ -177,8 +177,8 @@ android {
         applicationId = "to.bitkit"
         minSdk = 28
         targetSdk = 36
-        versionCode = 197
-        versionName = "3.1.1"
+        versionCode = 201
+        versionName = "3.2.0"
         testInstrumentationRunner = "to.bitkit.test.HiltTestRunner"
         bitkitAndroidTestAnnotation?.let {
             testInstrumentationRunnerArguments["annotation"] = it
@@ -359,7 +359,6 @@ androidComponents {
             "E2E_VSS_SERVER_URL",
             "E2E_LNURL_AUTH_SERVER_URL",
             "E2E_BLOCKTANK_API_URL",
-            "BLOCKTANK_REGTEST_AUTH",
             // A local wake gateway to test wakes against; see Env.wakeGatewayUrl.
             "WAKE_GATEWAY_URL",
         )
@@ -554,6 +553,13 @@ dependencies {
     implementation(libs.camera.view)
     // Crypto
     implementation(libs.bouncycastle.provider.jdk)
+    // Watch link: the shared protocol, the Wear Data Layer that carries it, and opening the watch app from here.
+    implementation(project(":wearlink"))
+    implementation(libs.play.services.wearable)
+    implementation(libs.wear.remote.interactions)
+    // The debug socket carrier and the in-process fakes; no release variant depends on them.
+    debugImplementation(testFixtures(project(":wearlink")))
+    testImplementation(testFixtures(project(":wearlink")))
     testImplementation(libs.bouncycastle.pkix.jdk) // test certificates
     implementation(libs.ldk.node.android) { exclude(group = "net.java.dev.jna", module = "jna") }
     val localBitkitCoreAar = providers.gradleProperty("bitkitCoreAar").orNull

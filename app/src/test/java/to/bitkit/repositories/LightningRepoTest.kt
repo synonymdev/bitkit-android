@@ -41,6 +41,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
@@ -87,6 +88,8 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkData
+import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
@@ -221,30 +224,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         whenever(lightningService.listOnchainWalletAccounts()).thenAnswer { throw ServiceError.NodeNotSetup() }
         assertTrue(sut.hasAdditionalWallets().isFailure)
-    }
-
-    @Test
-    fun `start succeeds and connects no moved peers on regtest when Blocktank is unreachable`() = test {
-        sut.setInitNodeLifecycleState()
-        whenever(lightningService.node).thenReturn(mock())
-        whenever(lightningService.sync()).thenReturn(Unit)
-        val blocktank = mock<BlocktankService>()
-        whenever(coreService.blocktank).thenReturn(blocktank)
-        val response = CompletableDeferred<Unit>()
-        whenever(blocktank.info(any())).doSuspendableAnswer {
-            response.await()
-            throw IOException("unreachable")
-        }
-
-        val result = sut.start()
-
-        assertTrue(result.isSuccess)
-        verify(lightningService, never()).connectMovedPeers(any())
-
-        response.complete(Unit)
-        advanceUntilIdle()
-
-        verify(lightningService).connectMovedPeers(emptyList())
     }
 
     private suspend fun startNodeForTesting() {
@@ -2996,6 +2975,7 @@ class LightningRepoTest : BaseUnitTest() {
             coreService = { coreService },
             settingsStore = settingsStore,
             payoutChain = mock(),
+            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -3209,6 +3189,81 @@ class LightningRepoTest : BaseUnitTest() {
         verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
     }
 
+    @Test
+    fun `spark invoice is made at once while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).receive(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `spark withdrawal invoice is made at once while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(222uL, "withdraw", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoiceMsats(222_000uL, "withdraw").getOrThrow())
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).receiveMsats(any(), any(), any())
+    }
+
+    @Test
+    fun `spark takes the invoice while the node is down despite channels left in the state`() = test {
+        startNodeForTesting()
+        readyChannelWithInbound(1_000_000uL)
+        sut.setInitNodeLifecycleState()
+        assertTrue(sut.lightningState.value.channels.isNotEmpty())
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(1_000uL, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(1_000uL, "test").getOrThrow())
+
+        verify(lightningService, never()).receive(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a sub-sat withdrawal waits for the node while spark can receive`() = test {
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertIs<NodeNotRunningError>(sut.createInvoiceMsats(222_500uL, "withdraw").exceptionOrNull())
+
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a withdrawal callback needs no node but still waits for the wallet restore`() = test {
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+
+        val result = sut.requestLnurlWithdraw("k1", "https://lnurl.test/withdraw", "lnbcrt1")
+
+        assertIs<WalletBackupRestorePendingError>(result.exceptionOrNull())
+        verify(lnurlService, never()).requestLnurlWithdraw(any())
+    }
+
+    @Test
+    fun `spark invoice is made after a failed node start`() = test {
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(sparkRepo.createInvoice(null, "test", 86_400u)).thenReturn(Result.success("spark"))
+
+        assertEquals("spark", sut.createInvoice(description = "test", isContactEndpoint = true).getOrThrow())
+    }
+
+    @Test
+    fun `spark invoice before the node runs still needs the wallet restore complete`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+        whenever(keychain.exists(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)).thenReturn(true)
+
+        assertIs<WalletBackupRestorePendingError>(sut.createInvoice(description = "test").exceptionOrNull())
+        verify(sparkRepo, never()).createInvoice(anyOrNull(), any(), any())
+    }
+
     private fun readyChannelWithInbound(sats: ULong) {
         val channel = createChannelDetails().copy(isChannelReady = true, inboundCapacityMsat = sats * 1_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
@@ -3334,6 +3389,26 @@ class LightningRepoTest : BaseUnitTest() {
         val result = sut.getPayments()
         assertTrue(result.isSuccess)
         assertEquals(testPayments, result.getOrNull())
+    }
+
+    @Test
+    fun `a hint-less payee is routable through spark while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        assertEquals(0L, currentTime)
+        verify(lightningService, never()).hasPublicChannels(any())
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel once the node runs`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertFalse(sut.canRouteWithoutHints("payee"))
     }
 
     @Test
@@ -3542,6 +3617,14 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `canReceive should return false when node is not running`() = test {
         assertFalse(sut.canReceive())
+    }
+
+    @Test
+    fun `canReceive should return true through spark while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertTrue(sut.canReceive())
     }
 
     @Test
@@ -6478,7 +6561,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     private suspend fun useCachedFeesAfterGatewayFailure(): BlocktankService {
-        val blocktank = spy(BlocktankService(coreService, lightningService))
+        val blocktank = spy(BlocktankService(coreService))
         val onchain = mock<IBtInfoOnchain>()
         whenever(onchain.feeRates).thenReturn(FeeRates(fast = 37u, mid = 19u, slow = 7u))
         val info = mock<IBtInfo>()

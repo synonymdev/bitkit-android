@@ -34,9 +34,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.OwnInvoiceStore
+import to.bitkit.wear.data.PeerGuardStore
 import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.UncertainSend
 import to.bitkit.wear.data.UncertainSendStore
+import to.bitkit.wear.data.WatchedOutcome
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.ext.runSuspendCatching
 import to.bitkit.wear.models.PaymentState
@@ -51,6 +53,8 @@ import to.bitkit.wear.services.SelfSendGuard
 import to.bitkit.wear.services.SparkError
 import to.bitkit.wear.services.WatchSparkService
 import to.bitkit.wear.utils.Logger
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.OpenSend
 import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -73,10 +77,13 @@ class PaymentsRepo @Inject constructor(
     private val uncertainSendStore: UncertainSendStore,
     private val quickPayRepo: QuickPayRepo,
     private val sendMonitor: SendMonitor,
+    private val sendOutcomeRepo: SendOutcomeRepo,
+    private val peerGuardStore: PeerGuardStore,
 ) {
     companion object {
         private const val TAG = "PaymentsRepo"
         private const val MSATS_PER_SAT = 1_000uL
+        private const val MILLIS_PER_SEC = 1_000L
 
         /** How long a receive invoice lives. The receive screen makes a new one when it expires. */
         const val INVOICE_EXPIRY_SECS = 3_600u
@@ -84,8 +91,11 @@ class PaymentsRepo @Inject constructor(
         /** How many payments the activity list shows. */
         const val RECENT_PAYMENTS_LIMIT = 20
 
-        /** How long [send] waits for a payment that Spark took to settle, before it reports it as pending. */
-        val SETTLE_TIMEOUT = 60.seconds
+        /**
+         * How long [send] waits for a payment that Spark took to settle, before it reports it as pending, as the
+         * phone does. The payment goes on settling after that: [SendOutcomeRepo] follows it.
+         */
+        val SETTLE_TIMEOUT = 10.seconds
 
         /** How long [send] waits for the sync that brings Spark's list up to date before it picks a key. */
         val SYNC_TIMEOUT = 20.seconds
@@ -314,9 +324,10 @@ class PaymentsRepo @Inject constructor(
      * request it fetches the invoice of that amount from the service. Fails with a [SendError]:
      * [SendError.NotReady], [SendError.AmountRequired], [SendError.AmountOutOfRange], [SendError.Expired],
      * [SendError.OwnInvoice], [SendError.InsufficientBalance], [SendError.Invalid] when an LNURL service answers with
-     * an invoice of another amount, [SendError.AlreadyPaid] and [SendError.InFlight] for a Spark address whose earlier
-     * transfer of unknown outcome Spark now lists, and [SendError.Failed] when Spark cannot price it. Nothing is paid
-     * here.
+     * an invoice of another amount, [SendError.AlreadyPaid] and [SendError.InFlight] for an invoice that Spark's
+     * list, as it is on the watch, shows this wallet paid or is paying, or that the paired phone lists as an open
+     * send, and for a Spark address whose earlier transfer of unknown outcome Spark now lists, and [SendError.Failed]
+     * when Spark cannot price it. Nothing is paid here.
      */
     suspend fun prepare(request: SendRequest, amountSats: ULong? = null): Result<PreparedSend> =
         withContext(ioDispatcher) {
@@ -389,7 +400,14 @@ class PaymentsRepo @Inject constructor(
         sparkPayee: String? = null,
         isAmountFixed: Boolean = false,
     ): PreparedSend {
-        ensureNotOwn(paymentRequest)
+        val input = ensureNotOwn(paymentRequest)
+        // Told before the review, so the wearer never holds to pay an invoice whose payment is under way or done.
+        // The list is the one on the watch: [send] syncs before it asks again, for what the phone sent meanwhile.
+        if (input is InputType.Bolt11Invoice) {
+            val listed = runSuspendCatching { sparkService.listPayments() }.getOrElse { throw SendError.NotReady() }
+            ensureUnpaid(listed, input.v1.paymentHash)
+            ensureNotSentByPhone(listed, input.v1.paymentHash)
+        }
         val response = runSuspendCatching {
             sparkService.prepareSend(paymentRequest, amountSats.takeIf { !isAmountInRequest })
         }.getOrElse { throw it.toSendError() }
@@ -426,12 +444,39 @@ class PaymentsRepo @Inject constructor(
      * Refuses [paymentRequest], a BOLT11 invoice or a Spark address, when [SelfSendGuard] says it pays this wallet.
      * A request the SDK cannot read, or a guard that cannot tell, refuses it too.
      */
-    private suspend fun ensureNotOwn(paymentRequest: String) {
+    private suspend fun ensureNotOwn(paymentRequest: String): InputType {
         val input = runSuspendCatching { sparkService.parse(paymentRequest) }.getOrElse { throw it.toInputError() }
         if (input !is InputType.Bolt11Invoice && input !is InputType.SparkAddress) throw SendError.Invalid()
         val isOwn = runSuspendCatching { selfSendGuard.isOwn(input) }.getOrElse { throw SendError.NotReady() }
         if (isOwn) throw SendError.OwnInvoice()
+        return input
     }
+
+    private fun ensureUnpaid(listed: List<Payment>, paymentHash: String) {
+        val sends = listed.filter { it.sendHash().equals(paymentHash, ignoreCase = true) }
+        if (sends.any { it.status == PaymentStatus.COMPLETED }) throw SendError.AlreadyPaid()
+        sends.firstOrNull { it.status == PaymentStatus.PENDING }
+            ?.let { throw SendError.InFlight(it.id, it.amount.toLong().toULong()) }
+    }
+
+    private suspend fun ensureNotSentByPhone(listed: List<Payment>, paymentHash: String) {
+        val failed = listed.filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
+        val nowSecs = System.currentTimeMillis() / MILLIS_PER_SEC
+        if (LinkGuards.pendingSend(phoneSends(), paymentHash, failed, nowSecs) != null) {
+            Logger.info("Refused a send the phone has open", context = TAG)
+            throw SendError.InFlight()
+        }
+    }
+
+    private fun isUnderWay(status: PaymentStatus?, isStale: Boolean): Boolean = when (status) {
+        PaymentStatus.FAILED -> false
+        null -> !isStale
+        else -> true
+    }
+
+    private suspend fun phoneSends(): List<OpenSend> = runSuspendCatching { peerGuardStore.sends() }
+        .onFailure { Logger.warn("Failed to read the phone's open sends", it, context = TAG) }
+        .getOrDefault(emptyList())
 
     /**
      * The Spark identity public key the Spark [address] encodes, in lowercase hex. The `sp…` and the `spark…`
@@ -447,7 +492,9 @@ class PaymentsRepo @Inject constructor(
 
     /**
      * Pays [prepared] and returns the payment as Spark made it: [PaymentState.Completed], or [PaymentState.Pending]
-     * when Spark took it and it did not settle within [SETTLE_TIMEOUT]. The send does not run in the caller's scope:
+     * when Spark took it and it did not settle within [SETTLE_TIMEOUT]. A pending payment, and one whose outcome is
+     * unknown, is handed to [SendOutcomeRepo], which tells the wearer how it ended, and Spark stays connected for a
+     * pending one while it settles ([SendOutcomeRepo.holdConnection]). The send does not run in the caller's scope:
      * a caller that goes away neither cancels it nor loses its bookkeeping. Fails with a [SendError]:
      * [SendError.NotReady], also when Spark cannot be reached to bring its list up to date, [SendError.AlreadyPaid],
      * [SendError.InFlight], also while Spark still holds the stalled call of this same request, [SendError.Busy]
@@ -462,10 +509,19 @@ class PaymentsRepo @Inject constructor(
      * before it goes out, so a refusal that follows an attempt of unknown outcome, also one the app was closed
      * during, is never read as nothing sent.
      *
-     * A send that [skipConfirmation] counted against the QuickPay limit is taken out of the count again when it
-     * fails with a [SendError] other than [SendError.Unknown].
+     * An invoice the paired phone lists as an open send is refused as [SendError.InFlight], shown as pending, until
+     * the phone drops it or Spark's list shows that attempt failed. A phone send started
+     * [LinkGuards.OPEN_SEND_HOLD_SECS] ago that Spark still does not list never reached it and no longer counts. A
+     * phone list that cannot be read refuses nothing: the two then still share the invoice's idempotency keys, which
+     * Spark pays once. When the phone then pays an invoice whose QuickPay send the watch still watches, both count the
+     * one payment against the shared daily limit until the day ends, which only refuses more.
      *
-     * While it runs, [SendMonitor.isSending] says so to the whole process.
+     * A send that [skipConfirmation] counted against the QuickPay limit is taken out of the count again when it
+     * fails with a [SendError] other than [SendError.Unknown]. One that is pending or unknown stays counted, and
+     * [SendOutcomeRepo] takes it out when Spark later shows it failed.
+     *
+     * While it runs, [SendMonitor.isSending] says so to the whole process, and [SendMonitor.isSyncing] while it
+     * still waits for the sync that comes before anything goes out.
      */
     suspend fun send(prepared: PreparedSend): Result<WatchPayment> {
         // Counted before the send leaves the caller, and until it ends, also when the caller went away meanwhile.
@@ -486,28 +542,56 @@ class PaymentsRepo @Inject constructor(
                     throw if (request != null && request == sendCallRequest) SendError.InFlight() else SendError.Busy()
                 }
                 if (!isReady()) throw SendError.NotReady()
-                val sparkPayee = prepared.sparkPayee
-                val key = if (sparkPayee != null) {
-                    earlierTransferKey(sparkPayee) ?: prepared.transferKey
-                } else {
-                    syncForSend()
-                    invoiceKey(checkNotNull(prepared.paymentHash))
-                }
-                sendWatched(prepared, key).toWatchPayment()
+                sendWatched(prepared, sendKey(prepared)).toWatchPayment()
             } finally {
                 sendMutex.unlock()
             }
         }.onFailure {
             Logger.error("Failed to send a payment", it, context = TAG)
-        }.also { result ->
-            // As on the phone, a QuickPay payment that did not go out or failed is not counted. One whose outcome
-            // is unknown may have been paid, so it stays counted, and so does one that failed in a way not foreseen.
-            val reservation = quickPayReservations.remove(prepared.transferKey)
-            val error = result.exceptionOrNull()
-            if (reservation != null && error is SendError && error !is SendError.Unknown) {
-                quickPayRepo.release(reservation)
-            }
+        }.also { followUp(it, prepared.amountSats, quickPayReservations.remove(prepared.transferKey)) }
+
+    /**
+     * What follows a send that ended in [result], with what QuickPay counted for it ([reservation]). As on the
+     * phone, a QuickPay payment that did not go out or failed is not counted. One whose outcome is unknown may have
+     * been paid, so it stays counted, and so does one that failed in a way not foreseen. A payment the wearer is
+     * told is pending or unknown is watched, so its outcome is told too, and its count goes along. One that Spark
+     * shows sent or failed settles a payment watched under the same id, as an earlier attempt of unknown outcome
+     * ([SendOutcomeRepo.settle]): its outcome is kept until shown, and when that attempt was counted on the same
+     * day, its count stands for the payment.
+     */
+    private suspend fun followUp(
+        result: Result<WatchPayment>,
+        preparedSats: ULong,
+        reservation: QuickPayReservation?,
+    ) {
+        val payment = result.getOrNull()
+        val error = result.exceptionOrNull()
+        val unsettled = payment?.takeIf { it.state == PaymentState.Pending }?.id
+            ?: (error as? SendError.Unknown)?.paymentId
+        if (unsettled != null) {
+            sendOutcomeRepo.watch(unsettled, reservation)
+            return
         }
+        val settled = payment?.id ?: (error as? SendError.Failed)?.paymentId
+        val countedOn = settled?.let {
+            sendOutcomeRepo.settle(it, WatchedOutcome(isSent = payment != null, payment?.amountSats ?: preparedSats))
+        }
+        val isRefused = error is SendError && error !is SendError.Unknown
+        val isCountedTwice = reservation != null && countedOn == reservation.dayKey
+        if (reservation != null && (isRefused || isCountedTwice)) quickPayRepo.release(reservation)
+    }
+
+    private suspend fun sendKey(prepared: PreparedSend): String {
+        sendMonitor.setSyncing(true)
+        try {
+            val sparkPayee = prepared.sparkPayee
+            if (sparkPayee != null) return earlierTransferKey(sparkPayee) ?: prepared.transferKey
+            syncForSend()
+            return invoiceKey(checkNotNull(prepared.paymentHash))
+        } finally {
+            sendMonitor.setSyncing(false)
+        }
+    }
 
     /**
      * Syncs with Spark, so its list shows what the phone sent from the same wallet as far as Spark's operators tell.
@@ -525,9 +609,8 @@ class PaymentsRepo @Inject constructor(
      */
     private suspend fun invoiceKey(paymentHash: String): String {
         val listed = runSuspendCatching { sparkService.listPayments() }.getOrElse { throw SendError.NotReady() }
-        val states = listed.filter { it.sendHash().equals(paymentHash, ignoreCase = true) }.map { it.status }
-        if (PaymentStatus.COMPLETED in states) throw SendError.AlreadyPaid()
-        if (PaymentStatus.PENDING in states) throw SendError.InFlight()
+        ensureUnpaid(listed, paymentHash)
+        ensureNotSentByPhone(listed, paymentHash)
         val failed = listed.filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
         fun key(attempt: Int) = runCatching { sparkService.sendKey(paymentHash, attempt) }
             .getOrElse { throw SendError.NotReady() }
@@ -542,23 +625,33 @@ class PaymentsRepo @Inject constructor(
      * list decides: a transfer it shows completed is not sent again ([SendError.AlreadyPaid], once, as the wearer was
      * never told), one it shows pending is under way ([SendError.InFlight]), one it shows failed is over, and one it
      * does not show goes out again under its key, which pays once. Every noted transfer is asked about, so one that
-     * could not be dropped never hides another. A store or a list that cannot be read refuses the send.
+     * could not be dropped never hides another. A store or a list that cannot be read refuses the send. A transfer
+     * the paired phone lists as open to the same payee is the phone's to settle: completed, it is paid; failed, it is
+     * over; pending, or not listed and started within [LinkGuards.OPEN_SEND_HOLD_SECS], it is under way. One Spark
+     * does not list after that never reached it, and no longer holds the watch back.
      */
     private suspend fun earlierTransferKey(sparkPayee: String): String? {
         val earlier = runSuspendCatching { uncertainSendStore.transferKeys(sparkPayee) }
             .getOrElse { throw SendError.Failed(it) }
-        if (earlier.isEmpty()) return null
+        val phone = LinkGuards.transfers(phoneSends(), sparkPayee).filter { it.key !in earlier }
+        if (earlier.isEmpty() && phone.isEmpty()) return null
         syncForSend()
-        val listed = runSuspendCatching { sparkService.listPayments().filter { it.id in earlier } }
+        val keys = earlier + phone.map { it.key }
+        val listed = runSuspendCatching { sparkService.listPayments().filter { it.id in keys } }
             .getOrElse { throw SendError.NotReady() }
             .associate { it.id to it.status }
+        // The phone's transfers are its own to settle: one it shows completed is paid, and one still open is under way.
+        if (phone.any { listed[it.key] == PaymentStatus.COMPLETED }) throw SendError.AlreadyPaid()
+        val nowSecs = System.currentTimeMillis() / MILLIS_PER_SEC
+        phone.firstOrNull { isUnderWay(listed[it.key], LinkGuards.isStale(it, nowSecs)) }
+            ?.let { throw SendError.InFlight(it.key.takeIf { key -> listed[key] == PaymentStatus.PENDING }) }
         earlier.filter { listed[it] == PaymentStatus.FAILED }.forEach { settle(it) }
         val completed = earlier.filter { listed[it] == PaymentStatus.COMPLETED }
         if (completed.isNotEmpty()) {
             completed.forEach { settle(it) }
             throw SendError.AlreadyPaid()
         }
-        if (earlier.any { listed[it] == PaymentStatus.PENDING }) throw SendError.InFlight()
+        earlier.firstOrNull { listed[it] == PaymentStatus.PENDING }?.let { throw SendError.InFlight(it) }
         return earlier.firstOrNull { it !in listed }
     }
 
@@ -573,14 +666,19 @@ class PaymentsRepo @Inject constructor(
         try {
             val sent = sendNoted(prepared, key)
             val payment = if (sent.status == PaymentStatus.PENDING) {
+                // Spark stays connected while the payment settles, also once this wait is over.
+                sendOutcomeRepo.holdConnection(sent.id)
                 withTimeoutOrNull(SETTLE_TIMEOUT) { settled.first { sent.id in it }.getValue(sent.id) } ?: sent
             } else {
                 sent
             }
             // A send still pending keeps its note: a transfer has no payment hash, so the note is the only way a retry
             // to the same wallet finds it in Spark's list, as in flight, rather than paying again under a new key.
-            if (payment.status != PaymentStatus.PENDING) settle(key)
-            if (payment.status == PaymentStatus.FAILED) throw SendError.Failed()
+            if (payment.status != PaymentStatus.PENDING) {
+                settle(key)
+                sendOutcomeRepo.releaseConnection(sent.id)
+            }
+            if (payment.status == PaymentStatus.FAILED) throw SendError.Failed(paymentId = payment.id)
             if (payment.amount.toLong().toULong() != prepared.amountSats) {
                 Logger.warn("Sent payment '${payment.id}' is an earlier send at another amount", context = TAG)
             }
@@ -602,7 +700,9 @@ class PaymentsRepo @Inject constructor(
         try {
             // Noted before it goes out, so a send the app is closed during is known to be in doubt afterwards.
             val wasUncertain = runSuspendCatching {
-                uncertainSendStore.begin(UncertainSend(key, prepared.sparkPayee, prepared.expiresAtSecs))
+                uncertainSendStore.begin(
+                    UncertainSend(key, prepared.sparkPayee, prepared.expiresAtSecs, prepared.paymentHash),
+                )
             }.getOrElse { throw SendError.Failed(it) }
             // A wipe that ran meanwhile cleared the store before the note, which would outlive the wiped wallet.
             if (!isReady() || !sparkService.isCurrent(wipeToken)) {
@@ -614,7 +714,7 @@ class PaymentsRepo @Inject constructor(
             sendCall = call
             sendCallRequest = prepared.requestId()
             val result = withTimeoutOrNull(SEND_TIMEOUT) { call.await() }
-                ?: Result.failure(SendError.Unknown())
+                ?: Result.failure(SendError.Unknown(paymentId = key))
             return result.getOrElse { recoverSend(it, key, wasUncertain) }
         } finally {
             sparkService.releaseSend()
@@ -641,7 +741,7 @@ class PaymentsRepo @Inject constructor(
             if (!wasUncertain) settle(key)
             throw SendError.NotReady()
         }
-        throw SendError.Unknown(error)
+        throw if (error is SendError.Unknown) error else SendError.Unknown(error, key)
     }
 
     private fun PreparedSend.requestId(): String? = paymentHash?.lowercase() ?: sparkPayee

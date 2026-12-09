@@ -1,6 +1,6 @@
 package to.bitkit.viewmodels
 
-import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -41,7 +41,7 @@ class BackupsViewModel @Inject constructor(
             cacheStore.backupStatuses.collect { cachedStatuses ->
                 // Spark's exit data shows only where Spark runs.
                 val categories = BackupCategory.entries.filter {
-                    it != BackupCategory.SPARK_EXIT || sparkRepo.state.value.isSupported
+                    it.isUploaded && (it != BackupCategory.SPARK_EXIT || sparkRepo.state.value.isSupported)
                 }.map { category ->
                     val cachedStatus = cachedStatuses[category] ?: BackupItemStatus(synced = 0, required = 1)
                     category.toUiState(cachedStatus)
@@ -80,7 +80,8 @@ data class BackupCategoryUiState(
     val disableRetry: Boolean = false,
 )
 
-@Immutable
+// Stable, not immutable: BackupItemStatus holds a plain Set.
+@Stable
 data class BackupStatusUiState(
     val categories: ImmutableList<BackupCategoryUiState> = persistentListOf(),
 )

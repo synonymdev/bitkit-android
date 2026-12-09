@@ -1,0 +1,32 @@
+<journey name="wear send hold invoice pending">
+  <description>
+    A hold invoice is paid only when its receiver claims it. The watch shows "Pending" with the amount about 10 s
+    after the hold to pay, with the loading ring alone until then and never "Waiting for network", and closes by
+    itself after 5 s. Emulator and physical watch.
+
+    The journey leaves the payment pending, which is the precondition of send-hold-invoice-settle.xml,
+    send-hold-invoice-cancel.xml, send-pending-reopen.xml, send-paid-reopen.xml, send-outcome-after-restart.xml and
+    send-outcome-before-next-send.xml: run one of them next and keep &lt;balance&gt;, &lt;preimage&gt;, &lt;hash&gt;
+    and &lt;invoice&gt; for it. Run on its own, cancel the payment at the end as in README › Hold invoices.
+
+    Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
+    see journeys/wear/README.md › Local ./spark stack, with the app open on the Balance page and the loading ring
+    stopped. README › Hold invoices has the commands, README › Holding to pay the hold gesture. The pending result
+    shows for 5 s, so read the layout at least once a second while waiting for it. The app stays on screen for the
+    whole journey.
+  </description>
+  <actions>
+    <action>Note the text of "WatchHomeBalance" as &lt;balance&gt;</action>
+    <action>Make a hold invoice of 1 000 sats as in README › Hold invoices and note &lt;preimage&gt;, &lt;hash&gt; and &lt;invoice&gt;</action>
+    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 10 s until "WatchSendHold" is listed</action>
+    <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
+    <action>Wait 6 s</action>
+    <action>Verify "WatchSendSending" is listed</action>
+    <action>Verify "WatchSendWaiting" is not listed</action>
+    <action>Wait up to 15 s until "WatchSendPending" is listed</action>
+    <action>Verify "WatchSendPending" reads "Pending"</action>
+    <action>Verify "WatchSendResultAmount" reads "1 000"</action>
+    <action>Wait up to 10 s until "WatchHomeBalance" is listed</action>
+  </actions>
+</journey>

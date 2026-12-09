@@ -19,6 +19,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -136,6 +137,7 @@ fun ProfileEditForm(
                 FieldLabel(text = stringResource(R.string.profile__edit_bio)) {
                     TextInput(
                         enabled = !isBusy,
+                        colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(),
                         value = bio,
                         onValueChange = { onBioChange(it.takeCodePoints(BIO_MAX_LENGTH)) },
                         placeholder = resolvedBioPlaceholder,
@@ -153,6 +155,7 @@ fun ProfileEditForm(
                     FieldLabel(text = link.label) {
                         TextInput(
                             enabled = !isBusy,
+                            colors = AppTextFieldDefaults.semiTransparent.disabledAsEnabled(linkError != null),
                             value = link.url,
                             onValueChange = { onLinkUrlChange(index, it) },
                             placeholder = stringResource(R.string.profile__add_link_url_placeholder),
@@ -360,7 +363,7 @@ fun ProfileEditHeader(
             ),
             visualTransformation = UppercaseTransformation,
             textStyle = AppTextStyles.Display.copy(textAlign = TextAlign.Center),
-            colors = AppTextFieldDefaults.transparent,
+            colors = AppTextFieldDefaults.transparent.disabledAsEnabled(),
             placeholderColor = Colors.White32,
             modifier = Modifier
                 .fillMaxWidth()
@@ -396,6 +399,18 @@ private fun FieldLabel(
         content()
     }
 }
+
+private fun TextFieldColors.disabledAsEnabled(isError: Boolean = false) = copy(
+    disabledTextColor = if (isError) errorTextColor else unfocusedTextColor,
+    disabledContainerColor = unfocusedContainerColor,
+    disabledIndicatorColor = unfocusedIndicatorColor,
+    disabledLeadingIconColor = unfocusedLeadingIconColor,
+    disabledTrailingIconColor = unfocusedTrailingIconColor,
+    disabledPlaceholderColor = unfocusedPlaceholderColor,
+    disabledSupportingTextColor = unfocusedSupportingTextColor,
+    disabledPrefixColor = unfocusedPrefixColor,
+    disabledSuffixColor = unfocusedSuffixColor,
+)
 
 private val UppercaseTransformation = VisualTransformation {
     TransformedText(AnnotatedString(it.text.map(Char::uppercaseChar).joinToString("")), OffsetMapping.Identity)

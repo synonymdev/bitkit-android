@@ -27,6 +27,9 @@
       Verify the paired device is listed with its name, a bitcoin balance prefixed with the ₿ symbol, and a green connection indicator on the left
     </action>
     <action>
+      Verify by screenshot that the angled Trezor illustration (blank black screen) is centred horizontally below the device rows and is part of the list, not pinned (the art has transparent margins, so the visible device is narrower than the screen content)
+    </action>
+    <action>
       Tap the paired device name on the Hardware Wallets screen
     </action>
     <action>
@@ -60,6 +63,15 @@
     </action>
     <action>
       Verify the device is removed: the list no longer shows it and an empty state is displayed
+    </action>
+    <action>
+      Verify by screenshot that the empty state shows the whole angled Trezor (base and lock icon included) above "Add your hardware wallet", clear of the top bar, with the header, body and Add Hardware Wallet button fully visible
+    </action>
+    <action>
+      On Android, set the display to a short window (adb shell wm size 984x788 at density 420, about 300 x 375 dp once the portrait-locked app rotates), reopen the empty Hardware Wallets screen and verify the Trezor never draws over the top bar title (it may be hidden), then restore the display with wm size reset
+    </action>
+    <action>
+      On Android, set the display to about 375 x 420 dp (adb shell wm density 420, adb shell wm size 984x1100), reopen the empty Hardware Wallets screen at normal font size and verify the Trezor is left out without leaving a gap, and both lines of the body text sit fully above the Add Hardware Wallet button, then restore the display with wm size reset and wm density reset
     </action>
     <action>
       Navigate back to Settings and verify the "Hardware Wallets" row value decreased (or the row shows 0)

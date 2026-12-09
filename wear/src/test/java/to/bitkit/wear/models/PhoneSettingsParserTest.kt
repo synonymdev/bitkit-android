@@ -143,4 +143,34 @@ class PhoneSettingsParserTest {
             """"quickPayDailyLimitMultiplier":$multiplier}}"""
 
     private fun parse(raw: String) = PhoneSettingsParser.parse(raw.toByteArray())
+
+    @Test
+    fun `the backup's own time is read when it is a number`() {
+        fun createdAt(raw: String) = PhoneSettingsParser.parseBackup(raw.toByteArray()).createdAtMs
+
+        assertEquals(1_800_000_000_000L, createdAt(ANDROID_BACKUP))
+        assertEquals(null, createdAt("""{"version":1,"createdAt":"soon","settings":{}}"""))
+        assertEquals(null, createdAt("""{"version":1,"settings":{}}"""))
+    }
+
+    @Test
+    fun `pushed settings are held to the same rules as a backup`() {
+        val settings = PhoneSettingsParser.fromPush("fiat", "CLASSIC", "EUR", true, 10, 3)
+
+        assertEquals(PrimaryDisplay.FIAT, settings.primaryDisplay)
+        assertEquals(BitcoinDisplayUnit.CLASSIC, settings.displayUnit)
+        assertEquals("EUR", settings.selectedCurrency)
+        assertEquals(QuickPayLimits(isEnabled = true, amountUsd = 10, dailyMultiplier = 3), settings.quickPay)
+    }
+
+    @Test
+    fun `pushed values the phone cannot have are dropped, and QuickPay outside its sliders is off`() {
+        val settings = PhoneSettingsParser.fromPush("sideways", null, "euro", true, 51, 3)
+
+        assertEquals(null, settings.primaryDisplay)
+        assertEquals(null, settings.displayUnit)
+        assertEquals(null, settings.selectedCurrency)
+        assertEquals(null, settings.quickPay)
+        assertEquals(null, PhoneSettingsParser.fromPush(null, null, null, true, 10, 0).quickPay)
+    }
 }

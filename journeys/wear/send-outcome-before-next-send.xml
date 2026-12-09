@@ -1,0 +1,27 @@
+<journey name="wear send outcome before next send">
+  <description>
+    The end of an earlier payment is told before the next send shows anything of its own, and never over it: a
+    payment link opened while a failed payment's cross is still to be shown first shows that cross, over the loading
+    ring, and only then the review with the hold to pay. Emulator and physical watch.
+
+    Precondition: send-hold-invoice-pending.xml was run just before, on the same emulator or watch, and its payment
+    is still pending: keep its &lt;hash&gt;. The app is still open on the Balance page. Start within 2 minutes of
+    that journey's hold to pay, as the watch stays connected off screen for 3 minutes after a send. README › Hold
+    invoices has the cancel command, README › Local invoices the second invoice. The outcome shows for 2 s, so read
+    the layout at least once a second while waiting for it.
+  </description>
+  <actions>
+    <action>From the bitkit-docker checkout, run `./spark invoice 1000` (README › Local invoices) and note the invoice as &lt;next invoice&gt;</action>
+    <action>Run `adb logcat -c`</action>
+    <action>Run `adb shell input keyevent KEYCODE_HOME`</action>
+    <action>Cancel the payment as in README › Hold invoices, with &lt;hash&gt;</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -c "Resolved watched payment"` every 5 s until it prints 1, for up to 1 minute</action>
+    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;next invoice&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 10 s until "WatchOutcomeFailed" is listed, reading the layout at least once a second</action>
+    <action>Verify "WatchSendHold" was not listed in any layout read since the link was opened</action>
+    <action>Wait up to 10 s until "WatchSendHold" is listed</action>
+    <action>Verify "WatchOutcomeFailed" is not listed</action>
+    <action>Verify "WatchSendAmount" reads "1 000"</action>
+    <action>Swipe to dismiss from the left edge: `adb shell input swipe 20 227 400 227 300`</action>
+  </actions>
+</journey>

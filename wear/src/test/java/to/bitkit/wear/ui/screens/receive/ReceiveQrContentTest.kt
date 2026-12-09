@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import org.junit.Rule
 import org.junit.Test
@@ -38,6 +39,7 @@ class ReceiveQrContentTest {
     private val paid = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "50 000"))
     private val shown = ReceiveUiState(qrContent = "LNBCRT1TEST")
     private var shows = 0
+    private var refreshes = 0
     private var nfcSettingsOpens = 0
 
     @Test
@@ -51,8 +53,32 @@ class ReceiveQrContentTest {
     }
 
     @Test
+    fun `the paid check is no button, and the button below it makes a new invoice`() {
+        setContent(paid, isAmbient = false)
+
+        composeRule.onNodeWithTag("WatchReceivePaid").assertHasNoClickAction()
+        composeRule.onNodeWithText("New invoice", useUnmergedTree = true).assertExists()
+        composeRule.onNodeWithTag("WatchReceiveNew").performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, refreshes)
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w192dp-h192dp-round")
+    fun `the new invoice button stays clear of the paid amount on the smallest round screen`() {
+        setContent(paid, isAmbient = false)
+
+        val paidBounds = composeRule.onNodeWithTag("WatchReceivePaid").fetchSemanticsNode().boundsInRoot
+        val button = composeRule.onNodeWithTag("WatchReceiveNew").fetchSemanticsNode().boundsInRoot
+        assertTrue(paidBounds.bottom <= button.top, "$paidBounds overlaps $button")
+    }
+
+    @Test
     fun `a paid invoice in ambient mode shows the check without its amount`() {
         setContent(paid, isAmbient = true)
+
+        composeRule.onNodeWithTag("WatchReceiveNew").assertDoesNotExist()
 
         composeRule.onNodeWithTag("WatchReceivePaid").assertExists()
         composeRule.onNodeWithContentDescription("Paid").assertExists()
@@ -184,7 +210,7 @@ class ReceiveQrContentTest {
                 ReceiveQrContent(
                     uiState = uiState,
                     isAmbient = isAmbient,
-                    onRefreshClick = {},
+                    onRefreshClick = { refreshes++ },
                     isResting = isResting,
                     nfcHint = nfcHint,
                     onShowClick = { shows++ },

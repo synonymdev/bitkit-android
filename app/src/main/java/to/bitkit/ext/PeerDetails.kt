@@ -1,6 +1,5 @@
 package to.bitkit.ext
 
-import com.synonym.bitkitcore.ILspNode
 import org.lightningdevkit.ldknode.PeerDetails
 
 val PeerDetails.host get() = address.substringBefore(":")
@@ -38,24 +37,3 @@ fun PeerDetails.Companion.of(nodeId: String, host: String, port: String) = PeerD
     isConnected = false,
     isPersisted = false,
 )
-
-fun ILspNode.toPeerDetails(): PeerDetails? {
-    val connectionString = connectionStrings.firstOrNull() ?: return null
-
-    // Connection string can be either "host:port" or "nodeId@host:port"
-    // Extract just the "host:port" part
-    val address = if (connectionString.contains("@")) {
-        connectionString.substringAfter("@")
-    } else {
-        connectionString
-    }
-
-    return PeerDetails(
-        nodeId = pubkey,
-        address = address,
-        isConnected = false,
-        isPersisted = false,
-    )
-}
-
-fun List<ILspNode>.toPeerDetailsList(): List<PeerDetails> = mapNotNull { it.toPeerDetails() }

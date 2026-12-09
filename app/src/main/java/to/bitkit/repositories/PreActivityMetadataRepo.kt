@@ -13,6 +13,7 @@ import to.bitkit.ext.nowTimestamp
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
+import to.bitkit.services.PreActivityMetadataMerge
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,6 +47,47 @@ class PreActivityMetadataRepo @Inject constructor(
         }.onFailure { e ->
             Logger.error("upsertPreActivityMetadata error", e, context = TAG)
         }
+    }
+
+    /**
+     * Merges [stored], the tag metadata another device on the same wallet backed up, without replacing anything here:
+     * entries missing here are added, an entry both hold gets the stored tags added to its own, and an entry whose
+     * payment already arrived here puts its tags onto that activity. Returns what changed.
+     */
+    suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<PreActivityMetadataMerge> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                coreService.activity.mergePreActivityMetadata { local, apply -> mergedRows(local, stored, apply) }
+                    .also { if (it.rowsChanged) notifyChanged() }
+            }
+        }
+
+    private fun mergedRows(
+        local: List<PreActivityMetadata>,
+        stored: List<PreActivityMetadata>,
+        applyToActivity: (PreActivityMetadata) -> Boolean,
+    ): List<PreActivityMetadata> {
+        val byPaymentId = local.associateBy { it.walletId to it.paymentId }
+        // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
+        // next address, so a stored row for an address this device also holds adds its tags to the local row.
+        val byAddress = local.filter { it.sharesAddressKey }
+            .associateBy { it.walletId to it.address }
+        val rows = stored.mapNotNull { remote ->
+            val byId = byPaymentId[remote.walletId to remote.paymentId]
+            // Core deletes a row once its tags move onto the activity, so a row whose activity is here goes onto it
+            // instead of coming back as a row, even when this device holds a row for the same address.
+            if (byId == null && applyToActivity(remote)) return@mapNotNull null
+            val own = byId
+                ?: byAddress[remote.walletId to remote.address].takeIf { remote.sharesAddressKey }
+                ?: return@mapNotNull remote
+            val tags = (own.tags + remote.tags).distinct()
+            if (tags.size == own.tags.size) null else own.copy(tags = tags)
+        }
+        // Rows for one receive address would replace each other in Core, so they go in as one row with every tag.
+        return rows.groupBy {
+            if (it.sharesAddressKey) "${it.walletId}:address:${it.address}" else "${it.walletId}:${it.paymentId}"
+        }
+            .map { (_, group) -> group.first().copy(tags = group.flatMap { it.tags }.distinct()) }
     }
 
     /**
@@ -168,3 +210,10 @@ class PreActivityMetadataRepo @Inject constructor(
         const val TAG = "PreActivityMetadataRepo"
     }
 }
+
+/**
+ * Only main-wallet receive rows share a key by address: the device holding a hardware wallet's activities sends a row
+ * for each of them, so joining two hardware rows would only put one payment's tags on another.
+ */
+private val PreActivityMetadata.sharesAddressKey: Boolean
+    get() = walletId == WalletScope.default && isReceive && !address.isNullOrEmpty()

@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.wear.data.NfcMonitor
 import to.bitkit.wear.data.NfcState
+import to.bitkit.wear.data.SendMonitor
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.env.Env
 import to.bitkit.wear.ext.runSuspendCatching
@@ -65,6 +66,7 @@ class ReceiveViewModel internal constructor(
     private val walletRepo: WalletRepo,
     private val settingsStore: SettingsStore,
     nfcMonitor: NfcMonitor,
+    private val sendMonitor: SendMonitor,
     private val nowSecs: () -> Long,
     private val revokeTag: () -> Unit = NfcTagEmitter::revoke,
 ) : ViewModel() {
@@ -90,7 +92,8 @@ class ReceiveViewModel internal constructor(
         walletRepo: WalletRepo,
         settingsStore: SettingsStore,
         nfcMonitor: NfcMonitor,
-    ) : this(paymentsRepo, walletRepo, settingsStore, nfcMonitor, { Instant.now().epochSecond })
+        sendMonitor: SendMonitor,
+    ) : this(paymentsRepo, walletRepo, settingsStore, nfcMonitor, sendMonitor, { Instant.now().epochSecond })
 
     private val _uiState = MutableStateFlow(ReceiveUiState())
     val uiState: StateFlow<ReceiveUiState> = _uiState.asStateFlow()
@@ -112,6 +115,20 @@ class ReceiveViewModel internal constructor(
     init {
         refresh()
     }
+
+    private var holdsOutcomes = false
+
+    /**
+     * The screen's back stack entry started or stopped. While it shows, the outcome of an earlier payment waits
+     * ([SendMonitor.isOutcomeHeld]): it would cover the QR a payer is scanning, or read as this invoice's own check.
+     */
+    fun onShownChange(isShown: Boolean) {
+        if (isShown == holdsOutcomes) return
+        holdsOutcomes = isShown
+        if (isShown) sendMonitor.holdOutcomes() else sendMonitor.releaseOutcomes()
+    }
+
+    override fun onCleared() = onShownChange(false)
 
     /**
      * Makes a new invoice: after an error, and after the last one was paid. A wallet whose start failed is started
