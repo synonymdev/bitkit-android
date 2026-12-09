@@ -8,13 +8,14 @@
     Home.
   </description>
   <actions>
+    <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
     <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
-    <action>Tap Pair phone (tag "WatchSettingsPair") and verify "WatchPairWaiting" is listed</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchPairError"</action>
     <action>Verify "PairedWatchPairError" reads "The watch holds a different wallet."</action>
-    <action>Verify the watch lists "WatchPairError" reading "Different wallet", or already "WatchSettingsPair" again</action>
+    <action>Verify the watch lists "WatchPairError" reading "Different wallet", or already "WatchHomePager" again</action>
     <action>On the phone, tap OK (tag "PairedWatchPairClose") and verify "PairedWatchPair" is listed, not "PairedWatchName"</action>
-    <action>Verify the watch lists "WatchSettingsPair" within 5 s: it is not paired</action>
+    <action>Verify the watch lists "WatchSettingsAbout" and no "WatchSettingsPaired" within 5 s: it is not paired</action>
   </actions>
 </journey>

@@ -11,18 +11,23 @@ import to.bitkit.wear.utils.AppError
 
 /**
  * The phone's QuickPay settings: payments of up to [amountUsd] US dollars skip the confirmation, up to
- * [amountUsd] times [dailyMultiplier] dollars a day.
+ * [amountUsd] times [dailyMultiplier] dollars a day. [watch] is the watch's own QuickPay, set on the phone, or null
+ * when the phone's settings hold none that can be read; the watch pays under QuickPay only when both are on.
  */
 data class QuickPayLimits(
     val isEnabled: Boolean,
     val amountUsd: Int,
     val dailyMultiplier: Int,
+    val watch: WatchQuickPayLimits? = null,
 ) {
     val thresholdCents: Long get() = amountUsd * CENTS_PER_USD
     val dailyCapCents: Long get() = thresholdCents * dailyMultiplier
 
+    /** The watch's own limits when QuickPay is on for the watch: on the phone and on the watch both. */
+    val watchLimits: WatchQuickPayLimits? get() = watch?.takeIf { isEnabled && it.isEnabled }
+
     companion object {
-        private const val CENTS_PER_USD = 100L
+        const val CENTS_PER_USD = 100L
 
         /** The largest values the phone's QuickPay sliders offer; a backup with more is not the phone's. */
         const val MAX_AMOUNT_USD = 50
@@ -31,9 +36,24 @@ data class QuickPayLimits(
 }
 
 /**
+ * The watch's own QuickPay, set on the phone (`docs/wear.md`, QuickPay): off until the phone's user turns it on, and
+ * then payments of up to [amountUsd] US dollars skip the hold on the watch, up to [amountUsd] times [dailyMultiplier]
+ * dollars a day of the watch's own payments. The phone's daily limit still bounds the two devices together.
+ */
+data class WatchQuickPayLimits(
+    val isEnabled: Boolean,
+    val amountUsd: Int,
+    val dailyMultiplier: Int,
+) {
+    val thresholdCents: Long get() = amountUsd * QuickPayLimits.CENTS_PER_USD
+    val dailyCapCents: Long get() = thresholdCents * dailyMultiplier
+}
+
+/**
  * What the watch adopts from the phone's settings backup. A display value is null when the backup does not hold a
  * readable one, and the watch then keeps its own. [quickPay] is null when its values cannot all be read, which turns
- * QuickPay off on the watch.
+ * QuickPay off on the watch; so is its [QuickPayLimits.watch] when the watch's own values cannot all be read, as in
+ * a backup of a phone that predates them.
  */
 data class PhoneSettings(
     val primaryDisplay: PrimaryDisplay?,
@@ -106,26 +126,50 @@ object PhoneSettingsParser {
         isQuickPayEnabled: Boolean,
         quickPayAmount: Int,
         quickPayDailyLimitMultiplier: Int,
+        isWatchQuickPayEnabled: Boolean,
+        watchQuickPayAmount: Int,
+        watchQuickPayDailyLimitMultiplier: Int,
     ): PhoneSettings = PhoneSettings(
         primaryDisplay = primaryDisplay?.let { JsonPrimitive(it).enumOrNull<PrimaryDisplay>() },
         displayUnit = displayUnit?.let { JsonPrimitive(it).enumOrNull<BitcoinDisplayUnit>() },
         selectedCurrency = selectedCurrency?.takeIf { CURRENCY_CODE.matches(it) },
-        quickPay = quickPay(isQuickPayEnabled, quickPayAmount, quickPayDailyLimitMultiplier),
+        quickPay = quickPay(isQuickPayEnabled, quickPayAmount, quickPayDailyLimitMultiplier)?.copy(
+            watch = watchQuickPay(isWatchQuickPayEnabled, watchQuickPayAmount, watchQuickPayDailyLimitMultiplier),
+        ),
     )
 
     private fun quickPay(settings: JsonObject): QuickPayLimits? {
-        val isEnabled = (settings["isQuickPayEnabled"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
-        val amountUsd = settings["quickPayAmount"].intOrNull()
-        val multiplier = settings["quickPayDailyLimitMultiplier"].intOrNull()
-        return quickPay(isEnabled, amountUsd, multiplier)
+        val phone = quickPay(
+            isEnabled = settings["isQuickPayEnabled"].boolOrNull(),
+            amountUsd = settings["quickPayAmount"].intOrNull(),
+            multiplier = settings["quickPayDailyLimitMultiplier"].intOrNull(),
+        ) ?: return null
+        val watch = watchQuickPay(
+            isEnabled = settings["isWatchQuickPayEnabled"].boolOrNull(),
+            amountUsd = settings["watchQuickPayAmount"].intOrNull(),
+            multiplier = settings["watchQuickPayDailyLimitMultiplier"].intOrNull(),
+        )
+        return phone.copy(watch = watch)
     }
 
     private fun quickPay(isEnabled: Boolean?, amountUsd: Int?, multiplier: Int?): QuickPayLimits? {
         if (isEnabled == null || amountUsd == null || multiplier == null) return null
-        if (amountUsd !in 1..QuickPayLimits.MAX_AMOUNT_USD) return null
-        if (multiplier !in 1..QuickPayLimits.MAX_DAILY_MULTIPLIER) return null
+        if (!isInRange(amountUsd, multiplier)) return null
         return QuickPayLimits(isEnabled, amountUsd, multiplier)
     }
+
+    /** The watch's own QuickPay, or null, which keeps it off, when any of its values is missing or out of range. */
+    private fun watchQuickPay(isEnabled: Boolean?, amountUsd: Int?, multiplier: Int?): WatchQuickPayLimits? {
+        if (isEnabled == null || amountUsd == null || multiplier == null) return null
+        if (!isInRange(amountUsd, multiplier)) return null
+        return WatchQuickPayLimits(isEnabled, amountUsd, multiplier)
+    }
+
+    private fun isInRange(amountUsd: Int, multiplier: Int): Boolean =
+        amountUsd in 1..QuickPayLimits.MAX_AMOUNT_USD && multiplier in 1..QuickPayLimits.MAX_DAILY_MULTIPLIER
+
+    private fun JsonElement?.boolOrNull(): Boolean? =
+        (this as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull
 
     private fun JsonElement?.intOrNull(): Int? = (this as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
 
