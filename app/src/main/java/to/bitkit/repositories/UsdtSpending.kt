@@ -118,7 +118,15 @@ internal fun PrepareSendPaymentResponse.toUsdtSpendingQuote(
     isMaximum: Boolean,
 ): UsdtSpendingQuote {
     val method = paymentMethod as? SendPaymentMethod.CrossChainAddress ?: throw UsdtSpendingError.Unavailable()
+    if (listOf(method.route).usdtRoute(destination) == null) throw UsdtSpendingError.Unavailable()
+    if (!method.recipientAddress.equals(recipient, ignoreCase = true)) throw UsdtSpendingError.Unavailable()
     val decimals = method.route.decimals.toInt()
+    val recipientGets = toUsdtUnits(method.estimatedOut, decimals, RoundingMode.DOWN)
+    val fee = toUsdtUnits(method.feeAmount, decimals, RoundingMode.UP)
+    // Beyond Orchestra's fee, the recipient may get at most the SDK's default slippage, 1%, less than typed.
+    if (!isMaximum && (recipientGets.safe() + fee.safe()).safe() + (usdtAmount / 100uL).safe() < usdtAmount) {
+        throw UsdtSpendingError.RouteUnavailable()
+    }
     return UsdtSpendingQuote(
         id = (method.providerContext as? CrossChainProviderContext.Orchestra)?.quoteId ?: UUID.randomUUID().toString(),
         recipient = recipient,
@@ -126,8 +134,8 @@ internal fun PrepareSendPaymentResponse.toUsdtSpendingQuote(
         usdtAmount = usdtAmount,
         amountInSats = method.amountIn.toULongSafe(),
         transferFeeSats = method.sourceTransferFeeSats,
-        recipientGets = toUsdtUnits(method.estimatedOut, decimals, RoundingMode.DOWN),
-        fee = toUsdtUnits(method.feeAmount, decimals, RoundingMode.UP),
+        recipientGets = recipientGets,
+        fee = fee,
         expiresAt = runCatching { Instant.parse(method.expiresAt).epochSeconds.toULong() }.getOrNull(),
         isMaximum = isMaximum,
         prepared = this,
@@ -186,12 +194,20 @@ data class PendingUsdtSpendingSend(
     val debitSats: ULong,
     /** Epoch seconds the send started. */
     val startedAt: Long,
+    /**
+     * The id Spark gives the deposit to Orchestra, sent as the send's idempotency key, so the deposit is found also
+     * when the app was killed before Spark stored Orchestra's details on it. Null on journals written before it.
+     */
+    val transferId: String? = null,
+    /** The recipient's USDT payment URI, the activity's invoice when Spark lists the deposit untagged. */
+    val invoice: String? = null,
 ) {
     /**
-     * Whether [payment] is this send: by Orchestra's quote id when the payment has one, else a send to [recipient]
-     * since [startedAt].
+     * Whether [payment] is this send: by [transferId], else by Orchestra's quote id when the payment has one, else a
+     * send to [recipient] since [startedAt].
      */
     fun matches(payment: Payment): Boolean {
+        if (transferId != null && payment.id == transferId && payment.paymentType == SparkPaymentType.SEND) return true
         val info = payment.orchestraInfo() ?: return false
         if (info.quoteId.isNotEmpty()) return info.quoteId == quoteId
         return info.recipientAddress.equals(recipient, ignoreCase = true) && payment.timestamp.toLong() >= startedAt
@@ -268,29 +284,48 @@ internal fun ConversionInfo.Orchestra.toCrossChainTransfer(sourcePubkey: String?
 )
 
 /**
- * The sent Lightning activity in Spending that records [payment] to a USDT address, with [transfer] as its delivery and
- * the [existing] row's contact and seen time.
+ * The sent Lightning activity in Spending that records [payment] to a USDT address, with [transfer] as its delivery
+ * when Spark has Orchestra's details, and the [existing] row's contact and seen time.
  */
 internal fun usdtSpendingActivity(
     payment: Payment,
-    transfer: CrossChainTransferRecord,
+    transfer: CrossChainTransferRecord?,
     existing: LightningActivity?,
+    invoice: String = transfer?.paymentUri.orEmpty(),
 ): LightningActivity = LightningActivity.create(
     id = payment.id,
     txType = PaymentType.SENT,
-    status = when (payment.status) {
-        PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
-        PaymentStatus.PENDING -> PaymentState.PENDING
-        PaymentStatus.FAILED -> PaymentState.FAILED
+    // Pending until Orchestra delivers, so a settled row never changes back.
+    status = when {
+        payment.status == PaymentStatus.FAILED || transfer?.isFailedOrRefunded == true -> PaymentState.FAILED
+        transfer == null -> payment.status.toPaymentState()
+        transfer.status == CrossChainTransferRecordStatus.COMPLETED -> PaymentState.SUCCEEDED
+        else -> PaymentState.PENDING
     },
     value = payment.amount.toULongSafe(),
-    invoice = transfer.paymentUri,
+    invoice = invoice,
     timestamp = payment.timestamp,
     fee = payment.fees.toULongSafe(),
     contact = existing?.contact,
     seenAt = existing?.seenAt,
     // TODO(bitkit-core cross_chain): set crossChain from transfer once the bitkit-core pin has CrossChainTransfer.
 )
+
+/** Whether Orchestra's delivery failed or was refunded, so the recipient got nothing. */
+val CrossChainTransferRecord.isFailedOrRefunded: Boolean
+    get() = status == CrossChainTransferRecordStatus.FAILED || status == CrossChainTransferRecordStatus.REFUNDED
+
+private fun PaymentStatus.toPaymentState() = when (this) {
+    PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
+    PaymentStatus.PENDING -> PaymentState.PENDING
+    PaymentStatus.FAILED -> PaymentState.FAILED
+}
+
+/** [recipient] as a USDT payment URI on [destination]'s token contract. */
+internal fun usdtPaymentUri(recipient: String, destination: UsdtDestination): String {
+    val token = destination.usdtToken ?: return recipient
+    return "ethereum:${token.contract}@${token.chainId}/transfer?address=$recipient"
+}
 
 /** Where a payment from Spending to a USDT address stands: Spark's payment, and Orchestra's delivery once known. */
 data class UsdtSpendingPayment(

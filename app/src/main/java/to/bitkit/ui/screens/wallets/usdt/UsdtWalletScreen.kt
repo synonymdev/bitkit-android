@@ -151,7 +151,7 @@ fun UsdtWalletScreen(
         payment = InitialUsdtPayment(page, recipient, amount, destination, hasQuote = state.hasQuote),
         initialRecipient = initialRecipient,
         initialAmount = initialAmount,
-        onQuote = { viewModel.quote(recipient, amount, destination) },
+        onQuote = { viewModel.quote(recipient, amount, destination, isAmountFixed) },
     )
     val dismissalBlocked = state.busy || state.authenticationRequired
     val dismiss = {
@@ -295,7 +295,9 @@ fun UsdtWalletScreen(
                                 recipient = request.recipient
                                 amount = requestAmount ?: amount
                                 page = UsdtPage.AMOUNT
-                                if (fixedAmountRecipient != null) viewModel.quote(recipient, amount, destination)
+                                if (fixedAmountRecipient != null) {
+                                    viewModel.quote(recipient, amount, destination, isAmountFixed = true)
+                                }
                             }
                         },
                         onPageChange = {
@@ -304,7 +306,7 @@ fun UsdtWalletScreen(
                                 page = it
                             }
                         },
-                        onBack = back, onReview = { viewModel.quote(recipient, amount, destination) },
+                        onBack = back, onReview = { viewModel.quote(recipient, amount, destination, isAmountFixed) },
                         onMaximum = {
                             viewModel.quoteMaximum(recipient, destination) {
                                 amount = it
@@ -324,7 +326,7 @@ fun UsdtWalletScreen(
                             spendingPaymentId?.let(onActivityDetail)
                         },
                         fundingSource = usdtPaySourceSlot(state, sparkSendableSats) {
-                            viewModel.selectSource(it, recipient, amount, destination)
+                            viewModel.selectSource(it, recipient, amount, destination, isAmountFixed)
                         },
                     )
                 }

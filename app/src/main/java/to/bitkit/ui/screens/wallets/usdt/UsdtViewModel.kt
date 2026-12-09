@@ -190,19 +190,21 @@ class UsdtViewModel @Inject constructor(
 
     /**
      * Quotes the payment from the source picked. Without [isSourcePicked], a payment USDT can't quote goes on from
-     * Spending where Spending can pay; a USDT the user picked keeps its own error.
+     * Spending where Spending can pay; a USDT the user picked keeps its own error. An [isAmountFixed] request never
+     * offers Spending, whose delivery lands below the amount by Orchestra's fee.
      */
     fun quote(
         recipient: String,
         amount: String,
         destination: UsdtDestination,
+        isAmountFixed: Boolean = false,
         isSourcePicked: Boolean = false,
     ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true) }
         val generation = ++quoteGeneration
         // Paying from USDT doesn't wait for the route lookup, which only decides whether the review offers Spending.
-        val spendingOption = async { canPayFromSpending(recipient, destination) }
+        val spendingOption = async { !isAmountFixed && canPayFromSpending(recipient, destination) }
         if (_state.value.source == UsdtPaySource.SPENDING) {
             val canPayFromSpending = spendingOption.await()
             _state.update {
@@ -392,14 +394,20 @@ class UsdtViewModel @Inject constructor(
      * Pays from [source] instead, dropping the quote and quoting again. Spending is offered only where
      * [UsdtSendState.canPayFromSpending].
      */
-    fun selectSource(source: UsdtPaySource, recipient: String, amount: String, destination: UsdtDestination) {
+    fun selectSource(
+        source: UsdtPaySource,
+        recipient: String,
+        amount: String,
+        destination: UsdtDestination,
+        isAmountFixed: Boolean = false,
+    ) {
         val state = _state.value
         if (state.source == source || !state.canQuote) return
         if (source == UsdtPaySource.SPENDING && !state.canPayFromSpending) return
         maximumQuote = null
         maximumSpendingQuote = null
         _state.update { it.copy(source = source) }
-        quote(recipient, amount, destination, isSourcePicked = true)
+        quote(recipient, amount, destination, isAmountFixed, isSourcePicked = true)
     }
 
     /** Keeps the reviewed quote when a warning is declined; the warning shows again on the next swipe. */
@@ -509,7 +517,9 @@ class UsdtViewModel @Inject constructor(
         val route = spendingRoute(recipient, destination) ?: throw UsdtSpendingError.Unavailable()
         val sats = sparkRepo.state.value.sendableSats
         val usdtAmount = satsToUsdt(sats, currencyRepo.currencyState.value.paykitRate, nowMillis())
+        // Max names what the recipient gets, after the fees.
         sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount, sats, isMaximum = true).getOrThrow()
+            .let { it.copy(usdtAmount = it.recipientGets) }
     }
 
     private suspend fun confirmSpending(quote: UsdtSpendingQuote) {

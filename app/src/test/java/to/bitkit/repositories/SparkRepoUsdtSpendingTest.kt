@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -40,6 +41,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.env.Env
+import to.bitkit.models.PaykitUsdt
 import to.bitkit.services.CoreService
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -51,6 +53,7 @@ import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -124,7 +127,86 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertEquals("pubkey", result.transfer?.sourcePubkey)
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
         assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
-        verify(sparkService).send(eq(quote.prepared), eq(null))
+        // The deposit's Spark id is the journal's, so Spark lists it under that id also without Orchestra's details.
+        verify(sparkService).send(eq(quote.prepared), eq(journalAtSend?.transferId))
+        assertNotNull(journalAtSend?.transferId)
+    }
+
+    @Test
+    fun `a deposit spark lists without orchestra's details holds the next payment to its recipient once`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val transferId = cacheData.value.pendingUsdtSpendingSend?.transferId!!
+
+        // Past the grace and synced, the untagged deposit still counts as sent.
+        now += 11.minutes
+        whenever { sparkService.getInfo() }.thenReturn(info().copy(lastSyncedAt = now.epochSeconds.toULong()))
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(UsdtSpendingFixtures.payment(info = null, id = transferId)))
+
+        assertTrue(sut.hasOpenUsdtSend(quote.recipient))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        assertFalse(sut.hasOpenUsdtSend(quote.recipient))
+        // Its row comes from the journal, since Spark has no Orchestra details for it.
+        val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
+        assertEquals(transferId, (saved as Activity.Lightning).v1.id)
+        assertEquals("ethereum:${PaykitUsdt.TOKEN}@42161/transfer?address=$RECIPIENT", saved.v1.invoice)
+    }
+
+    @Test
+    fun `a quote spark refuses as expired closes its journal`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer {
+            now = Instant.fromEpochSeconds(quote.expiresAt!!.toLong())
+            throw SdkException.InvalidInput("Cross-chain quote has expired. Please re-prepare.")
+        }
+
+        val result = createSut().sendUsdt(quote)
+
+        assertIs<UsdtSpendingError.QuoteExpired>(result.exceptionOrNull())
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+    }
+
+    @Test
+    fun `invalid input before the quote expired keeps its journal`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.InvalidInput("bad") }
+
+        val result = createSut().sendUsdt(quote)
+
+        assertIs<UsdtSpendingError.Pending>(result.exceptionOrNull())
+        assertEquals(QUOTE_ID, cacheData.value.pendingUsdtSpendingSend?.quoteId)
+    }
+
+    @Test
+    fun `a cancelled caller does not cancel a send that started`() = test {
+        val sending = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Payment>()
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            sending.complete(Unit)
+            release.await()
+        }
+        val sut = createSut()
+
+        val job = launch { sut.sendUsdt(quote) }
+        sending.await()
+        job.cancel()
+        release.complete(UsdtSpendingFixtures.payment())
+        job.join()
+
+        val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
+        assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+    }
+
+    @Test
+    fun `a quote that takes more sats than asked is refused`() = test {
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared(amountIn = 3_000))
+
+        val result = createSut()
+            .quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 1_500uL)
+
+        assertIs<UsdtSpendingError.RouteUnavailable>(result.exceptionOrNull())
     }
 
     @Test

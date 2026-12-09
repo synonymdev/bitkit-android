@@ -1017,6 +1017,24 @@ class UsdtViewModelTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a request with a fixed amount never offers spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+
+        viewModel.quote(quote.recipient, "1", quote.destination, isAmountFixed = true).join()
+        advanceUntilIdle()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination, isAmountFixed = true)
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+        verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `picking usdt with too little usdt keeps usdt and shows its error`() = test {
         offerSpending()
         val viewModel = createViewModel()
@@ -1052,7 +1070,8 @@ class UsdtViewModelTest : BaseUnitTest() {
         val viewModel = createViewModel()
         whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
         Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
-            core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
+            // Max names what the recipient gets, after the fees.
+            core.`when`<String> { usdtFormatAmount(spendingQuote.recipientGets) }.thenReturn("1")
             var amount: String? = null
 
             viewModel.quoteMaximum(quote.recipient, quote.destination) { amount = it }.join()

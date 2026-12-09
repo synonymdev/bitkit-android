@@ -6,6 +6,7 @@ import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.PaymentType
 import breez_sdk_spark.SdkException
+import breez_sdk_spark.SendPaymentMethod
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.UsdtDestination
 import org.junit.Test
@@ -173,6 +174,61 @@ class UsdtSpendingTest : BaseUnitTest() {
         )
         assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null)))
         assertFalse(journal.matches(UsdtSpendingFixtures.payment(type = PaymentType.RECEIVE)))
+    }
+
+    @Test
+    fun `the journal matches its deposit by spark id also without orchestra's details`() {
+        val journal =
+            PendingUsdtSpendingSend(QUOTE_ID, RECIPIENT, 1_503uL, startedAt = 1_800_000_000, transferId = "t-1")
+
+        assertTrue(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-1")))
+        assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-2")))
+        assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-1", type = PaymentType.RECEIVE)))
+    }
+
+    @Test
+    fun `a quote that delivers far less than the amount minus its fee is refused`() {
+        val prepared = UsdtSpendingFixtures.prepared(estimatedOut = 600_000)
+
+        assertFailsWith<UsdtSpendingError.RouteUnavailable> {
+            prepared.toUsdtSpendingQuote(RECIPIENT, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+        }
+        // Within the 1% slippage it passes.
+        UsdtSpendingFixtures.prepared(estimatedOut = 970_000)
+            .toUsdtSpendingQuote(RECIPIENT, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+    }
+
+    @Test
+    fun `a quote for another network or recipient is refused`() {
+        val prepared = UsdtSpendingFixtures.prepared()
+        val method = prepared.paymentMethod as SendPaymentMethod.CrossChainAddress
+        val onBase = prepared.copy(paymentMethod = method.copy(route = UsdtSpendingFixtures.route(chainId = "8453")))
+        val toOther = prepared.copy(paymentMethod = method.copy(recipientAddress = "0x2222"))
+
+        assertFailsWith<UsdtSpendingError.Unavailable> {
+            onBase.toUsdtSpendingQuote(RECIPIENT, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+        }
+        assertFailsWith<UsdtSpendingError.Unavailable> {
+            toOther.toUsdtSpendingQuote(RECIPIENT, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+        }
+    }
+
+    @Test
+    fun `a sent row stays pending until orchestra delivers`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
+        val transfer = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null)
+
+        assertEquals(PaymentState.PENDING, usdtSpendingActivity(payment, transfer, existing = null).status)
+    }
+
+    @Test
+    fun `a failed or refunded delivery records a failed row`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
+        for (status in listOf(ConversionStatus.FAILED, ConversionStatus.REFUNDED)) {
+            val transfer = UsdtSpendingFixtures.orchestra(status).toCrossChainTransfer(null)
+
+            assertEquals(PaymentState.FAILED, usdtSpendingActivity(payment, transfer, existing = null).status)
+        }
     }
 
     @Test

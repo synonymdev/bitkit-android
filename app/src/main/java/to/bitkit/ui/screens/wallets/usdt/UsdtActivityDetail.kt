@@ -49,6 +49,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.isFailedOrRefunded
 import to.bitkit.repositories.toUsdtUnits
 import to.bitkit.repositories.usdtToken
 import to.bitkit.ui.appViewModel
@@ -533,17 +534,20 @@ internal fun CrossChainTransferDetails(transfer: CrossChainTransferRecord, hideB
         )
         val received = (transfer.deliveredAmount ?: transfer.estimatedAmount).toBigIntegerOrNull()
             ?.let { toUsdtUnits(it, transfer.assetDecimals.toInt(), RoundingMode.DOWN) }
-        UsdtDetailCell(
-            stringResource(R.string.usdt__recipient_gets),
-            when {
-                hideBalance -> UiConstants.HIDE_BALANCE_SHORT
-                received == null -> "—"
-                transfer.deliveredAmount == null -> "±" + usdtOverviewAmount(received)
-                else -> usdtOverviewAmount(received)
-            },
-            R.drawable.ic_arrow_down_right,
-            modifier = Modifier.testTag("CrossChainRecipientAmount")
-        )
+        // A failed or refunded order delivered nothing.
+        if (!transfer.isFailedOrRefunded) {
+            UsdtDetailCell(
+                stringResource(R.string.usdt__recipient_gets),
+                when {
+                    hideBalance -> UiConstants.HIDE_BALANCE_SHORT
+                    received == null -> "—"
+                    transfer.deliveredAmount == null -> "±" + usdtOverviewAmount(received)
+                    else -> usdtOverviewAmount(received)
+                },
+                R.drawable.ic_arrow_down_right,
+                modifier = Modifier.testTag("CrossChainRecipientAmount")
+            )
+        }
         transfer.txHash?.let { hash ->
             UsdtDetailField(caption = stringResource(R.string.usdt__destination_tx)) {
                 SelectionContainer {
