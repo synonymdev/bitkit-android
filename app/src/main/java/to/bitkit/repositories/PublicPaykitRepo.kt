@@ -187,7 +187,8 @@ class PublicPaykitRepo @Inject constructor(
             network: Network = Env.network,
         ): Endpoint? = parseEndpoint(methodId, endpointData, network) ?: run {
             val reason = runCatching {
-                paykitRouteFilterEndpoints(listOf(PaykitEndpoint(methodId, endpointData)), network.toCoreNetwork())
+                val endpoint = PaykitEndpoint(methodId, PaykitIssuerInterop.endpointValue(endpointData))
+                paykitRouteFilterEndpoints(listOf(endpoint), network.toCoreNetwork())
                     .skipped.firstOrNull()?.reason?.name
             }.getOrNull() ?: "UnreadablePayload"
             Logger.info("Skipped contact endpoint '$methodId': '$reason'", context = "PublicPaykitRepo")

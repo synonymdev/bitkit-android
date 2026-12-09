@@ -99,11 +99,6 @@ fun isRefusedScan(uri: String): Boolean {
         scannedPaymentRequest(request).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true)
 }
 
-/**
- * [uri] as the decoder receives it. The app and the decoder strip the Lightning wrappers from the front. While the
- * text starts with `bitkit://`, the decoder deletes every `bitkit://` in it, which can turn a key into `req-`, and
- * decodes again.
- */
 private fun decoderInput(uri: String): String {
     var decoded = uri.coreTrim()
     while (true) {
