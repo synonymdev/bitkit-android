@@ -822,14 +822,12 @@ from VSS and never writes there.
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
   given up is abandoned, ends with the HTTP call it is in and only then shuts its client down. Until then, a
   moment after a lock or a pause, the client is still alive.
-- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc2` and its `vss-client-ng`
+- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc12` and its `vss-client-ng`
   0.4.0). Each request to the VSS server ends after 10 s, for the connection, for a read and in all, and a failed
   one is tried again up to 10 times with at most 15 s of pauses in total, so a read of the backup ends by itself.
-  The sign-in before it does not: the LNURL-auth requests go through an HTTP client built without a timeout. A
-  sign-in server that accepts the connection and never answers would hold the read, and the reader behind it,
-  until the connection drops, and every later import would wait its 30 s behind it and import nothing until the
-  app's process ends. The watch then goes on with the settings last imported, and a tap on the Phone settings row
-  shows the failure. A timeout there has to come from the library.
+  The sign-in before it ends after 10 s too, both LNURL-auth requests and their bodies, so a sign-in server that
+  accepts the connection and never answers fails the read instead of holding it. The watch then goes on with the
+  settings last imported, and a tap on the Phone settings row shows the failure.
 - **Who waits.** `SettingsSyncRepo` runs each import in a scope of its own, and the read apart from the import.
   A caller only waits: one that is cancelled returns at once, and the import goes on and lands. The import stops waiting for its read after 30 s or when the wallet stops being
   ready, at once in both cases, and then writes nothing.
