@@ -5091,6 +5091,8 @@ class AppViewModel @Inject constructor(
                 paykitRateUnavailable = false,
                 amount = nextAmount,
                 isMaxAmount = it.isMaxAmount && nextAmount == it.amount,
+                // The maximum was the old source's, so the amount stays and is checked against the new one.
+                isHardwareMax = false,
                 paykitAmount = if (target == PaykitAsset.USDT) {
                     converted?.takeIf { amount -> amount.atomic > 0uL }?.inputValue.orEmpty()
                 } else {
@@ -5256,8 +5258,6 @@ class AppViewModel @Inject constructor(
                 hardwareWalletId = walletId,
                 hardwareWalletName = walletName,
                 hardwareAvailableSats = initialAvailable,
-                // Another wallet's maximum, so the amount stays and is checked against this one.
-                isHardwareMax = false,
                 isAmountInputValid = it.amount > Defaults.dustLimit.toULong() &&
                     (it.amount <= initialAvailable || it.amount == retainedAmount),
                 selectedUtxos = null,

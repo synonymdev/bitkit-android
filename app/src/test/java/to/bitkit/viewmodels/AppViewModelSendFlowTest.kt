@@ -8555,6 +8555,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `switching to savings after a hardware max does not wait for the hardware maximum`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertNull(sut.sendUiState.value.hardwareWalletId)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isLoading)
+        exact.complete(Result.success(48_000uL))
+    }
+
+    @Test
     fun `a hardware maximum composed for an earlier speed is dropped`() = test {
         val exact = CompletableDeferred<Result<ULong>>()
         openHardwareAmount(exact)
