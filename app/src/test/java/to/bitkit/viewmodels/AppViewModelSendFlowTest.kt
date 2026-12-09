@@ -8463,6 +8463,118 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    private suspend fun openHardwareAmount(exact: CompletableDeferred<Result<ULong>>) {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()) }
+            .doSuspendableAnswer { exact.await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+    }
+
+    @Test
+    fun `an amount picked with available follows the exact hardware maximum when it lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountMax(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `a typed amount equal to the hardware estimate stays when the exact maximum lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountChange(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(estimate, sut.sendUiState.value.amount)
+        assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+    }
+
+    @Test
+    fun `continue on a hardware max waits for the exact maximum before quoting the fee`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), eq(48_000uL), any())
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `switching hardware wallets after max keeps the amount`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        hwWallets.value = persistentListOf(
+            hardwareWallet(fundingBalanceSats = 50_000uL),
+            hardwareWallet(fundingBalanceSats = 100_000uL, id = OTHER_HARDWARE_WALLET_ID),
+        )
+        whenever(hwWalletRepo.maxSpendableFunding(eq(OTHER_HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(98_000uL))
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(48_000uL))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(OTHER_HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+
+        assertEquals(OTHER_HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertEquals(98_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `a hardware maximum composed for an earlier speed is dropped`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+        // Only the first compose stays pending; the speed change composes its own maximum.
+        whenever(hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(45_000uL))
+
+        sut.setTransactionSpeed(TransactionSpeed.Custom(50u))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(TransactionSpeed.Custom(50u), sut.sendUiState.value.speed)
+        assertEquals(45_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(45_000uL, sut.sendUiState.value.amount)
+    }
+
     @Test
     fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
         stubRetainedRecord()
@@ -25439,8 +25551,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         method.invoke(sut)
     }
 
-    private fun hardwareWallet(fundingBalanceSats: ULong) = HwWallet(
-        id = HARDWARE_WALLET_ID,
+    private fun hardwareWallet(fundingBalanceSats: ULong, id: String = HARDWARE_WALLET_ID) = HwWallet(
+        id = id,
         name = "Trezor",
         model = "Safe 7",
         transportType = TransportType.USB,
@@ -26877,6 +26989,7 @@ private const val SAMROCK_SETUP_URL =
 /** Stands in for the epoch second a seed restore began. */
 private const val RESTORE_STARTED_AT = 1_700_000_000L
 private const val HARDWARE_WALLET_ID = "trezor:wallet"
+private const val OTHER_HARDWARE_WALLET_ID = "trezor:other"
 private val RETAINED_RETRY = HwRetainedSendStatus.Retry(feeRate = 7uL, miningFeeSats = 300uL)
 private const val RETAINED_AMOUNT_SATS = 50_000uL
 private val NEAR_MAX_RETAINED = HwRetainedSend(

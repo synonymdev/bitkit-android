@@ -4937,6 +4937,7 @@ class AppViewModel @Inject constructor(
                 amount = amount,
                 isAmountInputValid = validateAmount(amount),
                 isMaxAmount = it.isMaxAmount && amount == it.amount,
+                isHardwareMax = it.isHardwareMax && amount == it.amount,
                 confirmedWarnings = persistentListOf(),
                 paykitSwapRoute = if (staleQuote) {
                     it.paykitSwapRoute.copy(quote = null, providerName = null, holdPaymentHash = null)
@@ -4953,7 +4954,10 @@ class AppViewModel @Inject constructor(
         onAmountChange(amount)
         _sendUiState.update {
             val isWalletOnchain = it.payMethod == SendMethod.ONCHAIN && it.hardwareWalletId == null
-            it.copy(isMaxAmount = isWalletOnchain && it.amount == amount)
+            it.copy(
+                isMaxAmount = isWalletOnchain && it.amount == amount,
+                isHardwareMax = it.hardwareWalletId != null && it.amount == amount,
+            )
         }
     }
 
@@ -5252,6 +5256,8 @@ class AppViewModel @Inject constructor(
                 hardwareWalletId = walletId,
                 hardwareWalletName = walletName,
                 hardwareAvailableSats = initialAvailable,
+                // Another wallet's maximum, so the amount stays and is checked against this one.
+                isHardwareMax = false,
                 isAmountInputValid = it.amount > Defaults.dustLimit.toULong() &&
                     (it.amount <= initialAvailable || it.amount == retainedAmount),
                 selectedUtxos = null,
@@ -5352,6 +5358,15 @@ class AppViewModel @Inject constructor(
     private suspend fun onAmountContinue() {
         if (_sendUiState.value.isLoading || !reviewPaykitAmount()) return
         if (!isAmountlessInvoiceWithinLimit()) return
+        // A Max amount is the estimate until the exact maximum lands; the fee is quoted for the exact one.
+        if (_sendUiState.value.isHardwareMax && hardwareAvailableRefresh?.isActive == true) {
+            _sendUiState.update { it.copy(isLoading = true) }
+            try {
+                hardwareAvailableRefresh?.join()
+            } finally {
+                _sendUiState.update { it.copy(isLoading = false) }
+            }
+        }
         _sendUiState.update {
             it.copy(
                 selectedUtxos = null,
@@ -6669,12 +6684,12 @@ class AppViewModel @Inject constructor(
         )
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        // Outside the scan job, so the scan ends when Amount opens and a later Continue is not taken as a duplicate.
         if (hardwareWalletId != null && refreshesHardwareMax) {
             launchHardwareAvailableRefresh(hardwareWalletId, invoice.address, walletGeneration)
         }
     }
 
-    /** Outside the scan job, so the scan ends when Amount opens and a later Continue is not taken as a duplicate. */
     private fun launchHardwareAvailableRefresh(walletId: String, address: String, walletGeneration: Long?) {
         hardwareAvailableRefresh?.cancel()
         hardwareAvailableRefresh = viewModelScope.launch {
@@ -6683,13 +6698,20 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun refreshHardwareAvailable(walletId: String, address: String, walletGeneration: Long?) {
-        val available = hardwareMaxSpendable(walletId, address, _sendUiState.value.speed, walletGeneration)
+        val speed = _sendUiState.value.speed
+        val available = hardwareMaxSpendable(walletId, address, speed, walletGeneration)
+
+        // A speed change composes its own maximum, so a result for the old speed is dropped.
+        fun SendUiState.isSameTarget() = hardwareWalletId == walletId && this.address == address && this.speed == speed
         _sendUiState.update {
-            if (it.hardwareWalletId != walletId || it.address != address) return@update it
-            it.copy(hardwareAvailableSats = available)
+            if (!it.isSameTarget()) return@update it
+            it.copy(
+                hardwareAvailableSats = available,
+                amount = if (it.isHardwareMax) available else it.amount,
+            )
         }
         _sendUiState.update {
-            if (it.hardwareWalletId != walletId || it.address != address) return@update it
+            if (!it.isSameTarget()) return@update it
             it.copy(isAmountInputValid = validateAmount(it.amount))
         }
     }
@@ -7347,6 +7369,7 @@ class AppViewModel @Inject constructor(
                 amount = 0u,
                 isAmountInputValid = false,
                 isMaxAmount = false,
+                isHardwareMax = false,
             )
         }
     }
@@ -11388,6 +11411,8 @@ data class SendUiState(
     val amount: ULong = 0u,
     val isAmountInputValid: Boolean = false,
     val isMaxAmount: Boolean = false,
+    /** The amount was picked with Available on a hardware wallet, so it follows that wallet's exact maximum. */
+    val isHardwareMax: Boolean = false,
     val isUnified: Boolean = false,
     val canSwitchWallet: Boolean = false,
     val canSwitchFundingSource: Boolean = false,
