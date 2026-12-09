@@ -104,8 +104,10 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private var statusList: suspend () -> String = { """{"entries":{}}""" }
     private var statusReads = 0
 
-    /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
+    /** What following the connected watches fails with, when set. */
     private var nodeChangesFailure: Throwable? = null
+
+    /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
     private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
     private val cacheStore = CacheStore(InMemoryDataStore(AppCacheData()))

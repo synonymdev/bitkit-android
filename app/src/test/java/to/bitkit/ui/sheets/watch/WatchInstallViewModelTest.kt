@@ -92,21 +92,25 @@ class WatchInstallViewModelTest : BaseUnitTest() {
         sut.onInstallClick { opened++ }
 
         assertEquals(0, opened)
+        verify(repo, times(2)).watchWithoutApp()
         verify(repo, never()).installOnWatch(any())
         assertEquals(listOf(Toast.ToastType.ERROR to "Not reachable"), toasts.map { it.type to it.description })
     }
 
     @Test
-    fun `a watch that was gone at the first look is looked for again on the next tap`() = test {
-        whenever { repo.watchWithoutApp() }.thenReturn(null, WATCH)
+    fun `a watch that was gone at the first look is looked for again when install is tapped`() = test {
+        whenever(repo.watchWithoutApp()).thenReturn(null, WATCH)
+        val toasts = toasts()
         val sut = WatchInstallViewModel(context, repo)
         assertNull(sut.uiState.value.watchName)
 
         sut.onInstallClick { opened++ }
 
+        verify(repo, times(2)).watchWithoutApp()
         verify(repo).installOnWatch("node")
         assertEquals("Pixel Watch", sut.uiState.value.watchName)
         assertEquals(1, opened)
+        assertEquals(listOf(Toast.ToastType.INFO to "Continue on your watch."), toasts.map { it.type to it.title })
     }
 
     @Test

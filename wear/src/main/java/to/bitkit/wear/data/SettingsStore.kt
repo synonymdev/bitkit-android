@@ -229,8 +229,8 @@ class SettingsStore @Inject constructor(
 
 /**
  * [quickPay] is the phone's QuickPay as last imported, with the watch's own limits the phone set, or null when none
- * was. [phoneSyncedAtMs] is when the phone's
- * settings were last read, in epoch milliseconds, or null when they never were or the last read found none.
+ * was. [phoneSyncedAtMs] is when the phone's settings were last read, in epoch milliseconds, or null when they never
+ * were or the last read found none.
  */
 data class WatchSettings(
     val primaryDisplay: PrimaryDisplay = PrimaryDisplay.BITCOIN,
