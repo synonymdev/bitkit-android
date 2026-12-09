@@ -370,8 +370,10 @@ private fun SendAmountNodeRunning(
             ) {
                 Column(
                     modifier = Modifier
+                        // While a hardware source loads, the shown maximum is an estimate the switch replaces.
                         .clickableAlpha(
-                            enabled = uiState.isAmountEditable && !uiState.paykitUsesUsdt
+                            enabled = uiState.isAmountEditable && !uiState.paykitUsesUsdt &&
+                                !uiState.isFundingSourceLoading
                         ) { onClickMax(availableAmount) }
                         .testTag("AvailableAmount")
                 ) {
