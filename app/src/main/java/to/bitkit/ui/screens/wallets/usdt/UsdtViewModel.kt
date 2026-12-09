@@ -121,7 +121,6 @@ class UsdtViewModel @Inject constructor(
     private var spendingRoute: SpendingRoute? = null
     private var isSendingFromSpending = false
     private var spendingTracking: Job? = null
-    private var refundRequested = false
     private var quoteGeneration = 0L
     val state = _state.asStateFlow()
 
@@ -227,6 +226,14 @@ class UsdtViewModel @Inject constructor(
             }
             maximum.expiresAt > nowTimestamp().epochSecond.toULong() + 5u -> Result.success(maximum)
             else -> repo.quoteMaximum(recipient, destination)
+        }
+        // With too little USDT, a payment Spending can make goes on from Spending, as USDT can't pay it.
+        if (result.exceptionOrNull() is UsdtException.InsufficientBalance && spendingOption.await() &&
+            generation == quoteGeneration
+        ) {
+            _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
+            quoteSpending(recipient, amount, destination)
+            return@launch
         }
         result.onSuccess { quote -> _state.update { it.copy(quote = quote, busy = false) } }
             .onFailure { error ->
@@ -350,8 +357,8 @@ class UsdtViewModel @Inject constructor(
         requotedExpiredSubmission = false
         // A route lookup still running for the review being left never decides the next one.
         quoteGeneration++
-        // Leaving the review or the send pays from USDT again; the review offers Spending once more.
-        _state.update { it.reset().copy(source = UsdtPaySource.USDT) }
+        // Leaving the review or the send pays from USDT again; the next quote looks up Spending again.
+        _state.update { it.reset().copy(source = UsdtPaySource.USDT, canPayFromSpending = false) }
     }
 
     /**
@@ -570,7 +577,6 @@ class UsdtViewModel @Inject constructor(
     /** Follows payment [id] as Spark reports it, and reads it again while Orchestra delivers it. */
     private fun trackSpending(id: String) {
         spendingTracking?.cancel()
-        refundRequested = false
         spendingTracking = viewModelScope.launch {
             val updates = launch {
                 sparkRepo.usdtSpendingPayments.filter { it.id == id }.collect { onSpendingPayment(it) }
@@ -585,17 +591,12 @@ class UsdtViewModel @Inject constructor(
         }
     }
 
-    private suspend fun onSpendingPayment(payment: UsdtSpendingPayment) {
+    private fun onSpendingPayment(payment: UsdtSpendingPayment) {
         _state.update {
             if (it.spendingPayment?.id != payment.id) return@update it
             // An update without Orchestra's details keeps the ones already read.
             it.copy(spendingPayment = payment.copy(transfer = payment.transfer ?: it.spendingPayment.transfer))
         }
-        if (payment.transfer?.status != CrossChainTransferRecordStatus.REFUND_NEEDED || refundRequested) return
-        // Set before the request, so an update and a poll arriving together ask once; a failed request is made again
-        // on the next update or poll.
-        refundRequested = true
-        sparkRepo.refundPendingConversions().onFailure { refundRequested = false }
     }
 
     private fun send(quote: UsdtQuote) = viewModelScope.launch {

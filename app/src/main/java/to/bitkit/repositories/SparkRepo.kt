@@ -187,6 +187,9 @@ class SparkRepo @Inject constructor(
     /** Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync. */
     private val sendsRecordedWithoutFee = ConcurrentHashMap.newKeySet<String>()
 
+    /** Payments to USDT addresses whose refund Orchestra was asked for in this run. */
+    private val usdtRefundsRequested = ConcurrentHashMap.newKeySet<String>()
+
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
@@ -1792,7 +1795,17 @@ class SparkRepo @Inject constructor(
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
         if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
         _usdtSpendingPayments.emit(UsdtSpendingPayment(payment.id, payment.status == PaymentStatus.FAILED, transfer))
+        if (transfer.status == CrossChainTransferRecordStatus.REFUND_NEEDED) requestUsdtRefund(payment.id)
         return saved
+    }
+
+    /**
+     * Asks Orchestra once for the refund of payment [id], whichever screen is open; a failed request is made again on
+     * the payment's next record, from its next event or sync.
+     */
+    private fun requestUsdtRefund(id: String) {
+        if (!usdtRefundsRequested.add(id)) return
+        scope.launch { refundPendingConversions().onFailure { usdtRefundsRequested.remove(id) } }
     }
 
     /**

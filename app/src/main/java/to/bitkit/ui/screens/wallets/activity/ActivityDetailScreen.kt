@@ -195,7 +195,10 @@ fun ActivityDetailScreen(
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
                 var crossChain by remember { mutableStateOf<CrossChainTransferRecord?>(null) }
-                LaunchedEffect(item) { crossChain = detailViewModel.crossChainTransfer(item) }
+                LaunchedEffect(item) {
+                    crossChain = null
+                    detailViewModel.crossChainTransfers(item).collect { crossChain = it }
+                }
                 var boostTxDoesExist by remember { mutableStateOf<ImmutableMap<String, Boolean>>(persistentMapOf()) }
 
                 LaunchedEffect(item) {

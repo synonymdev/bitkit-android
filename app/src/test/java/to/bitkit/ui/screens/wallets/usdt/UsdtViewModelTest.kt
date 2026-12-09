@@ -999,52 +999,17 @@ class UsdtViewModelTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
-    fun `a refund needed asks orchestra for the refund once`() = test {
+    fun `too little usdt quotes the payment from spending`() = test {
         offerSpending()
-        whenever(sparkRepo.sendUsdt(any()))
-            .thenReturn(Result.success(spendingPayment(CrossChainTransferRecordStatus.PENDING)))
-        whenever(sparkRepo.usdtSpendingPayment(any()))
-            .thenReturn(
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUNDED)),
-            )
-        whenever(sparkRepo.refundPendingConversions()).thenReturn(Result.success(Unit))
-        val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+
         viewModel.quote(quote.recipient, "1", quote.destination).join()
-        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
         advanceUntilIdle()
 
-        viewModel.confirm().join()
-        advanceUntilIdle()
-
-        verify(sparkRepo, times(1)).refundPendingConversions()
-        assertEquals(CrossChainTransferRecordStatus.REFUNDED, viewModel.state.value.spendingPayment?.transfer?.status)
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun `a failed refund request is asked again`() = test {
-        offerSpending()
-        whenever(sparkRepo.sendUsdt(any()))
-            .thenReturn(Result.success(spendingPayment(CrossChainTransferRecordStatus.PENDING)))
-        whenever(sparkRepo.usdtSpendingPayment(any()))
-            .thenReturn(
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUND_NEEDED)),
-                Result.success(spendingPayment(CrossChainTransferRecordStatus.REFUNDED)),
-            )
-        whenever(sparkRepo.refundPendingConversions())
-            .thenReturn(Result.failure(IllegalStateException("offline")), Result.success(Unit))
-        val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
-        viewModel.quote(quote.recipient, "1", quote.destination).join()
-        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
-        advanceUntilIdle()
-
-        viewModel.confirm().join()
-        advanceUntilIdle()
-
-        verify(sparkRepo, times(2)).refundPendingConversions()
+        assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+        assertEquals(spendingQuote, viewModel.state.value.spendingQuote)
+        assertNull(viewModel.state.value.error)
     }
 
     @Test

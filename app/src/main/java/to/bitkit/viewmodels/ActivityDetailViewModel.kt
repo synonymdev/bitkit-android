@@ -17,10 +17,17 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -280,13 +287,24 @@ class ActivityDetailViewModel @Inject constructor(
 
     suspend fun isSparkWithdrawal(txId: String, isSent: Boolean): Boolean = sparkRepo.isWithdrawal(txId, isSent)
 
-    /** The USDT delivery of a payment from Spending to a USDT address, or null for any other activity. */
-    suspend fun crossChainTransfer(activity: Activity): CrossChainTransferRecord? {
-        val lightning = (activity as? Activity.Lightning)?.v1 ?: return null
-        if (lightning.txType != PaymentType.SENT || !lightning.invoice.startsWith("ethereum:")) return null
-        return sparkRepo.crossChainTransfer(lightning.id)
-            .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
-            .getOrNull()
+    /**
+     * The USDT delivery of a payment from Spending to a USDT address, then each update Spark reports for it, as its
+     * delivered amount and transaction land after the payment itself; nothing for any other activity.
+     */
+    fun crossChainTransfers(activity: Activity): Flow<CrossChainTransferRecord> = flow {
+        val lightning = (activity as? Activity.Lightning)?.v1 ?: return@flow
+        if (lightning.txType != PaymentType.SENT || !lightning.invoice.startsWith("ethereum:")) return@flow
+        coroutineScope {
+            val updates = sparkRepo.usdtSpendingPayments
+                .filter { it.id == lightning.id }
+                .mapNotNull { it.transfer }
+                .produceIn(this)
+            sparkRepo.crossChainTransfer(lightning.id)
+                .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
+                .getOrNull()
+                ?.let { emit(it) }
+            emitAll(updates)
+        }
     }
 
     suspend fun isCpfpChildTransaction(txId: String): Boolean {
