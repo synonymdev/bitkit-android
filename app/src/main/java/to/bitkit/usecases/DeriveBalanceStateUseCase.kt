@@ -130,17 +130,27 @@ class DeriveBalanceStateUseCase @Inject constructor(
     }
 
     /**
-     * Listing payments waits for a running wallet sync while balances are read at once, so balances are read again
-     * after the payments to include what that sync found: a sweep the wallet holds is then in both or neither.
+     * Listing payments waits for a running wallet sync while balances are read at once, so the balances are read
+     * between two listings and kept only when both listings match: a sweep the wallet holds is then in both or neither.
      */
     private suspend fun getBalancesWithWalletTxids(): Pair<BalanceDetails, Set<String>> {
         val balances = lightningRepo.getBalancesAsync().getOrThrow()
         if (balances.pendingBalancesFromChannelClosures.all { it.latestSpendingTxid() == null }) {
             return balances to emptySet()
         }
+        var txids = getWalletTxids()
+        repeat(SNAPSHOT_TRIES) {
+            val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
+            val txidsAfter = getWalletTxids()
+            if (txidsAfter == txids) return balancesBetween to txids
+            txids = txidsAfter
+        }
+        error("The wallet's payments changed on every read of the balances")
+    }
+
+    private suspend fun getWalletTxids(): Set<String> {
         val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
-        val txids = payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
-        return lightningRepo.getBalancesAsync().getOrThrow() to txids
+        return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
     }
 
     /**
@@ -259,5 +269,6 @@ class DeriveBalanceStateUseCase @Inject constructor(
     companion object {
         const val TAG = "DeriveBalanceStateUseCase"
         const val FALLBACK_FEE_PERCENT = Defaults.fallbackFeePercent
+        private const val SNAPSHOT_TRIES = 3
     }
 }
