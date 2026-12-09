@@ -16526,6 +16526,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `router none after the node limit drops the only lnurl says the balance is short`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(emptyList()), eq(30_000uL), eq(0uL), eq(false))
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    @Test
+    fun `a settling withdrawal still says so when the node limit drops the lnurl`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalPending()))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteSettlingToast", it.testTag) })
+    }
+
+    @Test
     fun `a mixed contact below its lnurl minimum takes spark's onchain leg`() = test {
         openMixedContact()
         val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
