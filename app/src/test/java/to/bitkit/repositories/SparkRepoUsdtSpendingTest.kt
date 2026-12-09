@@ -13,14 +13,12 @@ import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.UsdtDestination
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -244,52 +242,6 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertEquals("979500", transfer?.deliveredAmount)
         assertEquals("0xdead", transfer?.txHash)
         verify(activityRepo).upsertActivity(any())
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun `an order needing a refund asks orchestra once, and again after a failed request`() = test {
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.refundPendingConversions() }
-            .thenAnswer { throw IOException("offline") }
-            .thenReturn(Unit)
-        val sut = createSut()
-        sut.start(0).getOrThrow()
-        val refundNeeded = UsdtSpendingFixtures.payment(
-            UsdtSpendingFixtures.orchestra(ConversionStatus.REFUND_NEEDED),
-            status = PaymentStatus.COMPLETED,
-        )
-
-        repeat(3) {
-            sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(refundNeeded))
-            advanceUntilIdle()
-        }
-
-        verify(sparkService, times(2)).refundPendingConversions()
-    }
-
-    @Test
-    @OptIn(ExperimentalCoroutinesApi::class)
-    fun `a failed refund request is asked again on the next sync`() = test {
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever { sparkService.refundPendingConversions() }
-            .thenAnswer { throw IOException("offline") }
-            .thenReturn(Unit)
-        val sut = createSut()
-        sut.start(0).getOrThrow()
-        val refundNeeded = UsdtSpendingFixtures.payment(
-            UsdtSpendingFixtures.orchestra(ConversionStatus.REFUND_NEEDED),
-            status = PaymentStatus.COMPLETED,
-        )
-        sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(refundNeeded))
-        advanceUntilIdle()
-
-        sparkEvents.emit(SdkEvent.Synced)
-        advanceUntilIdle()
-        sparkEvents.emit(SdkEvent.Synced)
-        advanceUntilIdle()
-
-        verify(sparkService, times(2)).refundPendingConversions()
     }
 
     @Test

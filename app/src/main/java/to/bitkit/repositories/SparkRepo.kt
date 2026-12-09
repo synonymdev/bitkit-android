@@ -187,15 +187,6 @@ class SparkRepo @Inject constructor(
     /** Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync. */
     private val sendsRecordedWithoutFee = ConcurrentHashMap.newKeySet<String>()
 
-    /** Payments to USDT addresses whose refund Orchestra was asked for in this run. */
-    private val usdtRefundsRequested = ConcurrentHashMap.newKeySet<String>()
-
-    /** Payments to USDT addresses whose refund request failed, asked again on the next sync. */
-    private val usdtRefundsToRetry = ConcurrentHashMap.newKeySet<String>()
-
-    /** Moves on with each wipe, so a refund request still running for the wiped wallet is not retried. */
-    private val usdtRefundGeneration = AtomicLong(0)
-
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
@@ -380,9 +371,6 @@ class SparkRepo @Inject constructor(
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
-        usdtRefundGeneration.incrementAndGet()
-        usdtRefundsRequested.clear()
-        usdtRefundsToRetry.clear()
         unsavedPayments.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
@@ -1757,12 +1745,6 @@ class SparkRepo @Inject constructor(
         }
     }
 
-    /** Asks Orchestra to refund its failed orders to Spending. */
-    suspend fun refundPendingConversions(): Result<Unit> = withContext(bgDispatcher) {
-        runSuspendCatching { sparkService.refundPendingConversions() }
-            .onFailure { Logger.error("Failed to refund Spark's pending conversions", it, context = TAG) }
-    }
-
     /**
      * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list, in a list read after
      * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out.
@@ -1837,29 +1819,8 @@ class SparkRepo @Inject constructor(
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
         if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
         _usdtSpendingPayments.emit(UsdtSpendingPayment(payment.id, payment.status == PaymentStatus.FAILED, transfer))
-        if (transfer.status == CrossChainTransferRecordStatus.REFUND_NEEDED) requestUsdtRefund(payment.id)
         return saved
     }
-
-    /**
-     * Asks Orchestra once for the refund of payment [id], whichever screen is open; a failed request is made again on
-     * the payment's next record or the next sync.
-     */
-    private fun requestUsdtRefund(id: String) {
-        if (!usdtRefundsRequested.add(id)) return
-        usdtRefundsToRetry.remove(id)
-        val generation = usdtRefundGeneration.get()
-        scope.launch {
-            refundPendingConversions().onFailure {
-                // A wipe meanwhile leaves the wiped wallet's refund out of the next wallet's retries.
-                if (generation != usdtRefundGeneration.get()) return@onFailure
-                usdtRefundsRequested.remove(id)
-                usdtRefundsToRetry.add(id)
-            }
-        }
-    }
-
-    private fun retryUsdtRefunds() = usdtRefundsToRetry.toList().forEach { requestUsdtRefund(it) }
 
     /**
      * Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
@@ -2716,7 +2677,6 @@ class SparkRepo @Inject constructor(
                     if (hasSyncedSince(null)) _state.update { it.copy(hasSynced = true) }
                     seedRestoredSendHashes()
                     refresh()
-                    retryUsdtRefunds()
                     // A send whose outcome stayed unknown past its polling settles on a later sync, also one only
                     // saved, as when its caller was cancelled inside Spark's send call.
                     restoreUncertainSends()
