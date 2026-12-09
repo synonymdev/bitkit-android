@@ -201,6 +201,8 @@ data class PendingUsdtSpendingSend(
     val transferId: String? = null,
     /** The recipient's USDT payment URI, the activity's invoice when Spark lists the deposit untagged. */
     val invoice: String? = null,
+    /** Whether the user saw the send go out, so settling it later holds no payment to its recipient. */
+    val isOutcomeSeen: Boolean = false,
 ) {
     /**
      * Whether [payment] is this send: by [transferId], else by Orchestra's quote id when the payment has one, else a

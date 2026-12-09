@@ -1732,7 +1732,19 @@ class SparkRepo @Inject constructor(
         }
         Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
         // A row from the journal that isn't saved, or isn't final, is saved again when the journal next settles.
-        if (recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()) clearUsdtSendJournal(journal)
+        if (recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()) {
+            clearUsdtSendJournal(journal)
+        } else {
+            bestEffort("mark the USDT send as seen") {
+                cacheStore.update {
+                    if (it.pendingUsdtSpendingSend == journal) {
+                        it.copy(pendingUsdtSpendingSend = journal.copy(isOutcomeSeen = true))
+                    } else {
+                        it
+                    }
+                }
+            }
+        }
         runSuspendCatching { refresh() }.onFailure {
             Logger.warn("Failed to refresh Spark after USDT send '${payment.id}'", it, context = TAG)
         }
@@ -1802,7 +1814,7 @@ class SparkRepo @Inject constructor(
                 ConversionStatus.FAILED,
                 ConversionStatus.REFUNDED,
             )
-            if (paid) unseenUsdtSendRecipient.set(journal.recipient)
+            if (paid && !journal.isOutcomeSeen) unseenUsdtSendRecipient.set(journal.recipient)
             clearUsdtSendJournal(journal)
             return false
         }
@@ -1850,7 +1862,7 @@ class SparkRepo @Inject constructor(
             payment,
             transfer = null,
             existing = (stored as? Activity.Lightning)?.v1,
-            invoice = journal.invoice ?: journal.recipient,
+            invoice = journal.invoice ?: "ethereum:${journal.recipient}",
         )
         return activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }

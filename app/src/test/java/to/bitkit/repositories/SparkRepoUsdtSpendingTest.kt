@@ -138,7 +138,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
         val sut = createSut()
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
-        val transferId = cacheData.value.pendingUsdtSpendingSend?.transferId!!
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
 
         // Past the grace and synced, the untagged deposit still counts as sent.
         now += 11.minutes
@@ -161,7 +161,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
         val sut = createSut()
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
-        val transferId = cacheData.value.pendingUsdtSpendingSend?.transferId!!
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
 
         whenever { sparkService.listPayments() }
             .thenReturn(listOf(UsdtSpendingFixtures.payment(info = null, id = transferId)))
@@ -175,6 +175,44 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertNull(cacheData.value.pendingUsdtSpendingSend)
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo, times(2)).upsertActivity(capture()) }
         assertEquals(PaymentState.SUCCEEDED, (saved.lastValue as Activity.Lightning).v1.status)
+    }
+
+    @Test
+    fun `a send the user saw go out holds no payment once its row is final`() = test {
+        var transferId = ""
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+            UsdtSpendingFixtures.payment(info = null, id = transferId)
+        }
+        val sut = createSut()
+        sut.sendUsdt(quote).getOrThrow()
+        assertEquals(true, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
+
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(info = null, id = transferId, status = PaymentStatus.COMPLETED))
+        )
+
+        assertFalse(sut.hasOpenUsdtSend(quote.recipient))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+    }
+
+    @Test
+    fun `a row from the journal that fails to save keeps the journal and saves on the next settle`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(info = null, id = transferId, status = PaymentStatus.COMPLETED))
+        )
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.failure(IOException("disk")))
+
+        assertTrue(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertEquals(transferId, cacheData.value.pendingUsdtSpendingSend?.transferId)
+
+        whenever { activityRepo.upsertActivity(any()) }.thenReturn(Result.success(Unit))
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
     }
 
     @Test
