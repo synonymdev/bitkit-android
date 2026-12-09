@@ -2336,9 +2336,12 @@ private const val VSS_AUTH_ERROR_PREFIX = "Authentication error: "
 /** How the VSS library reports an LNURL-auth request that ran past its deadline. */
 private const val VSS_AUTH_TIMEOUT = "LNURL authentication timed out"
 
+/** How the VSS library reports an LNURL-auth request that was not sent, from 0.5.26-rc12 without its signed URL. */
+private const val VSS_AUTH_SEND_FAILURE = "error sending request"
+
 private fun isVssAuthSendFailure(details: String) =
     details.removePrefix("error performing external request: ").let {
-        it == VSS_AUTH_TIMEOUT || isVssRequestSendFailure(it)
+        it == VSS_AUTH_TIMEOUT || it == VSS_AUTH_SEND_FAILURE || isVssRequestSendFailure(it)
     }
 
 /** The VSS requests a backup upload sends: the plain store, read and list calls. */
