@@ -1696,9 +1696,11 @@ class SparkRepo @Inject constructor(
                         clearUsdtSendJournal(journal)
                         throw error.toUsdtSpendingError()
                     }
+                    // Unlisted, it may still have gone out: its journal stays, and no payment to this recipient,
+                    // from Spending or USDT, goes out until it settles.
                     findUsdtSend(journal).getOrNull()?.also {
                         Logger.warn("Found USDT send '${it.id}' after its send call failed", error, context = TAG)
-                    } ?: throw error.toUsdtSpendingError()
+                    } ?: throw UsdtSpendingError.Pending(error)
                 }
                 Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
                 recordActivity(payment)
@@ -1712,6 +1714,19 @@ class SparkRepo @Inject constructor(
             }
         }.onFailure {
             Logger.error("Failed to send USDT from Spending", it, context = TAG)
+        }
+    }
+
+    /**
+     * Whether a payment from Spending to a USDT address is sending, or sent with an outcome still unknown, settling its
+     * journal first. Any other USDT payment waits for it, so an unknown outcome is never paid twice.
+     */
+    suspend fun hasOpenUsdtSend(): Boolean = withContext(bgDispatcher) {
+        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext true
+        try {
+            settleUsdtSendJournal()
+        } finally {
+            isSendingUsdt.set(false)
         }
     }
 

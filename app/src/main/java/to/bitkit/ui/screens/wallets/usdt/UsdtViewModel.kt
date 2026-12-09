@@ -184,8 +184,8 @@ class UsdtViewModel @Inject constructor(
     }
 
     /**
-     * Quotes the payment from the source picked. Without [isSourcePicked], too little USDT goes on from Spending where
-     * Spending can pay; a USDT the user picked keeps its own error.
+     * Quotes the payment from the source picked. Without [isSourcePicked], a payment USDT can't quote goes on from
+     * Spending where Spending can pay; a USDT the user picked keeps its own error.
      */
     fun quote(
         recipient: String,
@@ -236,8 +236,8 @@ class UsdtViewModel @Inject constructor(
             maximum.expiresAt > nowTimestamp().epochSecond.toULong() + 5u -> Result.success(maximum)
             else -> repo.quoteMaximum(recipient, destination)
         }
-        // With too little USDT, a payment Spending can make goes on from Spending, as USDT can't pay it.
-        if (!isSourcePicked && result.exceptionOrNull() is UsdtException.InsufficientBalance &&
+        // When USDT can't quote it, as with too little USDT, a payment Spending can make goes on from Spending.
+        if (!isSourcePicked && result.exceptionOrNull().fallsBackToSpending() &&
             spendingOption.await() && generation == quoteGeneration
         ) {
             _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
@@ -275,7 +275,20 @@ class UsdtViewModel @Inject constructor(
                 .onFailure { error -> _state.update { it.failedSpendingQuote(error, preparingMaximum = false) } }
             return@launch
         }
-        repo.quoteMaximum(recipient, destination)
+        val usdtMaximum = repo.quoteMaximum(recipient, destination)
+        // As with a typed amount, Max goes on from Spending when USDT can't quote it and Spending can pay.
+        if (usdtMaximum.exceptionOrNull().fallsBackToSpending() && canPayFromSpending(recipient, destination)) {
+            _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
+            quoteSpendingMaximum(recipient, destination)
+                .onSuccess { quote ->
+                    maximumSpendingQuote = quote
+                    onAmount(usdtFormatAmount(quote.usdtAmount))
+                    _state.update { it.copy(busy = false, preparingMaximum = false) }
+                }
+                .onFailure { error -> _state.update { it.failedSpendingQuote(error, preparingMaximum = false) } }
+            return@launch
+        }
+        usdtMaximum
             .onSuccess { quote ->
                 maximumQuote = quote
                 onAmount(usdtFormatAmount(quote.amount))
@@ -545,7 +558,10 @@ class UsdtViewModel @Inject constructor(
                         requoteSpending(quote)
                         return@onFailure
                     }
-                    _state.update { it.failedSpendingQuote(error) }
+                    // A send that may have gone out stays on Spending, where its retry waits for it to settle.
+                    _state.update {
+                        if (error is UsdtSpendingError.Pending) it.failedQuote(error) else it.failedSpendingQuote(error)
+                    }
                 }
         } finally {
             isSendingFromSpending = false
@@ -616,6 +632,8 @@ class UsdtViewModel @Inject constructor(
         requotedExpiredSubmission = false
         _state.update { it.copy(busy = true, error = null) }
         runSuspendCatching {
+            // A payment from Spending whose outcome is unknown may already pay this recipient.
+            if (sparkRepo.hasOpenUsdtSend()) throw UsdtSpendingError.Pending()
             val payment = sendPayment
             if (requiresPaymentContext && payment == null) throw PaykitPaymentRequestError.RequestUnavailable
             if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
@@ -810,3 +828,6 @@ private fun Throwable.bridgeLimit(): String? = when (this) {
     is UsdtException.BridgeAmountAboveMaximum -> maxUsdCents?.usdCents()
     else -> null
 }
+
+/** Whether a failed USDT quote goes on from Spending, which a payment to the wallet's own address never does. */
+private fun Throwable?.fallsBackToSpending(): Boolean = this != null && this !is UsdtSelfSendError

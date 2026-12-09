@@ -152,8 +152,12 @@ sealed class UsdtSpendingError(message: String, cause: Throwable? = null) : AppE
 
     class RateUnavailable : UsdtSpendingError("The bitcoin price is unavailable")
 
-    /** An earlier payment from Spending to a USDT address is not settled yet. */
-    class Pending : UsdtSpendingError("An earlier USDT payment from Spending is still pending")
+    /**
+     * A payment from Spending to a USDT address is not settled yet: an earlier one, or this one when its send call
+     * failed in a way that may have sent it ([cause]).
+     */
+    class Pending(cause: Throwable? = null) :
+        UsdtSpendingError("An earlier USDT payment from Spending is still pending", cause)
 }
 
 /** Spark's error as the [UsdtSpendingError] the review shows, or itself. */

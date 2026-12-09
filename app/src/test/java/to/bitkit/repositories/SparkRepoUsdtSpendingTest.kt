@@ -54,6 +54,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Instant
@@ -156,8 +157,11 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
         val sut = createSut()
 
-        assertIs<IOException>(sut.sendUsdt(quote).exceptionOrNull())
+        val unknown = sut.sendUsdt(quote).exceptionOrNull()
+        assertIs<UsdtSpendingError.Pending>(unknown)
+        assertIs<IOException>(unknown.cause)
         assertEquals(QUOTE_ID, cacheData.value.pendingUsdtSpendingSend?.quoteId)
+        assertTrue(sut.hasOpenUsdtSend())
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
 

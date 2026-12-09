@@ -23,10 +23,12 @@ import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
@@ -844,6 +846,7 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(repo.waitForTransfer(quote.id)).thenReturn(Result.success(Unit))
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever(sparkRepo.usdtSpendingPayments).thenReturn(spendingPayments)
+        sparkRepo.stub { onBlocking { hasOpenUsdtSend() } doReturn false }
         whenever(currencyRepo.currencyState).thenReturn(currencyState)
         return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
     }
@@ -1026,6 +1029,20 @@ class UsdtViewModelTest : BaseUnitTest() {
 
         assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
         assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a usdt payment waits while a spending payment's outcome is unknown`() = test {
+        val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
+        whenever(sparkRepo.hasOpenUsdtSend()).thenReturn(true)
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+        advanceUntilIdle()
+
+        verify(repo, never()).send(any(), anyOrNull(), any())
+        assertEquals(R.string.usdt__error_pending, viewModel.state.value.error)
     }
 
     @Test
