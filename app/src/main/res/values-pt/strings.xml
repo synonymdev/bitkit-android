@@ -1428,6 +1428,7 @@
     <string name="hardware__paired_label">Identificar fundos</string>
     <string name="hardware__paired_text">A Bitkit encontrou fundos no seu dispositivo e adicionou-os ao seu saldo.</string>
     <string name="hardware__paired_text_empty">O seu dispositivo está emparelhado. Os fundos que receber nele aparecerão no seu saldo.</string>
+    <string name="hardware__paired_text_loading">O Bitkit está a verificar se há fundos nesta carteira.</string>
     <string name="hardware__paired_title">Dispositivo ligado</string>
     <string name="hardware__pairing_text">Introduza o código de 6 dígitos mostrado no seu dispositivo de hardware.</string>
     <string name="hardware__pairing_title">Emparelhar dispositivo</string>
@@ -1440,6 +1441,7 @@
     <string name="hardware__passphrase_paired_header_empty">Frase de acesso: &lt;accent&gt;carteira emparelhada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">A Bitkit encontrou fundos protegidos por uma frase de acesso e adicionou-os ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_paired_text_empty">Ainda não foram encontrados fundos protegidos por esta frase de acesso. Os fundos que receber aparecerão no saldo da sua carteira.</string>
+    <string name="hardware__passphrase_paired_text_loading">O Bitkit está a verificar se há fundos nesta frase de acesso.</string>
     <string name="hardware__passphrase_sign_text">Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa assinar a transação.</string>
     <string name="hardware__passphrase_text">Se tiver fundos protegidos por uma frase de acesso, introduza-a abaixo para adicionar também esses fundos ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_verify_address_text">Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa mostrar o endereço de receção para verificação.</string>

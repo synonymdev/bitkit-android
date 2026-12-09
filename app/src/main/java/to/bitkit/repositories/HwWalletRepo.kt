@@ -1224,6 +1224,7 @@ class HwWalletRepo @Inject constructor(
                     deviceIds = ids.toImmutableSet(),
                     passphraseProtected = devices.any { it.passphraseProtected },
                     vendor = device.vendor,
+                    isBalanceLoaded = walletWatchers.isNotEmpty(),
                 )
             }
             .toImmutableList()

@@ -348,6 +348,28 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an empty balance counts as loaded only once its watcher reports`() = test {
+        val sut = createRepo()
+        assertEquals(false, sut.wallets.value.single().isBalanceLoaded)
+
+        watcherEvents.emit(
+            "hardware-wallet|nativeSegwit" to WatcherEvent.TransactionsChanged(
+                balance = walletBalance(total = 0uL),
+                activities = emptyList(),
+                transactionDetails = emptyList(),
+                txCount = 0u,
+                blockHeight = 850_000u,
+                accountType = AccountType.NATIVE_SEGWIT,
+                nextUnusedExternalAddress = WATCHER_RECEIVE_ADDRESS,
+            )
+        )
+
+        val wallet = sut.wallets.value.single()
+        assertEquals(true, wallet.isBalanceLoaded)
+        assertEquals(0uL, wallet.balanceSats)
+    }
+
+    @Test
     fun `does not expose known devices before xpubs are captured`() = test {
         storeData.value = HwWalletData(knownDevices = listOf(device.copy(xpubs = emptyMap())))
 
