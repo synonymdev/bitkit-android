@@ -118,6 +118,16 @@ ContactsIntroScreen → (if authenticated) ContactsScreen → ContactDetailScree
 2. **ContactsScreen** — displays a searchable, alphabetically grouped list of followed Pubky users
 3. **ContactDetailScreen** — shows a contact's profile details (name, bio, links) with copy and share actions
 
+## Paying Contacts
+
+`PaykitRouteRepo` asks bitkit-core's Paykit router how to pay a contact. The router first picks an endpoint the contact
+published that the wallet can pay directly, in preference order (BOLT 11, LNURL, then on-chain address types). Spark's
+balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the usual rule
+([spark.md](spark.md#paying)). When nothing can be paid directly and the contact published an on-chain endpoint, the app
+quotes a Spark withdrawal route (the amount plus Spark's fee plus the on-chain broadcast fee) and routes again; paying
+it withdraws from Spark to the contact's address. Only one contact withdrawal can be pending at a time. Swap routes
+through Pubky Swaps are limited to regtest debug builds (`Env.isPubkySwapsRouteEnabled`).
+
 ## PubkyImage Component
 
 Composable for loading and displaying images from `pubky://` URIs, backed by Coil 3.
