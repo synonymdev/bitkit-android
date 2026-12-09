@@ -437,10 +437,12 @@ class WalletViewModel @Inject constructor(
                     pendingWalletStart = true
                     return@runSuspendCatching
                 }
-                val result = startNode(0)
+                startNode(0)
                 hasMigrationStartEnded = true
-                // The loader's foreground may have come before this start ended, so it is not waited for.
-                if (result.exceptionOrNull() is NodeStartYieldedToStopError && isAppOnScreen()) start()
+                // The loader's foreground may have come before this start ended and done nothing. On screen this
+                // runs a start that yielded and cancels a stop the loader's background deferred meanwhile, which
+                // would stop the node this started; a running node's start is skipped.
+                if (isAppOnScreen()) start()
             } else {
                 migrationService.setShowingMigrationLoading(false)
             }

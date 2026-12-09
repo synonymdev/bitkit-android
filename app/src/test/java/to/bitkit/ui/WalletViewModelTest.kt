@@ -25,6 +25,7 @@ import org.lightningdevkit.ldknode.PeerDetails
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
@@ -1936,7 +1937,8 @@ class WalletViewModelTest : BaseUnitTest() {
         )
         advanceUntilIdle()
 
-        verifyNodeStarted(lightningRepo)
+        // The migration's own start; the one after it on screen is skipped by the repo for a running node.
+        verifyBlocking(lightningRepo, atLeastOnce()) { startAny() }
         inOrder(migrationService) {
             verify(migrationService).lockChannelMigration()
             verify(migrationService).peekPendingChannelMigration()
@@ -2027,7 +2029,8 @@ class WalletViewModelTest : BaseUnitTest() {
         finishMigration.complete(Unit)
         advanceUntilIdle()
 
-        verifyNodeStarts(1)
+        // The migration's own start, then the one after it on screen, which the repo skips for a running node.
+        verifyNodeStarts(2)
     }
 
     // The loader hides the wallet screen, so the loader's own background requests the stop
@@ -2069,6 +2072,34 @@ class WalletViewModelTest : BaseUnitTest() {
 
         viewModel.stop()
         viewModel.startAfterMigration()
+        advanceUntilIdle()
+
+        inOrder(lightningRepo) {
+            verify(lightningRepo).stopDebounced()
+            verify(lightningRepo).cancelPendingStop()
+        }
+        verify(lightningRepo, never()).stop()
+    }
+
+    // That foreground comes before the migration's start ends, so it cannot cancel the stop itself
+    @Test
+    fun `rn local migration start that succeeds cancels a loader stop requested while it ran`() = test {
+        stubRnMigration()
+        val finishMigration = CompletableDeferred<Unit>()
+        whenever { migrationService.migrateFromReactNative() }.doSuspendableAnswer { finishMigration.await() }
+        val viewModel = migratingViewModel()
+        var starts = 0
+        whenever(lightningRepo.startAny()).doSuspendableAnswer {
+            // Only the migration's own start: a later one would ask for the next and never end.
+            if (starts++ == 0) {
+                viewModel.stop()
+                viewModel.startAfterMigration()
+            }
+            lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+            Result.success(Unit)
+        }
+
+        finishMigration.complete(Unit)
         advanceUntilIdle()
 
         inOrder(lightningRepo) {
