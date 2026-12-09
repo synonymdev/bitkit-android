@@ -104,9 +104,9 @@ Edit `app/build.gradle.kts`:
 
 ```bash
 git add app/build.gradle.kts
-git commit -S -m "chore: version {newVersionName}"
-git verify-commit HEAD
-git push -u origin release-{newVersionName}
+git commit -S -m "chore: version {newVersionName}" &&
+  git verify-commit HEAD &&
+  git push -u origin release-{newVersionName}
 ```
 
 If changelog collection updated `CHANGELOG.md` or deleted consumed fragments, run `git add CHANGELOG.md changelog.d` before the commit.
@@ -143,14 +143,14 @@ Store the PR URL for the summary.
 
 ### 5. Tag the Candidate and Prepare the GitHub Draft
 
-Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, reuse its tag and build number. Preserve every published tag.
+Use `v{newVersionName}-rc1` for the first candidate. For each new candidate, increment the build number and use the next unused `-rcN` tag. Record that tag as `{rcTag}` and the commit used for the build. When resuming the same candidate, verify the signature and commit of its existing tag, then reuse the tag and build number. Preserve every published tag.
 
 From the candidate commit on the release branch:
 
 ```bash
-git tag -s {rcTag} -m "{rcTag}"
-git tag -v {rcTag}
-git push origin refs/tags/{rcTag}
+git tag -s {rcTag} -m "{rcTag}" &&
+  git tag -v {rcTag} &&
+  git push origin refs/tags/{rcTag}
 ```
 
 For the first candidate, create the release draft with the final version title:
@@ -258,8 +258,8 @@ Release `{newVersionName}` :thread:
 ## Reply
 
 Release candidates:
-- iOS {newVersionName} ({iOS build}) - available in TestFlight ([github.com/synonymdev/bitkit-ios/releases](https://github.com/synonymdev/bitkit-ios/releases))
-- Android {newVersionName} ({newVersionCode}) - available on [github.com/synonymdev/bitkit-android/releases](https://github.com/synonymdev/bitkit-android/releases)
+- iOS {iOS RC tag} (build {iOS build}) - available in TestFlight ([GitHub draft]({iOS RC draft URL}))
+- Android {Android RC tag} (build {Android build}) - [GitHub draft and APK]({Android RC draft URL})
 
 cc: <@U04NN8MV2GY> <@U03DQKN95BK>
 cc: <@U031TCP84D8> <@U06UXSF134N> for design review
@@ -341,10 +341,8 @@ Before drafting a reply, recheck step 8a if candidate availability or the intend
 2. Tell the user: send that draft **from the Slack app** (not the Cursor widget), then confirm when done — or proceed to poll.
 3. Poll with `slack_read_channel` on `C07BJ7DNPCG` every **5 seconds** until that parent appears (no `Sent using`). Cap at ~2 minutes. If not found after the cap: ask the user whether the parent was posted (`Yes, continue` / `Skip Slack and continue`). On Yes, locate the parent once more; on Skip, print a manual-post reminder and continue the release (do not keep polling).
 4. **Dedup before drafting a reply.** Call `slack_read_thread` with `channel_id` `C07BJ7DNPCG` and `message_ts` set to the parent `ts` from steps 1–3. Inspect reply bodies:
-   - Complete dual-platform reply already exists (no `TODO`, finalized Android **and** iOS RC / doc / PR lines) → skip Slack; print that the announcement is already posted.
-   - Existing reply is a single-platform hotfix for the **same** platform as this run (`Android-only hotfix:` here, or only this platform's RC line) → skip.
-   - Existing reply is a single-platform hotfix for the **other** platform (or only one RC line) and this run is dual-ready → do **not** treat it as dual-complete; continue to step 5 with the dual-platform Reply body.
-   - No reply yet → continue to step 5.
+   - Skip only if a posted reply covers the same intended platform scope and lists the exact current RC tag and build number for each platform, with the corresponding draft, doc and PR links.
+   - If an earlier reply covers older candidates or a different platform scope, continue to step 5 with the current reply. Keep the existing thread parent. Identify replacement candidates in the reply and use their actual GitHub draft URLs.
 5. Create the **reply** draft with `thread_ts` set to that parent's message `ts`, body = the `## Reply` section from `.ai/slack-release-{newVersionName}.md` (markdown body only, no headings). The body must contain **no** `TODO`.
 6. Tell the user: open the thread in `#bitkit-native` and send the reply draft **from Slack**.
 
@@ -352,12 +350,12 @@ Before drafting a reply, recheck step 8a if candidate availability or the intend
 
 ### 9. Promote the Candidate and Publish After Store Rollout
 
-When QA approves a candidate, record its tag, commit and tested store build. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, confirm it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag.
+When QA approves a candidate, record its tag, commit and tested store build. Create the final signed tag on that exact commit, even if the release branch has advanced. If the final tag already exists, verify its signature and confirm that it resolves to the approved commit before proceeding. Stop on a mismatch and preserve the existing tag.
 
 ```bash
-git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}"
-git tag -v v{newVersionName}
-git push origin refs/tags/v{newVersionName}
+git tag -s v{newVersionName} '{rcTag}^{commit}' -m "v{newVersionName}" &&
+  git tag -v v{newVersionName} &&
+  git push origin refs/tags/v{newVersionName}
 ```
 
 Edit the existing GitHub draft to select `v{newVersionName}`. Keep its approved notes and release assets, clear **Set as a pre-release** if selected, and **save as a draft**. Verify the draft points to the final tag.
