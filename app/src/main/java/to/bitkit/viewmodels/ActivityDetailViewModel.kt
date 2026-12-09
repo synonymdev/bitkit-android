@@ -23,7 +23,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.mapNotNull
@@ -45,6 +44,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.isEnded
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -299,11 +299,16 @@ class ActivityDetailViewModel @Inject constructor(
                 .filter { it.id == lightning.id }
                 .mapNotNull { it.transfer }
                 .produceIn(this)
-            sparkRepo.crossChainTransfer(lightning.id)
+            var latest = sparkRepo.crossChainTransfer(lightning.id)
                 .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
                 .getOrNull()
-                ?.let { emit(it) }
-            emitAll(updates)
+                ?.also { emit(it) }
+            for (update in updates) {
+                // An update older than an ended delivery never takes it back to pending.
+                if (latest?.isEnded == true && !update.isEnded) continue
+                latest = update
+                emit(update)
+            }
         }
     }
 

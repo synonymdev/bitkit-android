@@ -235,6 +235,14 @@ data class CrossChainTransferRecord(
 
 enum class CrossChainTransferRecordStatus { PENDING, COMPLETED, FAILED, REFUND_NEEDED, REFUNDED }
 
+/** Whether Orchestra's delivery ended, as delivered, failed or refunded. */
+val CrossChainTransferRecord.isEnded: Boolean
+    get() = status in setOf(
+        CrossChainTransferRecordStatus.COMPLETED,
+        CrossChainTransferRecordStatus.FAILED,
+        CrossChainTransferRecordStatus.REFUNDED,
+    )
+
 /** Orchestra's order as the activity's cross-chain record, paid by the wallet with [sourcePubkey]. */
 internal fun ConversionInfo.Orchestra.toCrossChainTransfer(sourcePubkey: String?) = CrossChainTransferRecord(
     provider = CrossChainProvider.ORCHESTRA.name.lowercase(),

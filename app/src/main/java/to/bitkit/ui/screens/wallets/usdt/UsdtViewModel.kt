@@ -43,7 +43,6 @@ import to.bitkit.models.PaykitAmountError
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.USat
 import to.bitkit.models.safe
-import to.bitkit.repositories.CrossChainTransferRecordStatus
 import to.bitkit.repositories.CurrencyRepo
 import to.bitkit.repositories.PaykitPaymentRequestError
 import to.bitkit.repositories.SparkRepo
@@ -52,6 +51,7 @@ import to.bitkit.repositories.UsdtSelfSendError
 import to.bitkit.repositories.UsdtSpendingError
 import to.bitkit.repositories.UsdtSpendingPayment
 import to.bitkit.repositories.UsdtSpendingQuote
+import to.bitkit.repositories.isEnded
 import to.bitkit.repositories.parseUsdtPaymentRequest
 import to.bitkit.repositories.paykitRate
 import to.bitkit.repositories.satsToUsdt
@@ -624,6 +624,8 @@ class UsdtViewModel @Inject constructor(
     private fun onSpendingPayment(payment: UsdtSpendingPayment) {
         _state.update {
             if (it.spendingPayment?.id != payment.id) return@update it
+            // A read that lands after a settled update is older, and never takes the payment back to pending.
+            if (it.spendingPayment.isSettled && !payment.isSettled) return@update it
             // An update without Orchestra's details keeps the ones already read.
             it.copy(spendingPayment = payment.copy(transfer = payment.transfer ?: it.spendingPayment.transfer))
         }
@@ -638,7 +640,7 @@ class UsdtViewModel @Inject constructor(
         _state.update { it.copy(busy = true, error = null) }
         runSuspendCatching {
             // A payment from Spending whose outcome is unknown may already pay this recipient.
-            if (sparkRepo.hasOpenUsdtSend()) throw UsdtSpendingError.Pending()
+            if (sparkRepo.hasOpenUsdtSend(quote.recipient)) throw UsdtSpendingError.Pending()
             val payment = sendPayment
             if (requiresPaymentContext && payment == null) throw PaykitPaymentRequestError.RequestUnavailable
             if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
@@ -753,11 +755,7 @@ internal fun UsdtSpendingQuote.warnings(
 
 /** Whether Orchestra's delivery of this payment ended, as delivered, failed or refunded. */
 internal val UsdtSpendingPayment.isSettled: Boolean
-    get() = isFailed || transfer?.status in setOf(
-        CrossChainTransferRecordStatus.COMPLETED,
-        CrossChainTransferRecordStatus.FAILED,
-        CrossChainTransferRecordStatus.REFUNDED,
-    )
+    get() = isFailed || transfer?.isEnded == true
 
 @StringRes
 internal fun Throwable.messageResource(): Int = when (this) {

@@ -3,13 +3,20 @@ package to.bitkit.repositories
 import android.content.Context
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.IBtOrder
+import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -69,6 +76,64 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
             rbfBoostRepo = mock(),
         )
     }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `usdt delivery never goes back to pending after it ended`() = test {
+        val sparkRepo = mock<SparkRepo>()
+        val payments = MutableSharedFlow<UsdtSpendingPayment>(extraBufferCapacity = 4)
+        val pending = crossChainRecord(CrossChainTransferRecordStatus.PENDING)
+        val completed = crossChainRecord(CrossChainTransferRecordStatus.COMPLETED).copy(txHash = "0xabc")
+        whenever(sparkRepo.usdtSpendingPayments).thenReturn(payments)
+        whenever { sparkRepo.crossChainTransfer(ACTIVITY_ID) }.thenReturn(Result.success(completed))
+        val viewModel = ActivityDetailViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            activityRepo = activityRepo,
+            blocktankRepo = blocktankRepo,
+            settingsStore = settingsStore,
+            hwWalletRepo = hwWalletRepo,
+            transferRepo = transferRepo,
+            sparkRepo = sparkRepo,
+            rbfBoostRepo = mock(),
+        )
+        val activity = Activity.Lightning(
+            LightningActivity.create(
+                id = ACTIVITY_ID,
+                txType = PaymentType.SENT,
+                status = PaymentState.SUCCEEDED,
+                value = 1_000uL,
+                invoice = pending.paymentUri,
+                timestamp = 1_700_000_000uL,
+            )
+        )
+        val seen = mutableListOf<CrossChainTransferRecord>()
+
+        backgroundScope.launch { viewModel.crossChainTransfers(activity).toList(seen) }
+        advanceUntilIdle()
+        payments.emit(UsdtSpendingPayment(ACTIVITY_ID, false, pending))
+        payments.emit(UsdtSpendingPayment("other", false, completed))
+        advanceUntilIdle()
+
+        assertEquals(listOf(completed), seen)
+    }
+
+    private fun crossChainRecord(status: CrossChainTransferRecordStatus) = CrossChainTransferRecord(
+        provider = "orchestra",
+        orderId = ORDER_ID,
+        quoteId = null,
+        sourcePubkey = null,
+        chain = "arbitrum",
+        chainId = "42161",
+        asset = "USDT0",
+        assetDecimals = 6u,
+        assetContract = "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",
+        recipient = "0x1111111111111111111111111111111111111111",
+        estimatedAmount = "1000000",
+        deliveredAmount = null,
+        txHash = null,
+        status = status,
+    )
 
     @Test
     fun `loadActivity falls back to hardware wallet activity when missing from the database`() = test {

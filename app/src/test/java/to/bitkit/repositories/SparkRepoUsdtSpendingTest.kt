@@ -49,6 +49,7 @@ import to.bitkit.test.UsdtSpendingFixtures.QUOTE_ID
 import to.bitkit.test.UsdtSpendingFixtures.RECIPIENT
 import java.io.IOException
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -139,7 +140,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a retry after an unknown outcome that went out returns that payment without paying again`() = test {
+    fun `an unknown outcome that went out holds the next payment to its recipient once`() = test {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
         val sut = createSut()
@@ -147,9 +148,14 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
 
         whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment()))
 
-        assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
         assertNull(cacheData.value.pendingUsdtSpendingSend)
         verify(sparkService, times(1)).send(any(), anyOrNull())
+
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(UsdtSpendingFixtures.payment())
+        assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
+        verify(sparkService, times(2)).send(any(), anyOrNull())
     }
 
     @Test
@@ -173,7 +179,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertIs<UsdtSpendingError.Pending>(unknown)
         assertIs<IOException>(unknown.cause)
         assertEquals(QUOTE_ID, cacheData.value.pendingUsdtSpendingSend?.quoteId)
-        assertTrue(sut.hasOpenUsdtSend())
+        assertTrue(sut.hasOpenUsdtSend(quote.recipient))
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
         verify(sparkService, times(1)).send(any(), anyOrNull())
 

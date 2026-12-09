@@ -846,7 +846,7 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(repo.waitForTransfer(quote.id)).thenReturn(Result.success(Unit))
         whenever(sparkRepo.state).thenReturn(sparkState)
         whenever(sparkRepo.usdtSpendingPayments).thenReturn(spendingPayments)
-        sparkRepo.stub { onBlocking { hasOpenUsdtSend() } doReturn false }
+        sparkRepo.stub { onBlocking { hasOpenUsdtSend(any()) } doReturn false }
         whenever(currencyRepo.currencyState).thenReturn(currencyState)
         return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
     }
@@ -1035,7 +1035,7 @@ class UsdtViewModelTest : BaseUnitTest() {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `a usdt payment waits while a spending payment's outcome is unknown`() = test {
         val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
-        whenever(sparkRepo.hasOpenUsdtSend()).thenReturn(true)
+        whenever(sparkRepo.hasOpenUsdtSend(any())).thenReturn(true)
         viewModel.quote(quote.recipient, "1", quote.destination).join()
 
         viewModel.confirm().join()

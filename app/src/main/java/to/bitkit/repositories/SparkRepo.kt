@@ -79,6 +79,7 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -186,6 +187,9 @@ class SparkRepo @Inject constructor(
 
     /** Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync. */
     private val sendsRecordedWithoutFee = ConcurrentHashMap.newKeySet<String>()
+
+    /** The recipient of a send whose unknown outcome turned out sent, held once for its next payment. */
+    private val unseenUsdtSendRecipient = AtomicReference<String?>(null)
 
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
@@ -371,6 +375,7 @@ class SparkRepo @Inject constructor(
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
+        unseenUsdtSendRecipient.set(null)
         unsavedPayments.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
@@ -1669,13 +1674,7 @@ class SparkRepo @Inject constructor(
             quote.expiresAt?.let { if (it <= nowSecs) throw UsdtSpendingError.QuoteExpired() }
             if (!isSendingUsdt.compareAndSet(false, true)) throw UsdtSpendingError.Pending()
             try {
-                when (val earlier = settleUsdtSendJournal()) {
-                    UsdtSendJournal.Open -> throw UsdtSpendingError.Pending()
-                    // The earlier send to this recipient went out after all: it is this payment, never paid again.
-                    is UsdtSendJournal.Sent if earlier.recipient.equals(quote.recipient, ignoreCase = true) ->
-                        return@runSuspendCatching earlier.payment.toUsdtSpendingPayment()
-                    else -> Unit
-                }
+                if (isUsdtSendHeld(quote.recipient)) throw UsdtSpendingError.Pending()
                 val journal = PendingUsdtSpendingSend(
                     quoteId = quote.id,
                     recipient = quote.recipient,
@@ -1719,14 +1718,24 @@ class SparkRepo @Inject constructor(
      * Whether a payment from Spending to a USDT address is sending, or sent with an outcome still unknown, settling its
      * journal first. Any other USDT payment waits for it, so an unknown outcome is never paid twice.
      */
-    suspend fun hasOpenUsdtSend(): Boolean = withContext(bgDispatcher) {
+    suspend fun hasOpenUsdtSend(recipient: String): Boolean = withContext(bgDispatcher) {
         if (!isSendingUsdt.compareAndSet(false, true)) return@withContext true
         try {
-            // A send that just turned out to have gone out also holds this payment once, so it is seen first.
-            settleUsdtSendJournal() != UsdtSendJournal.Closed
+            isUsdtSendHeld(recipient)
         } finally {
             isSendingUsdt.set(false)
         }
+    }
+
+    /**
+     * Whether a payment to [recipient] waits: the journaled send's outcome is unknown, or it turned out sent to
+     * [recipient] since the last payment, which then waits once so the user sees it before paying again.
+     */
+    private suspend fun isUsdtSendHeld(recipient: String): Boolean {
+        if (settleUsdtSendJournal()) return true
+        val unseen = unseenUsdtSendRecipient.get() ?: return false
+        if (!unseen.equals(recipient, ignoreCase = true)) return false
+        return unseenUsdtSendRecipient.compareAndSet(unseen, null)
     }
 
     /** Spark's payment [id] to a USDT address, read again, as when one of its events was missed. */
@@ -1747,36 +1756,27 @@ class SparkRepo @Inject constructor(
 
     /**
      * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list, in a list read after
-     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out.
+     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out. Returns
+     * whether a journal is still open.
      */
-    private suspend fun settleUsdtSendJournal(): UsdtSendJournal {
-        val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return UsdtSendJournal.Closed
+    private suspend fun settleUsdtSendJournal(): Boolean {
+        val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return false
         // The sync is checked before the list is read, so a sync ending between the two never drops a listed send, and
         // only a sync started after the grace, when the send call has ended, counts.
         val graceEnd = journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds
         val isSynced = clock.now().epochSeconds >= graceEnd && hasSyncedSince(graceEnd.toULong())
-        val payment = findUsdtSend(journal).getOrElse { return UsdtSendJournal.Open }
+        val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
-            if (!recordActivity(payment)) return UsdtSendJournal.Open
+            if (!recordActivity(payment)) return true
+            // Set before the journal clears, so a payment checking in between is held either way.
+            unseenUsdtSendRecipient.set(journal.recipient)
             clearUsdtSendJournal(journal)
-            return UsdtSendJournal.Sent(payment, journal.recipient)
+            return false
         }
-        if (!isSynced) return UsdtSendJournal.Open
+        if (!isSynced) return true
         Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
         clearUsdtSendJournal(journal)
-        return UsdtSendJournal.Closed
-    }
-
-    /** What settling the USDT send journal found. */
-    private sealed interface UsdtSendJournal {
-        /** No send is journaled, or the journaled one never went out. */
-        data object Closed : UsdtSendJournal
-
-        /** The journaled send may still go out. */
-        data object Open : UsdtSendJournal
-
-        /** The journaled send to [recipient] went out as [payment], and was recorded now. */
-        data class Sent(val payment: Payment, val recipient: String) : UsdtSendJournal
+        return false
     }
 
     /** The send of [journal] in Spark's list, null when unlisted, or a failure when the list can't be read. */
