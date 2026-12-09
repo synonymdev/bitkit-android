@@ -20,7 +20,7 @@ fun paykitSats(sats: ULong): PaykitAmount = PaykitAmount(asset = BTC_ASSET, deci
 /** The sats this amount holds; the app quotes and routes only bitcoin, so another asset is a bug. */
 val PaykitAmount.sats: ULong
     get() {
-        check(asset == BTC_ASSET) { "Expected a bitcoin amount, got '$asset'" }
+        check(asset == BTC_ASSET && decimals == BTC_DECIMALS) { "Expected a bitcoin amount, got '$asset' ($decimals)" }
         return atomic
     }
 

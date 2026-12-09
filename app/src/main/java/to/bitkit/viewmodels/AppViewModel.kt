@@ -3832,7 +3832,7 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
-        val scanResult = runCatching {
+        val scanResult = runSuspendCatching {
             check(!isRefusedScan(input)) { "Refused address-less request" }
             coreService.decode(input.removeLightningSchemes())
         }
@@ -5878,15 +5878,15 @@ class AppViewModel @Inject constructor(
         return max.safe() - fee.safe()
     }
 
+    /** An LNURL pays through the node, so Spark's balance above the node's limit never pays one. */
+    private fun isLnurlOverNodeLimit(fromSpending: Boolean, amount: ULong) =
+        fromSpending && amount > maxSendableLightningSats()
+
     /**
      * What Spending can pay [amount] from, for Amount and the Paykit router alike: the cached limit, which is
      * re-derived only once the node runs and so can trail Spark's balance, or the amount itself when Spark's live
      * balance covers it with the routing fee, which Spark keeps on top.
      */
-    /** An LNURL pays through the node, so Spark's balance above the node's limit never pays one. */
-    private fun isLnurlOverNodeLimit(fromSpending: Boolean, amount: ULong) =
-        fromSpending && amount > maxSendableLightningSats()
-
     private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val cached = maxSendableLightningSats(fee)
         return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
