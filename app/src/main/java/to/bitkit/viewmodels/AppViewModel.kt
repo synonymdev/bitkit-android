@@ -5529,14 +5529,11 @@ class AppViewModel @Inject constructor(
         _sendUiState.update { it.copy(isLoading = true) }
         // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
-        val skipsLnurl = refusingLnurl != null || isLnurlOverNodeLimit(fromSpending, state.amount)
+        val isLnurlOverLimit = isLnurlOverNodeLimit(route, fromSpending, state.amount)
+        val skipsLnurl = refusingLnurl != null || isLnurlOverLimit
         val result = paykitRouteRepo.route(
             amountSats = state.amount,
-            endpoints = when {
-                !fromSpending -> route.endpoints.filter { it.isOnchain() }
-                skipsLnurl -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
-                else -> route.endpoints
-            },
+            endpoints = routeEndpoints(route, fromSpending, skipsLnurl),
             lightningSpendableSats = lightningSpendable,
             onchainSpendableSats = onchainSpendable,
             quoteServiceLegs = fromSpending && route.offersSparkLeg,
@@ -5608,7 +5605,8 @@ class AppViewModel @Inject constructor(
                     validateLnurlAmount(refusingLnurl, state.amount)
                     return PaykitRouteOutcome.Refused
                 }
-                val isBalanceShort = isAmountShort || isLegOverBalance
+                // A withdrawal still settling says why over the node's limit on the LNURL.
+                val isBalanceShort = isAmountShort || isLegOverBalance || (isLnurlOverLimit && !isLegSettling)
                 toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(
@@ -5878,8 +5876,15 @@ class AppViewModel @Inject constructor(
         return max.safe() - fee.safe()
     }
 
-    private fun isLnurlOverNodeLimit(fromSpending: Boolean, amount: ULong) =
-        fromSpending && amount > maxSendableLightningSats()
+    private fun routeEndpoints(route: PaykitRouteUi, fromSpending: Boolean, skipsLnurl: Boolean) = when {
+        !fromSpending -> route.endpoints.filter { it.isOnchain() }
+        skipsLnurl -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
+        else -> route.endpoints
+    }
+
+    private fun isLnurlOverNodeLimit(route: PaykitRouteUi, fromSpending: Boolean, amount: ULong) =
+        fromSpending && amount > maxSendableLightningSats() &&
+            route.endpoints.any { it.methodId == MethodId.Lnurl.rawValue }
 
     private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val cached = maxSendableLightningSats(fee)
