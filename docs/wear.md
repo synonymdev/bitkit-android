@@ -791,7 +791,7 @@ from VSS and never writes there.
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
   given up is abandoned, ends with the HTTP call it is in and only then shuts its client down. Until then, a
   moment after a lock or a pause, the client is still alive.
-- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc10` and its `vss-client-ng`
+- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc12` and its `vss-client-ng`
   0.4.0). Each request to the VSS server ends after 10 s, for the connection, for a read and in all, and a failed
   one is tried again up to 10 times with at most 15 s of pauses in total, so a read of the backup ends by itself.
   The LNURL-auth sign-in before it ends after 10 s too (synonymdev/vss-rust-client-ffi#36), with
