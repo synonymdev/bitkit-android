@@ -1013,6 +1013,22 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `picking usdt with too little usdt keeps usdt and shows its error`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        advanceUntilIdle()
+
+        viewModel.selectSource(UsdtPaySource.USDT, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+    }
+
+    @Test
     fun `spending warnings follow the regular spending send`() {
         val base = spendingQuote.copy(
             usdtAmount = 10_000_000uL,

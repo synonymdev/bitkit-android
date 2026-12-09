@@ -371,9 +371,15 @@ class SparkService @Inject constructor(
 
     suspend fun getPayment(id: String): Payment = requireSdk().getPayment(GetPaymentRequest(id)).payment
 
-    /** Asks the providers of failed cross-chain orders to refund them to this wallet. */
+    /**
+     * Asks the providers of failed cross-chain orders to refund them to this wallet. Throws when a refund failed in
+     * this pass, so the caller asks again later; one held back by the SDK's safety window is retried by the SDK.
+     */
     suspend fun refundPendingConversions() {
-        requireSdk().refundPendingConversions()
+        val result = requireSdk().refundPendingConversions()
+        check(result.failed == 0u) {
+            "Refunded '${result.refunded}', skipped '${result.skipped}' and failed '${result.failed}' conversions"
+        }
     }
 
     /** The fastest recommended fee rate, in sat/vB, from the SDK's own fee source. */

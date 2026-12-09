@@ -195,7 +195,8 @@ fun ActivityDetailScreen(
                 var isCpfpChild by remember { mutableStateOf(false) }
                 var isSparkWithdrawal by remember { mutableStateOf(false) }
                 var crossChain by remember { mutableStateOf<CrossChainTransferRecord?>(null) }
-                LaunchedEffect(item) {
+                // Keyed on the activity's id, so a reload of the same activity keeps following its delivery.
+                LaunchedEffect(item.rawId()) {
                     crossChain = null
                     detailViewModel.crossChainTransfers(item).collect { crossChain = it }
                 }

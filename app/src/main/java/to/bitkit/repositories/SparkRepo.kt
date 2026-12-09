@@ -190,6 +190,9 @@ class SparkRepo @Inject constructor(
     /** Payments to USDT addresses whose refund Orchestra was asked for in this run. */
     private val usdtRefundsRequested = ConcurrentHashMap.newKeySet<String>()
 
+    /** Payments to USDT addresses whose refund request failed, asked again on the next sync. */
+    private val usdtRefundsToRetry = ConcurrentHashMap.newKeySet<String>()
+
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
@@ -374,6 +377,8 @@ class SparkRepo @Inject constructor(
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
+        usdtRefundsRequested.clear()
+        usdtRefundsToRetry.clear()
         unsavedPayments.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
@@ -1801,12 +1806,20 @@ class SparkRepo @Inject constructor(
 
     /**
      * Asks Orchestra once for the refund of payment [id], whichever screen is open; a failed request is made again on
-     * the payment's next record, from its next event or sync.
+     * the payment's next record or the next sync.
      */
     private fun requestUsdtRefund(id: String) {
         if (!usdtRefundsRequested.add(id)) return
-        scope.launch { refundPendingConversions().onFailure { usdtRefundsRequested.remove(id) } }
+        usdtRefundsToRetry.remove(id)
+        scope.launch {
+            refundPendingConversions().onFailure {
+                usdtRefundsRequested.remove(id)
+                usdtRefundsToRetry.add(id)
+            }
+        }
     }
+
+    private fun retryUsdtRefunds() = usdtRefundsToRetry.toList().forEach { requestUsdtRefund(it) }
 
     /**
      * Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
@@ -2663,6 +2676,7 @@ class SparkRepo @Inject constructor(
                     if (hasSyncedSince(null)) _state.update { it.copy(hasSynced = true) }
                     seedRestoredSendHashes()
                     refresh()
+                    retryUsdtRefunds()
                     // A send whose outcome stayed unknown past its polling settles on a later sync, also one only
                     // saved, as when its caller was cancelled inside Spark's send call.
                     restoreUncertainSends()

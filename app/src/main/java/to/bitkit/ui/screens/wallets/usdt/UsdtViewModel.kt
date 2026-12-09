@@ -183,7 +183,16 @@ class UsdtViewModel @Inject constructor(
             .onFailure { error -> _state.update { it.copy(error = error.messageResource()) } }
     }
 
-    fun quote(recipient: String, amount: String, destination: UsdtDestination) = viewModelScope.launch {
+    /**
+     * Quotes the payment from the source picked. Without [isSourcePicked], too little USDT goes on from Spending where
+     * Spending can pay; a USDT the user picked keeps its own error.
+     */
+    fun quote(
+        recipient: String,
+        amount: String,
+        destination: UsdtDestination,
+        isSourcePicked: Boolean = false,
+    ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true) }
         val generation = ++quoteGeneration
@@ -228,8 +237,8 @@ class UsdtViewModel @Inject constructor(
             else -> repo.quoteMaximum(recipient, destination)
         }
         // With too little USDT, a payment Spending can make goes on from Spending, as USDT can't pay it.
-        if (result.exceptionOrNull() is UsdtException.InsufficientBalance && spendingOption.await() &&
-            generation == quoteGeneration
+        if (!isSourcePicked && result.exceptionOrNull() is UsdtException.InsufficientBalance &&
+            spendingOption.await() && generation == quoteGeneration
         ) {
             _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
             quoteSpending(recipient, amount, destination)
@@ -372,7 +381,7 @@ class UsdtViewModel @Inject constructor(
         maximumQuote = null
         maximumSpendingQuote = null
         _state.update { it.copy(source = source) }
-        quote(recipient, amount, destination)
+        quote(recipient, amount, destination, isSourcePicked = true)
     }
 
     /** Keeps the reviewed quote when a warning is declined; the warning shows again on the next swipe. */

@@ -251,6 +251,30 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a failed refund request is asked again on the next sync`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.refundPendingConversions() }
+            .thenAnswer { throw IOException("offline") }
+            .thenReturn(Unit)
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+        val refundNeeded = UsdtSpendingFixtures.payment(
+            UsdtSpendingFixtures.orchestra(ConversionStatus.REFUND_NEEDED),
+            status = PaymentStatus.COMPLETED,
+        )
+        sparkEvents.emit(SdkEvent.PaymentMetadataUpdated(refundNeeded))
+        advanceUntilIdle()
+
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+        sparkEvents.emit(SdkEvent.Synced)
+        advanceUntilIdle()
+
+        verify(sparkService, times(2)).refundPendingConversions()
+    }
+
+    @Test
     fun `the route comes from spark's parse of the address and matches the network`() = test {
         val details = CrossChainAddressDetails(RECIPIENT, CrossChainAddressFamily.EVM, null, null, null)
         val route = UsdtSpendingFixtures.route()
