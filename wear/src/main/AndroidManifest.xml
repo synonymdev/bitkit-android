@@ -95,16 +95,17 @@
                 <data android:scheme="lnurlp" />
                 <data android:scheme="spark" />
             </intent-filter>
-            <!-- The paired phone opens the Pair screen with this link; LaunchRequest reads it. -->
+            <!-- The paired phone opens the Pair screen, and a payment request it handed over by its id alone, with
+                 these links; LaunchRequest reads them. -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
 
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
 
-                <data
-                    android:host="pair"
-                    android:scheme="bitkitwear" />
+                <data android:scheme="bitkitwear" />
+                <data android:host="pair" />
+                <data android:host="pay" />
             </intent-filter>
             <!-- A tapped NFC tag whose first record is a payment link, also while the app is not in front; the
                  same schemes as above. LaunchRequest reads it as the phone reads a tag. Android lowercases a

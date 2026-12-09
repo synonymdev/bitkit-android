@@ -141,7 +141,7 @@ journey PR, which is what made this file conflict on every merge.
 | A watch to run the Wear OS app on | a Wear OS watch emulator (`Wear_Large_Round_API37`, `Wear_Small_Round_API34`), or a physical watch over Wi-Fi debugging — [wear](wear/README.md) |
 | Watch gestures: pager swipes, swipe-to-dismiss, rotary crown, ambient mode | `adb shell input swipe`, `adb shell input rotaryencoder scroll --axis SCROLL,<n>` and `KEYCODE_SLEEP`/`KEYCODE_WAKEUP` on the emulator; the real crown, bezel and wrist on a physical watch — [wear](wear/README.md#watch-gestures) |
 | The phone's settings on the watch (units, currency, QuickPay) | a phone dev build with the same private settings wallet (the test phrase with a passphrase kept on this machine), never the public test phrase alone, writes them to the hosted staging VSS, and the watch imports them; nothing runs locally — [wear](wear/README.md#phone-settings-on-vss) |
-| A phone and a watch that reach each other, for pairing and, on the local `./spark` stack only, the shared guards | a phone emulator (`Bitkit_Phone_API36`) and a watch emulator with debug builds of both apps, joined by the debug socket carrier over `adb forward` and `adb reverse`; the Wear Data Layer itself, the watch's hardware Keystore and its attestation, and so a release-build seed transfer, are not covered — [wear](wear/README.md#phone-and-watch-over-the-debug-socket) |
+| A phone and a watch that reach each other, for pairing and, on the local `./spark` stack only, the shared guards, the watch limits and Pay on Watch | a phone emulator (`Bitkit_Phone_API36`) and a watch emulator with debug builds of both apps, joined by the debug socket carrier over `adb forward` and `adb reverse`; the Wear Data Layer itself, the watch's hardware Keystore and its attestation, and so a release-build seed transfer, the remote launch of Pay on Watch and the install prompt's Play listing, are not covered — [wear](wear/README.md#phone-and-watch-over-the-debug-socket) |
 | Typing on the watch keyboard | `adb shell input text` after closing the Wear OS keyboard with Back, which otherwise swallows the input — [wear](wear/README.md#typing) |
 
 ## Cross-platform
@@ -222,7 +222,8 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `settings/quickpay-payment-pin.xml` | same file and steps, paired with synonymdev/bitkit-ios#1326 — on iOS the PIN pad is a sheet whose back control is `NavigationBack`, and a failed biometric check counts as not approved instead of falling back to the PIN pad |
 | — | `hardware-wallet/transfer-to-spending-over-max.xml` exists only on iOS |
 | `wear/*` | not ported — Android only for now; bitkit-ios has no watch app yet, and the watch journeys port with that follow-up |
-| `settings/watch-no-watch-connected.xml` | not ported — Android only for now; bitkit-ios has no watch pairing. The phone's pairing tags are `PairedWatch…`, since the watch app's own start with `Watch…`; an iOS twin takes the same names |
+| `settings/watch-quickpay-pin.xml` | not ported — Android only for now; bitkit-ios has no watch app, so no QuickPay on Watch |
+| `settings/watch-no-watch-connected.xml` | not ported — Android only for now; bitkit-ios has no watch pairing. The phone's pairing tags are `PairedWatch…`, since the watch app's own start with `Watch…`; an iOS twin takes the same names. The send review's Pay on Watch (`SendPayOnWatch`, `SendPayOnWatchResult`), the install prompt (`WatchInstallSheet`, `WatchInstallConfirm`, `WatchInstallLater`) and the pair prompt (`PairedWatchPrompt`, `PairedWatchPromptPair`, `PairedWatchPromptLater`) are Android only for the same reason |
 
 ### Running one on iOS
 

@@ -1,5 +1,8 @@
 package to.bitkit.wearlink
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+
 /**
  * How bytes travel between the phone and the watch. The link treats it as an untrusted carrier: everything it
  * carries after the first handshake messages is authenticated by the link itself.
@@ -12,6 +15,9 @@ package to.bitkit.wearlink
 interface LinkTransport {
     /** The devices connected to this one. */
     suspend fun nodes(): List<LinkNode>
+
+    /** Emits whenever the devices connected to this one, or which of them have Bitkit, may have changed. */
+    val nodeChanges: Flow<Unit> get() = emptyFlow()
 
     /** Sends [payload] once; fails with [LinkError.Unreachable] when [nodeId] cannot be reached now. */
     suspend fun send(nodeId: String, path: String, payload: ByteArray)
@@ -72,9 +78,23 @@ object LinkPaths {
     /** The link the watch app opens its Pair screen for. */
     const val PAIR_URI = "bitkitwear://pair"
 
+    /**
+     * The link the watch app opens a handed-off payment request for, by its id alone: the request itself only ever
+     * arrives authenticated, as [PAY_REQUEST], so any app may send the link and it opens nothing without one.
+     */
+    const val PAY_URI = "bitkitwear://pay"
+    const val PAY_ID = "id"
+
     const val CONTROL = "p2w/control"
     const val SETTINGS = "p2w/settings"
     const val STATUS = "w2p/status"
+
+    /** The one-shot messages of a payment handed from the phone to the watch, never stored by the carrier. */
+    const val PAY_REQUEST = "p2w/pay"
+    const val PAY_RESULT = "w2p/pay"
+
+    /** The link that opens the handed-off request [id] on the watch. */
+    fun payUri(id: String): String = "$PAY_URI?$PAY_ID=$id"
 
     /** The name of the guard document of [kind] (see [LinkGuards]) that [writer] writes. */
     fun guard(writer: LinkRole, kind: String): String = (if (writer == LinkRole.Phone) "p2w" else "w2p") + "/$kind"

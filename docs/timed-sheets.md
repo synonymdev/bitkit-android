@@ -2,7 +2,7 @@
 
 Timed sheets are opportunistic prompts shown from the wallet surface when a feature-specific condition is met. They are separate from the full-screen settings intro routes, even when both presentations reuse the same visual content.
 
-The manager checks sheets two seconds after the home screen resumes and cancels a pending check when the home screen pauses. It shows at most one eligible sheet per check, using this priority order:
+The manager checks sheets two seconds after the home screen resumes and cancels a pending check when the home screen pauses. A Wear OS watch with Bitkit that connects while Home shows starts the same check (Watch Pair below). It shows at most one eligible sheet per check, using this priority order:
 
 1. App update
 2. USDT
@@ -10,6 +10,8 @@ The manager checks sheets two seconds after the home screen resumes and cancels 
 4. Notifications
 5. QuickPay
 6. High balance
+7. Watch pair
+8. Watch install
 
 A busy sheet host leaves prompts queued for a later Home visit. While an unseen, undecided USDT intro has not yet been presented in this app session, becoming idle on Home also retries the queue after the same two-second delay. Once the intro is presented, closing sheets does not advance other timed prompts. Eligibility checks that finish after leaving Home or opening another flow cannot open a sheet.
 
@@ -74,3 +76,23 @@ The High Balance sheet is eligible when the wallet balance converts to more than
 - Any dismissal increments `balanceWarningTimes` and records `balanceWarningIgnoredMillis`.
 
 The sheet can appear at most three times while the balance remains above the threshold, with at least one day between appearances. A balance at or below the threshold resets `balanceWarningTimes` to zero.
+
+## Watch Pair
+
+The Watch Pair sheet (`WatchPairSheet`, tag `PairedWatchPrompt`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, no watch is paired or being removed, and a Wear OS watch connected to the phone has Bitkit, is reached directly and was neither offered before nor paired with this phone (`WatchLinkRepo.watchToOfferPairing`).
+
+- `Pair` (`PairedWatchPromptPair`) opens the Watch sheet (`Sheet.Watch(pairNodeId)`) on a pairing with the watch the sheet offered, as Pair Watch there does: the watch's Pair screen opens, both devices show the code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN.
+- `Later` (`PairedWatchPromptLater`) dismisses the sheet.
+- `Later` or any other dismissal notes the watch's node id in the phone's link store, so the sheet shows once per watch. `Pair` does not: only a successful pairing notes the watch, so a pairing that fails (no PIN, a timeout, a cancel) lets the sheet return on the next app start, and unpairing a paired watch does not bring it back. Wiping the phone's wallet forgets the noted watches. Another watch can still get its own sheet. The Watch sheet in Settings › General › Watch always offers Pair Watch.
+
+See `docs/wear.md`, Pairing › Pair prompt.
+
+## Watch Install
+
+The Watch Install sheet (`WatchInstallSheet`) is eligible while the watch link is enabled (`Env.isWatchLinkEnabled`, off on mainnet), the phone holds a wallet, `watchInstallPromptSeen` is false, and a Wear OS watch connected to the phone has no Bitkit (`WatchLinkRepo.watchWithoutApp`).
+
+- `Install` opens Bitkit's Play listing on that watch (`market://details?id=<application id>` through `RemoteActivityHelper`), shows the toast "Continue on your watch." and dismisses the sheet. When the watch is gone or the listing cannot be opened, it shows the "not reachable" error toast and the sheet stays, not marked seen.
+- `Later` dismisses the sheet.
+- Any dismissal records `watchInstallPromptSeen = true`, so the sheet shows once. The Watch sheet in Settings › General › Watch still offers Install on Watch for such a watch.
+
+See `docs/wear.md`, Pairing › Install prompt.

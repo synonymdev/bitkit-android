@@ -72,7 +72,8 @@ import kotlin.time.Duration.Companion.seconds
  * one that a new link, tap or tile request just took off the back stack: it never pays unseen. A wallet that turns
  * offline during that wait ends the flow as above, with no QuickPay and no review. Only the first flow of a link
  * asks: one that Android builds again for the same link, as after the process was killed and the back stack
- * restored, finds its mark in the saved state and ends on the review.
+ * restored, finds its mark in the saved state and ends on the review. A request the paired phone handed over
+ * ([Routes.SEND_HANDOFF]) never asks: the wearer did not start it on the watch, so it always ends on the review.
  */
 @HiltViewModel
 class SendViewModel @Inject constructor(
@@ -121,6 +122,9 @@ class SendViewModel @Inject constructor(
 
     /** The activity's pauses when the link arrived; any pause after it means the wearer may have left. */
     private val pausesAtArrival: Long = savedStateHandle.get<Long>(Routes.SEND_PAUSES) ?: 0L
+
+    /** Whether the paired phone handed this request over: it always ends on the review and the hold. */
+    private val isHandoff: Boolean = savedStateHandle.get<Boolean>(Routes.SEND_HANDOFF) == true
 
     private val _uiState = MutableStateFlow(SendUiState())
     val uiState: StateFlow<SendUiState> = _uiState.asStateFlow()
@@ -326,8 +330,8 @@ class SendViewModel @Inject constructor(
         show(review(result, request))
     }
 
-    /** Whether QuickPay may be asked for a send priced now: see the class. */
-    private fun isQuickPayOpen(): Boolean =
+    /** Whether QuickPay may be asked for a send priced now: see the class. A handed-off request never asks. */
+    private fun isQuickPayOpen(): Boolean = !isHandoff &&
         canQuickPay() && clock.nowMs() - arrivedAtMs in 0..QUICKPAY_WINDOW.inWholeMilliseconds
 
     /**

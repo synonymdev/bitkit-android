@@ -31,7 +31,6 @@ fun HomeScreen(
     onReceiveClick: () -> Unit,
     onPaymentClick: (String) -> Unit,
     onAboutClick: () -> Unit,
-    onPairClick: () -> Unit,
     onWalletRemove: () -> Unit,
     onSeedKeyLoss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -54,7 +53,7 @@ fun HomeScreen(
                         HomePage.Balance -> BalancePage(viewModel = viewModel)
                         HomePage.Receive -> ReceiveScreen(onQrClick = onReceiveClick)
                         HomePage.Activity -> ActivityScreen(onPaymentClick = onPaymentClick)
-                        HomePage.Settings -> SettingsScreen(onAboutClick = onAboutClick, onPairClick = onPairClick)
+                        HomePage.Settings -> SettingsScreen(onAboutClick = onAboutClick)
                     }
                 }
             }

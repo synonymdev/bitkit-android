@@ -11,16 +11,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewModelScope
-import androidx.wear.compose.material3.ButtonDefaults
-import androidx.wear.compose.material3.CompactButton
 import androidx.wear.compose.material3.EdgeButton
 import androidx.wear.compose.material3.EdgeButtonSize
 import androidx.wear.compose.material3.Icon
+import androidx.wear.compose.material3.MaterialTheme
 import androidx.wear.compose.material3.Text
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -35,14 +36,14 @@ import to.bitkit.wear.ui.components.WearPreviewDevices
 import javax.inject.Inject
 
 /**
- * The Bitkit mark and the two ways in: restoring a recovery phrase, or receiving the wallet from the phone. Each
- * time it comes on screen it checks for a stored wallet and leaves through [onWalletFind] when there is one, as after
- * a restore whose save finished while the wearer was away.
+ * The Bitkit mark, a line that says to start on the phone, and Restore. Receiving the wallet from the phone needs
+ * no button: the Pair screen opens above this one when the phone starts a pairing. Each time it comes on screen it
+ * checks for a stored wallet and leaves through [onWalletFind] when there is one, as after a restore whose save
+ * finished while the wearer was away.
  */
 @Composable
 fun OnboardingScreen(
     onRestoreClick: () -> Unit,
-    onPairClick: () -> Unit,
     onWalletFind: () -> Unit,
     modifier: Modifier = Modifier,
     viewModel: OnboardingViewModel = hiltViewModel(),
@@ -57,7 +58,6 @@ fun OnboardingScreen(
     }
     Content(
         onRestoreClick = onRestoreClick,
-        onPairClick = onPairClick,
         modifier = modifier
     )
 }
@@ -65,7 +65,6 @@ fun OnboardingScreen(
 @Composable
 private fun Content(
     onRestoreClick: () -> Unit,
-    onPairClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     CenteredScreen(
@@ -89,15 +88,22 @@ private fun Content(
             painter = painterResource(R.drawable.bitkit_logo),
             contentDescription = stringResource(R.string.app_name),
             modifier = Modifier
-                .fillMaxWidth(0.7f)
+                .fillMaxWidth(0.6f)
                 .testTag("WatchOnboardingLogo")
         )
-        CompactButton(
-            onClick = onPairClick,
-            icon = { Icon(painter = painterResource(R.drawable.ic_phone), contentDescription = null) },
-            label = { Text(stringResource(R.string.onboarding__from_phone)) },
-            colors = ButtonDefaults.filledTonalButtonColors(),
-            modifier = Modifier.testTag("WatchOnboardingFromPhone")
+        Icon(
+            painter = painterResource(R.drawable.ic_phone),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(24.dp)
+        )
+        Text(
+            text = stringResource(R.string.onboarding__start_on_phone),
+            style = MaterialTheme.typography.bodyMedium,
+            textAlign = TextAlign.Center,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.testTag("WatchOnboardingStartOnPhone")
         )
     }
 }
@@ -124,6 +130,6 @@ sealed interface OnboardingEffect {
 @Composable
 private fun Preview() {
     WearPreview {
-        Content(onRestoreClick = {}, onPairClick = {})
+        Content(onRestoreClick = {})
     }
 }
