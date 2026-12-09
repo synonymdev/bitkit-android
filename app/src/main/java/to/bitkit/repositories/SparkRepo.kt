@@ -5,6 +5,7 @@ import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.ClaimDeferredReason
 import breez_sdk_spark.ClaimDepositOutcome
 import breez_sdk_spark.ConversionInfo
+import breez_sdk_spark.ConversionStatus
 import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.FeePolicy
 import breez_sdk_spark.FetchClaimDepositQuoteResponse
@@ -1768,8 +1769,13 @@ class SparkRepo @Inject constructor(
         val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
             if (!recordActivity(payment)) return true
-            // Set before the journal clears, so a payment checking in between is held either way.
-            unseenUsdtSendRecipient.set(journal.recipient)
+            // Set before the journal clears, so a payment checking in between is held either way. A send that failed
+            // or was refunded paid no one, so it holds nothing.
+            val paid = payment.status != PaymentStatus.FAILED && payment.orchestraInfo()?.status !in setOf(
+                ConversionStatus.FAILED,
+                ConversionStatus.REFUNDED,
+            )
+            if (paid) unseenUsdtSendRecipient.set(journal.recipient)
             clearUsdtSendJournal(journal)
             return false
         }
@@ -2687,7 +2693,14 @@ class SparkRepo @Inject constructor(
                     cacheStore.data.first().pendingSparkWithdrawal?.let {
                         syncActivities(settleJournal = hasSyncedSince(it.startedAt.toULong()))
                     }
-                    if (!isSendingUsdt.get()) settleUsdtSendJournal()
+                    // Under the send lock, so a send going out now is never settled from under it.
+                    if (isSendingUsdt.compareAndSet(false, true)) {
+                        try {
+                            settleUsdtSendJournal()
+                        } finally {
+                            isSendingUsdt.set(false)
+                        }
+                    }
                 }
                 is SdkEvent.PaymentSucceeded -> onPayment(event.payment)
                 is SdkEvent.PaymentFailed -> onPayment(event.payment)

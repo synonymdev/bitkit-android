@@ -556,7 +556,6 @@ class UsdtViewModel @Inject constructor(
                     trackSpending(payment.id)
                 }
                 .onFailure { error ->
-                    Logger.warn("Failed to send USDT from Spending with '${error.javaClass.simpleName}'", context = TAG)
                     if (error is UsdtSpendingError.QuoteExpired && !requotedExpiredSubmission) {
                         requotedExpiredSubmission = true
                         _state.update { it.copy(busy = false, spendingQuote = null) }
