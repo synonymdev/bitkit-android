@@ -58,9 +58,13 @@ class WatchDataLayerTransport @Inject constructor(
 
     override val nodeChanges: Flow<Unit> = callbackFlow {
         val listener = CapabilityClient.OnCapabilityChangedListener { trySend(Unit) }
-        // A listener that cannot be registered ends the flow with its error, so its collector logs it.
-        capabilityClient.addListener(listener, WATCH_CAPABILITY).await()
-        awaitClose { capabilityClient.removeListener(listener, WATCH_CAPABILITY) }
+        val registration = capabilityClient.addListener(listener, WATCH_CAPABILITY)
+        // A listener that cannot be registered ends the flow with its error, so its collector logs it. A registered
+        // one is removed once its registration succeeds, which may be after the collection ended.
+        registration.addOnFailureListener { close(it) }
+        awaitClose {
+            registration.addOnSuccessListener { capabilityClient.removeListener(listener, WATCH_CAPABILITY) }
+        }
     }
 
     override suspend fun send(nodeId: String, path: String, payload: ByteArray) {
