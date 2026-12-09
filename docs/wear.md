@@ -816,7 +816,7 @@ from VSS and never writes there.
   build when the interface gains a call, when another file names the library, or when any source names one of the
   library's store, delete, put, list or LDK calls. The sign-in itself asks the LNURL-auth server for a token and
   changes nothing on VSS; in the library's source the client's constructor and its get make no put or delete
-  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28; the shipped binary is 0.5.26-rc2).
+  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.26-rc12).
 - **No client kept.** The library keeps one client for the process, with keys derived from the seed. Each import
   builds it, reads and shuts it down, so nothing of the wallet stays in it once the read is over. The library runs
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
@@ -825,9 +825,12 @@ from VSS and never writes there.
 - **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc12` and its `vss-client-ng`
   0.4.0). Each request to the VSS server ends after 10 s, for the connection, for a read and in all, and a failed
   one is tried again up to 10 times with at most 15 s of pauses in total, so a read of the backup ends by itself.
-  The sign-in before it ends after 10 s too, both LNURL-auth requests and their bodies, so a sign-in server that
-  accepts the connection and never answers fails the read instead of holding it. The watch then goes on with the
-  settings last imported, and a tap on the Phone settings row shows the failure.
+  The sign-in before it is bounded too: each attempt, both LNURL-auth requests and their bodies, ends after 10 s,
+  and the read retries a failed sign-in like any other request. A sign-in server that accepts the connection and
+  never answers therefore fails the read after about 105 s (10 attempts and their pauses) instead of holding it
+  forever. The import stops waiting after 30 s, so imports started in that window time out behind the abandoned
+  read until it ends. The watch then goes on with the settings last imported, and a tap on the Phone settings row
+  shows the failure.
 - **Who waits.** `SettingsSyncRepo` runs each import in a scope of its own, and the read apart from the import.
   A caller only waits: one that is cancelled returns at once, and the import goes on and lands. The import stops waiting for its read after 30 s or when the wallet stops being
   ready, at once in both cases, and then writes nothing.
