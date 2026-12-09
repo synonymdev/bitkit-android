@@ -2333,8 +2333,13 @@ internal fun Throwable.isTemporaryBackupFailure(): Boolean = isPaykitTemporarily
 /** How the VSS library prints an auth error, as its merge API passes it on in [VssMergeException.Read]. */
 private const val VSS_AUTH_ERROR_PREFIX = "Authentication error: "
 
+/** How the VSS library reports an LNURL-auth request that ran past its deadline. */
+private const val VSS_AUTH_TIMEOUT = "LNURL authentication timed out"
+
 private fun isVssAuthSendFailure(details: String) =
-    isVssRequestSendFailure(details.removePrefix("error performing external request: "))
+    details.removePrefix("error performing external request: ").let {
+        it == VSS_AUTH_TIMEOUT || isVssRequestSendFailure(it)
+    }
 
 /** The VSS requests a backup upload sends: the plain store, read and list calls. */
 private val VSS_BACKUP_REQUEST_PATHS = setOf("/putObjects", "/getObject", "/listKeyVersions")

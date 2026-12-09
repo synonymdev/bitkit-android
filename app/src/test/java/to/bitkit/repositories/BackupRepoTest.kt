@@ -3630,6 +3630,7 @@ class BackupRepoTest : BaseUnitTest() {
                     ).isTemporaryBackupFailure()
                 )
             }
+            assertTrue(VssException.AuthException("${prefix}LNURL authentication timed out").isTemporaryBackupFailure())
         }
         listOf(
             "authorization was refused: LNURL Auth failed",
@@ -3642,6 +3643,7 @@ class BackupRepoTest : BaseUnitTest() {
             "error sending request for url (https:///auth)",
             "error sending request for url (not a URL)",
             "error sending request for url (https://auth.example.com/auth) suffix",
+            "LNURL authentication timed out after retry",
         ).forEach { assertFalse(VssException.AuthException(it).isTemporaryBackupFailure(), it) }
         assertFalse(
             VssException.UnknownException(
