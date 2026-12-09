@@ -154,6 +154,48 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
         assertEquals(transferId, (saved as Activity.Lightning).v1.id)
         assertEquals("ethereum:${PaykitUsdt.TOKEN}@42161/transfer?address=$RECIPIENT", saved.v1.invoice)
+        assertEquals(PaymentState.PENDING, saved.v1.status)
+    }
+
+    @Test
+    fun `a deposit listed untagged leaves a row orchestra already settled as it is`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        val delivered = UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED).toCrossChainTransfer(null)
+        val settled = usdtSpendingActivity(
+            UsdtSpendingFixtures.payment(id = transferId, status = PaymentStatus.COMPLETED),
+            delivered,
+            existing = null,
+        )
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(Activity.Lightning(settled)))
+
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(info = null, id = transferId, status = PaymentStatus.COMPLETED))
+        )
+
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        verify(activityRepo, never()).upsertActivity(any())
+    }
+
+    @Test
+    fun `an older pending delivery leaves a settled row as it is`() = test {
+        val delivered = UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED).toCrossChainTransfer(null)
+        val settled = usdtSpendingActivity(
+            UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED),
+            delivered,
+            existing = null,
+        )
+        whenever { activityRepo.getActivity(any(), any()) }.thenReturn(Result.success(Activity.Lightning(settled)))
+        whenever { sparkService.getPayment(any()) }
+            .thenReturn(UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED))
+        val sut = createSut()
+
+        assertTrue(sut.usdtSpendingPayment(PAYMENT_ID).isSuccess)
+
+        verify(activityRepo, never()).upsertActivity(any())
     }
 
     @Test
@@ -174,7 +216,8 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
         assertNull(cacheData.value.pendingUsdtSpendingSend)
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo, times(2)).upsertActivity(capture()) }
-        assertEquals(PaymentState.SUCCEEDED, (saved.lastValue as Activity.Lightning).v1.status)
+        // Its delivery is unknown without Orchestra's details, so the closed journal leaves the row pending.
+        assertEquals(PaymentState.PENDING, (saved.lastValue as Activity.Lightning).v1.status)
     }
 
     @Test

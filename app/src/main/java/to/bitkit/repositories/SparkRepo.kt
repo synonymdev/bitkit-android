@@ -1858,10 +1858,13 @@ class SparkRepo @Inject constructor(
     private suspend fun recordJournaledUsdtSend(payment: Payment, journal: PendingUsdtSpendingSend): Boolean {
         if (payment.orchestraInfo() != null) return recordActivity(payment)
         val stored = activityRepo.get().getActivity(payment.id).getOrElse { return false }
+        val existing = (stored as? Activity.Lightning)?.v1
+        // A row Orchestra's details already settled never changes back to this older view.
+        if (existing != null && existing.status != PaymentState.PENDING) return true
         val activity = usdtSpendingActivity(
             payment,
             transfer = null,
-            existing = (stored as? Activity.Lightning)?.v1,
+            existing = existing,
             invoice = journal.invoice ?: "ethereum:${journal.recipient}",
         )
         return activityRepo.get().upsertActivity(Activity.Lightning(activity))
@@ -1870,7 +1873,8 @@ class SparkRepo @Inject constructor(
 
     /**
      * Whether this payment's row needs no journal to stay current: Orchestra's details keep it current, while a row
-     * from the journal is never written again once the journal closes, so it waits for Spark's transfer to settle.
+     * from the journal is never written again once the journal closes, so it waits for Spark's transfer to settle and
+     * then stays pending, as nothing tells its delivery.
      */
     private fun Payment.isRecordedFinal(): Boolean = orchestraInfo() != null || status != PaymentStatus.PENDING
 
@@ -1882,7 +1886,14 @@ class SparkRepo @Inject constructor(
             return false
         }
         val transfer = info.toCrossChainTransfer(sparkIdentity())
-        val activity = usdtSpendingActivity(payment, transfer, (stored as? Activity.Lightning)?.v1)
+        val existing = (stored as? Activity.Lightning)?.v1
+        val activity = usdtSpendingActivity(payment, transfer, existing)
+        // An older pending view never writes a settled row back to pending.
+        val isSettled = existing != null && existing.status != PaymentState.PENDING
+        if (isSettled && activity.status == PaymentState.PENDING) {
+            unsavedPayments.remove(payment.id)
+            return true
+        }
         val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
         if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)

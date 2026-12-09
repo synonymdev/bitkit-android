@@ -300,8 +300,8 @@ internal fun usdtSpendingActivity(
     // Pending until Orchestra delivers, so a settled row never changes back.
     status = when {
         payment.status == PaymentStatus.FAILED || transfer?.isFailedOrRefunded == true -> PaymentState.FAILED
-        transfer == null -> payment.status.toPaymentState()
-        transfer.status == CrossChainTransferRecordStatus.COMPLETED -> PaymentState.SUCCEEDED
+        // With no Orchestra details, as after a kill before Spark stored them, delivery is unknown.
+        transfer?.status == CrossChainTransferRecordStatus.COMPLETED -> PaymentState.SUCCEEDED
         else -> PaymentState.PENDING
     },
     value = payment.amount.toULongSafe(),
@@ -316,12 +316,6 @@ internal fun usdtSpendingActivity(
 /** Whether Orchestra's delivery failed or was refunded, so the recipient got nothing. */
 val CrossChainTransferRecord.isFailedOrRefunded: Boolean
     get() = status == CrossChainTransferRecordStatus.FAILED || status == CrossChainTransferRecordStatus.REFUNDED
-
-private fun PaymentStatus.toPaymentState() = when (this) {
-    PaymentStatus.COMPLETED -> PaymentState.SUCCEEDED
-    PaymentStatus.PENDING -> PaymentState.PENDING
-    PaymentStatus.FAILED -> PaymentState.FAILED
-}
 
 /** [recipient] as a USDT payment URI on [destination]'s token contract. */
 internal fun usdtPaymentUri(recipient: String, destination: UsdtDestination): String {

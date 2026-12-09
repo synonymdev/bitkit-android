@@ -222,6 +222,20 @@ class UsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sent row without orchestra's details stays pending`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
+
+        assertEquals(PaymentState.PENDING, usdtSpendingActivity(payment, transfer = null, existing = null).status)
+    }
+
+    @Test
+    fun `a failed send without orchestra's details records a failed row`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.FAILED)
+
+        assertEquals(PaymentState.FAILED, usdtSpendingActivity(payment, transfer = null, existing = null).status)
+    }
+
+    @Test
     fun `a failed or refunded delivery records a failed row`() {
         val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
         for (status in listOf(ConversionStatus.FAILED, ConversionStatus.REFUNDED)) {
