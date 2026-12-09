@@ -1731,8 +1731,8 @@ class SparkRepo @Inject constructor(
             }
         }
         Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
-        recordJournaledUsdtSend(payment, journal)
-        clearUsdtSendJournal(journal)
+        // A row from the journal that isn't saved, or isn't final, is saved again when the journal next settles.
+        if (recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()) clearUsdtSendJournal(journal)
         runSuspendCatching { refresh() }.onFailure {
             Logger.warn("Failed to refresh Spark after USDT send '${payment.id}'", it, context = TAG)
         }
@@ -1795,7 +1795,7 @@ class SparkRepo @Inject constructor(
         val isSynced = clock.now().epochSeconds >= graceEnd && hasSyncedSince(graceEnd.toULong())
         val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
-            if (!recordJournaledUsdtSend(payment, journal)) return true
+            if (!recordJournaledUsdtSend(payment, journal) || !payment.isRecordedFinal()) return true
             // Set before the journal clears, so a payment checking in between is held either way. A send that failed
             // or was refunded paid no one, so it holds nothing.
             val paid = payment.status != PaymentStatus.FAILED && payment.orchestraInfo()?.status !in setOf(
@@ -1855,6 +1855,12 @@ class SparkRepo @Inject constructor(
         return activityRepo.get().upsertActivity(Activity.Lightning(activity))
             .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
     }
+
+    /**
+     * Whether this payment's row needs no journal to stay current: Orchestra's details keep it current, while a row
+     * from the journal is never written again once the journal closes, so it waits for Spark's transfer to settle.
+     */
+    private fun Payment.isRecordedFinal(): Boolean = orchestraInfo() != null || status != PaymentStatus.PENDING
 
     /** Records [payment] to a USDT address as a sent Lightning activity in Spending, and reports its update. */
     private suspend fun recordUsdtSend(payment: Payment, info: ConversionInfo.Orchestra): Boolean {

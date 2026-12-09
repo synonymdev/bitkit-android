@@ -11,6 +11,7 @@ import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SdkException
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.UsdtDestination
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -142,8 +143,9 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         // Past the grace and synced, the untagged deposit still counts as sent.
         now += 11.minutes
         whenever { sparkService.getInfo() }.thenReturn(info().copy(lastSyncedAt = now.epochSeconds.toULong()))
-        whenever { sparkService.listPayments() }
-            .thenReturn(listOf(UsdtSpendingFixtures.payment(info = null, id = transferId)))
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(info = null, id = transferId, status = PaymentStatus.COMPLETED))
+        )
 
         assertTrue(sut.hasOpenUsdtSend(quote.recipient))
         assertNull(cacheData.value.pendingUsdtSpendingSend)
@@ -152,6 +154,27 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
         assertEquals(transferId, (saved as Activity.Lightning).v1.id)
         assertEquals("ethereum:${PaykitUsdt.TOKEN}@42161/transfer?address=$RECIPIENT", saved.v1.invoice)
+    }
+
+    @Test
+    fun `a deposit listed untagged while still pending keeps its journal until its row is final`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("killed") }
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val transferId = cacheData.value.pendingUsdtSpendingSend?.transferId!!
+
+        whenever { sparkService.listPayments() }
+            .thenReturn(listOf(UsdtSpendingFixtures.payment(info = null, id = transferId)))
+        assertTrue(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertEquals(transferId, cacheData.value.pendingUsdtSpendingSend?.transferId)
+
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(info = null, id = transferId, status = PaymentStatus.COMPLETED))
+        )
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        val saved = argumentCaptor<Activity>().apply { verify(activityRepo, times(2)).upsertActivity(capture()) }
+        assertEquals(PaymentState.SUCCEEDED, (saved.lastValue as Activity.Lightning).v1.status)
     }
 
     @Test
