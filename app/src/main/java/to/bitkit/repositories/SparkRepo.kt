@@ -193,6 +193,9 @@ class SparkRepo @Inject constructor(
     /** Payments to USDT addresses whose refund request failed, asked again on the next sync. */
     private val usdtRefundsToRetry = ConcurrentHashMap.newKeySet<String>()
 
+    /** Moves on with each wipe, so a refund request still running for the wiped wallet is not retried. */
+    private val usdtRefundGeneration = AtomicLong(0)
+
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
@@ -377,6 +380,7 @@ class SparkRepo @Inject constructor(
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
+        usdtRefundGeneration.incrementAndGet()
         usdtRefundsRequested.clear()
         usdtRefundsToRetry.clear()
         unsavedPayments.clear()
@@ -1677,7 +1681,13 @@ class SparkRepo @Inject constructor(
             quote.expiresAt?.let { if (it <= nowSecs) throw UsdtSpendingError.QuoteExpired() }
             if (!isSendingUsdt.compareAndSet(false, true)) throw UsdtSpendingError.Pending()
             try {
-                if (settleUsdtSendJournal()) throw UsdtSpendingError.Pending()
+                when (val earlier = settleUsdtSendJournal()) {
+                    UsdtSendJournal.Open -> throw UsdtSpendingError.Pending()
+                    // The earlier send to this recipient went out after all: it is this payment, never paid again.
+                    is UsdtSendJournal.Sent if earlier.recipient.equals(quote.recipient, ignoreCase = true) ->
+                        return@runSuspendCatching earlier.payment.toUsdtSpendingPayment()
+                    else -> Unit
+                }
                 val journal = PendingUsdtSpendingSend(
                     quoteId = quote.id,
                     recipient = quote.recipient,
@@ -1724,7 +1734,8 @@ class SparkRepo @Inject constructor(
     suspend fun hasOpenUsdtSend(): Boolean = withContext(bgDispatcher) {
         if (!isSendingUsdt.compareAndSet(false, true)) return@withContext true
         try {
-            settleUsdtSendJournal()
+            // A send that just turned out to have gone out also holds this payment once, so it is seen first.
+            settleUsdtSendJournal() != UsdtSendJournal.Closed
         } finally {
             isSendingUsdt.set(false)
         }
@@ -1754,25 +1765,36 @@ class SparkRepo @Inject constructor(
 
     /**
      * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list, in a list read after
-     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out. Returns
-     * whether a journal is still open.
+     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out.
      */
-    private suspend fun settleUsdtSendJournal(): Boolean {
-        val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return false
+    private suspend fun settleUsdtSendJournal(): UsdtSendJournal {
+        val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return UsdtSendJournal.Closed
         // The sync is checked before the list is read, so a sync ending between the two never drops a listed send, and
         // only a sync started after the grace, when the send call has ended, counts.
         val graceEnd = journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds
         val isSynced = clock.now().epochSeconds >= graceEnd && hasSyncedSince(graceEnd.toULong())
-        val payment = findUsdtSend(journal).getOrElse { return true }
+        val payment = findUsdtSend(journal).getOrElse { return UsdtSendJournal.Open }
         if (payment != null) {
-            if (!recordActivity(payment)) return true
+            if (!recordActivity(payment)) return UsdtSendJournal.Open
             clearUsdtSendJournal(journal)
-            return false
+            return UsdtSendJournal.Sent(payment, journal.recipient)
         }
-        if (!isSynced) return true
+        if (!isSynced) return UsdtSendJournal.Open
         Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
         clearUsdtSendJournal(journal)
-        return false
+        return UsdtSendJournal.Closed
+    }
+
+    /** What settling the USDT send journal found. */
+    private sealed interface UsdtSendJournal {
+        /** No send is journaled, or the journaled one never went out. */
+        data object Closed : UsdtSendJournal
+
+        /** The journaled send may still go out. */
+        data object Open : UsdtSendJournal
+
+        /** The journaled send to [recipient] went out as [payment], and was recorded now. */
+        data class Sent(val payment: Payment, val recipient: String) : UsdtSendJournal
     }
 
     /** The send of [journal] in Spark's list, null when unlisted, or a failure when the list can't be read. */
@@ -1826,8 +1848,11 @@ class SparkRepo @Inject constructor(
     private fun requestUsdtRefund(id: String) {
         if (!usdtRefundsRequested.add(id)) return
         usdtRefundsToRetry.remove(id)
+        val generation = usdtRefundGeneration.get()
         scope.launch {
             refundPendingConversions().onFailure {
+                // A wipe meanwhile leaves the wiped wallet's refund out of the next wallet's retries.
+                if (generation != usdtRefundGeneration.get()) return@onFailure
                 usdtRefundsRequested.remove(id)
                 usdtRefundsToRetry.add(id)
             }

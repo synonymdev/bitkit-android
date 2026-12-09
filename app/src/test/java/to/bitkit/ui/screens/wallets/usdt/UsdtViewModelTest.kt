@@ -1046,6 +1046,24 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `max goes on from spending when usdt can't quote it`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
+            var amount: String? = null
+
+            viewModel.quoteMaximum(quote.recipient, quote.destination) { amount = it }.join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            assertEquals("1", amount)
+        }
+    }
+
+    @Test
     fun `spending warnings follow the regular spending send`() {
         val base = spendingQuote.copy(
             usdtAmount = 10_000_000uL,

@@ -128,7 +128,12 @@ class UsdtViewModel @Inject constructor(
         get() = repo.isSendPresented
         set(value) {
             repo.isSendPresented = value
-            if (!value) preparedQuote = null
+            if (!value) {
+                // A new payment flow quotes afresh, from either source.
+                preparedQuote = null
+                preparedSpendingQuote = null
+                maximumSpendingQuote = null
+            }
         }
 
     fun shouldRefresh(enabled: Boolean): Boolean = repo.shouldRefresh(enabled)

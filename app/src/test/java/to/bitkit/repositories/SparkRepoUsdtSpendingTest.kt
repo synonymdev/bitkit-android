@@ -141,6 +141,20 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a retry after an unknown outcome that went out returns that payment without paying again`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment()))
+
+        assertEquals(PAYMENT_ID, sut.sendUsdt(quote).getOrThrow().id)
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        verify(sparkService, times(1)).send(any(), anyOrNull())
+    }
+
+    @Test
     fun `a send spark refused before sending fails and closes its journal`() = test {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw SdkException.InsufficientFunds(null) }
 
