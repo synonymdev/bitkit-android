@@ -10,7 +10,6 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -21,7 +20,6 @@ import to.bitkit.R
 import to.bitkit.models.NodePeer
 import to.bitkit.models.Toast
 import to.bitkit.models.alias
-import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import javax.inject.Inject
@@ -29,7 +27,6 @@ import javax.inject.Inject
 @HiltViewModel
 class NodeInfoViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    blocktankRepo: BlocktankRepo,
     private val lightningRepo: LightningRepo,
 ) : ViewModel() {
     val lightningBalances: StateFlow<ImmutableList<LightningBalance>> =
@@ -38,17 +35,8 @@ class NodeInfoViewModel @Inject constructor(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), persistentListOf())
 
-    val peers: StateFlow<ImmutableList<NodePeer>> = combine(
-        lightningRepo.lightningState.map { it.peers },
-        blocktankRepo.blocktankState.map { it.info?.nodes },
-    ) { peers, lspNodes ->
-        peers.map { peer ->
-            NodePeer(
-                peerDetails = peer,
-                lspNode = lspNodes?.firstOrNull { it.pubkey == peer.nodeId },
-            )
-        }.sortedBy { it.alias() }.toImmutableList()
-    }
+    val peers: StateFlow<ImmutableList<NodePeer>> = lightningRepo.lightningState
+        .map { state -> state.peers.map { NodePeer(peerDetails = it) }.sortedBy { it.alias() }.toImmutableList() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), persistentListOf())
 
