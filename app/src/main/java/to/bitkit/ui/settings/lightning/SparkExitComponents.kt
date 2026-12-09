@@ -124,12 +124,13 @@ internal fun String.withExitAccent() = withAccent(accentColor = Colors.Yellow)
 internal fun SparkExitScreen(
     title: String,
     onBackClick: (() -> Unit)?,
+    modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = { DrawerNavIcon() },
     footer: @Composable ColumnScope.() -> Unit,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val hazeState = rememberHazeState()
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         Column(
             modifier = Modifier.screen(
                 insets = WindowInsets.systemBars.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
