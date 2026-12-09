@@ -24,8 +24,6 @@ import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.di.UiDispatcher
-import to.bitkit.domain.commands.NotifyChannelReady
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.domain.commands.NotifyPendingPaymentResolved
@@ -65,9 +63,6 @@ class LightningNodeService : Service() {
     lateinit var notifyPaymentReceivedHandler: NotifyPaymentReceivedHandler
 
     @Inject
-    lateinit var notifyChannelReadyHandler: NotifyChannelReadyHandler
-
-    @Inject
     lateinit var notifyPendingPaymentResolvedHandler: NotifyPendingPaymentResolvedHandler
 
     @Inject
@@ -84,7 +79,6 @@ class LightningNodeService : Service() {
     private val nodeEventHandler: NodeEventHandler = { event ->
         Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
         handlePaymentReceived(event)
-        if (event is Event.ChannelReady) handleChannelReady(event)
         handlePendingPaymentResolved(event)
     }
 
@@ -117,21 +111,6 @@ class LightningNodeService : Service() {
                     showPaymentNotification(result.sheet, result.notification)
                 }
             }
-        }
-    }
-
-    private suspend fun handleChannelReady(event: Event.ChannelReady) {
-        // When the app is in the foreground, AppViewModel handles this event and shows the receive
-        // sheet. Running here would consume the CJIT dedup gate (insertActivityFromCjit) and then
-        // skip the notification (foreground), leaving the in-app handler to see Duplicate and show
-        // nothing — so defer entirely.
-        if (App.currentActivity?.value != null) return
-
-        val command = NotifyChannelReady.Command(event = event, includeNotification = true)
-        notifyChannelReadyHandler(command).onSuccess {
-            Logger.debug("Channel ready notification result: $it", context = TAG)
-            if (it !is NotifyChannelReady.Result.ShowNotification) return
-            showPaymentNotification(it.sheet, it.notification)
         }
     }
 

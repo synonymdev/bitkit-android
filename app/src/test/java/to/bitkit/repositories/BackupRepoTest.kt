@@ -69,6 +69,7 @@ import to.bitkit.data.WatchOnlyAccountData
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsData
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.UsdtRecoveryBackupV1
 import to.bitkit.data.backup.VssBackupClient
@@ -84,6 +85,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.FxRate
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -226,15 +228,17 @@ class BackupRepoTest : BaseUnitTest() {
         // Uploads that merge another device's copy end in putObject here, so tests check every upload in one place.
         whenever { vssBackupClient.putMerged(any(), any(), any(), any()) }.doSuspendableAnswer {
             val build = it.getArgument<suspend () -> ByteArray>(3)
-            vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+            val value = build()
+            vssBackupClient.putObject(it.getArgument(0), value).map { item -> MergedCopy.of(value, item.version) }
         }
         // The startup merge reads through getObject here, so tests stub a stored copy in one place.
         whenever { vssBackupClient.mergeStored(any(), any(), any()) }.doSuspendableAnswer {
             runSuspendCatching {
                 val stored = vssBackupClient.getObject(it.getArgument(0)).getOrThrow()
-                if (stored == null || stored.version == it.getArgument<Long>(1)) return@runSuspendCatching null
+                val seen = it.getArgument<MergedCopy>(1)
+                if (stored == null || stored.version == seen.version) return@runSuspendCatching null
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored.value)
-                stored.version
+                MergedCopy.of(stored.value, stored.version)
             }
         }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
@@ -280,6 +284,59 @@ class BackupRepoTest : BaseUnitTest() {
     fun `the latest backup time skips the spark exit data`() {
         assertFalse(BackupCategory.SPARK_EXIT in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
         assertTrue(BackupCategory.WALLET in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
+    }
+
+    @Test
+    fun `the latest backup time still reads the old blocktank orders`() {
+        assertFalse(BackupCategory.BLOCKTANK.isUploaded)
+        assertTrue(BackupCategory.BLOCKTANK in BackupRepo.LATEST_BACKUP_TIME_CATEGORIES)
+    }
+
+    @Test
+    fun `blocktank orders are never uploaded`() = test {
+        assertTrue(sut.triggerBackup(BackupCategory.BLOCKTANK).isFailure)
+
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+        verify(cacheStore, never()).updateBackupStatus(eq(BackupCategory.BLOCKTANK), any())
+    }
+
+    @Test
+    fun `a full backup skips the blocktank orders`() = test {
+        val statuses = MutableStateFlow(emptyMap<BackupCategory, BackupItemStatus>())
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+
+        sut.scheduleFullBackup()
+        runCurrent()
+        advanceTimeBy(61_000)
+        runCurrent()
+
+        assertFalse(BackupCategory.BLOCKTANK in statuses.value)
+        verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+    }
+
+    @Test
+    fun `a stale blocktank backup status neither uploads nor warns`() = test {
+        val startedAt = currentTime
+        whenever(clock.now()).thenAnswer { Instant.fromEpochMilliseconds(3_000 + currentTime - startedAt) }
+        whenever(context.getString(R.string.settings__backup__failed_title)).thenReturn("Backup failed")
+        whenever(context.getString(R.string.settings__backup__failed_message)).thenReturn("Retrying")
+        val statuses = MutableStateFlow(
+            mapOf(BackupCategory.BLOCKTANK to BackupItemStatus(synced = 1_000, required = 2_000))
+        )
+        stubBackupStatuses(statuses, CompletableDeferred(Unit)) {}
+        stubBackupObservers()
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            advanceTimeBy(31.minutes.inWholeMilliseconds)
+            runCurrent()
+
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.BLOCKTANK.name), any())
+            verify(context, never()).getString(R.string.settings__backup__failed_title)
+        } finally {
+            sut.stopObservingBackups()
+        }
     }
 
     @Test
@@ -2159,6 +2216,21 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restore drops the device-only fields an older backup carried`() = test {
+        applyCacheUpdates()
+        val backedUp = AppCacheData(
+            usdtDisplayBalance = CachedUsdtBalance(address = "0xaddress", network = "regtest", balance = 1u),
+            deletedActivities = listOf("activity"),
+        )
+        stubMetadataRestore(envelope = metadataEnvelope(cache = backedUp))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNull(cacheData.value.usdtDisplayBalance)
+        assertEquals(listOf("activity"), cacheData.value.deletedActivities)
+    }
+
+    @Test
     fun `a restore marks each restored spark exit funding index for a look at its funding addresses`() = test {
         applyCacheUpdates()
         val backedUp = mapOf("regtest/wallet0" to 3)
@@ -2265,6 +2337,28 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+    }
+
+    @Test
+    fun `a metadata restore keeps the rates this install already fetched`() = test {
+        val rate = FxRate(
+            symbol = "BTCUSD", lastPrice = "100000", base = "BTC", baseName = "Bitcoin", quote = "USD",
+            quoteName = "US Dollar", currencySymbol = "$", currencyFlag = "", lastUpdatedAt = 1L,
+        )
+        cacheData.value = cacheData.value.copy(cachedRates = listOf(rate))
+        val publicAddress = "bcrt1qpublic"
+        stubPublicAddressRestore(publicAddress)
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                cache = AppCacheData(onchainAddress = publicAddress),
+            ),
+        )
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
+        assertEquals(listOf(rate), cacheData.value.cachedRates)
     }
 
     @Test
@@ -3008,7 +3102,8 @@ class BackupRepoTest : BaseUnitTest() {
                 val stored = metadataEnvelope(listOf(preActivityMetadata())).toByteArray()
                 it.getArgument<suspend (ByteArray) -> Unit>(2)(stored)
                 val build = it.getArgument<suspend () -> ByteArray>(3)
-                vssBackupClient.putObject(it.getArgument(0), build()).map { item -> item.version }
+                val value = build()
+                vssBackupClient.putObject(it.getArgument(0), value).map { item -> MergedCopy.of(value, item.version) }
             }
 
         assertTrue(sut.triggerBackup(BackupCategory.METADATA).isSuccess)
@@ -3197,6 +3292,10 @@ class BackupRepoTest : BaseUnitTest() {
             verifyBlocking(activityRepo, times(2)) { mergeStoredBackup(merged.capture()) }
             assertEquals(listOf(defaultTag()), merged.lastValue.activityTags)
             assertEquals(3L, cacheData.value.backupStatuses[BackupCategory.ACTIVITY]?.mergedVersion)
+            assertEquals(
+                MergedCopy.of(activityEnvelope(listOf(defaultTag())).toByteArray(), 3).digest,
+                cacheData.value.backupStatuses[BackupCategory.ACTIVITY]?.mergedDigest,
+            )
         } finally {
             sut.stopObservingBackups()
         }
@@ -3251,6 +3350,35 @@ class BackupRepoTest : BaseUnitTest() {
         }
         val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
         assertEquals(mapOf(HARDWARE_WALLET_ID to "Cold Storage"), payload.hwWalletNames)
+    }
+
+    @Test
+    fun `metadata backup leaves out the fields that only mean something on this device`() = test {
+        stubMetadataBackupReads()
+        cacheData.value = cacheData.value.copy(
+            onchainAddress = "bcrt1qaddress",
+            bolt11 = "lnbcrt1invoice",
+            bip21 = "bitcoin:bcrt1qaddress",
+            sparkRestoredAt = 1L,
+            deletedActivities = listOf("activity"),
+            pendingSparkWithdrawal = PendingSparkWithdrawal(address = "bcrt1qcontact", amountSats = 1u, contact = null),
+            sparkSentDeposits = mapOf("txid" to SparkSentDeposit(amountSats = 1u, sentAt = 1L)),
+        )
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val cache = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString()).cache
+        assertEquals("bcrt1qaddress", cache.onchainAddress)
+        assertEquals(listOf("activity"), cache.deletedActivities)
+        assertEquals("", cache.bolt11)
+        assertEquals("", cache.bip21)
+        assertNull(cache.sparkRestoredAt)
+        assertEquals("bcrt1qcontact", cache.pendingSparkWithdrawal?.address)
+        assertTrue(cache.sparkSentDeposits.isEmpty())
     }
 
     @Test
@@ -3381,6 +3509,37 @@ class BackupRepoTest : BaseUnitTest() {
 
             // Tagging does bump the tag signal, which the metadata backup must follow.
             activityTagsChanged.update { 2L }
+            runCurrent()
+            advanceTimeBy(10_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `device-only cache changes alone do not trigger a metadata backup`() = test {
+        stubMetadataBackupReads()
+        stubBackupObservers()
+        stubBackupStatuses(
+            MutableStateFlow(emptyMap()),
+            CompletableDeferred<Unit>().apply { complete(Unit) },
+        ) {}
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            cacheData.update { it.copy(bip21 = "bitcoin:bcrt1qaddress", sparkRestoredAt = 1L) }
+            runCurrent()
+            advanceTimeBy(10_000)
+            runCurrent()
+
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+
+            cacheData.update { it.copy(deletedActivities = listOf("activity")) }
             runCurrent()
             advanceTimeBy(10_000)
             runCurrent()
@@ -3589,6 +3748,24 @@ class BackupRepoTest : BaseUnitTest() {
         sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
 
         verify(vssBackupClient, times(2)).putObject(eq(BackupCategory.ACTIVITY.name), any())
+    }
+
+    @Test
+    fun `a merged write passes back the copy it last wrote`() = test {
+        stubActivityBackupReads()
+        // Saves statuses into the cache, so the second write reads what the first one saved.
+        stubHeldTagRows(emptySet())
+
+        sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
+        sut.triggerBackup(BackupCategory.ACTIVITY).getOrThrow()
+
+        val seen = argumentCaptor<MergedCopy>()
+        verifyBlocking(vssBackupClient, times(2)) {
+            putMerged(eq(BackupCategory.ACTIVITY.name), seen.capture(), any(), any())
+        }
+        assertEquals(MergedCopy(0), seen.firstValue)
+        assertEquals(1L, seen.secondValue.version)
+        assertNotNull(seen.secondValue.digest)
     }
 
     @Test

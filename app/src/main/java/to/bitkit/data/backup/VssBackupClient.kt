@@ -28,10 +28,13 @@ import kotlinx.coroutines.withTimeout
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
@@ -153,42 +156,46 @@ class VssBackupClient @Inject constructor(
 
     /**
      * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
-     * the meantime is never replaced unseen. The client hands a stored copy this device has not seen to [merge] to
+     * the meantime is never replaced unseen. The client hands a stored copy this device does not hold to [merge] to
      * fold into local state first, then stores what [build] returns over that copy's version, retrying when another
-     * device writes in between. A copy this build cannot read or decode is written over, so it never blocks the
-     * upload. Returns the version stored.
+     * device writes in between. [seen] is the copy this device last wrote or merged: its digest tells this device's
+     * own copy from another device's at the same version. A copy this build cannot read or decode is written over,
+     * so it never blocks the upload. Returns the copy stored, to save as the next [seen].
      */
     suspend fun putMerged(
         key: String,
-        seenVersion: Long,
+        seen: MergedCopy,
         merge: suspend (stored: ByteArray) -> Unit,
         build: suspend () -> ByteArray,
-    ): Result<Long> = withContext(ioDispatcher) {
+    ): Result<MergedCopy> = withContext(ioDispatcher) {
         isSetup.await()
         runSuspendCatching {
             withMergeHandler(key, merge, build, isWrite = true) {
-                vssPutMerged(key = key, seenVersion = seenVersion, handler = it)
+                vssPutMerged(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
+                    .let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
             }
         }.onSuccess {
-            Logger.verbose("VSS 'putMerged' success for '$key' at version: '$it'", context = TAG)
+            Logger.verbose("VSS 'putMerged' success for '$key' at version: '${it.version}'", context = TAG)
         }.onFailure {
             Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
         }
     }
 
     /**
-     * Hands [merge] the stored copy of [key] when it may hold changes this device has not seen since [seenVersion],
-     * without writing. Returns the stored version to save as the next seen one, or null when nothing new is stored.
+     * Hands [merge] the stored copy of [key] when this device does not hold it, without writing. [seen] is the copy
+     * this device last wrote or merged. Returns the stored copy to save as the next [seen], or null when nothing new
+     * is stored.
      */
     suspend fun mergeStored(
         key: String,
-        seenVersion: Long,
+        seen: MergedCopy,
         merge: suspend (stored: ByteArray) -> Unit,
-    ): Result<Long?> = withContext(ioDispatcher) {
+    ): Result<MergedCopy?> = withContext(ioDispatcher) {
         isSetup.await()
         runSuspendCatching {
             withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
-                vssMergeStored(key = key, seenVersion = seenVersion, handler = it)
+                vssMergeStored(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
+                    ?.let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
             }
         }.onFailure {
             Logger.verbose("VSS 'mergeStored' error for '$key'", it, context = TAG)
@@ -316,5 +323,16 @@ class VssBackupClient @Inject constructor(
                     throw VssMergeHandlerException.Failed(it.toString())
                 }
         }
+    }
+}
+
+/**
+ * A stored copy of a key this device holds: its VSS [version] and the SHA-256 [digest] of its bytes in hex, null when
+ * unknown, as before the first write that saves it.
+ */
+data class MergedCopy(val version: Long, val digest: String? = null) {
+    companion object {
+        fun of(value: ByteArray, version: Long) =
+            MergedCopy(version, MessageDigest.getInstance("SHA-256").digest(value).toHex())
     }
 }

@@ -80,9 +80,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.calculateRemoteBalance
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.nowMillis
-import to.bitkit.ext.of
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toPeerDetailsList
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.ALL_ADDRESS_TYPE_STRINGS
 import to.bitkit.models.CoinSelectionPreference
@@ -570,9 +568,6 @@ class LightningRepo @Inject constructor(
                     Logger.error("Failed to disconnect idle peers", it, context = TAG)
                 }
                 logNodeSupportSummary("idle peers disconnected")
-                // Detached, so an unreachable Blocktank never delays the start
-                scope.launch { connectMovedPeers() }
-
                 sync().onFailure { e ->
                     Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
                 }
@@ -1533,17 +1528,6 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /** Follows Blocktank nodes that moved, as the node only dials the address it saved for them. */
-    private suspend fun connectMovedPeers() {
-        val listed = runSuspendCatching { coreService.blocktank.info(refresh = true)?.nodes?.toPeerDetailsList() }
-            .onFailure { Logger.warn("Failed to fetch Blocktank nodes", it, context = TAG) }
-            .getOrNull()?.ifEmpty { null } ?: Env.blocktankFallbackPeers.map { PeerDetails.of(it) }
-        runSuspendCatching {
-            lightningService.connectMovedPeers(listed)
-            syncState()
-        }.onFailure { Logger.warn("Failed to connect moved Blocktank peers", it, context = TAG) }
-    }
-
     suspend fun connectPeer(peer: PeerDetails): Result<Unit> = executeWhenNodeRunning("connectPeer") {
         lightningService.connectPeer(peer).map {
             syncState()
@@ -1607,31 +1591,60 @@ class LightningRepo @Inject constructor(
         description: String,
         expirySeconds: UInt = Defaults.bolt11ExpirySec,
         isContactEndpoint: Boolean = false,
-    ): Result<String> = executeWhenNodeRunning("createInvoice") {
-        requireWalletRestoreComplete()
-        if (shouldReceiveWithSpark(amountSats, isContactEndpoint)) {
-            return@executeWhenNodeRunning sparkRepo.createInvoice(amountSats, description, expirySeconds)
+    ): Result<String> {
+        val createOnSpark = suspend {
+            requireWalletRestoreComplete()
+            sparkRepo.createInvoice(amountSats, description, expirySeconds)
         }
-        runCatching { lightningService.receive(amountSats, description, expirySeconds) }
+        // Spark needs no node, so its invoice is made at once. Before the node runs its channels can't take it, even
+        // ones a stopped node left in the state, so Spark takes the invoice whenever it can receive.
+        if (isReceivedOnSparkBeforeNodeRuns()) {
+            return executeWithoutNode("createInvoice", createOnSpark)
+        }
+        return executeWhenNodeRunning("createInvoice") {
+            if (shouldReceiveWithSpark(amountSats, isContactEndpoint)) return@executeWhenNodeRunning createOnSpark()
+            requireWalletRestoreComplete()
+            runCatching { lightningService.receive(amountSats, description, expirySeconds) }
+        }
     }
 
     suspend fun createInvoiceMsats(
         amountMsats: ULong,
         description: String,
         expirySeconds: UInt = Defaults.bolt11ExpirySec,
-    ): Result<String> = executeWhenNodeRunning("createInvoiceMsats") {
-        requireWalletRestoreComplete()
+    ): Result<String> {
         // An LNURL withdrawal is paid at exactly this amount, which a whole-sat Spark invoice can't hold unless it
         // has no sub-sat part; the channels take such an amount when they can, else it is refused before the callback.
         val amountSats = (amountMsats.safe() + (MSATS_PER_SAT - 1uL).safe()) / MSATS_PER_SAT
-        if (shouldReceiveWithSpark(amountSats)) {
+        val createOnSpark = suspend {
+            requireWalletRestoreComplete()
             if (amountMsats % MSATS_PER_SAT != 0uL) {
-                return@executeWhenNodeRunning Result.failure(SubSatAmountUnsupportedError(amountMsats))
+                Result.failure(SubSatAmountUnsupportedError(amountMsats))
+            } else {
+                sparkRepo.createInvoice(amountSats.takeIf { it > 0uL }, description, expirySeconds)
             }
-            val invoiceSats = amountSats.takeIf { it > 0uL }
-            return@executeWhenNodeRunning sparkRepo.createInvoice(invoiceSats, description, expirySeconds)
         }
-        runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
+        // A sub-sat amount waits for the node's channels, which take it exactly
+        val isWholeSat = amountMsats % MSATS_PER_SAT == 0uL
+        if (isWholeSat && isReceivedOnSparkBeforeNodeRuns()) {
+            return executeWithoutNode("createInvoiceMsats", createOnSpark)
+        }
+        return executeWhenNodeRunning("createInvoiceMsats") {
+            if (shouldReceiveWithSpark(amountSats)) return@executeWhenNodeRunning createOnSpark()
+            requireWalletRestoreComplete()
+            runCatching { lightningService.receiveMsats(amountMsats, description, expirySeconds) }
+        }
+    }
+
+    private fun isReceivedOnSparkBeforeNodeRuns(): Boolean =
+        !_lightningState.value.nodeLifecycleState.isRunning() && sparkRepo.canReceive()
+
+    private suspend fun <T> executeWithoutNode(
+        operationName: String,
+        operation: suspend () -> Result<T>,
+    ): Result<T> = withContext(bgDispatcher) {
+        Logger.verbose("Operation called without the node: '$operationName'", context = TAG)
+        executeOperation(operationName, operation)
     }
 
     /**
@@ -1686,7 +1699,8 @@ class LightningRepo @Inject constructor(
         k1: String,
         callback: String,
         paymentRequest: String,
-    ): Result<LnurlWithdrawResponse> = executeWhenNodeRunning("requestLnurlWithdraw") {
+    ): Result<LnurlWithdrawResponse> = executeWithoutNode("requestLnurlWithdraw") {
+        // Only calls the service back, so a withdrawal into a Spark invoice needs no node.
         requireWalletRestoreComplete()
         val callbackUrl = createWithdrawCallbackUrl(k1, callback, paymentRequest)
         Logger.debug("handleLnurlWithdraw callbackUrl generated: '$callbackUrl'", context = TAG)
@@ -3148,6 +3162,9 @@ class LightningRepo @Inject constructor(
     /** Whether Spark alone can pay [amountSats], which it does whenever the node cannot. */
     fun canSendWithSpark(amountSats: ULong): Boolean = sparkRepo.canSend(amountSats)
 
+    /** Whether Spark can receive, which it does without the node. */
+    fun canReceiveWithSpark(): Boolean = sparkRepo.canReceive()
+
     /**
      * Waits, up to [NODE_RUN_WAIT_TIMEOUT], until the node runs while it is starting, stopping or has a start queued,
      * so a caller that then checks channels sees the running node rather than a start the channel wait gives up on.
@@ -3276,12 +3293,12 @@ class LightningRepo @Inject constructor(
     fun canListSparkPayments(): Boolean = sparkRepo.canListPayments()
 
     /**
-     * Whether Lightning can be received, through a usable channel or Spark; Paykit publishes a Lightning endpoint
-     * only then.
+     * Whether Lightning can be received, through Spark, which needs no node, or a usable channel; Paykit publishes a
+     * Lightning endpoint only then.
      */
     fun canReceive(): Boolean {
-        val isRunning = _lightningState.value.nodeLifecycleState.isRunning()
-        return isRunning && (lightningService.canReceive() || sparkRepo.canReceive())
+        if (sparkRepo.canReceive()) return true
+        return _lightningState.value.nodeLifecycleState.isRunning() && lightningService.canReceive()
     }
 
     suspend fun bumpFeeByRbf(
@@ -3394,6 +3411,15 @@ class LightningRepo @Inject constructor(
         }
         val amountSats = maxSendSats.safe() - MAX_SEND_FEE_BUFFER_SATS.safe()
         return estimateRoutingFeesForAmount(bolt11, amountSats).map { it.safe() + MAX_SEND_FEE_BUFFER_SATS.safe() }
+    }
+
+    /**
+     * Whether a payment can reach [nodeId] without route hints. While the node isn't running, Spark pays, and it routes
+     * with its own graph; otherwise only a channel of [nodeId] in the synced network graph lets the node route to it.
+     */
+    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
+        if (!_lightningState.value.nodeLifecycleState.isRunning() && sparkRepo.state.value.isUsable) return true
+        return hasPublicChannels(nodeId).getOrDefault(false)
     }
 
     /** Whether [nodeId] has a channel in the synced network graph, so a payment can route to it without hints. */

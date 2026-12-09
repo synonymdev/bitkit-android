@@ -47,10 +47,7 @@ import com.synonym.bitkitcore.initDb
 import com.synonym.bitkitcore.insertActivity
 import com.synonym.bitkitcore.onchainBroadcastRawTx
 import com.synonym.bitkitcore.onchainGetAddressInfo
-import com.synonym.bitkitcore.openChannel
 import com.synonym.bitkitcore.prepareLegacyRnNativeSegwitRecoverySweep
-import com.synonym.bitkitcore.refreshActiveCjitEntries
-import com.synonym.bitkitcore.refreshActiveOrders
 import com.synonym.bitkitcore.removeTags
 import com.synonym.bitkitcore.scanLegacyRnNativeSegwitRecoveryFunds
 import com.synonym.bitkitcore.updateActivity
@@ -81,7 +78,6 @@ import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
-import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
 import to.bitkit.ext.channelId
@@ -104,7 +100,6 @@ import to.bitkit.repositories.PrivatePaykitContactResolver
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.RbfOriginalConfirmed
-import to.bitkit.utils.ServiceError
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -139,10 +134,7 @@ class CoreService @Inject constructor(
         )
     }
     val blocktank: BlocktankService by lazy {
-        BlocktankService(
-            coreService = this,
-            lightningService = lightningService,
-        )
+        BlocktankService(coreService = this)
     }
     val onchain: OnchainService by lazy { OnchainService() }
 
@@ -2232,7 +2224,7 @@ class ActivityService(
     ): String? {
         return runCatching {
             val blocktank = coreService.blocktank
-            val orders = blocktank.orders(orderIds = null, filter = null, refresh = false)
+            val orders = blocktank.orders(orderIds = null, filter = null)
             val matchingOrder = orders.firstOrNull { order ->
                 order.payment?.onchain?.transactions?.any { transaction -> transaction.txId == txid } == true
             } ?: return null
@@ -2311,7 +2303,6 @@ class ActivityService(
 
 class BlocktankService(
     @Suppress("unused") private val coreService: CoreService, // used to ensure CoreService inits first
-    private val lightningService: LightningService,
 ) {
     suspend fun info(refresh: Boolean = true): IBtInfo? {
         return ServiceQueue.CORE.background {
@@ -2358,48 +2349,23 @@ class BlocktankService(
         return false
     }
 
+    /** Reads the saved CJIT entries; Blocktank no longer serves them. */
     suspend fun cjitEntries(
         entryIds: List<String>? = null,
         filter: CJitStateEnum? = null,
-        refresh: Boolean = true,
     ): List<IcJitEntry> {
         return ServiceQueue.CORE.background {
-            if (refresh) {
-                refreshActiveCjitEntries()
-            }
-            getCjitEntries(entryIds = entryIds, filter = filter, refresh = refresh)
+            getCjitEntries(entryIds = entryIds, filter = filter, refresh = false)
         }
     }
 
+    /** Reads the saved orders; Blocktank no longer serves them. */
     suspend fun orders(
         orderIds: List<String>? = null,
         filter: BtOrderState2? = null,
-        refresh: Boolean = true,
-        refreshActive: Boolean = refresh,
     ): List<IBtOrder> {
         return ServiceQueue.CORE.background {
-            if (refreshActive) {
-                refreshActiveOrders()
-            }
-            getOrders(orderIds = orderIds, filter = filter, refresh = refresh)
-        }
-    }
-
-    suspend fun open(orderId: String): IBtOrder {
-        val nodeId = lightningService.nodeId ?: throw ServiceError.NodeNotStarted()
-
-        val latestOrder = ServiceQueue.CORE.background {
-            getOrders(orderIds = listOf(orderId), filter = null, refresh = true).firstOrNull()
-        }
-
-        if (latestOrder?.state2 != BtOrderState2.PAID) {
-            throw AppError(
-                message = "Order not paid, Order state: ${latestOrder?.state2}"
-            )
-        }
-
-        return ServiceQueue.CORE.background {
-            openChannel(orderId = orderId, connectionString = nodeId)
+            getOrders(orderIds = orderIds, filter = filter, refresh = false)
         }
     }
 
@@ -2413,40 +2379,6 @@ class BlocktankService(
 
     suspend fun upsertCjitList(cjitEntries: List<IcJitEntry>) = ServiceQueue.CORE.background {
         upsertCjitEntries(cjitEntries)
-    }
-
-    // MARK: - Regtest methods
-    suspend fun regtestMine(count: UInt = 1u) {
-        com.synonym.bitkitcore.regtestMine(count = count, auth = Env.blocktankRegtestAuth)
-    }
-
-    suspend fun regtestDeposit(address: String, amountSat: ULong = 10_000_000uL): String {
-        return com.synonym.bitkitcore.regtestDeposit(
-            address = address,
-            amountSat = amountSat,
-            auth = Env.blocktankRegtestAuth,
-        )
-    }
-
-    suspend fun regtestPay(invoice: String, amountSat: ULong? = null): String {
-        return com.synonym.bitkitcore.regtestPay(
-            invoice = invoice,
-            amountSat = amountSat,
-            auth = Env.blocktankRegtestAuth,
-        )
-    }
-
-    suspend fun regtestCloseChannel(
-        fundingTxId: String,
-        vout: UInt,
-        forceCloseAfterS: UInt = Defaults.bolt11ExpirySec,
-    ): String {
-        return com.synonym.bitkitcore.regtestCloseChannel(
-            fundingTxId = fundingTxId,
-            vout = vout,
-            forceCloseAfterS = forceCloseAfterS.toULong(),
-            auth = Env.blocktankRegtestAuth,
-        )
     }
 }
 

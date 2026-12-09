@@ -1,5 +1,6 @@
 package to.bitkit.ui.sheets.hardware
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -59,13 +60,40 @@ fun HwPairedSheet(
     HwPairedContent(
         uiState = uiState,
         header = stringResource(uiState.vendor.pairedHeaderRes()).withAccent(accentColor = Colors.Blue),
-        text = stringResource(R.string.hardware__paired_text),
+        text = stringResource(
+            pairedTextRes(
+                isPassphraseWallet = false,
+                balanceSats = uiState.balanceSats,
+                isBalanceLoaded = uiState.isBalanceLoaded,
+            )
+        ),
         screenTag = "HardwareWalletPairedScreen",
         onLabelChange = onLabelChange,
         onPassphrase = onPassphrase,
         onFinish = onFinish,
         modifier = modifier
     )
+}
+
+/** "Funds found" only when there are funds: an empty passphrase wallet is just paired. */
+@StringRes
+internal fun passphrasePairedHeaderRes(balanceSats: ULong): Int = when (balanceSats) {
+    0uL -> R.string.hardware__passphrase_paired_header_empty
+    else -> R.string.hardware__passphrase_paired_header
+}
+
+/**
+ * The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: a wallet
+ * whose watcher has not reported yet reads 0 whatever it holds, so it gets copy that it is being checked.
+ */
+@StringRes
+internal fun pairedTextRes(isPassphraseWallet: Boolean, balanceSats: ULong, isBalanceLoaded: Boolean): Int = when {
+    balanceSats > 0uL && isPassphraseWallet -> R.string.hardware__passphrase_paired_text
+    balanceSats > 0uL -> R.string.hardware__paired_text
+    !isBalanceLoaded && isPassphraseWallet -> R.string.hardware__passphrase_paired_text_loading
+    !isBalanceLoaded -> R.string.hardware__paired_text_loading
+    isPassphraseWallet -> R.string.hardware__passphrase_paired_text_empty
+    else -> R.string.hardware__paired_text_empty
 }
 
 /**

@@ -1460,6 +1460,8 @@
     <string name="hardware__paired_header_jade">Spárován\n&lt;accent&gt;Jade&lt;/accent&gt;</string>
     <string name="hardware__paired_label">Označit prostředky</string>
     <string name="hardware__paired_text">Bitkit našel na vašem zařízení prostředky a přidal je k vašemu zůstatku.</string>
+    <string name="hardware__paired_text_empty">Vaše zařízení je spárováno. Prostředky, které na něj přijmete, se zobrazí ve vašem zůstatku.</string>
+    <string name="hardware__paired_text_loading">Bitkit zjišťuje, zda jsou v této peněžence prostředky.</string>
     <string name="hardware__paired_title">Zařízení připojeno</string>
     <string name="hardware__pairing_text">Zadejte 6místný kód zobrazený na vašem hardwarovém zařízení.</string>
     <string name="hardware__pairing_title">Spárovat zařízení</string>
@@ -1469,7 +1471,10 @@
     <string name="hardware__passphrase_header">Zadejte &lt;accent&gt;přístupovou frázi&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Tato přístupová fráze otevírá jinou peněženku. Zadejte tu, se kterou jste tuto peněženku spárovali.</string>
     <string name="hardware__passphrase_paired_header">Nalezeny &lt;accent&gt;prostředky za přístupovou frází&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Spárována &lt;accent&gt;peněženka s přístupovou frází&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit našel prostředky chráněné přístupovou frází a přidal je k zůstatku vaší peněženky.</string>
+    <string name="hardware__passphrase_paired_text_empty">S touto přístupovou frází zatím nebyly nalezeny žádné prostředky. Prostředky, které na ni přijmete, se zobrazí v zůstatku vaší peněženky.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit zjišťuje, zda jsou za touto přístupovou frází prostředky.</string>
     <string name="hardware__passphrase_sign_text">Zadejte přístupovou frázi této peněženky, aby hardwarové zařízení mohlo podepsat transakci.</string>
     <string name="hardware__passphrase_text">Pokud máte prostředky chráněné přístupovou frází, zadejte ji níže a přidejte i tyto prostředky k zůstatku peněženky.</string>
     <string name="hardware__passphrase_verify_address_text">Zadejte přístupovou frázi této peněženky, aby hardwarové zařízení mohlo zobrazit adresu pro příjem k ověření.</string>

@@ -1179,25 +1179,6 @@ class LightningServiceTest : BaseUnitTest() {
         assertTrue(idle.isEmpty())
     }
 
-    @Test
-    fun `a channel peer listed at another address has moved`() {
-        val channel = createChannelDetails().copy(counterpartyNodeId = "moved")
-        val listed = peer("moved").copy(address = "10.0.0.2:9735")
-
-        val moved = movedPeers(listOf(peer("moved")), listOf(channel), listOf(listed))
-
-        assertEquals(listOf(listed), moved)
-    }
-
-    @Test
-    fun `peers without a channel, unlisted or at the listed address have not moved`() {
-        val channels = listOf("same", "unlisted").map { createChannelDetails().copy(counterpartyNodeId = it) }
-        val peers = listOf(peer("same"), peer("unlisted"), peer("noChannel"))
-        val lspPeers = listOf(peer("same"), peer("noChannel").copy(address = "10.0.0.2:9735"))
-
-        assertTrue(movedPeers(peers, channels, lspPeers).isEmpty())
-    }
-
     private fun peer(nodeId: String, isPersisted: Boolean = true) =
         PeerDetails(nodeId = nodeId, address = "127.0.0.1:9735", isPersisted = isPersisted, isConnected = true)
 

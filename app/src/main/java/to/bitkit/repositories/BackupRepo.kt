@@ -52,6 +52,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
 import to.bitkit.data.backup.VssBackupClientLdk
@@ -271,7 +272,8 @@ class BackupRepo @Inject constructor(
             ((category == null || category == BackupCategory.WALLET) && isUsdtRestorePending())
     }
     private fun BackupItemStatus.shouldBackup(category: BackupCategory) =
-        this.isRequired &&
+        category.isUploaded &&
+            this.isRequired &&
             !this.running &&
             !shouldSkipBackup(category) &&
             failedBackupRequired[category] != this.required
@@ -423,10 +425,10 @@ class BackupRepo @Inject constructor(
         }
         dataListenerJobs.add(watchOnlyAccountsJob)
 
-        // METADATA - Observe entire CacheStore excluding backup statuses
+        // METADATA - Observe the CacheStore fields the backup carries
         val cacheMetadataJob = scope.launch {
             cacheStore.data
-                .map { it.copy(backupStatuses = mapOf()) }
+                .map { it.withoutDeviceOnlyFields() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -495,9 +497,6 @@ class BackupRepo @Inject constructor(
                 BackupCategory.WALLET,
             )
         )
-
-        // BLOCKTANK - Observe blocktank state changes (orders, cjitEntries, info)
-        dataListenerJobs.add(observeBackupChanges(blocktankRepo.blocktankState, BackupCategory.BLOCKTANK))
 
         // ACTIVITY - Observe activity changes
         dataListenerJobs.add(observeBackupChanges(activityRepo.activitiesChanged, BackupCategory.ACTIVITY))
@@ -623,7 +622,7 @@ class BackupRepo @Inject constructor(
         // find if there are any backup categories that have been failing for more than 30 minutes
         scope.launch {
             val backupStatuses = cacheStore.backupStatuses.first()
-            val hasFailedBackups = BackupCategory.entries.any { category ->
+            val hasFailedBackups = BackupCategory.entries.filter { it.isUploaded }.any { category ->
                 val status = backupStatuses[category] ?: BackupItemStatus()
 
                 val pendingSince = temporaryFailureSince[category]?.coerceAtMost(status.required) ?: status.required
@@ -661,6 +660,9 @@ class BackupRepo @Inject constructor(
         category: BackupCategory,
         skipUnchangedActivity: Boolean,
     ): Result<Unit> = withContext(ioDispatcher) {
+        if (!category.isUploaded) {
+            return@withContext Result.failure(IllegalArgumentException("'$category' is no longer backed up"))
+        }
         if (category == BackupCategory.WALLET || category == BackupCategory.METADATA) {
             walletBackupMutex.withLock { performBackup(category, skipUnchangedActivity) }
         } else {
@@ -909,18 +911,7 @@ class BackupRepo @Inject constructor(
 
         BackupCategory.METADATA -> json.encodeToString(getMetadataBackupPayload()).toByteArray()
 
-        BackupCategory.BLOCKTANK -> {
-            val blocktankState = blocktankRepo.blocktankState.first()
-
-            val payload = BlocktankBackupV1(
-                createdAt = currentTimeMillis(),
-                orders = blocktankState.orders,
-                cjitEntries = blocktankState.cjitEntries,
-                info = blocktankState.info,
-            )
-
-            json.encodeToString(payload).toByteArray()
-        }
+        BackupCategory.BLOCKTANK -> throw AppError("Blocktank orders are only restored from older backups")
 
         BackupCategory.ACTIVITY -> json.encodeToString(getActivityBackupPayload()).toByteArray()
 
@@ -970,9 +961,15 @@ class BackupRepo @Inject constructor(
         merge: suspend (ByteArray) -> Unit,
         build: suspend () -> ByteArray,
     ) {
-        val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-        val version = vssBackupClient.putMerged(category.name, seenVersion, merge, build).getOrThrow()
-        cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
+        val stored = vssBackupClient.putMerged(category.name, mergedCopy(category), merge, build).getOrThrow()
+        cacheStore.updateBackupStatus(
+            category
+        ) { it.copy(mergedVersion = stored.version, mergedDigest = stored.digest) }
+    }
+
+    private suspend fun mergedCopy(category: BackupCategory): MergedCopy {
+        val status = cacheStore.data.first().backupStatuses[category]
+        return MergedCopy(status?.mergedVersion ?: 0, status?.mergedDigest)
     }
 
     /**
@@ -1016,15 +1013,16 @@ class BackupRepo @Inject constructor(
             runSuspendCatching {
                 mutex.withLock {
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
-                    val seenVersion = cacheStore.data.first().backupStatuses[category]?.mergedVersion ?: 0
-                    val version = vssBackupClient.mergeStored(category.name, seenVersion) {
+                    val stored = vssBackupClient.mergeStored(category.name, mergedCopy(category)) {
                         if (shouldSkipBackup(category) || hasPendingWalletRestore()) throw MergeSkipped()
                         merge(it)
                     }.getOrThrow() ?: return@withLock
                     // A copy this phone already holds skips the lambda, so its version waits for the same check.
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
-                    cacheStore.updateBackupStatus(category) { it.copy(mergedVersion = version) }
-                    Logger.info("Merged stored '$category' at version '$version'", context = TAG)
+                    cacheStore.updateBackupStatus(category) {
+                        it.copy(mergedVersion = stored.version, mergedDigest = stored.digest)
+                    }
+                    Logger.info("Merged stored '$category' at version '${stored.version}'", context = TAG)
                 }
             }.onFailure {
                 // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
@@ -1099,7 +1097,7 @@ class BackupRepo @Inject constructor(
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
-            cache = cacheData,
+            cache = cacheData.withoutDeviceOnlyFields(),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
@@ -1434,7 +1432,7 @@ class BackupRepo @Inject constructor(
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
         val parsed = decodeBackup<MetadataBackupV1>(migration.json)
-        val cleanCache = parsed.cache.resetBip21() // Force address rotation
+        val cleanCache = parsed.cache.resetBip21().withoutDeviceOnlyFields() // Force address rotation
         val restoredIndexKeys = cleanCache.sparkExitNextFundingIndexes.keys
         // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
         val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
@@ -1444,6 +1442,8 @@ class BackupRepo @Inject constructor(
                 .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
             cleanCache.copy(
                 backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
+                // The rates this install already fetched, so fiat shows until the next poll.
+                cachedRates = it.cachedRates,
                 sparkHistoryUnseededSince = restoredAt,
                 ldkHistoryUnseededSince = restoredAt,
                 sparkRestoredAt = restoredAt,
@@ -1636,7 +1636,7 @@ class BackupRepo @Inject constructor(
     fun scheduleFullBackup() {
         Logger.debug("Scheduling backups for all categories", context = TAG)
         BackupCategory.entries
-            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
             .forEach {
                 scheduleBackup(it, skipUnchangedActivity = false)
             }
@@ -1699,7 +1699,7 @@ class BackupRepo @Inject constructor(
         restoreAction: suspend (dataBytes: ByteArray) -> Long,
     ): Result<Unit> = runSuspendCatching {
         var createdAtTimestamp = currentTimeMillis()
-        var restoredVersion: Long? = null
+        var restored: MergedCopy? = null
 
         vssBackupClient.getObject(category.name)
             .onSuccess { item ->
@@ -1708,7 +1708,7 @@ class BackupRepo @Inject constructor(
                 } else {
                     createdAtTimestamp = restoreAction(item.value)
                     if (failedCategories?.contains(category) != true) {
-                        restoredVersion = item.version
+                        restored = MergedCopy.of(item.value, item.version)
                         vssBackupClient.markSeen(category.name, item.value)
                     }
                     Logger.info("Restore success for: '$category'", context = TAG)
@@ -1719,16 +1719,20 @@ class BackupRepo @Inject constructor(
             }
             .getOrThrow()
 
-        updateRestoredBackupStatus(category, createdAtTimestamp, restoredVersion)
+        updateRestoredBackupStatus(category, createdAtTimestamp, restored)
     }.onFailure {
         // Full restore continues after optional category failures, so record them here.
         Logger.warn("Failed to restore: '$category'", it, context = TAG)
         failedCategories?.add(category)
     }
 
-    private suspend fun updateRestoredBackupStatus(category: BackupCategory, createdAt: Long, version: Long? = null) {
+    private suspend fun updateRestoredBackupStatus(
+        category: BackupCategory,
+        createdAt: Long,
+        copy: MergedCopy? = null,
+    ) {
         cacheStore.updateBackupStatus(category) { status ->
-            val restored = status.copy(mergedVersion = version ?: status.mergedVersion)
+            val restored = copy?.let { status.copy(mergedVersion = it.version, mergedDigest = it.digest) } ?: status
             if ((category == BackupCategory.WALLET || category == BackupCategory.METADATA) && status.isRequired) {
                 restored.copy(running = false)
             } else {
@@ -1742,7 +1746,8 @@ class BackupRepo @Inject constructor(
 
         /**
          * The categories whose remote timestamp tells when the wallet was last backed up. The Spark exit data is left
-         * out: reading its timestamp downloads data that can reach several MB.
+         * out: reading its timestamp downloads data that can reach several MB. [BackupCategory.BLOCKTANK] stays in, no
+         * longer uploaded: a wallet whose newest backup holds its old orders still restores from VSS.
          */
         internal val LATEST_BACKUP_TIME_CATEGORIES = BackupCategory.entries.filter {
             it != BackupCategory.LIGHTNING_CONNECTIONS &&

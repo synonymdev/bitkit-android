@@ -1455,6 +1455,8 @@
     <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\nassociato</string>
     <string name="hardware__paired_label">Etichetta Fondi</string>
     <string name="hardware__paired_text">Bitkit ha trovato fondi sul tuo dispositivo e li ha aggiunti al tuo saldo.</string>
+    <string name="hardware__paired_text_empty">Il tuo dispositivo è associato. I fondi che ricevi su di esso appariranno nel tuo saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit sta cercando fondi in questo wallet.</string>
     <string name="hardware__paired_title">Dispositivo Connesso</string>
     <string name="hardware__pairing_text">Inserisci il codice a 6 cifre mostrato sul tuo dispositivo hardware.</string>
     <string name="hardware__pairing_title">Associa Dispositivo</string>
@@ -1465,7 +1467,10 @@
     <string name="hardware__passphrase_header">Inserisci la &lt;accent&gt;passphrase&lt;/accent&gt;</string>
     <string name="hardware__passphrase_mismatch">Questa passphrase apre un wallet diverso. Inserisci quella con cui hai associato questo wallet.</string>
     <string name="hardware__passphrase_paired_header">Passphrase: &lt;accent&gt;fondi trovati&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Passphrase: &lt;accent&gt;wallet associato&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trovato fondi protetti da passphrase e li ha aggiunti al saldo del tuo wallet.</string>
+    <string name="hardware__passphrase_paired_text_empty">Nessun fondo trovato per ora con questa passphrase. I fondi che ricevi appariranno nel saldo del tuo wallet.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit sta cercando fondi dietro questa passphrase.</string>
     <string name="hardware__passphrase_sign_text">Inserisci la passphrase di questo wallet affinché il tuo dispositivo hardware possa firmare la transazione.</string>
     <string name="hardware__passphrase_text">Se hai fondi protetti da una passphrase, inseriscila qui sotto per aggiungere anche questi fondi al saldo del tuo wallet.</string>
     <string name="hardware__passphrase_title">Passphrase</string>

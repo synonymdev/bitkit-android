@@ -1455,6 +1455,8 @@
     <string name="hardware__paired_header_jade">&lt;accent&gt;Jade&lt;/accent&gt;\ngekoppelt</string>
     <string name="hardware__paired_label">Guthaben benennen</string>
     <string name="hardware__paired_text">Bitkit hat Guthaben auf deinem Gerät gefunden und zu deinem Kontostand hinzugefügt.</string>
+    <string name="hardware__paired_text_empty">Dein Gerät ist gekoppelt. Guthaben, das du darauf empfängst, erscheint in deinem Kontostand.</string>
+    <string name="hardware__paired_text_loading">Bitkit prüft diese Wallet auf Guthaben.</string>
     <string name="hardware__paired_title">Gerät verbunden</string>
     <string name="hardware__pairing_text">Gib den 6-stelligen Code ein, der auf deinem Hardware-Gerät angezeigt wird.</string>
     <string name="hardware__pairing_title">Gerät koppeln</string>
@@ -1464,7 +1466,10 @@
     <string name="hardware__passphrase_header">&lt;accent&gt;Passphrase&lt;/accent&gt; eingeben</string>
     <string name="hardware__passphrase_mismatch">Diese Passphrase öffnet ein anderes Wallet. Gib die Passphrase ein, mit der du dieses Wallet gekoppelt hast.</string>
     <string name="hardware__passphrase_paired_header">Passphrase-&lt;accent&gt;Guthaben gefunden&lt;/accent&gt;</string>
+    <string name="hardware__passphrase_paired_header_empty">Passphrase-&lt;accent&gt;Wallet gekoppelt&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit hat Guthaben hinter einer Passphrase gefunden und zu deinem Wallet-Kontostand hinzugefügt.</string>
+    <string name="hardware__passphrase_paired_text_empty">Hinter dieser Passphrase wurde noch kein Guthaben gefunden. Guthaben, das du darauf empfängst, erscheint in deinem Wallet-Kontostand.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit prüft diese Passphrase auf Guthaben.</string>
     <string name="hardware__passphrase_sign_text">Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Transaktion signieren kann.</string>
     <string name="hardware__passphrase_text">Wenn du durch eine Passphrase geschütztes Guthaben hast, gib sie unten ein, um auch dieses Guthaben zu deinem Wallet-Kontostand hinzuzufügen.</string>
     <string name="hardware__passphrase_verify_address_text">Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Empfangsadresse zur Überprüfung anzeigen kann.</string>

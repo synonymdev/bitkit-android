@@ -43,9 +43,11 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import to.bitkit.R
 import to.bitkit.ext.getSatsPerVByteFor
+import to.bitkit.ext.isFixedAmount
 import to.bitkit.ext.supportPaymentRequest
 import to.bitkit.ext.toSendFailureDetails
 import to.bitkit.ext.withPaymentReview
+import to.bitkit.models.MSat
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
@@ -142,6 +144,18 @@ internal fun lightningAmountLimit(cachedMax: ULong, sparkMax: ULong?, hasUsableC
     sparkMax == null -> cachedMax
     hasUsableChannels -> maxOf(cachedMax, sparkMax)
     else -> sparkMax
+}
+
+/**
+ * Whether Spark takes an LNURL withdrawal while the node isn't running: it receives any whole-sat amount of at least a
+ * sat, so a withdrawal under a sat, or a fixed amount with a sub-sat part, waits for the node's channels. A running
+ * node's channels may take it instead.
+ */
+internal fun sparkTakesWithdraw(lnurl: LnurlParams?, sparkState: SparkState, isNodeRunning: Boolean): Boolean {
+    val withdraw = (lnurl as? LnurlParams.LnurlWithdraw)?.data ?: return false
+    val isWholeSat = withdraw.maxWithdrawable >= MSat.PER_SAT &&
+        (!withdraw.isFixedAmount() || withdraw.maxWithdrawable % MSat.PER_SAT == 0uL)
+    return !isNodeRunning && sparkState.isUsable && isWholeSat
 }
 
 /** Whether Spark can pay a Quick Pay invoice; an LNURL one still waits for the node. */
@@ -288,6 +302,11 @@ fun SendSheet(
         isLnurl = sendUiState.lnurl != null,
         sparkState = sparkState,
     )
+    val sparkTakesWithdraw = sparkTakesWithdraw(
+        lnurl = sendUiState.lnurl,
+        sparkState = sparkState,
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+    )
     val navController = rememberNavController()
     val entry by navController.currentBackStackEntryAsState()
     // Until navigation settles the entry is null, and the sheet shows its start destination
@@ -308,7 +327,7 @@ fun SendSheet(
             isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
             hasAnyChannels = hasAnyChannels,
             hasUsableChannels = lightningState.channels.any { it.isUsable },
-            sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount,
+            sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
         )
     }
 
@@ -583,10 +602,12 @@ fun SendSheet(
                 composableWithDefaultTransitions<SendRoute.Amount> {
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
+                    // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
+                    // wallet does
+                    val isWithoutNode = uiState.hardwareWalletId != null || sparkTakesAmount || sparkTakesWithdraw
                     SendAmountScreen(
                         uiState = uiState,
-                        // Spark takes an amountless invoice's amount without the node, as a hardware wallet does
-                        nodeLifecycleState = if (uiState.hardwareWalletId != null || sparkTakesAmount) {
+                        nodeLifecycleState = if (isWithoutNode) {
                             NodeLifecycleState.Running
                         } else {
                             lightningState.nodeLifecycleState

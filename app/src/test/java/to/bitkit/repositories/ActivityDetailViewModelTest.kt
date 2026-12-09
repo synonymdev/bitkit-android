@@ -178,7 +178,7 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
         val order = mock<IBtOrder> { on { id } doReturn ORDER_ID }
         whenever(blocktankRepo.blocktankState).thenReturn(MutableStateFlow(BlocktankState(orders = persistentListOf())))
         whenever(transferRepo.findLspOrderIdByFundingTxId(txId)).thenReturn(Result.success(ORDER_ID))
-        whenever(blocktankRepo.getOrder(eq(ORDER_ID), eq(false))).thenReturn(Result.success(order))
+        whenever(blocktankRepo.getOrder(eq(ORDER_ID))).thenReturn(Result.success(order))
 
         val result = sut.findOrderForTransfer(null, txId)
 
