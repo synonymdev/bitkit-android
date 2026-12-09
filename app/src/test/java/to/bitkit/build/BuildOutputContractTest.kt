@@ -25,7 +25,6 @@ class BuildOutputContractTest {
             ".github/workflows/e2e-staging.yml",
             ".github/workflows/release.yml",
             ".github/workflows/release-internal.yml",
-            ".agents/commands/release.md",
         )
     }
 
@@ -119,6 +118,15 @@ class BuildOutputContractTest {
                 "'$property' must be declared exactly once.",
             )
         }
+    }
+
+    @Test
+    fun `release command consumes the signed workflow artifact`() {
+        val command = repoRoot.resolve(".agents/commands/release.md").readText()
+
+        assertTrue(command.contains("bitkit-release-{newVersionCode}-<run-number>"))
+        assertTrue(command.contains("SHA256SUMS.txt"))
+        assertFalse(command.contains("app/build/outputs/"))
     }
 
     @Test
