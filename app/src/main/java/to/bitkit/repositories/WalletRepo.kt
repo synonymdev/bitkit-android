@@ -48,6 +48,7 @@ import to.bitkit.models.BalanceState
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.WalletScope
+import to.bitkit.models.safe
 import to.bitkit.models.toAccountDerivationPath
 import to.bitkit.models.toBalance
 import to.bitkit.models.toDerivationPath
@@ -63,6 +64,7 @@ import to.bitkit.utils.measured
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 @Singleton
@@ -345,11 +347,14 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** Creates a fresh invoice and BIP21 for the current request, keeping its amount, description and tags. */
+    /**
+     * Creates a fresh invoice and BIP21 for the current request, keeping its amount, description and tags.
+     * A Spark invoice shown for the request stays while the node's channels can't take its payment.
+     */
     suspend fun refreshBip21(): Result<Unit> = updateReceiveState(
         beforeLock = { _walletState.update { it.copy(hasReceiveInvoiceError = false) } },
     ) {
-        runSuspendCatching { refreshBip21Locked().getOrThrow() }.onFailure {
+        runSuspendCatching { refreshBip21Locked(keepShownSparkInvoice = true).getOrThrow() }.onFailure {
             _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }
         }
     }
@@ -367,8 +372,12 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    private suspend fun refreshBip21Locked(): Result<Unit> = withContext(bgDispatcher) {
+    private suspend fun refreshBip21Locked(
+        keepShownSparkInvoice: Boolean = false,
+    ): Result<Unit> = withContext(bgDispatcher) {
         Logger.debug("Refreshing bip21", context = TAG)
+        // The address refresh below rebuilds the BIP21, so whether an invoice is shown is read first
+        val isInvoiceShown = _walletState.value.bip21.isNotEmpty()
 
         // Get old payment ID and tags before refreshing (which may change payment ID)
         val oldPaymentId = paymentId()
@@ -383,8 +392,13 @@ class WalletRepo @Inject constructor(
 
         val addressResult = refreshAddressForInvoice()
         if (addressResult.isFailure) return@withContext addressResult
-        val invoiceResult = updateBip21InvoiceLocked()
-        if (invoiceResult.isFailure) return@withContext invoiceResult
+        // The payer may already hold the Spark invoice shown, so it stays while Spark still takes the payment
+        val keepsInvoice = keepShownSparkInvoice && isInvoiceShown &&
+            canKeepShownSparkInvoice() && updateBip21Url().isNotEmpty()
+        if (!keepsInvoice) {
+            val invoiceResult = updateBip21InvoiceLocked()
+            if (invoiceResult.isFailure) return@withContext invoiceResult
+        }
 
         val newPaymentId = paymentId()
         val newBip21Url = _walletState.value.bip21
@@ -527,7 +541,7 @@ class WalletRepo @Inject constructor(
                 // Only refresh bolt11 if we can now receive on lightning
                 Logger.debug("refreshBip21ForEvent: $event", context = TAG)
                 val state = _walletState.value
-                if (canCreateLightningInvoice(state.bip21AmountSats)) {
+                if (canCreateLightningInvoice(state.bip21AmountSats) && !canKeepShownSparkInvoice()) {
                     val bolt11 = lightningRepo.createInvoice(
                         amountSats = state.bip21AmountSats,
                         description = state.bip21Description,
@@ -1070,6 +1084,31 @@ class WalletRepo @Inject constructor(
         )
     }
 
+    /** Whether the unexpired Spark invoice shown still fits the request while the node can't take its payment. */
+    private suspend fun canKeepShownSparkInvoice(): Boolean {
+        val state = _walletState.value
+        if (state.bip21.isEmpty() || !state.isBolt11OnSpark || !sparkRepo.canReceive()) return false
+        val isNodeRunning = lightningRepo.lightningState.value.nodeLifecycleState.isRunning()
+        val readyChannels = if (isNodeRunning) currentReadyChannels() else emptyList()
+        val canNodeReceive = ReceiveLiquidityDecision.canCreateLightningInvoice(
+            hasReadyChannels = readyChannels.isNotEmpty(),
+            inboundCapacitySats = readyChannels.calculateRemoteBalance(),
+            invoiceAmountSats = state.bip21AmountSats,
+        )
+        if (canNodeReceive) return false
+        val invoice = runSuspendCatching {
+            (coreService.decode(state.bolt11) as? Scanner.Lightning)?.invoice
+        }.getOrNull() ?: return false
+        // The open sheet only checks expiry on refresh, so an invoice close to expiry is replaced now
+        val expiresAtSeconds = (invoice.timestampSeconds.safe() + invoice.expirySeconds.safe())
+            .coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
+        val keepsEnoughValidity = expiresAtSeconds - nowTimestamp().epochSecond >=
+            KEPT_SPARK_INVOICE_MIN_VALIDITY.inWholeSeconds
+        return !invoice.isExpired && keepsEnoughValidity &&
+            invoice.amountSatoshis == (state.bip21AmountSats ?: 0uL) &&
+            invoice.description.orEmpty() == state.bip21Description
+    }
+
     private fun currentChannels(): List<ChannelDetails> {
         return lightningRepo.getChannels() ?: lightningRepo.lightningState.value.channels
     }
@@ -1095,6 +1134,7 @@ class WalletRepo @Inject constructor(
         const val TAG = "WalletRepo"
         const val EVENT_SYNC_DEBOUNCE_MS = 500L
         val SLOW_SYNC_THRESHOLD = 5.seconds
+        val KEPT_SPARK_INVOICE_MIN_VALIDITY = 1.hours
     }
 }
 

@@ -3228,6 +3228,19 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node invoice needs replacing only while spark receives in the node's place`() = test {
+        whenever(sparkRepo.madeInvoice("node", "hash")).thenReturn(false)
+        whenever(sparkRepo.madeInvoice("spark", "hash")).thenReturn(true)
+        whenever(sparkRepo.canReceive()).thenReturn(true)
+
+        assertTrue(sut.needsSparkInvoice("node", "hash"))
+        assertFalse(sut.needsSparkInvoice("spark", "hash"))
+
+        startNodeForTesting()
+        assertFalse(sut.needsSparkInvoice("node", "hash"))
+    }
+
+    @Test
     fun `a sub-sat withdrawal waits for the node while spark can receive`() = test {
         whenever(sparkRepo.canReceive()).thenReturn(true)
 
