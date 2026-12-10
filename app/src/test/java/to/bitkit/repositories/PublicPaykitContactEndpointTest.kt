@@ -47,4 +47,33 @@ class PublicPaykitContactEndpointTest {
         assertNull(endpoint)
         assertEquals(listOf(PaykitEndpoint(methodId, "")), filtered)
     }
+
+    @Test
+    fun `address-less uris are skipped and the contact's other endpoints stay`() {
+        val invoice = "lnbcrt1example"
+        val address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        val onchain = MethodId.P2wpkh.rawValueForNetwork(Network.REGTEST)
+        fun parse(methodId: String, value: String) = PublicPaykitRepo.parseContactEndpoint(
+            methodId = methodId,
+            endpointData = """{"value":"$value"}""",
+            network = Network.REGTEST,
+        )
+
+        // A wrapped invoice whose amount the invoice does not state leaves the Savings address.
+        val savings = listOfNotNull(
+            parse(MethodId.Bolt11.rawValue, "bitcoin:?lightning=$invoice&amount=0.5"),
+            parse(MethodId.Lnurl.rawValue, "lightning:bitcoin:?lightning=lnurl1example"),
+            parse(MethodId.Lnurl.rawValue, "lightning: bitcoin:$address?lightning=lnurl1example"),
+            parse(onchain, address),
+        )
+        assertEquals(listOf(address), savings.map { it.value })
+
+        // A wrapped segwit address leaves the Lightning invoice.
+        val spending = listOfNotNull(
+            parse(onchain, "BITCOIN:?bcrt=$address&lightning=$invoice"),
+            parse(MethodId.Bolt11.rawValue, invoice),
+        )
+        assertEquals(listOf(invoice), spending.map { it.value })
+        assertEquals(emptyList(), filtered)
+    }
 }

@@ -4,13 +4,15 @@
     about sending the wallet, and the watch stays on its wallet. Two emulators over the debug socket.
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket. The watch holds the phone's
-    wallet and is not paired: run pair-receive-wallet.xml, then pair-unpair-from-phone.xml. Watch: on the Balance
+    wallet and is not paired: run pair-receive-wallet.xml, then pair-unpair-from-watch.xml (an unpair from the phone erases the watch). Watch: on the Balance
     page. Phone: on Home.
   </description>
   <actions>
+    <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
     <action>On the watch, swipe left three times to the Settings page (README › Watch gestures)</action>
-    <action>Tap Pair phone (tag "WatchSettingsPair") and verify "WatchPairWaiting" is listed</action>
+    <action>Verify the watch lists "WatchSettingsAbout" and neither "WatchSettingsPaired" nor any row that starts a pairing ("WatchSettingsPair" is not listed)</action>
     <action>On the phone, open Settings, tap Watch (tag "PairedWatchSettings"), then "PairedWatchPair"</action>
+    <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen above Home</action>
     <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
     <action>Verify the watch lists "WatchPairCode" with the same six digits and "WatchPairPhone" with the phone's model name</action>
     <action>Verify the phone does not list "PairedWatchSendsWallet"</action>

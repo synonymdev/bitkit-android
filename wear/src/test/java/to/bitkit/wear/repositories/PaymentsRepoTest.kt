@@ -1832,6 +1832,23 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a payment's note is its first non-blank comment or description, and none when all are blank`() = test {
+        whenever(sparkService.listPayments(20u)).thenReturn(
+            listOf(
+                payment("described", PaymentStatus.COMPLETED, description = " Coffee "),
+                payment("blank", PaymentStatus.COMPLETED, description = " "),
+                payment("plain", PaymentStatus.COMPLETED),
+                payment("commented", PaymentStatus.COMPLETED, description = "Coffee", senderComment = "Thanks"),
+                payment("blank comment", PaymentStatus.COMPLETED, description = "Tea", senderComment = " "),
+            ),
+        )
+
+        val payments = sut.recentPayments().getOrThrow()
+
+        assertEquals(listOf("Coffee", null, null, "Thanks", "Tea"), payments.map { it.message })
+    }
+
+    @Test
     fun `recent payments fail while spark is not connected`() = test {
         whenever(sparkService.listPayments(anyOrNull())).doSuspendableAnswer { throw SparkError.NotConnected() }
 

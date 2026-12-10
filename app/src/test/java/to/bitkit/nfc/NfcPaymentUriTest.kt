@@ -181,4 +181,11 @@ class NfcPaymentUriTest {
             "lightning:$invoice",
         ).forEach { assertFalse(it, isRefusedScan(it)) }
     }
+
+    @Test
+    fun `refuses a request the decoder reads only through its lnurl fallback`() {
+        val request = "bitcoin:bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk?lightning=lnurl1example&req-pop=callback"
+        listOf("lightning: $request", "bitkit://lightning: $request").forEach { assertTrue(it, isRefusedScan(it)) }
+        listOf(" $request", "lightning:$request").forEach { assertFalse(it, reachesLnurlFallback(it)) }
+    }
 }

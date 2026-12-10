@@ -368,7 +368,7 @@ Amount entry stays in dollars with a BTC equivalent; QR and shared payment amoun
 
 ### Watch pairing
 
-`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch and shows the paired one; see `docs/wear.md`, Pairing. No design exists yet. Covered by `journeys/settings/watch-no-watch-connected.xml` and `journeys/wear/pair-*.xml`.
+`WatchSheet.kt` (Settings › General › Watch) pairs a Wear OS watch and shows the paired one; see `docs/wear.md`, Pairing. `WatchInstallSheet.kt`, a timed sheet, offers to install Bitkit on a connected watch without it. `WatchPairSheet.kt`, another timed sheet, offers to pair a connected watch that has Bitkit and opens `WatchSheet.kt` on the pairing. No design exists for any of them yet. Covered by `journeys/settings/watch-no-watch-connected.xml` and `journeys/wear/pair-*.xml`.
 
 ## Wear OS
 

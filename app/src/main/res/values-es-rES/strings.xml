@@ -892,11 +892,7 @@
     <string name="settings__support__title_unsuccess">Error al enviar</string>
     <string name="settings__support__copyright">Bitkit fue creado por Synonym Software, S.A. DE C.V. ©2025. Todos los derechos reservados.</string>
     <string name="settings__support_title">Soporte</string>
-    <string name="settings__watch__erase">Desvincular y borrar el reloj</string>
-    <string name="settings__watch__erase_confirm">Borrar</string>
     <string name="settings__watch__erase_pending">Esperando a que el reloj borre la cartera. Un reloj que no vuelva a conectarse la conservará.</string>
-    <string name="settings__watch__erase_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueve tus fondos a una cartera nueva si pierdes el reloj.</string>
-    <string name="settings__watch__erase_title">¿Borrar el reloj?</string>
     <string name="settings__watch__error_cancelled">Vinculación cancelada.</string>
     <string name="settings__watch__error_cancelled_watch">La vinculación se canceló en el reloj.</string>
     <string name="settings__watch__error_different_wallet">El reloj contiene una cartera distinta.</string>
@@ -911,6 +907,11 @@
     <string name="settings__watch__error_unverified">No se pudo verificar el hardware seguro de este reloj, por lo que no se envió tu cartera.</string>
     <string name="settings__watch__error_update">Actualiza Bitkit en tu teléfono y en tu reloj.</string>
     <string name="settings__watch__full_wallet">Este reloj contiene tu cartera completa y puede gastar tus fondos.</string>
+    <string name="settings__watch__install_button">Instalar</string>
+    <string name="settings__watch__install_on_watch">Instalar en el reloj</string>
+    <string name="settings__watch__install_opened">Continúa en tu reloj.</string>
+    <string name="settings__watch__install_text">{name} aún no tiene Bitkit. Instálalo para pagar desde tu muñeca.</string>
+    <string name="settings__watch__install_title">Bitkit en tu reloj</string>
     <string name="settings__watch__key_strongbox">Claves del reloj verificadas en StrongBox.</string>
     <string name="settings__watch__key_tee">Claves del reloj verificadas en hardware seguro.</string>
     <string name="settings__watch__key_unverified">Hardware seguro del reloj no verificado.</string>
@@ -924,6 +925,8 @@
     <string name="settings__watch__pair_confirm">Vincular</string>
     <string name="settings__watch__pair_connecting">Abre Bitkit en tu reloj.</string>
     <string name="settings__watch__pair_done">Tu reloj está vinculado.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit está en tu reloj. Vincúlalo con este teléfono para usar tu cartera en él y mantener sus ajustes sincronizados.</string>
+    <string name="settings__watch__pair_prompt_title">Vincula tu reloj</string>
     <string name="settings__watch__pair_sending">Enviando tu cartera al reloj…</string>
     <string name="settings__watch__pair_sends_wallet">Este reloj no tiene cartera. Al vincularlo se le envía tu frase de recuperación, por lo que contendrá tu cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular reloj</string>
@@ -933,8 +936,7 @@
     <string name="settings__watch__settings_synced">Ajustes del reloj actualizados.</string>
     <string name="settings__watch__stop_waiting">Dejar de esperar</string>
     <string name="settings__watch__unpair">Desvincular</string>
-    <string name="settings__watch__unpair_pending">Esperando a que el reloj se desvincule.</string>
-    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono. La cartera permanece en el reloj.</string>
+    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueve tus fondos a una cartera nueva si pierdes el reloj.</string>
     <string name="settings__watch__unpair_title">¿Desvincular el reloj?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>

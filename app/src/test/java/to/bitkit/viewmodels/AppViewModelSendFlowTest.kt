@@ -286,6 +286,7 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.timedsheets.TimedSheetManager
 import to.bitkit.utils.timedsheets.sheets.BackupTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -413,6 +414,13 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         on { visible }.thenReturn(flowOf(true))
     }
     private val timedSheetManager = mock<TimedSheetManager>()
+    private val watchChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val watchPairSheet = mock<WatchPairTimedSheet> {
+        on { type } doReturn TimedSheetType.WATCH_PAIR
+        on { priority } doReturn TimedSheetType.WATCH_PAIR.priority
+        on { watchChanges() } doReturn watchChanges
+        onBlocking { shouldShow() } doReturn false
+    }
     private fun presentTimedSheet(type: TimedSheetType): Boolean {
         val method = AppViewModel::class.java.getDeclaredMethod("tryShowTimedSheet", TimedSheetType::class.java)
         method.isAccessible = true
@@ -1080,6 +1088,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         usdtPreferences = usdtPreferences,
         highBalanceSheet = mock { on { type } doReturn TimedSheetType.HIGH_BALANCE },
+        watchPairSheet = watchPairSheet,
+        watchInstallSheet = mock { on { type } doReturn TimedSheetType.WATCH_INSTALL },
         formatMoneyValue = formatMoneyValue,
         widgetsRepo = widgetsRepo,
         wakeRepo = wakeRepo,
@@ -11004,6 +11014,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
         verify(migrationService, never()).consumePendingChannelMigration()
     }
@@ -14799,6 +14811,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a watch that connects checks the timed sheets again, for the pair prompt to show on Home`() = test {
+        clearInvocations(timedSheetManager)
+
+        watchChanges.emit(Unit)
+        runCurrent()
+
+        verify(timedSheetManager).reevaluate()
+    }
+
+    @Test
+    fun `pair on the prompt opens the watch sheet on the watch it offered`() = test {
+        whenever(watchPairSheet.takeOfferedNodeId()).thenReturn("node")
+
+        sut.pairPromptedWatch()
+
+        assertEquals(Sheet.Watch(pairNodeId = "node"), sut.currentSheet.value)
+    }
+
+    @Test
     fun `unseen USDT intro retries after a scan fails without opening a sheet`() = test {
         val sheet = useRealTimedSheets()
         val finishScan = CompletableDeferred<Unit>()
@@ -16527,6 +16558,28 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         verify(paykitRouteRepo).route(eq(30_000uL), eq(emptyList()), eq(30_000uL), eq(0uL), eq(false))
         verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    @Test
+    fun `router none for a contact with an endpoint left after the node limit drops its lnurl says no route`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteNoneToast", it.testTag) })
     }
 
     @Test

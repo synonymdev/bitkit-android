@@ -732,11 +732,7 @@
     <string name="settings__general__tags_previously">Poprzednio używane tagi</string>
     <string name="settings__general__section_interface">Interfejs</string>
     <string name="settings__general__section_payments">Płatności</string>
-    <string name="settings__watch__erase">Anuluj sparowanie i wyczyść zegarek</string>
-    <string name="settings__watch__erase_confirm">Wyczyść</string>
     <string name="settings__watch__erase_pending">Czekam, aż zegarek usunie swój portfel. Zegarek, który nigdy więcej się nie połączy, zachowa go.</string>
-    <string name="settings__watch__erase_text">Zegarek zapomni ten telefon i usunie swój portfel przy następnym połączeniu. Zegarek, który nigdy więcej się nie połączy, zachowa portfel, więc jeśli zegarek zaginie, przenieś środki do nowego portfela.</string>
-    <string name="settings__watch__erase_title">Wyczyścić zegarek?</string>
     <string name="settings__watch__error_cancelled">Parowanie anulowane.</string>
     <string name="settings__watch__error_cancelled_watch">Parowanie zostało anulowane na zegarku.</string>
     <string name="settings__watch__error_different_wallet">Na zegarku jest inny portfel.</string>
@@ -751,6 +747,11 @@
     <string name="settings__watch__error_unverified">Nie udało się zweryfikować bezpiecznego sprzętu tego zegarka, więc Twój portfel nie został wysłany.</string>
     <string name="settings__watch__error_update">Zaktualizuj Bitkit na telefonie i zegarku.</string>
     <string name="settings__watch__full_wallet">Ten zegarek przechowuje Twój pełny portfel i może wydawać z niego środki.</string>
+    <string name="settings__watch__install_button">Zainstaluj</string>
+    <string name="settings__watch__install_on_watch">Zainstaluj na zegarku</string>
+    <string name="settings__watch__install_opened">Kontynuuj na zegarku.</string>
+    <string name="settings__watch__install_text">{name} nie ma jeszcze Bitkit. Zainstaluj go, aby płacić z nadgarstka.</string>
+    <string name="settings__watch__install_title">Bitkit na zegarku</string>
     <string name="settings__watch__key_strongbox">Klucze zegarka zweryfikowane w StrongBox.</string>
     <string name="settings__watch__key_tee">Klucze zegarka zweryfikowane w bezpiecznym sprzęcie.</string>
     <string name="settings__watch__key_unverified">Bezpieczny sprzęt zegarka niezweryfikowany.</string>
@@ -764,6 +765,8 @@
     <string name="settings__watch__pair_confirm">Sparuj</string>
     <string name="settings__watch__pair_connecting">Otwórz Bitkit na zegarku.</string>
     <string name="settings__watch__pair_done">Twój zegarek jest sparowany.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit jest na Twoim zegarku. Sparuj go z tym telefonem, aby korzystać na nim z portfela i synchronizować jego ustawienia.</string>
+    <string name="settings__watch__pair_prompt_title">Sparuj zegarek</string>
     <string name="settings__watch__pair_sending">Wysyłam Twój portfel do zegarka…</string>
     <string name="settings__watch__pair_sends_wallet">Ten zegarek nie ma portfela. Parowanie wyśle do niego Twoją frazę odzyskiwania, więc będzie przechowywał Twój pełny portfel.</string>
     <string name="settings__watch__pair_title">Sparuj zegarek</string>
@@ -773,8 +776,7 @@
     <string name="settings__watch__settings_synced">Ustawienia zegarka są aktualne.</string>
     <string name="settings__watch__stop_waiting">Przestań czekać</string>
     <string name="settings__watch__unpair">Anuluj sparowanie</string>
-    <string name="settings__watch__unpair_pending">Czekam na anulowanie sparowania zegarka.</string>
-    <string name="settings__watch__unpair_text">Zegarek zapomni ten telefon. Portfel pozostanie na zegarku.</string>
+    <string name="settings__watch__unpair_text">Zegarek zapomni ten telefon i usunie swój portfel przy następnym połączeniu. Zegarek, który nigdy więcej się nie połączy, zachowa portfel, więc jeśli zegarek zaginie, przenieś środki do nowego portfela.</string>
     <string name="settings__watch__unpair_title">Anulować sparowanie zegarka?</string>
     <string name="settings__widgets__nav_title">Widgety</string>
     <string name="settings__widgets__showWidgets">Widgety</string>

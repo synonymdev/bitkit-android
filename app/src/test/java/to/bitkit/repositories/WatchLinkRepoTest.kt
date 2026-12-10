@@ -3,8 +3,12 @@ package to.bitkit.repositories
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -94,6 +98,9 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private var statusList: suspend () -> String = { """{"entries":{}}""" }
     private var statusReads = 0
 
+    /** What following the connected watches fails with, when set. */
+    private var nodeChangesFailure: Throwable? = null
+
     /** Holds the phone's search for the watch until completed, as the Data Layer's query takes its time. */
     private var nodesGate: CompletableDeferred<Unit>? = null
     private val appliedSettings = mutableListOf<SettingsDoc>()
@@ -166,6 +173,11 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                     nodesGate?.await()
                     return network.phone.nodes()
                 }
+
+                override val nodeChanges: Flow<Unit> = flow {
+                    nodeChangesFailure?.let { throw it }
+                    emitAll(network.phone.nodeChanges)
+                }
             },
             keys = phoneKeys,
             store = store,
@@ -214,10 +226,10 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     /** Runs a pairing from the repository against a watch, confirming on both sides. */
-    private suspend fun TestScope.pair(isAuthenticated: Boolean = true): WatchPairingStatus {
+    private suspend fun TestScope.pair(isAuthenticated: Boolean = true, nodeId: String? = null): WatchPairingStatus {
         val session = watchSession()
         val watch = async { runCatching { session.run() } }
-        sut.startPairing()
+        sut.startPairing(nodeId)
         val confirming = async {
             session.confirmShown()
             sut.confirmPairing(awaitCode(), isAuthenticated)
@@ -588,36 +600,40 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertTrue(shown.none { it is WatchPairingStatus.Failed })
     }
 
+    @Test
+    fun `a pairing queued while the cancelled one is still ending keeps the watch it was started for`() = test {
+        setUp()
+        val first = watchSession()
+        val firstWatch = async { runCatching { first.run() } }
+        sut.startPairing()
+        awaitCode()
+
+        sut.cancelPairing()
+        sut.startPairing("another-watch")
+        assertIs<LinkError.PeerAborted>(firstWatch.await().exceptionOrNull())
+        runCurrent()
+
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+    }
+
     // endregion
 
     @Test
-    fun `unpair waits for the watch and then forgets it`() = test {
+    fun `unpair waits for the watch, which deletes its wallet, and then forgets it`() = test {
         setUp()
         pair()
         network.isConnected = false
 
-        sut.remove(isErase = false).getOrThrow()
-        assertEquals(Removal.Unpair, assertNotNull(store.load()).removal)
+        sut.unpair().getOrThrow()
+        assertEquals(Removal.Erase, assertNotNull(store.load()).removal)
 
         network.reconnect()
         runCurrent()
 
         assertNull(store.load())
         assertNull(watchStore.load())
-        assertEquals(0, erases)
-        assertTrue(phoneKeys.keys.isEmpty())
-    }
-
-    @Test
-    fun `erase deletes the wallet on the watch and forgets it once acknowledged`() = test {
-        setUp()
-        pair()
-
-        sut.remove(isErase = true).getOrThrow()
-        runCurrent()
-
         assertEquals(1, erases)
-        assertNull(store.load())
+        assertTrue(phoneKeys.keys.isEmpty())
     }
 
     @Test
@@ -759,14 +775,19 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         watchLink.publishSends(listOf(OpenSend("key-0", paymentHash = HASH)))
         runCurrent()
 
-        sut.remove(isErase = false).getOrThrow()
+        sut.unpair().getOrThrow()
         runCurrent()
 
         assertNull(store.load())
         assertNull(store.watchQuickPay())
         assertTrue(store.watchSends().isEmpty())
         assertFalse(store.hasWatchInvoice(HASH, nowSecs))
-        assertEquals(WatchLinkData(installId = linkData.data.first().installId), linkData.data.first())
+        // Only the install id and the note that the watch was paired, which keeps the pair prompt away, are left.
+        val expected = WatchLinkData(
+            installId = linkData.data.first().installId,
+            pairPromptNodeIds = listOf(network.watch.nodeId),
+        )
+        assertEquals(expected, linkData.data.first())
     }
 
     @Test
@@ -795,4 +816,129 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         assertEquals(Handshake.ID_BYTES, first.size)
         assertTrue(first.contentEquals(store.installId()))
     }
+
+    @Test
+    fun `watch changes that cannot be followed end quietly`() = test {
+        nodeChangesFailure = IllegalStateException("listener not registered")
+        setUp()
+
+        assertEquals(emptyList(), sut.watchChanges.toList())
+    }
+
+    // region install prompt
+
+    @Test
+    fun `a connected watch without bitkit is found, and the play listing opens on it`() = test {
+        setUp()
+        network.hasWatchApp = false
+
+        val watch = assertNotNull(sut.watchWithoutApp())
+        sut.installOnWatch(watch.id).getOrThrow()
+
+        assertEquals("market://details?id=$APP_ID", network.opened.last())
+    }
+
+    @Test
+    fun `a watch with bitkit, or none, is no watch to install on`() = test {
+        setUp()
+        assertNull(sut.watchWithoutApp())
+
+        network.isConnected = false
+        assertNull(sut.watchWithoutApp())
+        assertTrue(sut.installOnWatch("watch-node").isFailure)
+    }
+
+    // endregion
+
+    // region pair prompt
+
+    @Test
+    fun `a connected watch with bitkit nearby is offered to pair until it was offered once`() = test {
+        setUp()
+
+        val watch = assertNotNull(sut.watchToOfferPairing())
+        assertEquals(network.watch.nodeId, watch.id)
+
+        sut.notePairPrompt(watch.id)
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a watch without bitkit, one reached through the cloud, or none is not offered to pair`() = test {
+        setUp()
+
+        network.hasWatchApp = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.hasWatchApp = true
+        network.isWatchNearby = false
+        assertNull(sut.watchToOfferPairing())
+
+        network.isConnected = false
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `no watch is offered to pair while one is paired, nor once it was unpaired`() = test {
+        setUp()
+        pair()
+
+        assertNull(sut.watchToOfferPairing())
+
+        sut.forget().getOrThrow()
+        runCurrent()
+        assertNull(store.load())
+        assertEquals(listOf(network.watch.nodeId), store.pairPromptNodeIds())
+        assertNull(sut.watchToOfferPairing())
+    }
+
+    @Test
+    fun `a pairing for the watch the prompt offered pairs that watch, and no other`() = test {
+        setUp()
+
+        sut.startPairing("another-watch")
+        runCurrent()
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+        sut.cancelPairing()
+
+        assertEquals(WatchPairingStatus.Paired, pair(nodeId = network.watch.nodeId))
+    }
+
+    @Test
+    fun `a pairing that fails leaves the watch to be offered again`() = test {
+        hasWatchWallet = false
+        setUp()
+        settings.update { it.copy(isPinEnabled = false) }
+
+        assertIs<LinkError.PinRequired>(failure(pair(nodeId = network.watch.nodeId)))
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
+    }
+
+    @Test
+    fun `a wiped phone offers the watches again`() = test {
+        setUp()
+        sut.notePairPrompt(network.watch.nodeId)
+
+        sut.clearPairPrompts().getOrThrow()
+
+        assertEquals(network.watch.nodeId, sut.watchToOfferPairing()?.id)
+    }
+
+    @Test
+    fun `only the latest watches offered are remembered`() = test {
+        setUp()
+
+        repeat(WatchLinkStore.PAIR_PROMPTS_KEPT) { sut.notePairPrompt("other-$it") }
+        sut.notePairPrompt("other-0")
+        sut.notePairPrompt(network.watch.nodeId)
+
+        val kept = store.pairPromptNodeIds()
+        assertEquals(WatchLinkStore.PAIR_PROMPTS_KEPT, kept.size)
+        assertEquals(network.watch.nodeId, kept.last())
+        assertTrue("other-0" in kept)
+        assertFalse("other-1" in kept)
+    }
+
+    // endregion
 }

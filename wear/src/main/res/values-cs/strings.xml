@@ -19,9 +19,9 @@
     <string name="home__toggle_unit">Přepnout jednotku</string>
     <string name="nfc__open_settings">Otevřít nastavení NFC</string>
     <string name="nfc__service_description">Žádost o platbu Bitkit</string>
-    <string name="onboarding__from_phone">Z telefonu</string>
     <string name="onboarding__restore">Obnovit</string>
     <string name="pair__confirm">Shodují se</string>
+    <string name="pair__connecting">Připojování…</string>
     <string name="pair__done">Spárováno</string>
     <string name="pair__error_cancelled">Zrušeno</string>
     <string name="pair__error_different_wallet">Jiná peněženka</string>
@@ -29,7 +29,6 @@
     <string name="pair__error_timeout">Čas vypršel</string>
     <string name="pair__error_unverified">Hodinky neověřeny</string>
     <string name="pair__error_update">Aktualizujte Bitkit</string>
-    <string name="pair__waiting">Začněte v telefonu</string>
     <string name="receive__error">Fakturu nelze vytvořit</string>
     <string name="receive__hidden">QR skryt</string>
     <string name="receive__new">Nová faktura</string>
@@ -80,7 +79,6 @@
     <string name="send__sent">Odesláno</string>
     <string name="send__unknown">Zkontrolujte aktivitu</string>
     <string name="send__waiting">Čekání na síť</string>
-    <string name="settings__pair">Spárovat telefon</string>
     <string name="settings__phone">Telefon</string>
     <string name="settings__phone_settings">Nastavení telefonu</string>
     <string name="settings__phone_settings_failed">Import se nezdařil</string>

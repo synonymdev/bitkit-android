@@ -312,7 +312,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
 
-        phoneLink.remove(isErase = true)
+        phoneLink.remove()
         runCurrent()
 
         inOrder(walletRepo) {
@@ -331,7 +331,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         pair().getOrThrow()
         whenever { walletRepo.noteEraseByPhone() }.thenReturn(Result.failure(SeedStoreError.Failed()))
 
-        phoneLink.remove(isErase = true)
+        phoneLink.remove()
         runCurrent()
 
         verify(walletRepo, never()).eraseByPhone()
@@ -348,12 +348,12 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `the phone's unpair keeps the wallet and lets the backup import hold again`() = test {
+    fun `the phone's revoke, as on a wipe, keeps the wallet and lets the backup import hold again`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
 
-        phoneLink.remove(isErase = false)
+        phoneLink.forget()
         runCurrent()
 
         verify(walletRepo, never()).eraseByPhone()
@@ -421,20 +421,20 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
-    fun `a new pairing and an unpair each clear what a phone said for the guards`() = test {
+    fun `a new pairing and a revoke each clear what a phone said for the guards`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         pair().getOrThrow()
         verify(sink).clearPeerState()
 
-        phoneLink.remove(isErase = false)
+        phoneLink.forget()
         runCurrent()
 
         verify(sink, times(2)).clearPeerState()
     }
 
     @Test
-    fun `a clear of what a phone said that fails does not stop a new pairing or an unpair`() = test {
+    fun `a clear of what a phone said that fails does not stop a new pairing or a revoke`() = test {
         setUp()
         seedStore.seed = WalletSeed(MNEMONIC, PASSPHRASE)
         whenever { sink.clearPeerState() }.thenThrow(IllegalStateException("disk"))
@@ -442,7 +442,7 @@ class PhoneLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         pair().getOrThrow()
         assertNotNull(store.load())
 
-        phoneLink.remove(isErase = false)
+        phoneLink.forget()
         runCurrent()
 
         assertNull(store.load())

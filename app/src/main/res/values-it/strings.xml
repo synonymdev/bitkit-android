@@ -891,11 +891,7 @@
     <string name="settings__support__title_unsuccess">Impossibile inviare</string>
     <string name="settings__support__copyright">Bitkit è stato realizzato da Synonym Software, S.A. DE C.V. ©2025. Tutti i diritti riservati.</string>
     <string name="settings__support_title">Supporto</string>
-    <string name="settings__watch__erase">Dissocia e Cancella Orologio</string>
-    <string name="settings__watch__erase_confirm">Cancella</string>
     <string name="settings__watch__erase_pending">In attesa che l\'orologio cancelli il suo wallet. Un orologio che non si riconnette mai lo conserva.</string>
-    <string name="settings__watch__erase_text">L\'orologio dimenticherà questo telefono ed eliminerà il suo wallet alla prossima connessione. Un orologio che non si riconnette mai conserva il wallet, quindi sposta i tuoi fondi su un nuovo wallet se l\'orologio viene smarrito.</string>
-    <string name="settings__watch__erase_title">Cancellare l\'Orologio?</string>
     <string name="settings__watch__error_cancelled">Associazione annullata.</string>
     <string name="settings__watch__error_cancelled_watch">L\'associazione è stata annullata sull\'orologio.</string>
     <string name="settings__watch__error_different_wallet">L\'orologio contiene un wallet diverso.</string>
@@ -910,6 +906,11 @@
     <string name="settings__watch__error_unverified">Non è stato possibile verificare l\'hardware sicuro di questo orologio, quindi il tuo wallet non è stato inviato.</string>
     <string name="settings__watch__error_update">Aggiorna Bitkit sul telefono e sull\'orologio.</string>
     <string name="settings__watch__full_wallet">Questo orologio contiene il tuo wallet completo e può spenderne i fondi.</string>
+    <string name="settings__watch__install_button">Installa</string>
+    <string name="settings__watch__install_on_watch">Installa sull\'orologio</string>
+    <string name="settings__watch__install_opened">Continua sull\'orologio.</string>
+    <string name="settings__watch__install_text">{name} non ha ancora Bitkit. Installalo per pagare dal polso.</string>
+    <string name="settings__watch__install_title">Bitkit sul tuo orologio</string>
     <string name="settings__watch__key_strongbox">Chiavi dell\'orologio verificate in StrongBox.</string>
     <string name="settings__watch__key_tee">Chiavi dell\'orologio verificate nell\'hardware sicuro.</string>
     <string name="settings__watch__key_unverified">Hardware sicuro dell\'orologio non verificato.</string>
@@ -923,6 +924,8 @@
     <string name="settings__watch__pair_confirm">Associa</string>
     <string name="settings__watch__pair_connecting">Apri Bitkit sul tuo orologio.</string>
     <string name="settings__watch__pair_done">Il tuo orologio è associato.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit è sul tuo orologio. Associalo a questo telefono per usare lì il tuo wallet e mantenerne sincronizzate le impostazioni.</string>
+    <string name="settings__watch__pair_prompt_title">Associa il tuo orologio</string>
     <string name="settings__watch__pair_sending">Invio del tuo wallet all\'orologio…</string>
     <string name="settings__watch__pair_sends_wallet">Questo orologio non ha un wallet. L\'associazione gli invia la tua frase di ripristino, quindi conterrà il tuo wallet completo.</string>
     <string name="settings__watch__pair_title">Associa Orologio</string>
@@ -932,8 +935,7 @@
     <string name="settings__watch__settings_synced">Impostazioni dell\'orologio aggiornate.</string>
     <string name="settings__watch__stop_waiting">Smetti di Attendere</string>
     <string name="settings__watch__unpair">Dissocia</string>
-    <string name="settings__watch__unpair_pending">In attesa che l\'orologio venga dissociato.</string>
-    <string name="settings__watch__unpair_text">L\'orologio dimenticherà questo telefono. Il wallet resta sull\'orologio.</string>
+    <string name="settings__watch__unpair_text">L\'orologio dimenticherà questo telefono ed eliminerà il suo wallet alla prossima connessione. Un orologio che non si riconnette mai conserva il wallet, quindi sposta i tuoi fondi su un nuovo wallet se l\'orologio viene smarrito.</string>
     <string name="settings__watch__unpair_title">Dissociare l\'Orologio?</string>
     <string name="settings__widgets__nav_title">Widget</string>
     <string name="settings__widgets__showWidgets">Widget</string>

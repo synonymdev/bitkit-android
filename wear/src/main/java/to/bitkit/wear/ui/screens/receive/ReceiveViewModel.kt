@@ -173,7 +173,9 @@ class ReceiveViewModel internal constructor(
             Logger.info("Received payment '${payment.id}'", context = TAG)
             val unit = runSuspendCatching { settingsStore.data.first().displayUnit }
                 .getOrDefault(BitcoinDisplayUnit.MODERN)
-            _uiState.update { ReceiveUiState(paidAmount = bitcoinAmount(payment.amountSats.toLong(), unit)) }
+            _uiState.update {
+                ReceiveUiState(paidId = payment.id, paidAmount = bitcoinAmount(payment.amountSats.toLong(), unit))
+            }
         }
     }
 
@@ -309,6 +311,8 @@ data class ReceiveUiState(
     val expiresAtSecs: Long? = null,
     val isLoading: Boolean = false,
     val isError: Boolean = false,
+    /** The payment that paid the invoice, which its celebration is decided for once. */
+    val paidId: String? = null,
     /** What the paid invoice brought in, shown with the check. */
     val paidAmount: DisplayAmount? = null,
 )

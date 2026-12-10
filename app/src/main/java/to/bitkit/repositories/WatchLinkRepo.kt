@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -120,6 +121,9 @@ class WatchLinkRepo internal constructor(
         private val STATUS_TIMEOUT = 10.seconds
 
         private const val READ_BUFFER_BYTES = 8 * 1024
+
+        /** The Play listing of an app, completed with its application id. */
+        private const val MARKET_URI = "market://details?id="
 
         /**
          * Reads Google's attestation status list: one GET of a public file that is the same for everyone. The
@@ -229,6 +233,7 @@ class WatchLinkRepo internal constructor(
     private var session: PhonePairing? = null
     private var isEnding = false
     private var isRestartPending = false
+    private var restartNodeId: String? = null
 
     init {
         transport.attach(::onPacket)
@@ -238,6 +243,10 @@ class WatchLinkRepo internal constructor(
         scope.launch { publishOnChange({ it.openSparkSends() }) { link.publishSends(it) } }
     }
 
+    /** Emits when a watch may have connected, left or got Bitkit; ends quietly without the wearable service. */
+    val watchChanges: Flow<Unit> = transport.nodeChanges
+        .catch { Logger.warn("Failed to follow the connected watches", it, context = TAG) }
+
     /** The watches connected to this phone, with whether each has Bitkit and is reached directly. */
     suspend fun watches(): Result<List<LinkNode>> = withContext(ioDispatcher) {
         runSuspendCatching { transport.nodes() }
@@ -245,21 +254,23 @@ class WatchLinkRepo internal constructor(
     }
 
     /**
-     * Starts a pairing with the connected watch that has Bitkit and is reached directly, never through the cloud.
-     * One pairing runs at a time; its progress and its end show in [pairing]. While a cancelled one is still ending,
+     * Starts a pairing with the connected watch that has Bitkit and is reached directly, never through the cloud:
+     * the watch [nodeId] when given, as the one the prompt to pair offered, otherwise the first such watch. One
+     * pairing runs at a time; its progress and its end show in [pairing]. While a cancelled one is still ending,
      * the new one starts as soon as it has, and the cancelled one's end is not shown.
      */
-    fun startPairing(): Unit = synchronized(lock) {
+    fun startPairing(nodeId: String? = null): Unit = synchronized(lock) {
         if (job != null && !isEnding) return
         _pairing.update { WatchPairingStatus.Running(PairingState.Connecting) }
         if (job != null) {
             isRestartPending = true
+            restartNodeId = nodeId
             return
         }
         var status: WatchPairingStatus = WatchPairingStatus.Idle
         // Started only once it is noted, so a cancel always finds it, also before it found the watch.
         val pairing = scope.launch(start = CoroutineStart.LAZY) {
-            val result = runSuspendCatching { pair() }
+            val result = runSuspendCatching { pair(nodeId) }
             result.onFailure { Logger.warn("Failed to pair with the watch", it, context = TAG) }
             status = result.fold(
                 onSuccess = { WatchPairingStatus.Paired },
@@ -272,8 +283,9 @@ class WatchLinkRepo internal constructor(
         pairing.start()
     }
 
-    private suspend fun pair() = coroutineScope {
-        val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby } ?: throw WatchLinkError.NoWatch()
+    private suspend fun pair(nodeId: String?) = coroutineScope {
+        val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby && (nodeId == null || it.id == nodeId) }
+            ?: throw WatchLinkError.NoWatch()
         val pairing = synchronized(lock) {
             ensureActive()
             PhonePairing(transport, link.pairingPackets, node, PairingEnv()).also { session = it }
@@ -286,6 +298,9 @@ class WatchLinkRepo internal constructor(
         } finally {
             progress.cancel()
         }
+        // A watch once paired is not offered to pair again, also after it was unpaired.
+        runSuspendCatching { store.notePairPrompt(node.id) }
+            .onFailure { Logger.warn("Failed to note the paired watch as offered", it, context = TAG) }
     }
 
     private fun showProgress(pairing: PhonePairing, state: PairingState) = synchronized(lock) {
@@ -301,7 +316,7 @@ class WatchLinkRepo internal constructor(
             return@synchronized
         }
         isRestartPending = false
-        startPairing()
+        startPairing(restartNodeId)
     }
 
     /**
@@ -313,6 +328,39 @@ class WatchLinkRepo internal constructor(
     suspend fun confirmPairing(code: String, isAuthenticated: Boolean) {
         val isChecked = isAuthenticated && isPinSet()
         synchronized(lock) { if (!isEnding) session?.confirm(code, isChecked) }
+    }
+
+    /**
+     * The connected watch to offer to pair: one with Bitkit, reached directly, while no watch is paired or being
+     * removed, that was neither offered before ([notePairPrompt]) nor paired with this phone. Null otherwise, also
+     * when the watches cannot be listed.
+     */
+    suspend fun watchToOfferPairing(): LinkNode? = withContext(ioDispatcher) {
+        runSuspendCatching {
+            if (store.load() != null) return@runSuspendCatching null
+            val offered = store.pairPromptNodeIds()
+            transport.nodes().firstOrNull { it.hasApp && it.isNearby && it.id !in offered }
+        }.onFailure { Logger.warn("Failed to look for a watch to pair", it, context = TAG) }.getOrNull()
+    }
+
+    /** Notes that the watch [nodeId] was offered to pair, so [watchToOfferPairing] never offers it again. */
+    suspend fun notePairPrompt(nodeId: String) = withContext(ioDispatcher) { store.notePairPrompt(nodeId) }
+
+    /** Forgets the watches offered to pair, so a wiped phone offers them again with its next wallet. */
+    suspend fun clearPairPrompts(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { store.clearPairPrompts() }
+    }
+
+    /** The first connected watch that has no Bitkit, or null, also when the watches cannot be listed. */
+    suspend fun watchWithoutApp(): LinkNode? = watches().getOrNull()?.firstOrNull { !it.hasApp }
+
+    /**
+     * Opens Bitkit's Play listing on the watch [nodeId] (`market://details?id=<application id>`), which the watch
+     * build shares with the phone's.
+     */
+    suspend fun installOnWatch(nodeId: String): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { transport.open(nodeId, "$MARKET_URI$appId") }
+            .onFailure { Logger.warn("Failed to open the Play listing on the watch", it, context = TAG) }
     }
 
     /**
@@ -333,11 +381,11 @@ class WatchLinkRepo internal constructor(
     private suspend fun isPinSet(): Boolean = settingsStore.data.first().isPinEnabled
 
     /**
-     * Asks the watch to forget this phone, and with [isErase] to delete its wallet. The watch stays listed, marked,
-     * until it acknowledges: an erase is best effort, since a watch that never reconnects never reads it.
+     * The user's unpair: asks the watch to forget this phone and to delete its wallet. The watch stays listed,
+     * marked, until it acknowledges: the erase is best effort, since a watch that never reconnects never reads it.
      */
-    suspend fun remove(isErase: Boolean): Result<Unit> = withContext(ioDispatcher) {
-        runSuspendCatching { link.remove(isErase) }
+    suspend fun unpair(): Result<Unit> = withContext(ioDispatcher) {
+        runSuspendCatching { link.remove() }
             .onFailure { Logger.warn("Failed to remove the watch", it, context = TAG) }
     }
 
