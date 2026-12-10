@@ -217,6 +217,9 @@ class PublicPaykitRepo @Inject constructor(
     private val publishMutex = Mutex()
     private val lastAcknowledgedPublication = AtomicReference<EndpointPublication?>(null)
     private val invoiceMutex = Mutex()
+    /** Set while the published invoice is a cached one whose Spark replacement failed, so publication retries. */
+    @Volatile
+    private var isSparkReplacementPending = false
 
     private class EndpointPublication(
         val signIn: PubkySignIn,
@@ -527,6 +530,7 @@ class PublicPaykitRepo @Inject constructor(
                         if (isOnchainPaymentOptionEnabled(it)) !addressMatches else publishedOnchain != null
                     it.copy(
                         publicPaykitCleanupPending = it.publicPaykitBolt11 != publishedInvoice ||
+                            (publishedInvoice.isNotEmpty() && isSparkReplacementPending) ||
                             usdtPending || onchainPending,
                     )
                 } else {
@@ -633,14 +637,18 @@ class PublicPaykitRepo @Inject constructor(
                     rawPayload = serializePayload(cachedBolt11),
                 )
                 if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
+                    isSparkReplacementPending = false
                     return cachedEndpoint
                 }
             }
         }
 
         // A failed Spark replacement keeps the cached invoice, so the other endpoints still publish
-        return runSuspendCatching { createPublicBolt11Endpoint() }.getOrElse {
+        return runSuspendCatching { createPublicBolt11Endpoint() }.onSuccess {
+            isSparkReplacementPending = false
+        }.getOrElse {
             if (cachedEndpoint == null) throw it
+            isSparkReplacementPending = true
             Logger.warn(
                 "Kept the cached public invoice after its Spark replacement failed",
                 it,

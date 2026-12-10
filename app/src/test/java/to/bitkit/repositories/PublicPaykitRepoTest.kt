@@ -837,6 +837,7 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         verifyBlocking(paykitSdkService) { syncPublicEndpointsWithEpoch(captor.capture(), any(), anyOrNull()) }
         assertEquals("lnbc1node", captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
         assertEquals("lnbc1node", settingsFlow.value.publicPaykitBolt11)
+        assertTrue(settingsFlow.value.publicPaykitCleanupPending, "The Spark replacement is retried")
     }
 
     @Test
