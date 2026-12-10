@@ -2394,7 +2394,7 @@ class BlocktankService(
         filter: CJitStateEnum? = null,
     ): List<IcJitEntry> {
         return ServiceQueue.CORE.background {
-            getCjitEntries(entryIds = entryIds, filter = filter, refresh = false)
+            getCjitEntries(entryIds = entryIds, filter = filter)
         }
     }
 
@@ -2404,7 +2404,7 @@ class BlocktankService(
         filter: BtOrderState2? = null,
     ): List<IBtOrder> {
         return ServiceQueue.CORE.background {
-            getOrders(orderIds = orderIds, filter = filter, refresh = false)
+            getOrders(orderIds = orderIds, filter = filter)
         }
     }
 
