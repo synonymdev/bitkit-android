@@ -62,10 +62,10 @@ class SendAmountBackTest {
         }
         composeRule.runOnUiThread { nav.navigate("amount") }
         composeRule.waitForIdle()
-        val amountId = nav.currentBackStackEntry!!.id
+        val amount = nav.currentBackStackEntry!!
         var popped = false
         val job = CoroutineScope(Dispatchers.Main).launch {
-            nav.awaitPopped(amountId)
+            nav.awaitPopped(amount)
             popped = true
         }
 

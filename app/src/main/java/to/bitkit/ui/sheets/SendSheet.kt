@@ -30,6 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -193,9 +194,12 @@ internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipi
 
 internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
 
-/** Suspends until the entry [entryId] leaves the back stack, the moment a pop commits. */
-internal suspend fun NavController.awaitPopped(entryId: String) {
-    currentBackStack.first { stack -> stack.none { it.id == entryId } }
+/** Suspends until [entry] leaves the back stack, the moment a pop commits. */
+internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
+    val route = checkNotNull(entry.destination.route)
+    currentBackStackEntryFlow.first {
+        runCatching { getBackStackEntry(route) }.getOrNull()?.id != entry.id
+    }
 }
 
 /**
@@ -589,7 +593,7 @@ fun SendSheet(
                 composableWithDefaultTransitions<SendRoute.Amount> { entry ->
                     // Any Back pops Amount, a predictive gesture included, and keeps the navigation preview.
                     LaunchedEffect(entry.id) {
-                        navController.awaitPopped(entry.id)
+                        navController.awaitPopped(entry)
                         appViewModel.onAmountLeft()
                     }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
