@@ -12,10 +12,12 @@ import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.cardemulation.CardEmulation
 import android.nfc.tech.Ndef
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.activity.compose.LocalActivity
+import androidx.annotation.RequiresApi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -259,7 +261,8 @@ private fun readPaymentText(tag: Tag): String? {
  * Offers [uri] to NFC readers while the calling screen is resumed, through [NdefTagService].
  * The NDEF tag AID is registered for the service only meanwhile, and the service is made the
  * preferred one, so Bitkit does not answer readers elsewhere and another app with the same AID
- * does not answer instead.
+ * does not answer instead. Meanwhile this phone also stops looking for tags where Android allows it
+ * ([stopPollingWhileOffering]), so a reader it touches reads the tag instead of being read.
  */
 @Composable
 fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
@@ -271,13 +274,20 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
         val cardEmulation = cardEmulation(activity)
         if (uri.isNullOrBlank() || cardEmulation == null) return@DisposableEffect onDispose {}
         val service = ComponentName(activity, NdefTagService::class.java)
+        val adapter = NfcAdapter.getDefaultAdapter(activity)
 
         var token: Long? = null
+        var isPollingStopped = false
 
         fun start() {
             val published = NfcTagEmitter.publish(uri)
             token = published
-            if (registerTagService(cardEmulation, activity, service)) return
+            if (registerTagService(cardEmulation, activity, service)) {
+                if (adapter != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    isPollingStopped = stopPollingWhileOffering(adapter, activity)
+                }
+                return
+            }
             // Without the AID no reader reaches the service, so Receive must not say it can be tapped.
             token = null
             NfcTagEmitter.clear(published)
@@ -285,6 +295,10 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
         }
 
         fun stop() {
+            if (isPollingStopped && adapter != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                resumePolling(adapter, activity)
+            }
+            isPollingStopped = false
             val published = token ?: return
             token = null
             // Another screen may have published since; it then owns the service registration too.
@@ -326,6 +340,30 @@ internal fun registerTagService(cardEmulation: CardEmulation, activity: Activity
     }.onFailure { Logger.warn("Failed to register NFC tag service", it, context = TAG) }
         .onSuccess { if (!it) Logger.warn("NFC tag service registration was refused", context = TAG) }
         .getOrDefault(false)
+
+/**
+ * Stops [activity]'s polling for tags while it offers one, and keeps its card emulation listening. Two phones, or a
+ * phone and a watch, that touch both poll by default, and the phone keeps winning: it reads the other device, which
+ * then never reads this tag. A reader that cannot switch to reader mode itself, as the watch's app in the background,
+ * needs this. Android holds it only while [activity] is in front. Returns whether polling stopped; a call that fails,
+ * as while reader mode is on, is undone.
+ */
+@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+internal fun stopPollingWhileOffering(adapter: NfcAdapter, activity: Activity): Boolean =
+    runCatching {
+        adapter.setDiscoveryTechnology(activity, NfcAdapter.FLAG_READER_DISABLE, NfcAdapter.FLAG_LISTEN_KEEP)
+    }.onFailure {
+        Logger.warn("Failed to stop NFC polling while offering a tag", it, context = TAG)
+        // Android keeps the setting even when the call fails, as with reader mode on, and it would block reader mode.
+        resumePolling(adapter, activity)
+    }.isSuccess
+
+/** Gives [activity] its default polling and listening back, after [stopPollingWhileOffering]. */
+@RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+internal fun resumePolling(adapter: NfcAdapter, activity: Activity) {
+    runCatching { adapter.resetDiscoveryTechnology(activity) }
+        .onFailure { Logger.warn("Failed to resume NFC polling", it, context = TAG) }
+}
 
 private fun cardEmulation(activity: Activity): CardEmulation? {
     if (!activity.supportsNfcCardEmulation()) return null

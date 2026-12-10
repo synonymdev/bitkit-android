@@ -2,10 +2,12 @@ package to.bitkit.ui.shared.effects
 
 import android.app.Activity
 import android.content.ComponentName
+import android.nfc.NfcAdapter
 import android.nfc.cardemulation.CardEmulation
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -43,6 +45,26 @@ class NfcTagServiceRegistrationTest {
 
         assertFalse(registerTagService(cardEmulation, activity, service))
         verify(cardEmulation, never()).setPreferredService(anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `offering a tag stops polling and keeps listening`() {
+        val adapter = mock<NfcAdapter>()
+
+        assertTrue(stopPollingWhileOffering(adapter, activity))
+        verify(adapter).setDiscoveryTechnology(activity, NfcAdapter.FLAG_READER_DISABLE, NfcAdapter.FLAG_LISTEN_KEEP)
+
+        resumePolling(adapter, activity)
+        verify(adapter).resetDiscoveryTechnology(activity)
+    }
+
+    @Test
+    fun `polling that cannot be stopped is reported and undone`() {
+        val adapter = mock<NfcAdapter>()
+        doThrow(IllegalStateException()).whenever(adapter).setDiscoveryTechnology(any(), any(), any())
+
+        assertFalse(stopPollingWhileOffering(adapter, activity))
+        verify(adapter).resetDiscoveryTechnology(activity)
     }
 
     @Test
