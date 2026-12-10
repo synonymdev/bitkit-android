@@ -2376,10 +2376,9 @@ class BlocktankService(
         repeat(8) {
             when (val current = cause) {
                 is BlocktankException.DataException -> {
-                    val prefix = "Failed to fetch info from Blocktank: Blocktank error: " +
-                        "Failed to get info: Client error: "
-                    return current.errorDetails.startsWith(prefix + "Request failed with status 502 Bad Gateway:") ||
-                        current.errorDetails.startsWith(prefix + "Request failed (502 Bad Gateway):")
+                    return current.errorDetails.startsWith(
+                        "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway:"
+                    )
                 }
                 is AppError -> cause = current.cause ?: return false
                 else -> return false

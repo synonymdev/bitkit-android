@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RemoveCircleOutline
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.synonym.bitkitcore.ILspNode
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -425,21 +422,7 @@ private fun PeerCard(
             .padding(16.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                BodyMSB(text = peer.alias())
-                if (peer.lspNode != null) {
-                    Icon(
-                        imageVector = Icons.Filled.VerifiedUser,
-                        contentDescription = null,
-                        tint = Colors.White32,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+            BodyMSB(text = peer.alias())
             CaptionB(
                 text = peer.peerDetails.nodeId.ellipsisMiddle(24),
                 color = Colors.White64,
@@ -475,15 +458,7 @@ private fun ChannelDetailRow(
 }
 
 private fun previewPeers() = persistentListOf(
-    NodePeer(
-        peerDetails = previewPeer,
-        lspNode = ILspNode(
-            alias = "Blocktank-LND1",
-            pubkey = previewPeer.nodeId,
-            connectionStrings = listOf(),
-            readonly = null,
-        ),
-    ),
+    NodePeer(peerDetails = previewPeer),
     NodePeer(
         peerDetails = PeerDetails(
             nodeId = "0448a2b7c2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
@@ -491,7 +466,6 @@ private fun previewPeers() = persistentListOf(
             isConnected = true,
             isPersisted = false,
         ),
-        lspNode = null,
     ),
 )
 

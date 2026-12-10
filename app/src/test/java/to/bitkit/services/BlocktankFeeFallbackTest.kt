@@ -54,27 +54,8 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
     fun `Blocktank info HTML 502 uses the cached schedule`() = test {
         val error = AppError(
             BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed with status 502 Bad Gateway: <html>Bad Gateway</html>"
-            )
-        )
-        doThrow(error).whenever(service).info(true)
-        doReturn(infoWithRates()).whenever(service).info(false)
-
-        assertEquals(rates, service.getFees().getOrThrow())
-
-        inOrder(service) {
-            verify(service).info(true)
-            verify(service).info(false)
-        }
-    }
-
-    @Test
-    fun `Blocktank info JSON 502 uses the cached schedule`() = test {
-        val error = AppError(
-            BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed (502 Bad Gateway): gateway unavailable"
+                "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: " +
+                    "<html>Bad Gateway</html>"
             )
         )
         doThrow(error).whenever(service).info(true)
@@ -110,7 +91,7 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
 
     @Test
     fun `other typed data errors and unrelated 502 text do not use cached rates`() = test {
-        val prefix = "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: Client error: "
+        val prefix = "Failed to fetch info from Blocktank: "
         val errors = listOf(
             AppError(BlocktankException.DataException(prefix + "Response parsing failed: 502")),
             AppError(
@@ -175,8 +156,7 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
 
     private fun badGateway() = AppError(
         BlocktankException.DataException(
-            "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                "Client error: Request failed with status 502 Bad Gateway: gateway unavailable"
+            "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: gateway unavailable"
         )
     )
 
