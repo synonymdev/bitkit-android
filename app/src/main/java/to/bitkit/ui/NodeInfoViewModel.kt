@@ -17,9 +17,7 @@ import kotlinx.coroutines.launch
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.PeerDetails
 import to.bitkit.R
-import to.bitkit.models.NodePeer
 import to.bitkit.models.Toast
-import to.bitkit.models.alias
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import javax.inject.Inject
@@ -35,8 +33,8 @@ class NodeInfoViewModel @Inject constructor(
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), persistentListOf())
 
-    val peers: StateFlow<ImmutableList<NodePeer>> = lightningRepo.lightningState
-        .map { state -> state.peers.map { NodePeer(peerDetails = it) }.sortedBy { it.alias() }.toImmutableList() }
+    val peers: StateFlow<ImmutableList<PeerDetails>> = lightningRepo.lightningState
+        .map { state -> state.peers.sortedBy { it.nodeId }.toImmutableList() }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), persistentListOf())
 

@@ -48,8 +48,6 @@ import to.bitkit.ext.formatToString
 import to.bitkit.ext.of
 import to.bitkit.ext.uri
 import to.bitkit.models.NodeLifecycleState
-import to.bitkit.models.NodePeer
-import to.bitkit.models.alias
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.msatFloorOf
 import to.bitkit.repositories.LightningState
@@ -108,7 +106,7 @@ private fun Content(
     lightningState: LightningState,
     lightningBalances: ImmutableList<LightningBalance> = persistentListOf(),
     isRefreshing: Boolean = false,
-    peers: ImmutableList<NodePeer> = persistentListOf(),
+    peers: ImmutableList<PeerDetails> = persistentListOf(),
     onBack: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onDisconnectPeer: (PeerDetails) -> Unit = {},
@@ -388,7 +386,7 @@ private fun ChannelsSection(
 
 @Composable
 private fun PeersSection(
-    peers: ImmutableList<NodePeer>,
+    peers: ImmutableList<PeerDetails>,
     onDisconnectPeer: (PeerDetails) -> Unit = {},
     onCopy: (String) -> Unit = {},
 ) {
@@ -408,11 +406,11 @@ private fun PeersSection(
 
 @Composable
 private fun PeerCard(
-    peer: NodePeer,
+    peer: PeerDetails,
     onCopy: (String) -> Unit,
     onDisconnectPeer: (PeerDetails) -> Unit,
 ) {
-    val uri = peer.peerDetails.uri
+    val uri = peer.uri
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -422,14 +420,14 @@ private fun PeerCard(
             .padding(16.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            BodyMSB(text = peer.alias())
+            BodyMSB(text = peer.nodeId.ellipsisMiddle(16))
             CaptionB(
-                text = peer.peerDetails.nodeId.ellipsisMiddle(24),
+                text = peer.nodeId.ellipsisMiddle(24),
                 color = Colors.White64,
                 maxLines = 1,
             )
         }
-        IconButton(onClick = rememberDebouncedClick { onDisconnectPeer(peer.peerDetails) }) {
+        IconButton(onClick = rememberDebouncedClick { onDisconnectPeer(peer) }) {
             Icon(
                 imageVector = Icons.Default.RemoveCircleOutline,
                 contentDescription = stringResource(R.string.common__close),
@@ -458,14 +456,12 @@ private fun ChannelDetailRow(
 }
 
 private fun previewPeers() = persistentListOf(
-    NodePeer(peerDetails = previewPeer),
-    NodePeer(
-        peerDetails = PeerDetails(
-            nodeId = "0448a2b7c2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
-            address = "192.168.1.1:9735",
-            isConnected = true,
-            isPersisted = false,
-        ),
+    previewPeer,
+    PeerDetails(
+        nodeId = "0448a2b7c2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
+        address = "192.168.1.1:9735",
+        isConnected = true,
+        isPersisted = false,
     ),
 )
 
