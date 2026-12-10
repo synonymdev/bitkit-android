@@ -67,6 +67,7 @@ import to.bitkit.models.KnownDevice
 import to.bitkit.models.TransportType
 import to.bitkit.models.WalletScope
 import to.bitkit.models.isBlePath
+import to.bitkit.models.jadeFundingWalletId
 import to.bitkit.models.safe
 import to.bitkit.models.toAccountType
 import to.bitkit.models.toAddressType
@@ -1125,9 +1126,15 @@ class HwWalletRepo @Inject constructor(
                     .takeIf { keepBackupData }
                 // Nothing has been deleted yet, so failing here costs nothing and keeps the choice with
                 // the user: retry, or remove the wallet without keeping its data.
+                // A Jade paired before its id came from its native segwit account alone is kept under that
+                // id instead, the one a QR export can reach: it holds no other account to rebuild this id.
+                val keptWalletId = targets.firstNotNullOfOrNull {
+                    runCatching { jadeFundingWalletId(it.xpubs, it.vendor) }.getOrNull()
+                } ?: walletId
                 val keptTagMetadata = when {
                     keepBackupData -> activityRepo.getTagMetadataForWallet(walletId)
                         .getOrElse { throw HwBackupDataUnreadableError(it) }
+                        .map { it.copy(walletId = keptWalletId) }
                     else -> emptyList()
                 }
                 activeWatchers.toList()
@@ -1152,7 +1159,7 @@ class HwWalletRepo @Inject constructor(
                 // store never publishes a device list still holding this wallet. A separate write would,
                 // and a reconcile reading it restarts the watcher of the wallet being removed.
                 val failures = targets.mapNotNull { device ->
-                    val pendingName = PendingNameUpdate(walletId, keptName)
+                    val pendingName = PendingNameUpdate(keptWalletId, keptName)
                     when (device.vendor) {
                         HwWalletVendor.TREZOR -> trezorRepo.forgetDevice(
                             device.id,
@@ -1165,6 +1172,11 @@ class HwWalletRepo @Inject constructor(
                             pendingName = pendingName,
                         )
                     }.exceptionOrNull()
+                }
+                if (keptWalletId != walletId) {
+                    // A name still pending under the older id would come back on a wired re-add, or stay
+                    // in backups, after the user chose what to keep.
+                    hwWalletStore.setPendingName(walletId, name = null)
                 }
                 val remaining = hwWalletStore.loadKnownDevices()
                 failures.firstOrNull()?.let { throw it }

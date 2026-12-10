@@ -120,11 +120,22 @@ private fun hardwareWalletIdCandidates(
     derive: (Map<String, String>) -> String?,
 ): List<String> {
     val fromAll = xpubs.takeIf { it.isNotEmpty() }?.let(derive)
-    val fromFunding = xpubs[FUNDING_KEY]
-        ?.takeIf { vendor == HwWalletVendor.BLOCKSTREAM }
-        ?.let { derive(mapOf(FUNDING_KEY to it)) }
+    val fromFunding = jadeFundingWalletId(xpubs, vendor, derive)
     return listOfNotNull(fromFunding, fromAll).filter { it.isNotBlank() }.distinct()
 }
+
+/**
+ * The id a Jade of [xpubs] is added under today, from its native segwit account alone; null for other
+ * vendors or without that account. Kept data is stored under it so either way of adding finds it.
+ */
+internal fun jadeFundingWalletId(
+    xpubs: Map<String, String>,
+    vendor: HwWalletVendor,
+    derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, vendor) },
+): String? = xpubs[FUNDING_KEY]
+    ?.takeIf { vendor == HwWalletVendor.BLOCKSTREAM }
+    ?.let { derive(mapOf(FUNDING_KEY to it)) }
+    ?.takeIf { it.isNotBlank() }
 
 private val FUNDING_KEY = HwFundingAddressType.DEFAULT.settingsKey
 

@@ -178,6 +178,31 @@ class KnownDeviceTest {
     }
 
     @Test
+    fun `a removed jade's kept data is found again by a qr re-add`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val paired = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr")
+        val keptUnder = jadeFundingWalletId(paired, HwWalletVendor.BLOCKSTREAM, derive)
+
+        val walletId = emptyList<KnownDevice>().findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            keptWalletIds = setOfNotNull(keptUnder),
+            derive = derive,
+        )
+
+        assertEquals("jade:zpub", keptUnder)
+        assertEquals(keptUnder, walletId)
+    }
+
+    @Test
+    fun `only a jade keeps its data under its native segwit account`() {
+        val xpubs = mapOf("nativeSegwit" to "zpub")
+
+        assertNull(jadeFundingWalletId(xpubs, HwWalletVendor.TREZOR) { "trezor:x" })
+    }
+
+    @Test
     fun `a qr export sharing only a secondary key with a paired jade gets its own wallet`() {
         val paired = jade(
             id = "jade:serial:aabbcc",
