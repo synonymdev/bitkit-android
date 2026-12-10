@@ -3,7 +3,6 @@ package to.bitkit.wearlink
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -219,19 +218,23 @@ class LinkEndpointsTest {
     }
 
     @Test
-    fun `an erase cancelled before it is stored for the watch leaves the watch paired and unmarked`() = runTest {
+    fun `an erase whose caller is cancelled during the write stays marked and still reaches the watch`() = runTest {
         val harness = paired()
-        harness.network.stateWriteGate = CompletableDeferred()
+        val gate = CompletableDeferred<Unit>()
+        harness.network.stateWriteGate = gate
 
         val removal = launch { harness.phoneLink.remove() }
         runCurrent()
+        removal.cancel()
+        runCurrent()
         assertEquals(Removal.Erase, assertNotNull(harness.phoneStore.load()).removal)
-        removal.cancelAndJoin()
+
+        gate.complete(Unit)
+        removal.join()
         runCurrent()
 
-        assertNull(assertNotNull(harness.phoneStore.load()).removal)
-        assertNotNull(harness.watchStore.load())
-        assertEquals(0, harness.erases)
+        assertEquals(1, harness.erases)
+        assertNull(harness.phoneStore.load())
     }
 
     @Test

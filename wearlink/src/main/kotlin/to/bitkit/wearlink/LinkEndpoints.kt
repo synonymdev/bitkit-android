@@ -90,16 +90,10 @@ abstract class LinkEndpoint internal constructor(
      * Seals [body] as the document [name] and publishes it both ways: stored, so it arrives after a reconnect, and
      * sent at once, which fails silently when the peer is away. Returns the counter it went out under.
      */
-    protected suspend fun publish(
-        record: LinkRecord,
-        name: String,
-        body: ByteArray,
-        onStore: () -> Unit = {},
-    ): Long {
+    protected suspend fun publish(record: LinkRecord, name: String, body: ByteArray): Long {
         val path = LinkPaths.state(record.pairingId, name)
         val sealed = channel(record.pairingId).seal(path, body)
         transport.putState(path, sealed.envelope)
-        onStore()
         runSuspendCatching { transport.send(record.peerNodeId, path, sealed.envelope) }
         return sealed.counter
     }
@@ -205,21 +199,19 @@ class PhoneLink(
      * Asks the watch to forget the phone and to delete its wallet: the phone's only removal that waits for the
      * watch. The record stays, marked, until the watch acknowledges or [forget] drops it: an erase is best effort,
      * since a watch that never reconnects never reads it. An erase that could not be stored for the watch is
-     * unmarked again and fails, also when it is cancelled first, so the phone never waits for a watch that was told
-     * nothing. One cancelled once stored stays marked, as the watch reads it.
+     * unmarked again and fails, so the phone never waits for a watch that was told nothing. The write runs to its end
+     * even when the caller is cancelled: the Data Layer finishes a write it started anyway, so only its result tells
+     * whether the watch was told.
      */
     suspend fun remove(): Unit = locked {
         val record = store.load() ?: throw LinkError.NotPaired()
         store.update { if (it?.pairingId == record.pairingId) it.copy(removal = Removal.Erase) else it }
         val erase = encode(ControlDoc(ControlDoc.State.Erase))
-        var isStored = false
-        // Catches a cancellation too, to undo the mark before it is thrown on.
-        runCatching { publish(record, LinkPaths.CONTROL, erase, onStore = { isStored = true }) }.onFailure { error ->
-            if (!isStored) {
-                withContext(NonCancellable) {
-                    store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
-                }
-            }
+        val published = runSuspendCatching {
+            withContext(NonCancellable) { publish(record, LinkPaths.CONTROL, erase) }
+        }
+        published.onFailure { error ->
+            store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
             throw error
         }
     }
