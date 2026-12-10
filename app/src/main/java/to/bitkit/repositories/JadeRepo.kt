@@ -52,6 +52,7 @@ import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isBlePath
 import to.bitkit.models.isReplacedBy
+import to.bitkit.models.legacyJadeWalletId
 import to.bitkit.models.matches
 import to.bitkit.models.toJadeNetwork
 import to.bitkit.models.walletKey
@@ -873,14 +874,16 @@ class JadeRepo @Inject constructor(
         val xpubs = previous?.xpubs.orEmpty() + fetchedXpubs
         val identityKey = walletKey(xpubs, id)
         val named = previous ?: knownDevices.firstOrNull { it.walletKey == identityKey }
+        val keptWalletIds = keptWalletIds()
         val resolvedWalletId = previous?.walletId?.takeIf { it.isNotBlank() }
             ?: knownDevices.findHardwareWalletId(
                 xpubs,
                 fallback = id,
                 vendor = HwWalletVendor.BLOCKSTREAM,
-                keptWalletIds = keptWalletIds(),
+                keptWalletIds = keptWalletIds,
             )
-        val pendingName = pendingNameFor(resolvedWalletId)
+        val legacyWalletId = legacyJadeWalletId(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
+        val pendingName = pendingNameFor(resolvedWalletId) ?: legacyWalletId?.let { pendingNameFor(it) }
         val known = KnownDevice(
             id = id,
             name = device.name,
@@ -908,6 +911,10 @@ class JadeRepo @Inject constructor(
             pendingName = pendingName?.let { PendingNameUpdate(resolvedWalletId, name = null) },
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+        if (legacyWalletId != null) {
+            runSuspendCatching { hwWalletStore.setPendingName(legacyWalletId, name = null) }
+            preActivityMetadataRepo.moveWalletMetadata(fromWalletId = legacyWalletId, toWalletId = resolvedWalletId)
+        }
         known
     }
 

@@ -160,6 +160,16 @@ class PreActivityMetadataRepo @Inject constructor(
         }
     }
 
+    /** Moves a wallet's tag metadata to another wallet id, such as data kept under a wallet's older id. */
+    suspend fun moveWalletMetadata(fromWalletId: String, toWalletId: String): Result<Unit> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                if (coreService.activity.movePreActivityMetadata(fromWalletId, toWalletId)) notifyChanged()
+            }.onFailure { e ->
+                Logger.error("moveWalletMetadata error", e, context = TAG)
+            }
+        }
+
     suspend fun deletePreActivityMetadata(paymentId: String): Result<Unit> = withContext(ioDispatcher) {
         return@withContext runCatching {
             coreService.activity.deletePreActivityMetadata(paymentId)

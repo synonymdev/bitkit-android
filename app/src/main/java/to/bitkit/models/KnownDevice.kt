@@ -109,6 +109,20 @@ internal fun List<KnownDevice>.findHardwareWalletId(
 }
 
 /**
+ * The all-accounts id of a Jade with [xpubs] when data is still kept under it ([keptWalletIds]) and the wallet now
+ * has another [walletId]. A Jade first added by QR code gets its native segwit id, so a name or tags an older version
+ * kept under the all-accounts id can be moved over only once a wired connect reads every account.
+ */
+internal fun legacyJadeWalletId(
+    xpubs: Map<String, String>,
+    walletId: String,
+    keptWalletIds: Set<String>,
+    derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, HwWalletVendor.BLOCKSTREAM) },
+): String? = xpubs.takeIf { it.isNotEmpty() }
+    ?.let(derive)
+    ?.takeIf { it.isNotBlank() && it != walletId && it in keptWalletIds }
+
+/**
  * Derived ids for [xpubs], preferred first. A Jade's identity is its native segwit account: a QR export
  * holds only that account while a wired connect reads them all, so both must reach the same id. Before
  * that, a wired Jade's id came from all its accounts; that id stays a candidate so data kept under it

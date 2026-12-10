@@ -178,6 +178,28 @@ class KnownDeviceTest {
     }
 
     @Test
+    fun `a wired connect after a qr add finds data kept under the older all-accounts id`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val wiredXpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr")
+        val kept = setOf("jade:xpubTr+zpub")
+        val qrAdded = listOf(jade(id = "jade:qr:e3ebcc79", transportType = TransportType.QR, walletId = "jade:zpub"))
+
+        val walletId = qrAdded.findHardwareWalletId(
+            xpubs = wiredXpubs,
+            fallback = "jade:serial:aabbcc",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            keptWalletIds = kept,
+            derive = derive,
+        )
+        val legacy = legacyJadeWalletId(wiredXpubs, walletId = walletId, keptWalletIds = kept, derive = derive)
+        val noneKept = legacyJadeWalletId(wiredXpubs, walletId = walletId, keptWalletIds = emptySet(), derive = derive)
+
+        assertEquals("jade:zpub", walletId)
+        assertEquals("jade:xpubTr+zpub", legacy)
+        assertNull(noneKept)
+    }
+
+    @Test
     fun `a removed jade's kept data is found again by a qr re-add`() {
         val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
         val paired = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr")

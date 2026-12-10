@@ -853,6 +853,27 @@ class ActivityService(
         PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
     }
 
+    /**
+     * Moves every pre-activity metadata row of [fromWalletId] onto [toWalletId] in one Core-queue step; a row the
+     * target already holds for the same payment gets the moved tags added. Returns whether any row moved.
+     */
+    suspend fun movePreActivityMetadata(fromWalletId: String, toWalletId: String): Boolean =
+        ServiceQueue.CORE.background {
+            val all = com.synonym.bitkitcore.getAllPreActivityMetadata()
+            val moving = all.filter { it.walletId == fromWalletId }
+            if (fromWalletId == toWalletId || moving.isEmpty()) return@background false
+            val target = all.filter { it.walletId == toWalletId }.associateBy { it.paymentId }
+            val moved = moving.map { row ->
+                target[row.paymentId]?.let { own -> own.copy(tags = (own.tags + row.tags).distinct()) }
+                    ?: row.copy(walletId = toWalletId)
+            }
+            com.synonym.bitkitcore.upsertPreActivityMetadata(moved)
+            moving.forEach {
+                com.synonym.bitkitcore.deletePreActivityMetadata(walletId = fromWalletId, paymentId = it.paymentId)
+            }
+            true
+        }
+
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.addPreActivityMetadata(preActivityMetadata = preActivityMetadata)
     }
