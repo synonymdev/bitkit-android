@@ -28,6 +28,13 @@ private val WearColorScheme = ColorScheme(
     onErrorContainer = Colors.White,
 )
 
+/** The app's colours with the phone's spending purple as the primary, for what sends and receives. */
+private val SpendingColorScheme = WearColorScheme.copy(
+    primary = Colors.Purple,
+    primaryDim = Colors.Purple,
+    primaryContainer = Colors.Purple,
+)
+
 @Composable
 fun BitkitWearTheme(content: @Composable () -> Unit) {
     MaterialTheme(
@@ -36,4 +43,13 @@ fun BitkitWearTheme(content: @Composable () -> Unit) {
         motionScheme = MotionScheme.expressive(),
         content = content,
     )
+}
+
+/**
+ * The send and receive screens: the phone's spending purple in place of Brand orange on their buttons, rings and
+ * status icons, as the watch sends and receives from the spending balance only, which the phone shows in purple.
+ */
+@Composable
+fun SpendingTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = SpendingColorScheme, content = content)
 }

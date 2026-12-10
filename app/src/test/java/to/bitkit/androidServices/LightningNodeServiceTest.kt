@@ -62,8 +62,10 @@ import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import kotlin.test.assertEquals
@@ -84,6 +86,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
     @get:Rule(order = 1)
     var hiltRule = HiltAndroidRule(this)
+
+    @BindValue
+    val nodeServiceFgState = NodeServiceFgState()
 
     @BindValue
     val firebaseMessaging = mock<FirebaseMessaging>()
@@ -127,6 +132,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
                     anyOrNull(),
                     anyOrNull(),
                     any(),
+                    any(),
+                    anyOrNull(),
                 )
             } doAnswer {
                 capturedHandler = it.getArgument(5) as? NodeEventHandler
@@ -197,6 +204,60 @@ class LightningNodeServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `start action starts the node again after the stop action`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(LightningNodeService.ACTION_STOP_SERVICE_AND_APP), 0, STOP_START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
+    @Config(sdk = [35])
+    fun `start action starts the node again after the foreground service timeout`() = test {
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onTimeout(TIMEOUT_START_ID, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
+    fun `start action starts the node again after its start yielded to a stop`() = test {
+        lightningRepo.stub {
+            on {
+                start(
+                    any(),
+                    anyOrNull(),
+                    any(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    anyOrNull(),
+                    any(),
+                    any(),
+                    anyOrNull(),
+                )
+            } doAnswer { Result.failure(NodeStartYieldedToStopError(null)) }
+        }
+        val service = createService()
+        service.onStartCommand(serviceIntent(), 0, START_ID)
+        testScheduler.advanceUntilIdle()
+        service.onStartCommand(serviceIntent(), 0, START_ID + 1)
+        testScheduler.advanceUntilIdle()
+
+        verifyLightningStart(count = 2)
+    }
+
+    @Test
     fun `null intent stops service without starting node`() = test {
         val service = createService()
         val result = service.onStartCommand(null, 0, START_ID)
@@ -235,7 +296,11 @@ class LightningNodeServiceTest : BaseUnitTest() {
     @Test
     fun `stop action stops service before node stop completes`() = test {
         val stopResult = CompletableDeferred<Result<Unit>>()
-        whenever { lightningRepo.stop() }.doSuspendableAnswer { stopResult.await() }
+        var wasRunningAtStop: Boolean? = null
+        whenever { lightningRepo.stop() }.doSuspendableAnswer {
+            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
+            stopResult.await()
+        }
 
         val service = startService()
         testScheduler.advanceUntilIdle()
@@ -254,13 +319,20 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         stopResult.complete(Result.success(Unit))
         testScheduler.advanceUntilIdle()
+
+        // A wallet start that still saw the service running must see this stop counted after its own reading.
+        assertEquals(false, wasRunningAtStop)
     }
 
     @Test
     @Config(sdk = [35])
     fun `foreground service timeout stops service before node stop completes`() = test {
         val stopResult = CompletableDeferred<Result<Unit>>()
-        whenever { lightningRepo.stop() }.doSuspendableAnswer { stopResult.await() }
+        var wasRunningAtStop: Boolean? = null
+        whenever { lightningRepo.stop() }.doSuspendableAnswer {
+            wasRunningAtStop = nodeServiceFgState.isForegroundServiceRunning
+            stopResult.await()
+        }
 
         val service = startService()
         testScheduler.advanceUntilIdle()
@@ -274,6 +346,9 @@ class LightningNodeServiceTest : BaseUnitTest() {
 
         stopResult.complete(Result.success(Unit))
         testScheduler.advanceUntilIdle()
+
+        // A wallet start that still saw the service running must see this stop counted after its own reading.
+        assertEquals(false, wasRunningAtStop)
     }
 
     @Test
@@ -699,6 +774,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
     }
 
@@ -712,6 +789,8 @@ class LightningNodeServiceTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
     }
 }

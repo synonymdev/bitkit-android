@@ -25,8 +25,9 @@
     <action>Verify "WatchSendAmount" reads "1 000"</action>
     <action>Run `adb logcat -d -s BitkitWear | grep -c "Dropped a repeat of an NFC tap"` and verify it prints 1: the repeat opened no second flow</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
-    <action>Verify "WatchSendResultAmount" reads "1 000"</action>
+    <action>Run `adb shell 'for i in $(seq 150); do logcat -d -s BitkitWear | grep -q "Showed the success celebration" &amp;&amp; break; sleep 0.1; done; screencap -p /sdcard/sent.png'`, which waits on the watch up to about 15 s for the celebration's log line and takes a screenshot as soon as it appears, since the screen closes 2 s after it shows and its confetti keeps a dump waiting past that (README › The confetti)</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -oE "Finished send with outcome '[^']*'|Showed the success celebration for '[^']*'"` and verify it prints "Finished send with outcome 'Sent'" and "Showed the success celebration for 'sent'": the send went out and the confetti started</action>
+    <action>Run `adb pull /sdcard/sent.png &amp;&amp; adb shell rm /sdcard/sent.png` and verify from sent.png, the screenshot the step above took, that it shows the check, "Sent" and "1 000"</action>
     <action>Wait up to 6 s until "WatchHomeBalance" is listed: the flow closed by itself on the Balance page</action>
   </actions>
 </journey>

@@ -60,6 +60,7 @@ class PublicPaykitSharingAdmissionTest : BaseUnitTest() {
 
     @Before
     fun setUp() = test {
+        whenever(lightningRepo.needsSparkInvoice(any(), any())).thenReturn(false)
         sut = PublicPaykitRepo(
             ioDispatcher = testDispatcher,
             pubkyRepo = pubkyRepo,

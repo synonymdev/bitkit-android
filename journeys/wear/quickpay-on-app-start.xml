@@ -5,7 +5,7 @@
     restart before it decides. The send goes out without the review and the hold. Emulator, or a physical watch that
     stays on the wrist and unlocked.
 
-    Precondition: run quickpay-skips-hold.xml first, so the watch's last import has QuickPay on, for the phone and for the watch, with Default Unit
+    Precondition: run quickpay-skips-hold.xml first, so the watch's last import has QuickPay on with Default Unit
     Bitcoin, Denomination Modern and Local Currency USD, which the amount below counts on, and change nothing on the
     phone since. Watch: the wallet of quickpay-skips-hold.xml on the local ./spark stack with at least 2 000 sats and
     a network on which the balance comes back within 20 s of a start. A wallet that needs more than 30 s shows the
@@ -18,8 +18,9 @@
     <action>Run `../bitkit-docker/spark invoice 200` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
     <action>Run `adb logcat -c`</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`, which starts the app</action>
-    <action>Wait up to 40 s until "WatchSendSent" is listed, touching nothing</action>
-    <action>Verify "WatchSendResultAmount" reads "200"</action>
+    <action>Run `adb shell 'for i in $(seq 400); do logcat -d -s BitkitWear | grep -q "Showed the success celebration" &amp;&amp; break; sleep 0.1; done; screencap -p /sdcard/sent.png'`, which waits on the watch up to about 40 s for the celebration's log line and takes a screenshot as soon as it appears, since the screen closes 2 s after it shows and its confetti keeps a dump waiting past that (README › The confetti), touching nothing</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -oE "Finished send with outcome '[^']*'|Showed the success celebration for '[^']*'"` and verify it prints "Finished send with outcome 'Sent'" and "Showed the success celebration for 'sent'": the send went out and the confetti started</action>
+    <action>Run `adb pull /sdcard/sent.png &amp;&amp; adb shell rm /sdcard/sent.png` and verify from sent.png, the screenshot the step above took, that it shows the check, "Sent" and "200"</action>
     <action>Verify `adb logcat -d -s BitkitWear` lists "Skipped the hold to pay under QuickPay"</action>
   </actions>
 </journey>

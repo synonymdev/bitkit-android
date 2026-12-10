@@ -6,7 +6,9 @@ import org.junit.Test
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentUri
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LaunchRequestTest {
     @Test
@@ -74,6 +76,24 @@ class LaunchRequestTest {
         val request = fromTag(data = "lightning:lnbcrt1other", texts = NdefCodec.decodeTexts(message))
 
         assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), request)
+    }
+
+    @Test
+    fun `a tag Home reads asks for the send a tapped tag asks for, or nothing`() {
+        val message = NdefCodec.encodeUriMessage("lightning:lnbcrt1abc")
+
+        assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), LaunchRequest.fromTag(NdefCodec.decodeTexts(message)))
+        assertNull(LaunchRequest.fromTag(listOf("https://example.com")))
+    }
+
+    @Test
+    fun `only a tag whose first record is a payment uri is one the app's reader takes, as the manifest's filter`() {
+        assertTrue(LaunchRequest.isPaymentTag("LIGHTNING:LNBCRT1ABC"))
+        assertTrue(LaunchRequest.isPaymentTag("bitcoin:?req-foo=1"))
+        assertFalse(LaunchRequest.isPaymentTag("https://example.com"))
+        assertFalse(LaunchRequest.isPaymentTag("lnurlw://example.com/withdraw"))
+        // A Text record, or a first record of another kind, has no URI: the link in a later record does not count.
+        assertFalse(LaunchRequest.isPaymentTag(null))
     }
 
     @Test
@@ -145,58 +165,4 @@ class LaunchRequestTest {
         assertNull(LaunchRequest.from(Intent.ACTION_VIEW, "bitkitwear://other", open = null))
         assertNull(LaunchRequest.from(Intent.ACTION_MAIN, "bitkitwear://pair", open = null))
     }
-
-    @Test
-    fun `the phone's handoff link names its request by id alone`() {
-        val id = "ab".repeat(16)
-
-        assertEquals(LaunchRequest.Handoff(id), view("bitkitwear://pay?id=$id"))
-        assertEquals(LaunchRequest.Handoff(id), view("bitkitwear://pay?x=1&id=$id"))
-        assertNull(view("bitkitwear://pay?id=nope"))
-        assertNull(view("bitkitwear://pay?id=${id.uppercase()}"))
-        assertNull(view("bitkitwear://pay"))
-        assertNull(LaunchRequest.from(Intent.ACTION_MAIN, "bitkitwear://pay?id=$id", open = null))
-    }
-
-    @Test
-    fun `a handed-off bolt11 invoice with an amount is a send that never goes out under quickpay`() {
-        val id = "ab".repeat(16)
-        val expected = LaunchRequest.Send("lightning:lnbcrt10u1px", handoffId = id)
-
-        assertEquals(expected, LaunchRequest.handedOff(id, "lnbcrt10u1px"))
-        assertEquals(expected, LaunchRequest.handedOff(id, "lightning:lnbcrt10u1px"))
-        assertEquals(true, expected.isHandoff)
-        assertEquals(false, LaunchRequest.Send("lightning:lnbcrt10u1px").isHandoff)
-        listOf("lnbc2500u1px", "lntb1m1px", "lntbs15n1px", "LNBCRT20P1PX", "LIGHTNING:LNBC11PX").forEach {
-            assertEquals(true, LaunchRequest.handedOff(id, it)?.isHandoff, it)
-        }
-    }
-
-    @Test
-    fun `a handed-off input that is no bolt11 invoice with an amount is refused`() {
-        val id = "ab".repeat(16)
-
-        listOf(
-            "lnbcrt1pamountless",
-            "lightning:lnbc1pamountless",
-            "lnbcrt0u1px",
-            "lnbcrt10u1",
-            "lnbcrt10x1px",
-            "lnsb10u1px",
-            "lnurl1dp68gurn8ghj7example",
-            "lightning:lnurl1dp68gurn8ghj7example",
-            "lightning:user@example.com",
-            "user@example.com",
-            "lno1qgsqvgnwgcg35z6ee2h3yczraddm72xrfua9uve2rlrm9deu7xyfzr",
-            "lightning://lnbcrt10u1px",
-            "lightning:",
-            "bitcoin:bcrt1qexample?lightning=lnbcrt10u1px",
-            "lnurlp://example.com/pay",
-            "spark:sprt1example",
-            "bitkitwear://pay?id=$id",
-            " ",
-        ).forEach { assertNull(LaunchRequest.handedOff(id, it), it) }
-    }
-
-    private fun view(data: String) = LaunchRequest.from(Intent.ACTION_VIEW, data, open = null)
 }
