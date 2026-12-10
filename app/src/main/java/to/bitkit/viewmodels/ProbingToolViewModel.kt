@@ -22,6 +22,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.totalNextOutboundHtlcLimitSats
 import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.Toast
+import to.bitkit.nfc.isRefusedScan
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LnurlPayInvoiceMismatchError
 import to.bitkit.repositories.ProbeError
@@ -229,6 +230,8 @@ class ProbingToolViewModel @Inject constructor(
     }
 
     private suspend fun extractBolt11Invoice(input: String, amountSats: ULong?): String? {
+        // A `bitcoin:` URI without an address whose amount the invoice does not state is refused, as the scanner does.
+        if (isRefusedScan(input)) return null
         return runSuspendCatching {
             when (val decoded = coreService.decode(input)) {
                 is Scanner.Lightning -> decoded.invoice.bolt11

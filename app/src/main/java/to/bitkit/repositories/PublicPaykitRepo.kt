@@ -26,6 +26,7 @@ import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toLdkNetwork
+import to.bitkit.nfc.isAddresslessRequest
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
@@ -185,14 +186,22 @@ class PublicPaykitRepo @Inject constructor(
             methodId: String,
             endpointData: String,
             network: Network = Env.network,
-        ): Endpoint? = parseEndpoint(methodId, endpointData, network) ?: run {
+        ): Endpoint? {
+            parseEndpoint(methodId, endpointData, network)?.let { endpoint ->
+                // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
+                // address as the request inside it, which the send and allowance paths do not pay, so such a value is
+                // skipped and the contact's other endpoints stay reachable.
+                if (!isAddresslessRequest(endpoint.value)) return endpoint
+                Logger.info("Skipped contact endpoint '$methodId': 'AddresslessUri'", context = "PublicPaykitRepo")
+                return null
+            }
             val reason = runCatching {
                 val endpoint = PaykitEndpoint(methodId, PaykitIssuerInterop.endpointValue(endpointData))
                 paykitRouteFilterEndpoints(listOf(endpoint), network.toCoreNetwork())
                     .skipped.firstOrNull()?.reason?.name
             }.getOrNull() ?: "UnreadablePayload"
             Logger.info("Skipped contact endpoint '$methodId': '$reason'", context = "PublicPaykitRepo")
-            null
+            return null
         }
 
         fun serializePayload(value: String): String {

@@ -22,8 +22,28 @@ object ClipboardPromptValidator {
         ) {
             return true
         }
+        // Fetching remote metadata must wait for the user's OK tap.
+        if (resolvesAddresslessLnurl(payload)) return true
         return runSuspendCatching { decode(input) }.isSuccess
     }
+
+    /**
+     * Whether bitkit-core resolves [uri] over the network: a `bitcoin:` URI without an address and without a segwit
+     * fallback (`bc`, `tb`, `bcrt`), whose `lightning` value is an LNURL.
+     */
+    private fun resolvesAddresslessLnurl(uri: String): Boolean {
+        if (!uri.startsWith("bitcoin:?", ignoreCase = true)) return false
+        val instructions = uri.substringAfter('?').split('&').mapNotNull {
+            val key = it.substringBefore('=', missingDelimiterValue = "")
+            val value = it.substringAfter('=', missingDelimiterValue = "")
+            if (value.isEmpty()) null else key.lowercase() to value
+        }
+        if (instructions.any { it.first in SEGWIT_KEYS }) return false
+        val lightning = instructions.firstOrNull { it.first == "lightning" }?.second
+        return lightning?.startsWith("lnurl", ignoreCase = true) == true
+    }
+
+    private val SEGWIT_KEYS = setOf("bc", "tb", "bcrt")
 
     private fun String.coreTrim() = trim { it.isWhitespace() || it == '\u0085' }
 }

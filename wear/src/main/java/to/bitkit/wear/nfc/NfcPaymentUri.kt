@@ -100,6 +100,10 @@ fun isRefusedScan(uri: String): Boolean {
         scannedPaymentRequest(request).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true)
 }
 
+/** Whether [uri], as the decoder receives it, is a `bitcoin:` URI without an address. */
+fun isAddresslessRequest(uri: String): Boolean =
+    decoderInput(uri).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true)
+
 private fun decoderInput(uri: String): String {
     var decoded = uri.coreTrim()
     while (true) {
