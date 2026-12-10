@@ -729,6 +729,11 @@
     <string name="settings__watch__error_unverified">Não foi possível verificar o hardware seguro deste relógio, por isso a sua carteira não foi enviada.</string>
     <string name="settings__watch__error_update">Atualize a Bitkit no telemóvel e no relógio.</string>
     <string name="settings__watch__full_wallet">Este relógio contém a sua carteira completa e pode gastar os seus fundos.</string>
+    <string name="settings__watch__install_button">Instalar</string>
+    <string name="settings__watch__install_on_watch">Instalar no relógio</string>
+    <string name="settings__watch__install_opened">Continue no relógio.</string>
+    <string name="settings__watch__install_text">{name} ainda não tem a Bitkit. Instale-a para pagar a partir do pulso.</string>
+    <string name="settings__watch__install_title">Bitkit no seu relógio</string>
     <string name="settings__watch__key_strongbox">Chaves do relógio verificadas no StrongBox.</string>
     <string name="settings__watch__key_tee">Chaves do relógio verificadas em hardware seguro.</string>
     <string name="settings__watch__key_unverified">Hardware seguro do relógio não verificado.</string>
@@ -742,10 +747,17 @@
     <string name="settings__watch__pair_confirm">Emparelhar</string>
     <string name="settings__watch__pair_connecting">Abra a Bitkit no seu relógio.</string>
     <string name="settings__watch__pair_done">O seu relógio está emparelhado.</string>
+    <string name="settings__watch__pair_prompt_text">A Bitkit está no seu relógio. Emparelhe-o com este telemóvel para usar a sua carteira nele e manter as definições sincronizadas.</string>
+    <string name="settings__watch__pair_prompt_title">Emparelhe o seu relógio</string>
     <string name="settings__watch__pair_sending">A enviar a sua carteira para o relógio…</string>
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O emparelhamento envia-lhe a sua frase de recuperação, pelo que ficará com a sua carteira completa.</string>
     <string name="settings__watch__pair_title">Emparelhar relógio</string>
     <string name="settings__watch__pair_waiting">Confirme o código no seu relógio.</string>
+    <string name="settings__watch__quickpay">QuickPay no relógio</string>
+    <string name="settings__watch__quickpay_daily_text">O relógio paga assim até ${limit} por dia. Em conjunto com este telemóvel, fica dentro do limite diário de QuickPay deste telemóvel.</string>
+    <string name="settings__watch__quickpay_phone_off">O QuickPay está desativado neste telemóvel, por isso também no relógio.</string>
+    <string name="settings__watch__quickpay_spent">Gasto hoje com QuickPay no relógio: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Os pagamentos até ${amount} no relógio dispensam manter premido para pagar. O relógio não tem PIN, por isso mantenha este valor baixo.</string>
     <string name="settings__watch__ready">{name} está pronto para emparelhar.</string>
     <string name="settings__watch__settings_pending">Os ajustes ainda não estão no relógio.</string>
     <string name="settings__watch__settings_synced">Ajustes do relógio atualizados.</string>
@@ -946,6 +958,11 @@
     <string name="wallet__send">Enviar</string>
     <string name="wallet__receive">Receber</string>
     <string name="wallet__send_bitcoin">Enviar Bitcoin</string>
+    <string name="wallet__send_pay_on_watch">Pagar no relógio</string>
+    <string name="wallet__send_pay_on_watch_busy">O relógio está ocupado com outro pagamento.</string>
+    <string name="wallet__send_pay_on_watch_refused">O relógio não pôde receber este pagamento.</string>
+    <string name="wallet__send_pay_on_watch_sent">Enviado para o relógio. Mantenha premido lá para pagar.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">O relógio não está acessível.</string>
     <string name="wallet__send_paykit_no_route__description">Este contacto não tem nenhum método de pagamento que a Bitkit possa usar agora.</string>
     <string name="wallet__send_paykit_no_route__title">Não é possível pagar a este contacto</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Um levantamento anterior do seu saldo de gastos ainda está a ser concluído. Tente novamente quando terminar.</string>
@@ -1428,6 +1445,7 @@
     <string name="hardware__paired_label">Identificar fundos</string>
     <string name="hardware__paired_text">A Bitkit encontrou fundos no seu dispositivo e adicionou-os ao seu saldo.</string>
     <string name="hardware__paired_text_empty">O seu dispositivo está emparelhado. Os fundos que receber nele aparecerão no seu saldo.</string>
+    <string name="hardware__paired_text_loading">O Bitkit está a verificar se há fundos nesta carteira.</string>
     <string name="hardware__paired_title">Dispositivo ligado</string>
     <string name="hardware__pairing_text">Introduza o código de 6 dígitos mostrado no seu dispositivo de hardware.</string>
     <string name="hardware__pairing_title">Emparelhar dispositivo</string>
@@ -1440,6 +1458,7 @@
     <string name="hardware__passphrase_paired_header_empty">Frase de acesso: &lt;accent&gt;carteira emparelhada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">A Bitkit encontrou fundos protegidos por uma frase de acesso e adicionou-os ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_paired_text_empty">Ainda não foram encontrados fundos protegidos por esta frase de acesso. Os fundos que receber aparecerão no saldo da sua carteira.</string>
+    <string name="hardware__passphrase_paired_text_loading">O Bitkit está a verificar se há fundos nesta frase de acesso.</string>
     <string name="hardware__passphrase_sign_text">Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa assinar a transação.</string>
     <string name="hardware__passphrase_text">Se tiver fundos protegidos por uma frase de acesso, introduza-a abaixo para adicionar também esses fundos ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_verify_address_text">Introduza a frase de acesso desta carteira para que o dispositivo de hardware possa mostrar o endereço de receção para verificação.</string>

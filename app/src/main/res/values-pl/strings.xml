@@ -751,6 +751,11 @@
     <string name="settings__watch__error_unverified">Nie udało się zweryfikować bezpiecznego sprzętu tego zegarka, więc Twój portfel nie został wysłany.</string>
     <string name="settings__watch__error_update">Zaktualizuj Bitkit na telefonie i zegarku.</string>
     <string name="settings__watch__full_wallet">Ten zegarek przechowuje Twój pełny portfel i może wydawać z niego środki.</string>
+    <string name="settings__watch__install_button">Zainstaluj</string>
+    <string name="settings__watch__install_on_watch">Zainstaluj na zegarku</string>
+    <string name="settings__watch__install_opened">Kontynuuj na zegarku.</string>
+    <string name="settings__watch__install_text">{name} nie ma jeszcze Bitkit. Zainstaluj go, aby płacić z nadgarstka.</string>
+    <string name="settings__watch__install_title">Bitkit na zegarku</string>
     <string name="settings__watch__key_strongbox">Klucze zegarka zweryfikowane w StrongBox.</string>
     <string name="settings__watch__key_tee">Klucze zegarka zweryfikowane w bezpiecznym sprzęcie.</string>
     <string name="settings__watch__key_unverified">Bezpieczny sprzęt zegarka niezweryfikowany.</string>
@@ -764,10 +769,17 @@
     <string name="settings__watch__pair_confirm">Sparuj</string>
     <string name="settings__watch__pair_connecting">Otwórz Bitkit na zegarku.</string>
     <string name="settings__watch__pair_done">Twój zegarek jest sparowany.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit jest na Twoim zegarku. Sparuj go z tym telefonem, aby korzystać na nim z portfela i synchronizować jego ustawienia.</string>
+    <string name="settings__watch__pair_prompt_title">Sparuj zegarek</string>
     <string name="settings__watch__pair_sending">Wysyłam Twój portfel do zegarka…</string>
     <string name="settings__watch__pair_sends_wallet">Ten zegarek nie ma portfela. Parowanie wyśle do niego Twoją frazę odzyskiwania, więc będzie przechowywał Twój pełny portfel.</string>
     <string name="settings__watch__pair_title">Sparuj zegarek</string>
     <string name="settings__watch__pair_waiting">Potwierdź kod na zegarku.</string>
+    <string name="settings__watch__quickpay">QuickPay na zegarku</string>
+    <string name="settings__watch__quickpay_daily_text">Zegarek płaci w ten sposób do ${limit} dziennie. Razem z tym telefonem mieści się w dziennym limicie QuickPay tego telefonu.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay jest wyłączony na tym telefonie, więc również na zegarku.</string>
+    <string name="settings__watch__quickpay_spent">Wydano dziś przez QuickPay na zegarku: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Płatności do ${amount} na zegarku nie wymagają przytrzymania. Zegarek nie ma PIN-u, więc ustaw niską kwotę.</string>
     <string name="settings__watch__ready">{name} jest gotowy do sparowania.</string>
     <string name="settings__watch__settings_pending">Ustawień nie ma jeszcze na zegarku.</string>
     <string name="settings__watch__settings_synced">Ustawienia zegarka są aktualne.</string>
@@ -1082,6 +1094,11 @@
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>
     <string name="wallet__send_bitcoin">Wyślij Bitcoin</string>
+    <string name="wallet__send_pay_on_watch">Zapłać na zegarku</string>
+    <string name="wallet__send_pay_on_watch_busy">Zegarek jest zajęty inną płatnością.</string>
+    <string name="wallet__send_pay_on_watch_refused">Zegarek nie mógł przyjąć tej płatności.</string>
+    <string name="wallet__send_pay_on_watch_sent">Wysłano na zegarek. Przytrzymaj tam, aby zapłacić.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Zegarek jest nieosiągalny.</string>
     <string name="wallet__send_paykit_no_route__description">Ten kontakt nie ma teraz metody płatności, której Bitkit może użyć.</string>
     <string name="wallet__send_paykit_no_route__title">Nie można zapłacić temu kontaktowi</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Wcześniejsza wypłata z Twojego salda wydatków wciąż się rozlicza. Spróbuj ponownie po jej zakończeniu.</string>
@@ -1460,6 +1477,7 @@
     <string name="hardware__paired_label">Oznacz środki</string>
     <string name="hardware__paired_text">Bitkit znalazł środki na Twoim urządzeniu i dodał je do Twojego salda.</string>
     <string name="hardware__paired_text_empty">Twoje urządzenie jest sparowane. Środki, które na nie otrzymasz, pojawią się w Twoim saldzie.</string>
+    <string name="hardware__paired_text_loading">Bitkit sprawdza, czy w tym portfelu są środki.</string>
     <string name="hardware__paired_title">Urządzenie połączone</string>
     <string name="hardware__pairing_text">Wprowadź 6-cyfrowy kod wyświetlony na urządzeniu sprzętowym.</string>
     <string name="hardware__pairing_title">Sparuj urządzenie</string>
@@ -1472,6 +1490,7 @@
     <string name="hardware__passphrase_paired_header_empty">Hasło: &lt;accent&gt;portfel sparowany&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit znalazł środki chronione hasłem i dodał je do salda Twojego portfela.</string>
     <string name="hardware__passphrase_paired_text_empty">Nie znaleziono jeszcze środków chronionych tym hasłem. Środki, które otrzymasz, pojawią się w saldzie Twojego portfela.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit sprawdza, czy za tym hasłem są środki.</string>
     <string name="hardware__passphrase_sign_text">Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło podpisać transakcję.</string>
     <string name="hardware__passphrase_text">Jeśli masz środki chronione hasłem, wprowadź je poniżej, aby również dodać te środki do salda portfela.</string>
     <string name="hardware__passphrase_verify_address_text">Wprowadź hasło tego portfela, aby urządzenie sprzętowe mogło wyświetlić adres odbiorczy do weryfikacji.</string>

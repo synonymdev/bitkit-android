@@ -927,6 +927,11 @@
     <string name="settings__watch__error_unverified">Не удалось проверить защищённый модуль этих часов, поэтому ваш кошелёк не был отправлен.</string>
     <string name="settings__watch__error_update">Обновите Bitkit на телефоне и на часах.</string>
     <string name="settings__watch__full_wallet">На этих часах хранится ваш кошелёк целиком, и с них можно тратить средства.</string>
+    <string name="settings__watch__install_button">Установить</string>
+    <string name="settings__watch__install_on_watch">Установить На Часы</string>
+    <string name="settings__watch__install_opened">Продолжите на часах.</string>
+    <string name="settings__watch__install_text">На {name} ещё нет Bitkit. Установите его, чтобы платить с запястья.</string>
+    <string name="settings__watch__install_title">Bitkit На Ваших Часах</string>
     <string name="settings__watch__key_strongbox">Ключи часов проверены в StrongBox.</string>
     <string name="settings__watch__key_tee">Ключи часов проверены в защищённом модуле.</string>
     <string name="settings__watch__key_unverified">Защищённый модуль часов не проверен.</string>
@@ -940,10 +945,17 @@
     <string name="settings__watch__pair_confirm">Сопрячь</string>
     <string name="settings__watch__pair_connecting">Откройте Bitkit на часах.</string>
     <string name="settings__watch__pair_done">Часы сопряжены.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit уже на ваших часах. Сопрягите их с этим телефоном, чтобы пользоваться на них кошельком и синхронизировать их настройки.</string>
+    <string name="settings__watch__pair_prompt_title">Сопрягите Часы</string>
     <string name="settings__watch__pair_sending">Отправка кошелька на часы…</string>
     <string name="settings__watch__pair_sends_wallet">На этих часах нет кошелька. При сопряжении на них отправляется ваша фраза восстановления, поэтому на них будет храниться ваш кошелёк целиком.</string>
     <string name="settings__watch__pair_title">Сопряжение Часов</string>
     <string name="settings__watch__pair_waiting">Подтвердите код на часах.</string>
+    <string name="settings__watch__quickpay">QuickPay На Часах</string>
+    <string name="settings__watch__quickpay_daily_text">Так часы платят до ${limit} в день. Вместе с этим телефоном они остаются в пределах дневного лимита QuickPay этого телефона.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay выключен на этом телефоне, а значит, и на часах.</string>
+    <string name="settings__watch__quickpay_spent">Потрачено сегодня через QuickPay на часах: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Платежи до ${amount} на часах проходят без удержания. На часах нет PIN-кода, поэтому держите сумму небольшой.</string>
     <string name="settings__watch__ready">Устройство {name} готово к сопряжению.</string>
     <string name="settings__watch__settings_pending">Настройки ещё не переданы на часы.</string>
     <string name="settings__watch__settings_synced">Настройки часов актуальны.</string>
@@ -1259,6 +1271,11 @@
     <string name="wallet__send_invoice_expiration">Срок действия инвойса</string>
     <string name="wallet__send_max_spending__description">Максимальная сумма для траты немного меньше из-за необходимого резервного баланса.</string>
     <string name="wallet__send_max_spending__title">Резервный баланс</string>
+    <string name="wallet__send_pay_on_watch">Оплатить На Часах</string>
+    <string name="wallet__send_pay_on_watch_busy">Часы заняты другим платежом.</string>
+    <string name="wallet__send_pay_on_watch_refused">Часы не смогли принять этот платёж.</string>
+    <string name="wallet__send_pay_on_watch_sent">Отправлено на часы. Удерживайте там для оплаты.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Часы недоступны.</string>
     <string name="wallet__send_paykit_no_route__description">У этого контакта сейчас нет способа оплаты, который может использовать Bitkit.</string>
     <string name="wallet__send_paykit_no_route__title">Невозможно оплатить этому контакту</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Предыдущий вывод с вашего баланса расходов ещё проводится. Попробуйте ещё раз после его завершения.</string>
@@ -1476,6 +1493,7 @@
     <string name="hardware__paired_label">Пометить Средства</string>
     <string name="hardware__paired_text">Bitkit нашёл средства на вашем устройстве и добавил их к вашему балансу.</string>
     <string name="hardware__paired_text_empty">Ваше устройство сопряжено. Средства, полученные на него, появятся в вашем балансе.</string>
+    <string name="hardware__paired_text_loading">Bitkit проверяет, есть ли средства в этом кошельке.</string>
     <string name="hardware__paired_title">Устройство Подключено</string>
     <string name="hardware__pairing_text">Введите 6-значный код, показанный на аппаратном устройстве.</string>
     <string name="hardware__pairing_title">Сопряжение Устройства</string>
@@ -1488,6 +1506,7 @@
     <string name="hardware__passphrase_paired_header_empty">Кодовая фраза: &lt;accent&gt;кошелёк сопряжён&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit нашёл средства, защищённые кодовой фразой, и добавил их к балансу вашего кошелька.</string>
     <string name="hardware__passphrase_paired_text_empty">Средства, защищённые этой кодовой фразой, пока не найдены. Полученные средства появятся в балансе вашего кошелька.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit проверяет, есть ли средства за этой кодовой фразой.</string>
     <string name="hardware__passphrase_sign_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло подписать транзакцию.</string>
     <string name="hardware__passphrase_text">Если у вас есть средства, защищённые кодовой фразой, введите её ниже, чтобы также добавить эти средства к балансу кошелька.</string>
     <string name="hardware__passphrase_verify_address_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло показать адрес получения для проверки.</string>

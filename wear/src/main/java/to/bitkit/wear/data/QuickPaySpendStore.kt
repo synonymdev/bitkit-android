@@ -15,14 +15,16 @@ import javax.inject.Singleton
 interface QuickPaySpendStore {
     /**
      * Adds [cents] to the spend of [dayKey], an ISO date, unless that takes the day above [capCents] together with
-     * [peerCents] of that day, what the paired phone spent on it. Returns the day it was added to, or null when it was
-     * not. A day earlier than the one last counted does not start a new count: the payment is added to the day last
-     * counted, so setting the watch's date back frees nothing.
+     * [peerCents] of that day, what the paired phone spent on it, or the watch's own spend of the day above
+     * [ownCapCents]. Returns the day it was added to, or null when it was not. A day earlier than the one last counted
+     * does not start a new count: the payment is added to the day last counted, so setting the watch's date back
+     * frees nothing.
      */
     suspend fun reserve(
         dayKey: String,
         cents: Long,
         capCents: Long,
+        ownCapCents: Long = capCents,
         peerCents: suspend (String) -> Long = { 0 },
     ): String?
 
@@ -52,16 +54,17 @@ class SettingsQuickPaySpendStore @Inject constructor(
         dayKey: String,
         cents: Long,
         capCents: Long,
+        ownCapCents: Long,
         peerCents: suspend (String) -> Long,
     ): String? {
-        if (cents <= 0 || capCents <= 0) return null
+        if (cents <= 0 || capCents <= 0 || ownCapCents <= 0) return null
         var reservedDay: String? = null
         dataStore.edit { prefs ->
             val countedDay = prefs[this.dayKey]
             val day = if (countedDay == null || dayKey > countedDay) dayKey else countedDay
             val spent = if (day == countedDay) prefs[centsKey] ?: 0L else 0L
             val peer = peerCents(day)
-            if (spent < 0 || peer < 0 || cents > capCents - spent - peer) return@edit
+            if (spent < 0 || peer < 0 || cents > capCents - spent - peer || cents > ownCapCents - spent) return@edit
             prefs[this.dayKey] = day
             prefs[centsKey] = spent + cents
             reservedDay = day

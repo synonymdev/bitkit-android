@@ -1,14 +1,17 @@
 package to.bitkit.ui.sheets.watch
 
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -37,13 +40,16 @@ import javax.inject.Inject
  */
 @HiltViewModel
 class WatchSheetViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
     private val watchLinkRepo: WatchLinkRepo,
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(WatchSheetUiState())
     val uiState: StateFlow<WatchSheetUiState> = _uiState.asStateFlow()
 
     private var refreshJob: Job? = null
+    private var pairRequestJob: Job? = null
     private var isTransferLeft = false
+    private var takenPairNodeId: String? = null
 
     init {
         viewModelScope.launch {
@@ -69,9 +75,14 @@ class WatchSheetViewModel @Inject constructor(
     /**
      * The sheet came up: looks for a connected watch from scratch, and shows a pairing that is still sending the
      * wallet from before the sheet was closed, or how that one failed meanwhile. One that paired shows as the
-     * paired watch.
+     * paired watch. With [pairNodeId], as from the prompt to pair, it then starts a pairing with that watch as Pair
+     * does, unless a transfer still shows or a watch is paired; the code on both screens and the check before a
+     * wallet is sent stay as they are. Each prompt's request is taken once, so a sheet composed again, as after the
+     * activity was recreated, starts nothing, and a sheet closed before the paired check ends starts nothing either.
      */
-    fun onSheetOpen() {
+    fun onSheetOpen(pairNodeId: String? = null) {
+        val isPairRequested = pairNodeId != null && pairNodeId != takenPairNodeId
+        if (isPairRequested) takenPairNodeId = pairNodeId
         // Only a transfer outlives the sheet; whatever else still shows there was cancelled and is ending.
         val shown = when (val status = watchLinkRepo.pairing.value) {
             is WatchPairingStatus.Running if status.state == PairingState.Transferring -> step(status)
@@ -79,8 +90,14 @@ class WatchSheetViewModel @Inject constructor(
             else -> null
         }
         isTransferLeft = false
-        _uiState.update { it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false) }
+        _uiState.update {
+            it.copy(isLoading = true, connected = null, pairing = shown, isAuthShown = false, isQuickPayShown = false)
+        }
         lookForWatch()
+        if (!isPairRequested || shown != null) return
+        pairRequestJob = viewModelScope.launch {
+            if (watchLinkRepo.record.first() == null) startPairing(pairNodeId)
+        }
     }
 
     /** Looks for a connected watch again, as while the sheet waits for one, unless a look is still under way. */
@@ -96,16 +113,20 @@ class WatchSheetViewModel @Inject constructor(
             val watch = watches.firstOrNull { it.hasApp && it.isNearby }
                 ?: watches.firstOrNull { it.hasApp }
                 ?: watches.firstOrNull()
-            val connected = watch?.let { ConnectedWatch(it.name, hasApp = it.hasApp, isNearby = it.isNearby) }
+            val connected = watch?.let {
+                ConnectedWatch(it.name, hasApp = it.hasApp, isNearby = it.isNearby, id = it.id)
+            }
             _uiState.update { it.copy(isLoading = false, connected = connected) }
         }
     }
 
     /** Starts a pairing with the connected watch. */
-    fun onPairClick() {
+    fun onPairClick() = startPairing(nodeId = null)
+
+    private fun startPairing(nodeId: String?) {
         watchLinkRepo.cancelPairing()
-        _uiState.update { it.copy(pairing = WatchPairStep.Connecting, isAuthShown = false) }
-        watchLinkRepo.startPairing()
+        _uiState.update { it.copy(pairing = WatchPairStep.Connecting, isAuthShown = false, isQuickPayShown = false) }
+        watchLinkRepo.startPairing(nodeId)
     }
 
     /**
@@ -146,9 +167,24 @@ class WatchSheetViewModel @Inject constructor(
      */
     fun onSheetClose() {
         refreshJob?.cancel()
+        pairRequestJob?.cancel()
         isTransferLeft = _uiState.value.pairing == WatchPairStep.Sending
         if (!isTransferLeft) watchLinkRepo.cancelPairing()
-        _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null) }
+        _uiState.update { it.copy(pairing = null, isAuthShown = false, dialog = null, isQuickPayShown = false) }
+    }
+
+    /** Shows the watch's own QuickPay limits in the sheet. */
+    fun onQuickPayClick() = _uiState.update { it.copy(isQuickPayShown = true) }
+
+    fun onQuickPayBack() = _uiState.update { it.copy(isQuickPayShown = false) }
+
+    /** Opens Bitkit's Play listing on the connected watch that has no Bitkit, and says whether it opened. */
+    fun onInstallClick() {
+        val watch = _uiState.value.connected?.takeIf { !it.hasApp } ?: return
+        viewModelScope.launch {
+            val result = watchLinkRepo.installOnWatch(watch.id)
+            sendWatchInstallToast(context, isOpened = result.isSuccess)
+        }
     }
 
     fun onUnpairClick() = _uiState.update { it.copy(dialog = WatchRemoveDialog.Unpair) }
@@ -225,6 +261,7 @@ class WatchSheetViewModel @Inject constructor(
 /**
  * [pairing] is the step of the pairing the user started from the sheet, or null while none shows. [isAuthShown]
  * while the app's PIN or biometric check covers the code, before a confirmation that sends the wallet.
+ * [isQuickPayShown] while the sheet shows the watch's own QuickPay limits instead of the watch.
  */
 @Immutable
 data class WatchSheetUiState(
@@ -235,11 +272,12 @@ data class WatchSheetUiState(
     val pairing: WatchPairStep? = null,
     val isAuthShown: Boolean = false,
     val dialog: WatchRemoveDialog? = null,
+    val isQuickPayShown: Boolean = false,
 )
 
 /** A watch connected to this phone, with whether it has Bitkit and whether it is reached directly. */
 @Immutable
-data class ConnectedWatch(val name: String, val hasApp: Boolean, val isNearby: Boolean) {
+data class ConnectedWatch(val name: String, val hasApp: Boolean, val isNearby: Boolean, val id: String = "") {
     val canPair: Boolean get() = hasApp && isNearby
 }
 

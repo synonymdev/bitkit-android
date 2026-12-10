@@ -750,6 +750,11 @@
     <string name="settings__watch__error_unverified">Die sichere Hardware dieser Uhr konnte nicht verifiziert werden, daher wurde dein Wallet nicht gesendet.</string>
     <string name="settings__watch__error_update">Aktualisiere Bitkit auf deinem Telefon und deiner Uhr.</string>
     <string name="settings__watch__full_wallet">Diese Uhr enthält dein vollständiges Wallet und kann daraus Zahlungen senden.</string>
+    <string name="settings__watch__install_button">Installieren</string>
+    <string name="settings__watch__install_on_watch">Auf der Uhr installieren</string>
+    <string name="settings__watch__install_opened">Fahre auf deiner Uhr fort.</string>
+    <string name="settings__watch__install_text">Auf {name} ist Bitkit noch nicht installiert. Installiere es, um vom Handgelenk aus zu zahlen.</string>
+    <string name="settings__watch__install_title">Bitkit auf deiner Uhr</string>
     <string name="settings__watch__key_strongbox">Schlüssel der Uhr in StrongBox verifiziert.</string>
     <string name="settings__watch__key_tee">Schlüssel der Uhr in sicherer Hardware verifiziert.</string>
     <string name="settings__watch__key_unverified">Sichere Hardware der Uhr nicht verifiziert.</string>
@@ -763,10 +768,17 @@
     <string name="settings__watch__pair_confirm">Koppeln</string>
     <string name="settings__watch__pair_connecting">Öffne Bitkit auf deiner Uhr.</string>
     <string name="settings__watch__pair_done">Deine Uhr ist gekoppelt.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit ist auf deiner Uhr. Kopple sie mit diesem Handy, um dort dein Wallet zu nutzen und ihre Einstellungen synchron zu halten.</string>
+    <string name="settings__watch__pair_prompt_title">Koppel deine Uhr</string>
     <string name="settings__watch__pair_sending">Dein Wallet wird an die Uhr gesendet…</string>
     <string name="settings__watch__pair_sends_wallet">Diese Uhr hat kein Wallet. Beim Koppeln wird deine Wiederherstellungsphrase an sie gesendet, sodass sie dein vollständiges Wallet enthält.</string>
     <string name="settings__watch__pair_title">Uhr koppeln</string>
     <string name="settings__watch__pair_waiting">Bestätige den Code auf deiner Uhr.</string>
+    <string name="settings__watch__quickpay">QuickPay auf der Uhr</string>
+    <string name="settings__watch__quickpay_daily_text">Deine Uhr zahlt so bis zu ${limit} pro Tag. Zusammen mit diesem Telefon bleibt sie im täglichen QuickPay-Limit dieses Telefons.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay ist auf diesem Telefon aus, also auch auf deiner Uhr.</string>
+    <string name="settings__watch__quickpay_spent">Heute mit QuickPay auf deiner Uhr ausgegeben: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Zahlungen bis ${amount} auf deiner Uhr kommen ohne Gedrückthalten aus. Deine Uhr hat keine PIN, halte den Betrag also niedrig.</string>
     <string name="settings__watch__ready">{name} ist bereit zum Koppeln.</string>
     <string name="settings__watch__settings_pending">Einstellungen noch nicht auf der Uhr.</string>
     <string name="settings__watch__settings_synced">Einstellungen der Uhr sind aktuell.</string>
@@ -1079,6 +1091,11 @@
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>
     <string name="wallet__send_bitcoin">Bitcoin senden</string>
+    <string name="wallet__send_pay_on_watch">Auf der Uhr zahlen</string>
+    <string name="wallet__send_pay_on_watch_busy">Deine Uhr ist mit einer anderen Zahlung beschäftigt.</string>
+    <string name="wallet__send_pay_on_watch_refused">Deine Uhr konnte diese Zahlung nicht annehmen.</string>
+    <string name="wallet__send_pay_on_watch_sent">An deine Uhr gesendet. Halte dort gedrückt, um zu zahlen.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Deine Uhr ist nicht erreichbar.</string>
     <string name="wallet__send_paykit_no_route__description">Dieser Kontakt hat derzeit keine Zahlungsmethode, die Bitkit nutzen kann.</string>
     <string name="wallet__send_paykit_no_route__title">Zahlung an diesen Kontakt nicht möglich</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Eine frühere Auszahlung von deinem Ausgabenguthaben wird noch abgewickelt. Versuche es erneut, sobald sie abgeschlossen ist.</string>
@@ -1456,6 +1473,7 @@
     <string name="hardware__paired_label">Guthaben benennen</string>
     <string name="hardware__paired_text">Bitkit hat Guthaben auf deinem Gerät gefunden und zu deinem Kontostand hinzugefügt.</string>
     <string name="hardware__paired_text_empty">Dein Gerät ist gekoppelt. Guthaben, das du darauf empfängst, erscheint in deinem Kontostand.</string>
+    <string name="hardware__paired_text_loading">Bitkit prüft diese Wallet auf Guthaben.</string>
     <string name="hardware__paired_title">Gerät verbunden</string>
     <string name="hardware__pairing_text">Gib den 6-stelligen Code ein, der auf deinem Hardware-Gerät angezeigt wird.</string>
     <string name="hardware__pairing_title">Gerät koppeln</string>
@@ -1468,6 +1486,7 @@
     <string name="hardware__passphrase_paired_header_empty">Passphrase-&lt;accent&gt;Wallet gekoppelt&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit hat Guthaben hinter einer Passphrase gefunden und zu deinem Wallet-Kontostand hinzugefügt.</string>
     <string name="hardware__passphrase_paired_text_empty">Hinter dieser Passphrase wurde noch kein Guthaben gefunden. Guthaben, das du darauf empfängst, erscheint in deinem Wallet-Kontostand.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit prüft diese Passphrase auf Guthaben.</string>
     <string name="hardware__passphrase_sign_text">Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Transaktion signieren kann.</string>
     <string name="hardware__passphrase_text">Wenn du durch eine Passphrase geschütztes Guthaben hast, gib sie unten ein, um auch dieses Guthaben zu deinem Wallet-Kontostand hinzuzufügen.</string>
     <string name="hardware__passphrase_verify_address_text">Gib die Passphrase dieses Wallets ein, damit dein Hardware-Gerät die Empfangsadresse zur Überprüfung anzeigen kann.</string>

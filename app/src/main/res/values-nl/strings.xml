@@ -908,6 +908,11 @@
     <string name="settings__watch__error_unverified">De veilige hardware van dit horloge kon niet worden geverifieerd, dus je wallet is niet verzonden.</string>
     <string name="settings__watch__error_update">Werk Bitkit bij op je telefoon en je horloge.</string>
     <string name="settings__watch__full_wallet">Dit horloge bevat je volledige wallet en kan ermee betalen.</string>
+    <string name="settings__watch__install_button">Installeren</string>
+    <string name="settings__watch__install_on_watch">Op horloge installeren</string>
+    <string name="settings__watch__install_opened">Ga verder op je horloge.</string>
+    <string name="settings__watch__install_text">{name} heeft nog geen Bitkit. Installeer het om vanaf je pols te betalen.</string>
+    <string name="settings__watch__install_title">Bitkit op je horloge</string>
     <string name="settings__watch__key_strongbox">Sleutels van het horloge geverifieerd in StrongBox.</string>
     <string name="settings__watch__key_tee">Sleutels van het horloge geverifieerd in veilige hardware.</string>
     <string name="settings__watch__key_unverified">Veilige hardware van het horloge niet geverifieerd.</string>
@@ -921,10 +926,17 @@
     <string name="settings__watch__pair_confirm">Koppelen</string>
     <string name="settings__watch__pair_connecting">Open Bitkit op je horloge.</string>
     <string name="settings__watch__pair_done">Je horloge is gekoppeld.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit staat op je horloge. Koppel het aan deze telefoon om daar je wallet te gebruiken en de instellingen gelijk te houden.</string>
+    <string name="settings__watch__pair_prompt_title">Koppel je horloge</string>
     <string name="settings__watch__pair_sending">Je wallet naar het horloge verzenden…</string>
     <string name="settings__watch__pair_sends_wallet">Dit horloge heeft geen wallet. Bij het koppelen wordt je herstelzin ernaartoe gestuurd, zodat het je volledige wallet bevat.</string>
     <string name="settings__watch__pair_title">Horloge koppelen</string>
     <string name="settings__watch__pair_waiting">Bevestig de code op je horloge.</string>
+    <string name="settings__watch__quickpay">QuickPay op horloge</string>
+    <string name="settings__watch__quickpay_daily_text">Je horloge betaalt zo tot ${limit} per dag. Samen met deze telefoon blijft het binnen de dagelijkse QuickPay-limiet van deze telefoon.</string>
+    <string name="settings__watch__quickpay_phone_off">QuickPay staat uit op deze telefoon, dus ook op je horloge.</string>
+    <string name="settings__watch__quickpay_spent">Vandaag met QuickPay op je horloge uitgegeven: ${spent}</string>
+    <string name="settings__watch__quickpay_text">Betalingen tot ${amount} op je horloge slaan het ingedrukt houden over. Je horloge heeft geen pincode, dus houd dit laag.</string>
     <string name="settings__watch__ready">{name} is klaar om te koppelen.</string>
     <string name="settings__watch__settings_pending">Instellingen nog niet op het horloge.</string>
     <string name="settings__watch__settings_synced">Horloge-instellingen zijn up-to-date.</string>
@@ -1237,6 +1249,11 @@
     <string name="wallet__send_invoice_expiration">Factuutvervaldatum</string>
     <string name="wallet__send_max_spending__description">Het maximaal te besteden bedrag is iets lager vanwege een vereist reservesaldo.</string>
     <string name="wallet__send_max_spending__title">Reservesaldo</string>
+    <string name="wallet__send_pay_on_watch">Betalen op horloge</string>
+    <string name="wallet__send_pay_on_watch_busy">Je horloge is bezig met een andere betaling.</string>
+    <string name="wallet__send_pay_on_watch_refused">Je horloge kon deze betaling niet aannemen.</string>
+    <string name="wallet__send_pay_on_watch_sent">Naar je horloge gestuurd. Houd daar ingedrukt om te betalen.</string>
+    <string name="wallet__send_pay_on_watch_unreachable">Je horloge is niet bereikbaar.</string>
     <string name="wallet__send_paykit_no_route__description">Dit contact heeft nu geen betaalmethode die Bitkit kan gebruiken.</string>
     <string name="wallet__send_paykit_no_route__title">Kan dit contact niet betalen</string>
     <string name="wallet__send_paykit_withdrawal_settling__description">Een eerdere opname van je bestedingssaldo wordt nog verwerkt. Probeer het opnieuw zodra die is voltooid.</string>
@@ -1452,6 +1469,7 @@
     <string name="hardware__paired_label">Geld labelen</string>
     <string name="hardware__paired_text">Bitkit heeft geld op uw apparaat gevonden en dit aan uw saldo toegevoegd.</string>
     <string name="hardware__paired_text_empty">Uw apparaat is gekoppeld. Geld dat u erop ontvangt, verschijnt in uw saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit controleert deze wallet op geld.</string>
     <string name="hardware__paired_title">Apparaat verbonden</string>
     <string name="hardware__pairing_text">Voer de 6-cijferige code in die op uw hardwareapparaat wordt getoond.</string>
     <string name="hardware__pairing_title">Apparaat koppelen</string>
@@ -1464,6 +1482,7 @@
     <string name="hardware__passphrase_paired_header_empty">Wachtwoordzin: &lt;accent&gt;wallet gekoppeld&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit heeft geld achter een wachtwoordzin gevonden en dit aan uw walletsaldo toegevoegd.</string>
     <string name="hardware__passphrase_paired_text_empty">Achter deze wachtwoordzin is nog geen geld gevonden. Geld dat u erop ontvangt, verschijnt in uw walletsaldo.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit controleert deze wachtwoordzin op geld.</string>
     <string name="hardware__passphrase_sign_text">Voer de wachtwoordzin van deze wallet in, zodat uw hardwareapparaat de transactie kan ondertekenen.</string>
     <string name="hardware__passphrase_text">Als u geld hebt dat met een wachtwoordzin is beveiligd, voer die dan hieronder in om dit geld ook aan uw walletsaldo toe te voegen.</string>
     <string name="hardware__passphrase_verify_address_text">Voer de wachtwoordzin van deze wallet in, zodat uw hardwareapparaat het ontvangstadres ter verificatie kan tonen.</string>

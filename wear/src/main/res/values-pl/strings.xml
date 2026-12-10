@@ -19,9 +19,10 @@
     <string name="home__toggle_unit">Zmień jednostkę</string>
     <string name="nfc__open_settings">Otwórz ustawienia NFC</string>
     <string name="nfc__service_description">Żądanie płatności Bitkit</string>
-    <string name="onboarding__from_phone">Z telefonu</string>
     <string name="onboarding__restore">Odzyskaj</string>
+    <string name="onboarding__start_on_phone">Zacznij na telefonie</string>
     <string name="pair__confirm">Zgodne</string>
+    <string name="pair__connecting">Łączenie…</string>
     <string name="pair__done">Sparowano</string>
     <string name="pair__error_cancelled">Anulowano</string>
     <string name="pair__error_different_wallet">Inny portfel</string>
@@ -29,7 +30,6 @@
     <string name="pair__error_timeout">Upłynął czas</string>
     <string name="pair__error_unverified">Niezweryfikowany</string>
     <string name="pair__error_update">Zaktualizuj Bitkit</string>
-    <string name="pair__waiting">Zacznij na telefonie</string>
     <string name="receive__error">Nie utworzono faktury</string>
     <string name="receive__hidden">QR ukryty</string>
     <string name="receive__new">Nowa faktura</string>
@@ -80,7 +80,6 @@
     <string name="send__sent">Wysłano</string>
     <string name="send__unknown">Sprawdź aktywność</string>
     <string name="send__waiting">Czekam na sieć</string>
-    <string name="settings__pair">Sparuj telefon</string>
     <string name="settings__phone">Telefon</string>
     <string name="settings__phone_settings">Ustawienia telefonu</string>
     <string name="settings__phone_settings_failed">Import nie powiódł się</string>
