@@ -9,9 +9,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -38,6 +41,8 @@ class SparkExitComponentsTest {
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
         assertTrue(next.top >= cancel.bottom, "Continue starts at ${next.top}, beside Cancel ending at ${cancel.bottom}")
+        assertOneLine("Anuluj")
+        assertOneLine("Kontynuuj")
     }
 
     @Test
@@ -47,6 +52,7 @@ class SparkExitComponentsTest {
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
         assertTrue(next.top >= cancel.bottom, "the loading Continue at ${next.top} moved beside Cancel")
+        assertOneLine("Anuluj")
     }
 
     @Test
@@ -56,6 +62,8 @@ class SparkExitComponentsTest {
         val cancel = composeTestRule.onNodeWithTag("Cancel").getUnclippedBoundsInRoot()
         val next = composeTestRule.onNodeWithTag("Continue").getUnclippedBoundsInRoot()
         assertEquals(cancel.top, next.top)
+        assertOneLine("Anuluj")
+        assertOneLine("Kontynuuj")
     }
 
     @Test
@@ -79,6 +87,17 @@ class SparkExitComponentsTest {
         // Taller than the old fixed 50 dp row plus its 1 dp divider.
         val height = composeTestRule.onNodeWithTag("Step").getUnclippedBoundsInRoot().height
         assertTrue(height > 60.dp, "the step stays $height tall with a two-line label")
+    }
+
+    private fun assertOneLine(label: String) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithText(label).fetchSemanticsNode().config[SemanticsActions.GetTextLayoutResult]
+            .action?.invoke(layouts)
+        val layout = layouts.single()
+        // Not hasVisualOverflow: a centered label narrower than its box reports a width overflow.
+        assertTrue(layout.lineCount == 1 && !layout.didOverflowHeight, "\"$label\" takes ${layout.lineCount} lines")
+        val lineWidth = layout.getLineRight(0) - layout.getLineLeft(0)
+        assertTrue(lineWidth <= layout.size.width + 1f, "\"$label\" is clipped: $lineWidth px in ${layout.size.width}")
     }
 
     @Composable
