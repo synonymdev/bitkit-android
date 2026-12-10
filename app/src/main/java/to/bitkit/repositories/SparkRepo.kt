@@ -1636,8 +1636,9 @@ class SparkRepo @Inject constructor(
         }
 
     /**
-     * Quotes paying [amountSats] from Spending to [recipient] over [route], for [usdtAmount] typed in USDT. A
-     * [isMaximum] quote spends [amountSats] with its fees included.
+     * Quotes paying [amountSats] from Spending to [recipient] over [route], for [usdtAmount] typed in USDT. The fees
+     * are taken from [amountSats], so the payment never spends more than it: left to the SDK, a typed amount would
+     * raise the deposit by Orchestra's fee.
      */
     suspend fun quoteUsdt(
         recipient: String,
@@ -1649,20 +1650,13 @@ class SparkRepo @Inject constructor(
     ): Result<UsdtSpendingQuote> = withContext(bgDispatcher) {
         runSuspendCatching {
             ensureNotExiting()
-            val feePolicy = FeePolicy.FEES_INCLUDED.takeIf { isMaximum }
             val prepared = runSuspendCatching {
-                sparkService.prepareCrossChain(
-                    recipient,
-                    route,
-                    amountSats,
-                    feePolicy
-                )
+                sparkService.prepareCrossChain(recipient, route, amountSats, FeePolicy.FEES_INCLUDED)
             }
                 .getOrElse { throw it.toUsdtSpendingError() }
             prepared.toUsdtSpendingQuote(recipient, destination, usdtAmount, isMaximum).also {
-                // A quote that takes more than asked isn't what the user reviewed; Max spends it with its fees.
-                val spent = if (isMaximum) it.debitSats else it.amountInSats
-                if (spent > amountSats) throw UsdtSpendingError.RouteUnavailable()
+                // A quote that takes more than asked, fees included, isn't what the user reviewed.
+                if (it.debitSats > amountSats) throw UsdtSpendingError.RouteUnavailable()
             }
         }
     }

@@ -574,6 +574,26 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a typed quote spends its amount with the fees included`() = test {
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared(amountIn = 9_997, transferFeeSats = 3uL))
+        val sut = createSut()
+
+        val quote = sut
+            .quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+
+        assertEquals(10_000uL, quote.getOrThrow().debitSats)
+        verify(sparkService).prepareCrossChain(eq(RECIPIENT), any(), eq(10_000uL), eq(FeePolicy.FEES_INCLUDED))
+        // Its transfer fee on top of a deposit of all the sats asked spends more than asked.
+        whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
+            .thenReturn(UsdtSpendingFixtures.prepared(amountIn = 10_000, transferFeeSats = 3uL))
+        assertIs<UsdtSpendingError.RouteUnavailable>(
+            sut.quoteUsdt(RECIPIENT, UsdtDestination.ARBITRUM, UsdtSpendingFixtures.route(), 1_000_000uL, 10_000uL)
+                .exceptionOrNull()
+        )
+    }
+
+    @Test
     fun `a maximum quote spends its amount with the fees included`() = test {
         whenever { sparkService.prepareCrossChain(any(), any(), any(), anyOrNull()) }
             .thenReturn(UsdtSpendingFixtures.prepared())
