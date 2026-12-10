@@ -1764,11 +1764,11 @@ class SparkRepo @Inject constructor(
     private suspend fun usdtSendHold(recipient: String): UsdtSpendingError? {
         if (settleUsdtSendJournal()) return UsdtSpendingError.Pending()
         val key = recipient.lowercase()
-        if (key !in cacheStore.data.first().heldUsdtSendRecipients) return null
+        if (key !in cacheStore.data.first().heldUsdtSends) return null
         var isHeld = false
         cacheStore.update {
-            isHeld = key in it.heldUsdtSendRecipients
-            if (isHeld) it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) else it
+            isHeld = key in it.heldUsdtSends
+            if (isHeld) it.copy(heldUsdtSends = it.heldUsdtSends - key) else it
         }
         return if (isHeld) UsdtSpendingError.SentEarlier() else null
     }
@@ -1776,7 +1776,7 @@ class SparkRepo @Inject constructor(
     /**
      * Called once the screen shows the outcome of the send [paymentId] to [recipient]: closes its journal when its row
      * is saved and final, else marks the outcome seen, so its later settle holds nothing. A settle that closed the
-     * journal meanwhile held the recipient, which this releases: that hold came from this send, as the send passed it.
+     * journal meanwhile held the recipient for this send, which this releases; a later send's hold on it stays.
      */
     suspend fun finishUsdtSend(paymentId: String, recipient: String) = withContext(bgDispatcher + NonCancellable) {
         runSuspendCatching {
@@ -1796,8 +1796,11 @@ class SparkRepo @Inject constructor(
                 }
                 if (isOpen) return@runSuspendCatching
             }
+            // Only the hold this send set: a later send to the same recipient may hold it since.
             val key = recipient.lowercase()
-            cacheStore.update { it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) }
+            cacheStore.update {
+                if (it.heldUsdtSends[key] == paymentId) it.copy(heldUsdtSends = it.heldUsdtSends - key) else it
+            }
         }.onFailure { Logger.warn("Failed to finish the USDT send '$paymentId'", it, context = TAG) }
         Unit
     }
@@ -1866,7 +1869,9 @@ class SparkRepo @Inject constructor(
                 when {
                     current == journal && holdRecipient -> it.copy(
                         pendingUsdtSpendingSend = null,
-                        heldUsdtSendRecipients = it.heldUsdtSendRecipients + journal.recipient.lowercase(),
+                        // A journal with no transfer id is never finished by id, so its hold ends only on a refusal.
+                        heldUsdtSends = it.heldUsdtSends +
+                            (journal.recipient.lowercase() to journal.transferId.orEmpty()),
                     )
                     // The screen showed the outcome meanwhile (finishUsdtSend), so it closes without a hold.
                     current == journal || current == journal.copy(isOutcomeSeen = true) ->

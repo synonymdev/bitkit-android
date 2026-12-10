@@ -457,10 +457,10 @@ data class AppCacheData(
     /** A payment from Spending to a USDT address that started, kept until Spark lists it. */
     val pendingUsdtSpendingSend: PendingUsdtSpendingSend? = null,
     /**
-     * Lowercase recipients of USDT sends from Spending found sent after the user was told the outcome was unknown: the
-     * next payment to each waits once, so a retry never pays it twice.
+     * USDT sends from Spending found sent after the user was told the outcome was unknown, as the transfer id of the
+     * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
      */
-    val heldUsdtSendRecipients: Set<String> = emptySet(),
+    val heldUsdtSends: Map<String, String> = emptyMap(),
     /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */

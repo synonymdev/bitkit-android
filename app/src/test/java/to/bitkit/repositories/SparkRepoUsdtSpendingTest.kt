@@ -422,11 +422,34 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         val transferId = sut.sendUsdt(quote).getOrThrow().id
         whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
         assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
-        assertEquals(setOf(RECIPIENT.lowercase()), cacheData.value.heldUsdtSendRecipients)
+        assertEquals(mapOf(RECIPIENT.lowercase() to transferId), cacheData.value.heldUsdtSends)
 
         sut.finishUsdtSend(transferId, quote.recipient)
 
-        assertTrue(cacheData.value.heldUsdtSendRecipients.isEmpty())
+        assertTrue(cacheData.value.heldUsdtSends.isEmpty())
+    }
+
+    @Test
+    fun `showing an earlier send's outcome keeps the hold a later send set`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            UsdtSpendingFixtures.payment(id = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId))
+        }
+        val sut = createSut()
+        val first = sut.sendUsdt(quote).getOrThrow().id
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = first)))
+        assertTrue(sut.hasOpenUsdtSend(RECIPIENT))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val second = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        whenever { sparkService.listPayments() }.thenReturn(
+            listOf(UsdtSpendingFixtures.payment(id = first), UsdtSpendingFixtures.payment(id = second))
+        )
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertEquals(mapOf(RECIPIENT.lowercase() to second), cacheData.value.heldUsdtSends)
+
+        sut.finishUsdtSend(first, quote.recipient)
+
+        assertTrue(sut.hasOpenUsdtSend(RECIPIENT))
     }
 
     @Test
