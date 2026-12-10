@@ -52,6 +52,7 @@ import to.bitkit.data.PrivatePaykitStoredAssignmentData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.services.AddressDerivationInfo
@@ -210,11 +211,12 @@ class WalletRepoTest : BaseUnitTest() {
         isExpired: Boolean = false,
         amountSats: ULong = SATS,
         description: String = "test",
+        timestampSeconds: ULong = nowTimestamp().epochSecond.toULong(),
     ) = LightningInvoice(
         bolt11 = bolt11,
         paymentHash = byteArrayOf(1, 2, 3),
         amountSatoshis = amountSats,
-        timestampSeconds = 0uL,
+        timestampSeconds = timestampSeconds,
         expirySeconds = 86_400uL,
         isExpired = isExpired,
         description = description,
@@ -1331,6 +1333,19 @@ class WalletRepoTest : BaseUnitTest() {
     fun `refreshBip21 replaces an expired spark invoice`() = test {
         givenSparkInvoiceShownBeforeNodeStart()
         whenever(coreService.decode(INVOICE)).thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, isExpired = true)))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+    }
+
+    @Test
+    fun `refreshBip21 replaces a spark invoice close to its expiry`() = test {
+        givenSparkInvoiceShownBeforeNodeStart()
+        val almostExpired = nowTimestamp().epochSecond.toULong() - 86_400uL + 30u * 60u
+        whenever(coreService.decode(INVOICE))
+            .thenReturn(Scanner.Lightning(lightningInvoice(INVOICE, timestampSeconds = almostExpired)))
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
 
         sut.refreshBip21().getOrThrow()

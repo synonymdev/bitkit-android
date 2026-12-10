@@ -622,18 +622,35 @@ class PublicPaykitRepo @Inject constructor(
         val shouldReuseCachedBolt11 = !forceRefreshLightning &&
             cachedBolt11.isNotBlank() &&
             !settings.shouldRefreshPublicBolt11(clock.now().toEpochMilliseconds())
+        var cachedEndpoint: Endpoint? = null
         if (shouldReuseCachedBolt11) {
             if (!hasLightningRouteHints(cachedBolt11)) {
                 clearPublicBolt11Metadata()
-            } else if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
-                return Endpoint(
+            } else {
+                cachedEndpoint = Endpoint(
                     methodId = MethodId.Bolt11,
                     value = cachedBolt11,
                     rawPayload = serializePayload(cachedBolt11),
                 )
+                if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
+                    return cachedEndpoint
+                }
             }
         }
 
+        // A failed Spark replacement keeps the cached invoice, so the other endpoints still publish
+        return runSuspendCatching { createPublicBolt11Endpoint() }.getOrElse {
+            if (cachedEndpoint == null) throw it
+            Logger.warn(
+                "Kept the cached public invoice after its Spark replacement failed",
+                it,
+                context = "PublicPaykitRepo",
+            )
+            cachedEndpoint
+        }
+    }
+
+    private suspend fun createPublicBolt11Endpoint(): Endpoint? {
         val bolt11 = lightningRepo.createInvoice(
             amountSats = null,
             description = "",

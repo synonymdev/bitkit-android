@@ -63,6 +63,7 @@ import to.bitkit.utils.measured
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
 
 @Singleton
@@ -1097,7 +1098,11 @@ class WalletRepo @Inject constructor(
         val invoice = runSuspendCatching {
             (coreService.decode(state.bolt11) as? Scanner.Lightning)?.invoice
         }.getOrNull() ?: return false
-        return !invoice.isExpired &&
+        // The open sheet only checks expiry on refresh, so an invoice close to expiry is replaced now
+        val expiresAtSeconds = (invoice.timestampSeconds + invoice.expirySeconds).toLong()
+        val keepsEnoughValidity = expiresAtSeconds - nowTimestamp().epochSecond >=
+            KEPT_SPARK_INVOICE_MIN_VALIDITY.inWholeSeconds
+        return !invoice.isExpired && keepsEnoughValidity &&
             invoice.amountSatoshis == (state.bip21AmountSats ?: 0uL) &&
             invoice.description.orEmpty() == state.bip21Description
     }
@@ -1127,6 +1132,7 @@ class WalletRepo @Inject constructor(
         const val TAG = "WalletRepo"
         const val EVENT_SYNC_DEBOUNCE_MS = 500L
         val SLOW_SYNC_THRESHOLD = 5.seconds
+        val KEPT_SPARK_INVOICE_MIN_VALIDITY = 1.hours
     }
 }
 
