@@ -1,0 +1,70 @@
+<journey name="Hardware Wallet Send From Wallet Detail">
+  <description>
+    Opens Send from the hardware wallet detail screen, where the hardware wallet is the funding source
+    from the start, and checks that address Continue enables without waiting for a wallet sync, that
+    Amount opens on the cached AVAILABLE estimate before the exact maximum is composed, that an amount
+    picked with AVAILABLE follows the exact maximum into the review, and that Back from Amount keeps
+    the recipient. Stops on the review screen without paying. Requires a paired Bridge emulator whose
+    native-segwit account holds spendable regtest funds (run connect-home-tile.xml first) and a valid
+    regtest destination address.
+  </description>
+  <actions>
+    <action>
+      Launch the Bitkit app and go to the wallet home screen
+    </action>
+    <action>
+      Tap the hardware wallet tile beneath the SAVINGS and SPENDING tiles and verify the hardware
+      wallet detail screen opens (testTag "HardwareWalletScreen")
+    </action>
+    <action>
+      Tap the Send button (testTag "Send")
+    </action>
+    <action>
+      If a camera permission dialog appears, dismiss it by choosing "Don't allow"
+    </action>
+    <action>
+      Tap "Enter Manually" (testTag "RecipientManual") and type a valid regtest bitcoin address with
+      no amount into the recipient field (testTag "RecipientInput")
+    </action>
+    <action>
+      Verify Continue (testTag "AddressContinue") is enabled within 3 seconds of the last character
+      typed, then tap it
+    </action>
+    <action>
+      Verify the Send amount screen (testTag "send_amount_screen") opens within 3 seconds of the tap,
+      with the number pad empty and AVAILABLE (testTag "AvailableAmount") showing a positive balance.
+      Note that value
+    </action>
+    <action>
+      Wait up to 30 seconds and note whether AVAILABLE changes. It may rise slightly once the exact
+      maximum is composed; it must not drop to zero or go blank
+    </action>
+    <action>
+      Tap the back arrow in the top bar (testTag "NavigationBack") and verify the recipient screen
+      still shows the address typed earlier
+    </action>
+    <action>
+      Tap Continue (testTag "AddressContinue") again and verify the Send amount screen opens with the
+      number pad empty
+    </action>
+    <action>
+      Tap AVAILABLE (testTag "AvailableAmount") and verify the amount equals the AVAILABLE value now
+      shown
+    </action>
+    <action>
+      Tap Continue (testTag "ContinueAmount") once and verify the Send review screen opens
+      (testTag "SendConfirmContent")
+    </action>
+    <action>
+      Verify the review amount (testTag "ReviewAmount") equals the AVAILABLE value shown on the
+      amount screen just before Continue, and that the amount plus the network fee shown on the review
+      equals the hardware wallet balance shown on its detail screen
+    </action>
+    <action>
+      Do not swipe to pay. Press system Back and verify the Send amount screen shows the same amount
+    </action>
+    <action>
+      Close the Send sheet and verify the hardware wallet balance on its detail screen is unchanged
+    </action>
+  </actions>
+</journey>
