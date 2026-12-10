@@ -883,8 +883,8 @@ class JadeRepo @Inject constructor(
                 vendor = HwWalletVendor.BLOCKSTREAM,
                 keptWalletIds = keptWalletIds(),
             )
-        // Checked on every wired connect, so a move that failed runs again. Only names are read here: tag rows
-        // live in Core, which the connect path must not wait on.
+        // Checked on every wired connect, so a move that failed runs again. Only names are read here, so a reconnect
+        // never waits on Core for tag rows; a first add reads them above, to find a derived id's kept tags.
         val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
         val legacyNameIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = pendingNames.keys)
         val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
