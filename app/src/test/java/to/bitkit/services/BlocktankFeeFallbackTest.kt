@@ -51,11 +51,29 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Blocktank info HTML 502 uses the cached schedule`() = test {
+    fun `fee service 502 uses the cached schedule`() = test {
         val error = AppError(
             BlocktankException.DataException(
                 "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: " +
                     "<html>Bad Gateway</html>"
+            )
+        )
+        doThrow(error).whenever(service).info(true)
+        doReturn(infoWithRates()).whenever(service).info(false)
+
+        assertEquals(rates, service.getFees().getOrThrow())
+
+        inOrder(service) {
+            verify(service).info(true)
+            verify(service).info(false)
+        }
+    }
+
+    @Test
+    fun `fee service 503 uses the cached schedule`() = test {
+        val error = AppError(
+            BlocktankException.DataException(
+                "Failed to fetch info from Blocktank: Request failed with status 503 Service Unavailable: "
             )
         )
         doThrow(error).whenever(service).info(true)
@@ -100,6 +118,9 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
                 )
             ),
             AppError(BlocktankException.DataException(prefix + "Request failed with status 5020: Bad Gateway")),
+            AppError(
+                BlocktankException.DataException(prefix + "Request failed with status 500 Internal Server Error: ")
+            ),
             AppError(BlocktankException.DataException("502 Bad Gateway")),
             AppError(BlocktankException.DataException("Invalid parameters: 502")),
             AppError("Request failed with status 502 Bad Gateway"),
