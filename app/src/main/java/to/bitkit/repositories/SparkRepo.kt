@@ -1898,6 +1898,12 @@ class SparkRepo @Inject constructor(
      */
     private suspend fun recordJournaledUsdtSend(payment: Payment, journal: PendingUsdtSpendingSend): Boolean {
         if (payment.orchestraInfo() != null) return recordActivity(payment)
+        // Spark has no Orchestra details for it, as when the app stopped between the deposit and their write, and
+        // nothing else keeps its quote, so the log does, to trace its order.
+        Logger.warn(
+            "Found no Orchestra order for USDT send '${payment.id}', quote '${journal.quoteId}'",
+            context = TAG,
+        )
         return usdtRowMutex.withLock {
             val stored = activityRepo.get().getActivity(payment.id).getOrElse { return false }
             val existing = (stored as? Activity.Lightning)?.v1
