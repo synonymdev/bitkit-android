@@ -1,8 +1,11 @@
 package to.bitkit.wearlink
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -208,6 +211,22 @@ class LinkEndpointsTest {
         harness.network.isStateWriteFailing = true
 
         assertFailsWith<LinkError.Unreachable> { harness.phoneLink.remove() }
+        runCurrent()
+
+        assertNull(assertNotNull(harness.phoneStore.load()).removal)
+        assertNotNull(harness.watchStore.load())
+        assertEquals(0, harness.erases)
+    }
+
+    @Test
+    fun `an erase cancelled before it is stored for the watch leaves the watch paired and unmarked`() = runTest {
+        val harness = paired()
+        harness.network.stateWriteGate = CompletableDeferred()
+
+        val removal = launch { harness.phoneLink.remove() }
+        runCurrent()
+        assertEquals(Removal.Erase, assertNotNull(harness.phoneStore.load()).removal)
+        removal.cancelAndJoin()
         runCurrent()
 
         assertNull(assertNotNull(harness.phoneStore.load()).removal)

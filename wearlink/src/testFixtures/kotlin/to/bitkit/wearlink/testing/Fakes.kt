@@ -1,5 +1,6 @@
 package to.bitkit.wearlink.testing
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,9 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
 
     /** While true, storing a state document fails, as a Data Layer write that throws does. */
     var isStateWriteFailing = false
+
+    /** While set, storing a state document waits for it before it stores anything, as a slow Data Layer write does. */
+    var stateWriteGate: CompletableDeferred<Unit>? = null
 
     /** Sees every packet on its way and returns what is delivered instead, or null to drop it. */
     var intercept: (Sent) -> ByteArray? = { it.payload }
@@ -81,6 +85,7 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
 
         override suspend fun putState(path: String, payload: ByteArray) {
             if (isStateWriteFailing) throw LinkError.Unreachable()
+            stateWriteGate?.await()
             states[path] = payload
             if (isConnected) deliver(path, payload, isState = true)
         }
