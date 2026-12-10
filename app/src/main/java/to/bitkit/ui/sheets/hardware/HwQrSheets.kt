@@ -1,5 +1,6 @@
 package to.bitkit.ui.sheets.hardware
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -377,6 +378,17 @@ private fun ColumnScope.SignContent(
             )
             VerticalSpacer(16.dp)
             UnlockButton(onClick = onUnlock)
+        } else {
+            // Back to the PSBT QR code, for a Jade that has not read every frame yet; Cancel declines the send.
+            SecondaryButton(
+                text = stringResource(R.string.common__back),
+                onClick = {
+                    isScanning = false
+                    showsError = false
+                },
+                modifier = Modifier.testTag("HwQrSignBack"),
+            )
+            VerticalSpacer(16.dp)
         }
         SecondaryButton(
             text = stringResource(R.string.common__cancel),
@@ -385,6 +397,10 @@ private fun ColumnScope.SignContent(
         )
     }
     VerticalSpacer(16.dp)
+    BackHandler(enabled = isScanning) {
+        isScanning = false
+        showsError = false
+    }
 }
 
 @Composable

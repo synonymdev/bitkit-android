@@ -3,8 +3,8 @@
     Adds a Jade by its xpub QR code, checks a receive address on it and signs a send by QR codes, with
     no Bluetooth or USB link. Requires the interactive Jade emulator (`JADE_MODE=interactive
     ./scripts/jade-emulator start` in `bitkit-docker`), whose web display on port 30122 shows its
-    screen and takes camera frames, a regtest E2E debug build (it shows "Enter QRCode String") with the Jade emulator enabled (see the
-    README) and no Jade paired. On the Jade, set Options, Device, Settings, Network to Testnet and
+    screen and takes camera frames, a regtest E2E debug build (it shows "Enter QRCode String") with the Jade emulator link off (no
+    `JADE_EMULATOR`; a linked emulator is found before "Use QR Code" shows) and no Jade paired. On the Jade, set Options, Device, Settings, Network to Testnet and
     turn its screen brightness up so its QR codes read. A QR code the Jade shows is entered in the app
     through "Enter QRCode String" (testTag "ScanPrompt"), all frames of an animated code in one entry
     separated by spaces; a QR code the app shows is shown to the Jade's camera from the web display.
@@ -35,7 +35,7 @@
       If the Jade has less than 60 000 sats, send it 100 000 sats from the regtest node to the address shown on Receive and mine a block. Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade". Verify an animated QR code (testTag "HwQrCode") appears. On the Jade choose QR Mode, then QR PIN Unlock, and enter its PIN; tap "Unlock Jade" (testTag "HwQrUnlock"), enter the unlock QR code the Jade shows, show the app's QR code to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HwQrUnlockDone") and verify the transaction QR code shows again. Scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
     </action>
     <action>
-      Tap "Scan Signed Transaction" (testTag "HwQrScanSigned"), enter the signed QR code the Jade shows and verify the send completes and appears in the activity list
+      Tap "Scan Signed Transaction" (testTag "HwQrScanSigned"), tap "Back" (testTag "HwQrSignBack") and verify the same animated QR code shows again, tap "Scan Signed Transaction" again, enter the signed QR code the Jade shows and verify the send completes and appears in the activity list
     </action>
   </actions>
 </journey>

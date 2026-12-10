@@ -127,6 +127,9 @@ class JadeRepo @Inject constructor(
      */
     private val disconnectNoticeMutex = Mutex()
 
+    /** Orders the reads and saves of the stored Jade list, so one writer never saves over another's change. */
+    private val knownDevicesMutex = Mutex()
+
     @Volatile
     private var transportReconnectJob: Job? = null
 
@@ -400,52 +403,56 @@ class JadeRepo @Inject constructor(
             if (!xpubs.values.all { it.startsWith(expectedPrefix) }) {
                 throw JadeException.NetworkMismatch("The QR export is for another network")
             }
-            // Read here and not through loadKnownDevices, which turns a failed read into no entries: the
-            // save below writes the whole list, and would drop the stored ones.
-            val stored = runSuspendCatching {
-                hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM).withHardwareWalletIds()
-            }.getOrElse { throw HwWalletSaveException(it) }
-            val storedEntries = stored.map { it.id to it.walletKey }.toSet()
-            val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
-            val id = "jade:qr:${export.masterFingerprint}"
-            val walletId = knownDevices.findHardwareWalletId(
-                xpubs,
-                fallback = id,
-                vendor = HwWalletVendor.BLOCKSTREAM,
-                keptWalletIds = keptWalletIds(),
-            )
-            val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
-            val pendingName = pendingNameFor(walletId)
-            val known = KnownDevice(
-                id = id,
-                name = null,
-                path = id,
-                transportType = TransportType.QR,
-                label = null,
-                model = null,
-                lastConnectedAt = clock.nowMs(),
-                xpubs = xpubs,
-                customLabel = previous?.customLabel
-                    ?: knownDevices.firstNotNullOfOrNull { device ->
-                        device.customLabel.takeIf { device.walletId == walletId }
-                    }
-                    ?: pendingName,
-                walletId = walletId,
-                vendor = HwWalletVendor.BLOCKSTREAM,
-                masterFingerprint = export.masterFingerprint,
-            )
-            val updated = knownDevices.filterNot { it.id == id && it.walletKey == known.walletKey } + known
-            // Saved here and not through saveKnownDevices, which only logs a failure: an unsaved wallet
-            // must not reach Paired, where Finish would leave nothing behind.
-            runSuspendCatching {
-                hwWalletStore.saveKnownDevices(
-                    updated,
-                    pendingName?.let { PendingNameUpdate(walletId, name = null) },
+            // One writer at a time: a reconnect saving a list it read before this save would drop the new wallet.
+            knownDevicesMutex.withLock {
+                // Read here and not through loadKnownDevices, which turns a failed read into no entries: the
+                // save below writes the whole list, and would drop the stored ones.
+                val stored = runSuspendCatching {
+                    hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM).withHardwareWalletIds()
+                }.getOrElse { throw HwWalletSaveException(it) }
+                val storedEntries = stored.map { it.id to it.walletKey }.toSet()
+                val knownDevices = stored +
+                    _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+                val id = "jade:qr:${export.masterFingerprint}"
+                val walletId = knownDevices.findHardwareWalletId(
+                    xpubs,
+                    fallback = id,
                     vendor = HwWalletVendor.BLOCKSTREAM,
+                    keptWalletIds = keptWalletIds(),
                 )
-            }.getOrElse { throw HwWalletSaveException(it) }
-            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-            known
+                val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
+                val pendingName = pendingNameFor(walletId)
+                val known = KnownDevice(
+                    id = id,
+                    name = null,
+                    path = id,
+                    transportType = TransportType.QR,
+                    label = null,
+                    model = null,
+                    lastConnectedAt = clock.nowMs(),
+                    xpubs = xpubs,
+                    customLabel = previous?.customLabel
+                        ?: knownDevices.firstNotNullOfOrNull { device ->
+                            device.customLabel.takeIf { device.walletId == walletId }
+                        }
+                        ?: pendingName,
+                    walletId = walletId,
+                    vendor = HwWalletVendor.BLOCKSTREAM,
+                    masterFingerprint = export.masterFingerprint,
+                )
+                val updated = knownDevices.filterNot { it.id == id && it.walletKey == known.walletKey } + known
+                // Saved here and not through saveKnownDevices, which only logs a failure: an unsaved wallet
+                // must not reach Paired, where Finish would leave nothing behind.
+                runSuspendCatching {
+                    hwWalletStore.saveKnownDevices(
+                        updated,
+                        pendingName?.let { PendingNameUpdate(walletId, name = null) },
+                        vendor = HwWalletVendor.BLOCKSTREAM,
+                    )
+                }.getOrElse { throw HwWalletSaveException(it) }
+                _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+                known
+            }
         }.onFailure { Logger.error("Adding a Jade by QR code failed", it, context = TAG) }
     }
 
@@ -537,23 +544,27 @@ class JadeRepo @Inject constructor(
         pendingName: PendingNameUpdate? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val stored = loadKnownDevices()
-            val storedEntries = stored.map { it.id to it.walletKey }.toSet()
-            val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
-            val isForgotten: (KnownDevice) -> Boolean = when (walletKey) {
-                null -> { entry -> entry.id == deviceId }
-                else -> { entry -> entry.walletKey == walletKey }
+            // Saved under the lock and disconnected after it, so the device I/O never holds up another writer.
+            val forgetsSession = knownDevicesMutex.withLock {
+                val stored = loadKnownDevices()
+                val storedEntries = stored.map { it.id to it.walletKey }.toSet()
+                val knownDevices = stored +
+                    _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+                val isForgotten: (KnownDevice) -> Boolean = when (walletKey) {
+                    null -> { entry -> entry.id == deviceId }
+                    else -> { entry -> entry.walletKey == walletKey }
+                }
+                val updated = knownDevices.filterNot(isForgotten)
+                val connected = _state.value.connected
+                saveKnownDevices(updated, pendingName)
+                _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+                connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
             }
-            val updated = knownDevices.filterNot(isForgotten)
-            val connected = _state.value.connected
-            val forgetsSession = connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
             val disconnectResult = if (forgetsSession) {
                 disconnect()
             } else {
                 Result.success(Unit)
             }
-            saveKnownDevices(updated, pendingName)
-            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
             disconnectResult.onFailure {
                 Logger.warn("Ignored disconnect failure while forgetting Jade '$deviceId'", it, context = TAG)
             }
@@ -849,7 +860,7 @@ class JadeRepo @Inject constructor(
         device: JadeDeviceInfo,
         version: JadeVersionInfo,
         fetchedXpubs: Map<String, String>,
-    ): KnownDevice {
+    ): KnownDevice = knownDevicesMutex.withLock {
         val stored = loadKnownDevices()
         val storedEntries = stored.map { it.id to it.walletKey }.toSet()
         val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
@@ -897,16 +908,19 @@ class JadeRepo @Inject constructor(
             pendingName = pendingName?.let { PendingNameUpdate(resolvedWalletId, name = null) },
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-        return known
+        known
     }
 
-    private suspend fun refreshKnownDevice(entry: KnownDevice, device: JadeDeviceInfo): KnownDevice {
-        val refreshed = entry.copy(path = device.path, lastConnectedAt = clock.nowMs())
-        val updated = knownDevices().map { if (it.id == entry.id && it.walletKey == entry.walletKey) refreshed else it }
-        saveKnownDevices(updated)
-        _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-        return refreshed
-    }
+    private suspend fun refreshKnownDevice(entry: KnownDevice, device: JadeDeviceInfo): KnownDevice =
+        knownDevicesMutex.withLock {
+            val refreshed = entry.copy(path = device.path, lastConnectedAt = clock.nowMs())
+            val updated = knownDevices().map {
+                if (it.id == entry.id && it.walletKey == entry.walletKey) refreshed else it
+            }
+            saveKnownDevices(updated)
+            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+            refreshed
+        }
 
     /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
     private suspend fun keptWalletIds(): Set<String> {
