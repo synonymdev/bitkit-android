@@ -33,15 +33,14 @@ class FakeQuickPaySpendStore : QuickPaySpendStore {
         dayKey: String,
         cents: Long,
         capCents: Long,
-        ownCapCents: Long,
         peerCents: suspend (String) -> Long,
     ): String? {
         failure?.let { throw it }
-        if (cents <= 0 || capCents <= 0 || ownCapCents <= 0) return null
+        if (cents <= 0 || capCents <= 0) return null
         val isNewDay = day.let { it == null || dayKey > it }
         val counted = if (isNewDay) dayKey else checkNotNull(day)
         val spent = if (isNewDay) 0L else spentCents
-        if (cents > capCents - spent - peerCents(counted) || cents > ownCapCents - spent) return null
+        if (cents > capCents - spent - peerCents(counted)) return null
         if (isNewDay) day = dayKey
         spentCents = spent + cents
         this.spent.value = QuickPaySpend(counted, spentCents)
@@ -178,27 +177,6 @@ class QuickPaySpendStoreTest : BaseUnitTest() {
 
         assertEquals(listOf(TODAY, TODAY), days)
         assertEquals(QuickPaySpend(TODAY, 400), sut.spent.first())
-        close()
-    }
-
-    @Test
-    fun `the watch's own daily cap holds its own spend, whatever room the wallet's cap leaves`() = test {
-        val sut = open().first
-
-        assertNotNull(sut.reserve(TODAY, cents = 300, capCents = 1_000, ownCapCents = 500))
-        assertNull(sut.reserve(TODAY, cents = 201, capCents = 1_000, ownCapCents = 500))
-        assertNotNull(sut.reserve(TODAY, cents = 200, capCents = 1_000, ownCapCents = 500))
-
-        assertEquals(QuickPaySpend(TODAY, 500), sut.spent.first())
-        close()
-    }
-
-    @Test
-    fun `the wallet's cap counts the phone's spend on top of the watch's own cap`() = test {
-        val sut = open().first
-
-        assertNull(sut.reserve(TODAY, cents = 300, capCents = 1_000, ownCapCents = 500) { 800 })
-        assertNotNull(sut.reserve(TODAY, cents = 200, capCents = 1_000, ownCapCents = 500) { 800 })
         close()
     }
 

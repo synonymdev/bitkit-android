@@ -8,8 +8,9 @@
     &lt;invoice&gt;. The app is still open on the Balance page. README › Hold invoices has the claim command.
   </description>
   <actions>
+    <action>Run `adb logcat -c`</action>
     <action>Claim the payment as in README › Hold invoices, with &lt;preimage&gt; and &lt;hash&gt;</action>
-    <action>Wait up to 20 s until "WatchOutcomeSent" is listed, reading the layout at least once a second</action>
+    <action>Wait up to 20 s until `adb logcat -d -s BitkitWear` lists "Showed the success celebration", and verify it also lists "Resolved watched payment '&lt;id&gt;' as 'COMPLETED'": the check of the sent payment showed. Read the log, not a dump: the check shows for 2 s and its confetti keeps a dump waiting past that (README › The confetti)</action>
     <action>Wait up to 5 s until "WatchHomeBalance" is listed</action>
     <action>Note the text of "WatchHomeBalance" as &lt;paid balance&gt;</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>

@@ -19,7 +19,6 @@ import to.bitkit.wear.data.FakeQuickPaySpendStore
 import to.bitkit.wear.data.SettingsStore
 import to.bitkit.wear.data.WatchSettings
 import to.bitkit.wear.models.QuickPayLimits
-import to.bitkit.wear.models.WatchQuickPayLimits
 import to.bitkit.wear.models.rate
 import to.bitkit.wear.test.BaseUnitTest
 import to.bitkit.wearlink.LinkGuards
@@ -42,8 +41,7 @@ class QuickPayRepoTest : BaseUnitTest() {
         /** 2026-11-28T12:00:00Z */
         const val NOW = 1_795_867_200_000L
         const val FIVE_DOLLARS = 5_000uL
-        val WATCH = WatchQuickPayLimits(isEnabled = true, amountUsd = 5, dailyMultiplier = 3)
-        val LIMITS = QuickPayLimits(isEnabled = true, amountUsd = 5, dailyMultiplier = 3, watch = WATCH)
+        val LIMITS = QuickPayLimits(isEnabled = true, amountUsd = 5, dailyMultiplier = 3)
     }
 
     private val settingsStore = mock<SettingsStore>()
@@ -101,8 +99,6 @@ class QuickPayRepoTest : BaseUnitTest() {
         rates.update { emptyList() }
         settings.update { it.copy(quickPay = LIMITS.copy(isEnabled = false)) }
         sut.awaitRate()
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(isEnabled = false))) }
-        sut.awaitRate()
         settings.update { WatchSettings() }
         sut.awaitRate()
         whenever(settingsStore.data).thenReturn(flow { throw IOException("disk") })
@@ -133,7 +129,7 @@ class QuickPayRepoTest : BaseUnitTest() {
     fun `the last sat of an amount that rounded up is worth more than the phone's amount and holds`() = test {
         // 1 dollar is 1 030.9 sats, rounded up to 1 031, which are worth 1.00007 dollars.
         rates.update { listOf(rate("97000")) }
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(amountUsd = 1))) }
+        settings.update { it.copy(quickPay = LIMITS.copy(amountUsd = 1)) }
 
         assertNull(sut.reserve(1_031uL))
         assertEquals(0L, spend.spentCents)
@@ -330,72 +326,4 @@ class QuickPayRepoTest : BaseUnitTest() {
         phone.quickPay = QuickPayDoc(LinkGuards.NO_DAY, 0)
         assertNotNull(sut.reserve(1uL))
     }
-
-    // region the watch's own limits
-
-    @Test
-    fun `watch quickpay is off until the phone turned it on for the watch`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = null)) }
-        assertNull(sut.reserve(1uL))
-
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(isEnabled = false))) }
-        assertNull(sut.reserve(1uL))
-        assertEquals(0L, spend.spentCents)
-    }
-
-    @Test
-    fun `watch quickpay holds only while the phone's own quickpay is on`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(isEnabled = false)) }
-
-        assertNull(sut.reserve(1uL))
-    }
-
-    @Test
-    fun `one payment is held to the watch's own amount, below the phone's`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(amountUsd = 1))) }
-
-        assertNull(sut.reserve(1_001uL))
-        assertNotNull(sut.reserve(1_000uL))
-    }
-
-    @Test
-    fun `one payment is held to the phone's amount when the watch's own is above it`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(amountUsd = 1, dailyMultiplier = 50)) }
-
-        assertNull(sut.reserve(FIVE_DOLLARS))
-        assertNull(sut.reserve(1_001uL))
-        assertNotNull(sut.reserve(1_000uL))
-    }
-
-    @Test
-    fun `the last sat that rounded up above the phone's lower amount holds`() = test {
-        // 1 dollar is 1 030.9 sats, rounded up to 1 031, which are worth 1.00007 dollars.
-        rates.update { listOf(rate("97000")) }
-        settings.update { it.copy(quickPay = LIMITS.copy(amountUsd = 1, dailyMultiplier = 50)) }
-
-        assertNull(sut.reserve(1_031uL))
-        assertNotNull(sut.reserve(1_030uL))
-    }
-
-    @Test
-    fun `the watch's payments stop at the watch's own daily limit`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(amountUsd = 1, dailyMultiplier = 2))) }
-
-        repeat(2) { assertNotNull(sut.reserve(1_000uL), "payment $it") }
-        assertNull(sut.reserve(1uL))
-        assertEquals(200L, spend.spentCents)
-    }
-
-    @Test
-    fun `the phone's daily limit still bounds the watch and the phone together`() = test {
-        settings.update { it.copy(quickPay = LIMITS.copy(watch = WATCH.copy(dailyMultiplier = 50))) }
-        phone.quickPay = QuickPayDoc("2026-11-28", 1_400)
-
-        // 1 010 sats are 101 cents, one more than the wallet's day leaves.
-        assertNull(sut.reserve(1_010uL))
-        assertNotNull(sut.reserve(1_000uL))
-        assertNull(sut.reserve(1uL))
-    }
-
-    // endregion
 }
