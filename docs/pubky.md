@@ -120,11 +120,13 @@ ContactsIntroScreen → (if authenticated) ContactsScreen → ContactDetailScree
 
 ## Paying Contacts
 
-`PaykitRouteRepo` asks bitkit-core's Paykit router how to pay a contact. The router first picks an endpoint the contact
-published that the wallet can pay directly, in preference order (BOLT 11, LNURL, then on-chain address types). Spark's
-balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the usual rule
-([spark.md](spark.md#paying)). When nothing can be paid directly and the contact published an on-chain endpoint, the app
-quotes a Spark withdrawal route (the amount plus Spark's fee plus the on-chain broadcast fee) and routes again; paying
+`PaykitRouteRepo` asks bitkit-core's Paykit router how to pay a contact, from the source the user selected
+(`AppViewModel.routePaykitPayment`). From Savings, the router sees only the contact's on-chain endpoints and the
+on-chain balance, and pays directly or not at all. From Spending, it sees every endpoint and the Lightning balance only:
+it first picks an endpoint the wallet can pay directly, in preference order (BOLT 11, LNURL, then on-chain address
+types). Spark's balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or channels by the usual
+rule ([spark.md](spark.md#paying)). When Spending pays nothing directly and the contact published an on-chain endpoint,
+the app quotes a Spark withdrawal route, even when Savings could have paid that endpoint directly (the amount plus Spark's fee plus the on-chain broadcast fee) and routes again; paying
 it withdraws from Spark to the contact's address. Only one contact withdrawal can be pending at a time. Swap routes
 through Pubky Swaps are limited to regtest debug builds with `PUBKY_SWAPS_ROUTES=true`
 (`Env.isPubkySwapsRouteEnabled`).

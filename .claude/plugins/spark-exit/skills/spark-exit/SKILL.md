@@ -11,13 +11,19 @@ version: 0.1.0
 # Inspect a Spark emergency exit
 
 How the exit works is in `docs/spark-exit.md`. This skill reads what a running or finished exit did. The commands need
-a debug build (`run-as`); the package is `to.bitkit.dev` on regtest, and `{network}` is `regtest` or `bitcoin`.
+a debug build (`run-as`). Set `<package>` to the build you debug: `to.bitkit.dev` on regtest, `to.bitkit.tnet` on
+testnet, `to.bitkit` on mainnet; `{network}` is `regtest`, `testnet` or `bitcoin`, and `wallet<n>` is the wallet index
+(`wallet0` for most wallets).
 
 ## 1. The record
 
 ```sh
-adb shell "run-as to.bitkit.dev cat files/regtest/wallet0/spark-exit.json" | jq .
+adb shell "run-as <package> cat files/{network}/wallet<n>/spark-exit.json" \
+  | jq 'del(.exitStateSnapshot, (.. | objects | .tx_hex, .cpfp_tx_hex, .txHex))'
 ```
+
+The record holds the exit's signed transactions and the SDK's exit data; the `jq` filter drops them so they stay out of
+the output. Print the raw record only when a step's transaction itself is needed.
 
 Read in this order:
 
@@ -35,7 +41,8 @@ Read in this order:
 - After the end: `leftover` and `leftoverSweep`, the sweep of unused fee funding back to Savings.
 
 Next to it, `spark-exit-lost-leaves.json` and `spark-exit-earlier-addresses.json`. A `spark-exit.unreadable-*.json`
-copy means the record could not be decoded and was salvaged to rebuild from chain.
+copy means only that the record could not be decoded. The app then salvaged it to rebuild from chain when it held
+enough (`isRebuiltFromChain` in the new record), or deleted the record and kept only the copy when it did not.
 
 ## 2. The chain
 
@@ -53,8 +60,8 @@ days to weeks. On regtest, mine the blocks: `./spark mine` on the local stack (s
 ## 3. The logs
 
 ```sh
-adb shell "run-as to.bitkit.dev ls files/logs/"
-adb shell "run-as to.bitkit.dev cat files/logs/<newest>.log" | grep -E 'SparkExit|SparkService'
+adb shell "run-as <package> ls files/logs/"
+adb shell "run-as <package> cat files/logs/<newest>.log" | grep -E 'SparkExit|SparkService'
 ```
 
 Tags: `SparkExitRepo`, `SparkExitDriver`, `SparkExitWork`, `SparkExitWorker`, `SparkExitReceiver`, `SparkService`. The
@@ -75,8 +82,8 @@ lines that tell the story:
 ## 4. Background work
 
 ```sh
-adb shell dumpsys jobscheduler | grep -A3 to.bitkit.dev
-adb shell "run-as to.bitkit.dev cat shared_prefs/spark-exit-work.xml"
+adb shell dumpsys jobscheduler | grep -A3 <package>
+adb shell "run-as <package> cat shared_prefs/spark-exit-work.xml"
 ```
 
 The periodic work `spark-exit-tick` runs every 15 minutes with a network connection, and `spark-exit-catch-up` once
