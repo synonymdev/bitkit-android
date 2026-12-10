@@ -2317,7 +2317,7 @@ class BlocktankService(
     suspend fun getFees(): Result<FeeRates> {
         val fresh = runSuspendCatching { fees(refresh = true) }
         val error = fresh.exceptionOrNull()
-        if (error != null && !isInfoBadGateway(error)) throw error
+        if (error != null && !isInfoUnavailable(error)) throw error
         var fees = fresh.getOrNull()
         if (fees == null) {
             currentCoroutineContext().ensureActive()
@@ -2332,15 +2332,14 @@ class BlocktankService(
         return Result.success(fees)
     }
 
-    private fun isInfoBadGateway(error: Throwable): Boolean {
+    private fun isInfoUnavailable(error: Throwable): Boolean {
         var cause = error
         repeat(8) {
             when (val current = cause) {
                 is BlocktankException.DataException -> {
-                    val prefix = "Failed to fetch info from Blocktank: Blocktank error: " +
-                        "Failed to get info: Client error: "
-                    return current.errorDetails.startsWith(prefix + "Request failed with status 502 Bad Gateway:") ||
-                        current.errorDetails.startsWith(prefix + "Request failed (502 Bad Gateway):")
+                    val prefix = "Failed to fetch info from Blocktank: Request failed with status "
+                    return current.errorDetails.startsWith(prefix + "502 ") ||
+                        current.errorDetails.startsWith(prefix + "503 ")
                 }
                 is AppError -> cause = current.cause ?: return false
                 else -> return false
@@ -2355,7 +2354,7 @@ class BlocktankService(
         filter: CJitStateEnum? = null,
     ): List<IcJitEntry> {
         return ServiceQueue.CORE.background {
-            getCjitEntries(entryIds = entryIds, filter = filter, refresh = false)
+            getCjitEntries(entryIds = entryIds, filter = filter)
         }
     }
 
@@ -2365,7 +2364,7 @@ class BlocktankService(
         filter: BtOrderState2? = null,
     ): List<IBtOrder> {
         return ServiceQueue.CORE.background {
-            getOrders(orderIds = orderIds, filter = filter, refresh = false)
+            getOrders(orderIds = orderIds, filter = filter)
         }
     }
 

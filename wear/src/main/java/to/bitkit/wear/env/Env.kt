@@ -78,6 +78,6 @@ internal object Env {
     val btcRatesServer: String
         get() = when (network) {
             WalletNetwork.BITCOIN -> "https://api1.blocktank.to/api/fx/rates/btc"
-            else -> "https://bitkit.stag0.blocktank.to/fx/rates/btc"
+            else -> "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
         }
 }
