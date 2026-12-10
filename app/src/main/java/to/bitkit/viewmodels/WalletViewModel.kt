@@ -19,6 +19,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -29,6 +30,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.PeerDetails
+import to.bitkit.App
 import to.bitkit.R
 import to.bitkit.data.ConnectionRecoveryOwnerChanged
 import to.bitkit.data.SettingsStore
@@ -56,15 +58,19 @@ import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.services.MigrationService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.isTxSyncTimeout
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlin.coroutines.cancellation.CancellationException
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
@@ -81,11 +87,17 @@ class WalletViewModel @Inject constructor(
     private val connectivityRepo: ConnectivityRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
+    private val nodeServiceFgState: NodeServiceFgState,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "WalletViewModel"
         private val TIMEOUT_RESTORE_WAIT = 30.seconds
+
+        /** Wait before a start retried on a returning network, doubled for each start that failed since one worked. */
+        private val START_RETRY_BACKOFF = 2.seconds
+        private val START_RETRY_BACKOFF_MAX = 1.minutes
+        private const val START_RETRY_BACKOFF_MAX_DOUBLINGS = 5
     }
 
     val lightningState = lightningRepo.lightningState
@@ -97,6 +109,21 @@ class WalletViewModel @Inject constructor(
 
     @Volatile
     private var isStarting = false
+    private val startLock = Any()
+
+    /** A start asked for while another ran, guarded by [startLock]; it runs when that one yields to a stop. */
+    private var isStartQueued = false
+
+    /** Whether the migration's own node start ended, started or not; none may run alongside it before. */
+    @Volatile
+    private var hasMigrationStartEnded = false
+
+    /** Whether the app left the screen since its last foreground start; Android then blocks its network. */
+    @Volatile
+    private var isStopRequested = false
+
+    /** Starts that failed since the last one that worked. */
+    private val startFailureCount = AtomicInteger(0)
 
     var walletExists by mutableStateOf(walletRepo.walletExists())
         private set
@@ -335,6 +362,8 @@ class WalletViewModel @Inject constructor(
     }
 
     private var syncJob: Job? = null
+
+    @Volatile
     private var pendingWalletStart = false
 
     init {
@@ -344,21 +373,32 @@ class WalletViewModel @Inject constructor(
     }
 
     private fun observeNetworkState() = viewModelScope.launch(bgDispatcher) {
-        connectivityRepo.isOnline.collect { state ->
+        connectivityRepo.isOnline.collectLatest { state ->
             if (state == ConnectivityState.CONNECTED && _isCheckingRNMigration.value) {
                 checkAndPerformRNMigration()
             } else if (state == ConnectivityState.CONNECTED && pendingWalletStart) {
-                pendingWalletStart = false
                 val isChecked = migrationService.isMigrationChecked()
                 if (!isChecked && migrationService.hasRNWalletData()) {
+                    pendingWalletStart = false
                     Logger.info("Network restored, retrying RN migration...", context = TAG)
                     checkAndPerformRNMigration()
                 } else {
+                    // A network that drops again cancels the wait and keeps the start pending.
+                    delay(startRetryBackoff())
+                    // In the background the start is left to the next foreground.
+                    if (isStopRequested) return@collectLatest
                     Logger.info("Network restored, retrying wallet start...", context = TAG)
-                    start()
+                    launchStart()
                 }
             }
         }
+    }
+
+    private fun startRetryBackoff(): Duration {
+        val failures = startFailureCount.get()
+        if (failures == 0) return Duration.ZERO
+        val doublings = (failures - 1).coerceAtMost(START_RETRY_BACKOFF_MAX_DOUBLINGS)
+        return (START_RETRY_BACKOFF * (1 shl doublings)).coerceAtMost(START_RETRY_BACKOFF_MAX)
     }
 
     private suspend fun isNetworkConnected(): Boolean {
@@ -383,6 +423,11 @@ class WalletViewModel @Inject constructor(
                 return@runSuspendCatching
             }
             startNode(0)
+            hasMigrationStartEnded = true
+            // The loader's foreground may have come before this start ended and done nothing. On screen this
+            // runs a start that yielded and cancels a stop the loader's background deferred meanwhile, which
+            // would stop the node this started; a running node's start is skipped.
+            if (isAppOnScreen()) start()
         }.onFailure { handleRNMigrationFailure(it) }
     }
 
@@ -735,14 +780,39 @@ class WalletViewModel @Inject constructor(
     fun setInitNodeLifecycleState() = lightningRepo.setInitNodeLifecycleState()
 
     fun start(walletIndex: Int = 0) {
+        isStopRequested = false
         // Cancel before the guards: a start that short-circuits never reaches LightningRepo.start,
         // so a stop deferred by an earlier background would fire while the app is foregrounded.
         lightningRepo.cancelPendingStop()
 
-        if (!walletExists || isStarting) return
+        launchStart(walletIndex)
+    }
+
+    /**
+     * Starts the node a migration left unstarted, as its start does when the app is off screen. The migration loader
+     * hides the wallet screen whose foreground starts the node, so the loader calls this on each of its own.
+     */
+    fun startAfterMigration() {
+        if (!hasMigrationStartEnded) return
+        // Also with the node running: this cancels the stop the loader's background deferred, and a running
+        // node's start is skipped.
+        start()
+    }
+
+    private fun launchStart(walletIndex: Int = 0, isYieldRelaunch: Boolean = false) {
+        if (!walletExists) return
+        synchronized(startLock) {
+            if (isStarting) {
+                isStartQueued = true
+                return
+            }
+            isStarting = true
+            isStartQueued = false
+        }
+        pendingWalletStart = false
 
         viewModelScope.launch(bgDispatcher) {
-            isStarting = true
+            var result: Result<Unit>? = null
             try {
                 if (walletRepo.checkWalletAvailable().isFailure) return@launch
                 if (!isNetworkConnected()) {
@@ -757,9 +827,43 @@ class WalletViewModel @Inject constructor(
 
                 waitForRestoreIfNeeded()
 
-                startNode(walletIndex)
+                result = startNode(walletIndex)
             } finally {
-                isStarting = false
+                val isQueued = synchronized(startLock) {
+                    isStarting = false
+                    isStartQueued.also { isStartQueued = false }
+                }
+                onStartEnded(walletIndex, result, isQueued, isYieldRelaunch)
+            }
+        }
+    }
+
+    private fun onStartEnded(walletIndex: Int, result: Result<Unit>?, isQueued: Boolean, isYieldRelaunch: Boolean) {
+        // Null when the start waits for the network or was cancelled.
+        val error = (result ?: return).exceptionOrNull()
+        when {
+            error == null -> {
+                startFailureCount.set(0)
+                // A foreground asked for a start while this one ran. A stop deferred before it may stop this
+                // start's node past cancelling, and starting a node that runs is skipped.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
+            }
+
+            // A start that yielded to a background stop runs again on the next foreground, or now when that
+            // foreground came while it still ran.
+            error is NodeStartYieldedToStopError -> relaunchYieldedStart(walletIndex, isQueued, isYieldRelaunch)
+            error is RecoveryModeError || error is WipeInProgressError ||
+                error is ConnectionRecoveryOwnerChanged -> Unit
+
+            // The node started and a later step failed, which another start would skip.
+            lightningState.value.nodeLifecycleState.isRunning() -> Unit
+
+            else -> {
+                startFailureCount.incrementAndGet()
+                pendingWalletStart = true
+                // A foreground asked for a start while this one ran. With the network up nothing else would run
+                // it; a further one needs a new request, so this does not repeat on its own.
+                if (isQueued && !isStopRequested) launchStart(walletIndex)
             }
         }
     }
@@ -828,10 +932,33 @@ class WalletViewModel @Inject constructor(
         isRestoreRetry: Boolean,
         onStarted: suspend () -> Unit,
     ): Result<Unit> {
+        // The app left the screen while this start waited. A foreground start cancels a deferred stop itself, so
+        // the node start leaves alone one deferred since: it stops the node this starts.
+        if (isStopRequested) return Result.failure(NodeStartYieldedToStopError(null))
+        // A server change in progress starts the node itself, and a stop can land while this start waits for it.
+        lightningRepo.awaitConfigChange()
+        // Read before the check below: the keep-alive service clears its flag before it stops the node, so a stop
+        // that check misses is counted after this reading and the start yields to it.
+        val stopRequests = lightningRepo.stopRequests()
+        // Off screen only the keep-alive service holds the node. Without it nothing would stop the node this
+        // starts, so the next foreground starts it.
+        if (!isAppOnScreen() && !nodeServiceFgState.isForegroundServiceRunning) {
+            return Result.failure(NodeStartYieldedToStopError(null))
+        }
         val result = if (isRestoreRetry) {
-            lightningRepo.restartNode(channelMigration, walletIndex)
+            lightningRepo.restartNode(
+                channelMigration,
+                walletIndex,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         } else {
-            lightningRepo.start(walletIndex, channelMigration = channelMigration)
+            lightningRepo.start(
+                walletIndex,
+                channelMigration = channelMigration,
+                shouldCancelPendingStop = false,
+                stopRequestsSeen = stopRequests,
+            )
         }
         return result
             .onSuccess {
@@ -850,6 +977,17 @@ class WalletViewModel @Inject constructor(
             }
     }
 
+    private fun relaunchYieldedStart(walletIndex: Int, isQueued: Boolean, isYieldRelaunch: Boolean) {
+        // In the background the next foreground starts the node. No stop is requested when the keep-alive service
+        // holds the node there, so the screen is checked too: that service's own stop must not be undone.
+        if (isStopRequested || !isAppOnScreen()) return
+        // On screen the stop was not this app leaving it, so the node starts again: once on its own, and again
+        // only for a foreground start asked for meanwhile.
+        if (isQueued || !isYieldRelaunch) launchStart(walletIndex, isYieldRelaunch = true)
+    }
+
+    private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
+
     private var openedReceivePresentationId: String? = null
 
     private suspend fun connectMigrationPeers() {
@@ -867,6 +1005,7 @@ class WalletViewModel @Inject constructor(
     fun stop() {
         if (!walletExists) return
 
+        isStopRequested = true
         lightningRepo.stopDebounced()
     }
 

@@ -68,10 +68,6 @@ class WatchLinkStore internal constructor(
 
     override val record: Flow<LinkRecord?> = store.data.map { it.record }.distinctUntilChanged()
 
-    /** The watch's last QuickPay count as it changes, or null without a paired watch or before its first count. */
-    val watchQuickPayUpdates: Flow<QuickPayDoc?> =
-        store.data.map { data -> data.watchQuickPay?.takeIf { data.record != null } }.distinctUntilChanged()
-
     override suspend fun load(): LinkRecord? = store.data.first().record
 
     override suspend fun update(transform: (LinkRecord?) -> LinkRecord?): LinkRecord? =

@@ -95,6 +95,9 @@ class HealthRepo @Inject constructor(
             isSyncing -> HealthState.PENDING
             hasSyncError && nodeLifecycleState.isRunning() -> HealthState.ERROR
             nodeLifecycleState.isRunning() -> HealthState.READY
+            lightningState.isConnectingChainSource -> HealthState.PENDING
+            // A node being built has not contacted Electrum yet, so its last start speaks for it.
+            nodeLifecycleState.canRun() && lightningState.hasChainSourceConnected -> HealthState.READY
             nodeLifecycleState.canRun() -> HealthState.PENDING
             else -> HealthState.ERROR
         }

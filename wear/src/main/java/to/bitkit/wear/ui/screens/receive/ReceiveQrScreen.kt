@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui.screens.receive
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -18,6 +19,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,18 +50,22 @@ import to.bitkit.wear.data.NfcState
 import to.bitkit.wear.ext.openNfcSettings
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.CenteredScreen
+import to.bitkit.wear.ui.components.Confetti
 import to.bitkit.wear.ui.components.NfcHint
 import to.bitkit.wear.ui.components.NfcHintState
 import to.bitkit.wear.ui.components.NfcTagEffect
+import to.bitkit.wear.ui.components.PopIn
 import to.bitkit.wear.ui.components.QrCode
 import to.bitkit.wear.ui.components.ScreenAwake
 import to.bitkit.wear.ui.components.SmallAmountRow
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.components.WearPreviewDevices
 import to.bitkit.wear.ui.components.isAmbient
+import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.modifiers.clickableAlpha
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.ui.theme.SpendingTheme
 import kotlin.time.Duration.Companion.minutes
 
 /** The QR's side as a share of the screen: the largest square inside the round screen (1/√2). */
@@ -135,12 +141,7 @@ fun ReceiveQrScreen(
     viewModel: ReceiveViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
-    val haptic = LocalHapticFeedback.current
     val isPaid = uiState.paidAmount != null
-    LaunchedEffect(isPaid) {
-        // A firm click, unlike the confirm pattern a send ends with, so the two never feel alike.
-        if (isPaid) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-    }
     val isAmbient = isAmbient()
     var isResting by remember { mutableStateOf(false) }
     var touches by remember { mutableIntStateOf(0) }
@@ -208,12 +209,21 @@ internal fun ReceiveQrContent(
     onQrTouch: () -> Unit = {},
     onShowClick: () -> Unit = {},
     onNfcSettingsClick: () -> Unit = {},
-) {
+) = SpendingTheme {
     val qrContent = uiState.qrContent
     val paidAmount = uiState.paidAmount
+    // Kept here, above the paid check, so that the decision outlives ambient mode.
+    val celebration = rememberCelebration(key = uiState.paidId, isAmbient = isAmbient)
+    val haptic = LocalHapticFeedback.current
+    LaunchedEffect(uiState.paidId) {
+        // A firm click, unlike the confirm pattern a send ends with, so the two never feel alike. It plays in ambient
+        // mode too, and not again when the screen is made again.
+        if (celebration.isFirstShown) haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+    }
     when {
         paidAmount != null -> Paid(
             amount = paidAmount.takeUnless { isAmbient },
+            isCelebrated = celebration.isCelebrated,
             onClick = onRefreshClick,
             modifier = modifier
         )
@@ -231,7 +241,13 @@ internal fun ReceiveQrContent(
             overlay = { BezelLoading() },
             modifier = modifier
         ) {
-            QrIcon(modifier = Modifier.testTag("WatchReceiveLoading"))
+            Image(
+                painter = painterResource(R.drawable.ic_ln_circle),
+                contentDescription = null,
+                modifier = Modifier
+                    .size(MARK_SIZE)
+                    .testTag("WatchReceiveLoading")
+            )
         }
     }
 }
@@ -316,12 +332,14 @@ private fun QrIcon(modifier: Modifier = Modifier) {
 @Composable
 private fun Paid(
     amount: DisplayAmount?,
+    isCelebrated: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val isDimmed = amount == null
     CenteredScreen(
         edgeButton = amount?.let { { NewInvoiceButton(onClick) } },
+        overlay = { if (isCelebrated) Confetti() },
         modifier = modifier
     ) {
         Column(
@@ -331,15 +349,24 @@ private fun Paid(
                 .semantics(mergeDescendants = true) {}
                 .testTag("WatchReceivePaid")
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_check),
-                contentDescription = stringResource(R.string.receive__paid),
-                tint = if (isDimmed) Colors.White.copy(alpha = HIDDEN_ALPHA) else Colors.Brand,
-                modifier = Modifier.size(MARK_SIZE)
-            )
+            when {
+                isDimmed -> PaidCheck(tint = Colors.White.copy(alpha = HIDDEN_ALPHA))
+                isCelebrated -> PopIn { PaidCheck(tint = MaterialTheme.colorScheme.primary) }
+                else -> PaidCheck(tint = MaterialTheme.colorScheme.primary)
+            }
             amount?.let { SmallAmountRow(amount = it, amountTag = "WatchReceivePaidAmount") }
         }
     }
+}
+
+@Composable
+private fun PaidCheck(tint: Color) {
+    Icon(
+        painter = painterResource(R.drawable.ic_check),
+        contentDescription = stringResource(R.string.receive__paid),
+        tint = tint,
+        modifier = Modifier.size(MARK_SIZE)
+    )
 }
 
 @Composable
@@ -422,7 +449,7 @@ private fun PreviewNfcOff() {
 private fun PreviewPaid() {
     WearPreview {
         ReceiveQrContent(
-            uiState = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
+            uiState = ReceiveUiState(paidId = "id", paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
             isAmbient = false,
             onRefreshClick = {},
         )
@@ -434,7 +461,7 @@ private fun PreviewPaid() {
 private fun PreviewPaidAmbient() {
     WearPreview {
         ReceiveQrContent(
-            uiState = ReceiveUiState(paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
+            uiState = ReceiveUiState(paidId = "id", paidAmount = DisplayAmount(symbol = "₿", text = "21 000")),
             isAmbient = true,
             onRefreshClick = {},
         )

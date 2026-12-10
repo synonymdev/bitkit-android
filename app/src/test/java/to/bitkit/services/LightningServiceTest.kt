@@ -79,6 +79,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedSender
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
@@ -138,6 +139,7 @@ class LightningServiceTest : BaseUnitTest() {
     private lateinit var sut: LightningService
     private var isAppInBackground = false
     private var exitCount = 0
+    private var stopWorkCancelCount = 0
 
     @Before
     fun setUp() {
@@ -161,6 +163,7 @@ class LightningServiceTest : BaseUnitTest() {
             onchainFeeRateFactory = { sendFeeRate },
             isAppInBackground = isAppInBackground,
             exitProcess = { exitCount++ },
+            cancelNodeStopWork = { stopWorkCancelCount++ },
         ).also { it.node = node }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -677,6 +680,7 @@ class LightningServiceTest : BaseUnitTest() {
         verify(node).stop()
         verify(node, never()).destroy()
         assertEquals(1, exitCount)
+        assertEquals(1, stopWorkCancelCount)
         assertNull(sut.node)
     }
 
@@ -974,6 +978,7 @@ class LightningServiceTest : BaseUnitTest() {
             watchOnlyAccountStore,
             loggerLdk,
             watchOnlyAccountLifecycleCoordinator,
+            mock<NodeStopWork>(),
         )
         gated.node = node
         val destroyGate = CountDownLatch(1)

@@ -4,10 +4,8 @@ import android.content.Intent
 import android.nfc.NdefMessage
 import android.nfc.NfcAdapter
 import androidx.core.content.IntentCompat
-import to.bitkit.wear.data.HandoffStore
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentRequest
-import to.bitkit.wearlink.LinkHandoff
 import to.bitkit.wearlink.LinkPaths
 
 /** What an intent that opened the app asks for, beyond showing it. */
@@ -16,18 +14,9 @@ sealed interface LaunchRequest {
      * Pay the payment input of a `bitcoin:`, `lightning:`, `lnurl:`, `lnurlp:` or `spark:` link, in any case, or
      * the one read from an NFC tag. [pausesAtArrival] is [to.bitkit.wear.data.ScreenMonitor.pauses] when the link
      * or tap arrived, so QuickPay can tell whether the wearer left since; 0 until the activity sets it, which counts
-     * every pause. [handoffId] is the id of the request the paired phone handed over, when it is one: such a send
-     * never goes out under QuickPay, and the phone is told when it is dropped.
+     * every pause.
      */
-    data class Send(val input: String, val pausesAtArrival: Long = 0, val handoffId: String? = null) : LaunchRequest {
-        val isHandoff: Boolean get() = handoffId != null
-    }
-
-    /**
-     * Open the payment request the paired phone handed over under [id], which the link names alone: the request is
-     * taken from what arrived over the link ([to.bitkit.wear.data.HandoffStore]), so any app may send the link.
-     */
-    data class Handoff(val id: String) : LaunchRequest
+    data class Send(val input: String, val pausesAtArrival: Long = 0) : LaunchRequest
 
     /** Show the receive QR, as from the tile. */
     data object Receive : LaunchRequest
@@ -54,9 +43,6 @@ sealed interface LaunchRequest {
         fun from(action: String?, data: String?, open: String?, tagTexts: List<String>? = null): LaunchRequest? {
             if (open == OPEN_RECEIVE) return Receive
             if (action == Intent.ACTION_VIEW && data?.lowercase()?.startsWith(LinkPaths.PAIR_URI) == true) return Pair
-            if (action == Intent.ACTION_VIEW && data?.lowercase()?.startsWith("${LinkPaths.PAY_URI}?") == true) {
-                return handoffId(data)?.let(::Handoff)
-            }
             val input = when (action) {
                 Intent.ACTION_VIEW -> data
                 NfcAdapter.ACTION_NDEF_DISCOVERED -> tagInput(data, tagTexts)
@@ -79,22 +65,16 @@ sealed interface LaunchRequest {
         }
 
         /**
-         * The send of the payment request the paired phone handed over under [id], [input] as the phone read it: a
-         * BOLT11 invoice that carries its amount, with or without its `lightning:` scheme
-         * ([HandoffStore.lightningLink]). Null for anything else, which the watch refuses. It never goes out under
-         * QuickPay.
+         * Whether the app's reader takes a tag whose first record reads as [firstRecordUri], as the manifest's filter
+         * would: Android's dispatch matches that record as a URI (`NdefRecord.toUri`, null for a Text record or
+         * another kind) of a scheme the watch pays, lowercased.
          */
-        fun handedOff(id: String, input: String): Send? {
-            val link = HandoffStore.lightningLink(input) ?: return null
-            val send = from(Intent.ACTION_VIEW, link, open = null) as? Send ?: return null
-            return send.copy(handoffId = id)
-        }
+        fun isPaymentTag(firstRecordUri: String?): Boolean =
+            firstRecordUri?.substringBefore(':', missingDelimiterValue = "")?.lowercase() in SEND_SCHEMES
 
-        /** The request id the handoff link [data] names, or null for a link without one the phone makes. */
-        private fun handoffId(data: String): String? = data.substringAfter('?').split('&')
-            .firstOrNull { it.startsWith("${LinkPaths.PAY_ID}=") }
-            ?.substringAfter('=')
-            ?.takeIf(LinkHandoff::isId)
+        /** The request of a tag read in reader mode, whose records hold [tagTexts], as a dispatched tap would ask. */
+        fun fromTag(tagTexts: List<String>): LaunchRequest? =
+            from(NfcAdapter.ACTION_NDEF_DISCOVERED, data = null, open = null, tagTexts = tagTexts)
 
         fun from(intent: Intent?): LaunchRequest? =
             intent?.let { from(it.action, it.dataString, it.getStringExtra(EXTRA_OPEN), it.tagTexts()) }

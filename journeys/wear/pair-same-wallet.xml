@@ -4,7 +4,7 @@
     about sending the wallet, and the watch stays on its wallet. Two emulators over the debug socket.
 
     Precondition: journeys/wear/README.md › Phone and watch over the debug socket. The watch holds the phone's
-    wallet and is not paired: run pair-receive-wallet.xml, then pair-unpair-from-phone.xml. Watch: on the Balance
+    wallet and is not paired: run pair-receive-wallet.xml, then pair-unpair-from-watch.xml (an unpair from the phone erases the watch). Watch: on the Balance
     page. Phone: on Home.
   </description>
   <actions>

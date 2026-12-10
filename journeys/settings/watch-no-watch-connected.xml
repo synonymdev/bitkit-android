@@ -13,6 +13,7 @@
     <action>On the General tab, scroll to Watch (tag "PairedWatchSettings") and verify its value reads "Not paired"</action>
     <action>Tap "PairedWatchSettings" and verify the Watch sheet opens: "PairedWatchStatus" is listed</action>
     <action>Wait up to 10 s until "PairedWatchStatus" reads "No watch connected. Connect a Wear OS watch to this phone first."</action>
+    <action>Verify from a screenshot that the sheet shows a large orange watch icon centred above Pair Watch, not the 3D phone illustration</action>
     <action>Tap Pair Watch (tag "PairedWatchPair") and verify nothing starts: "PairedWatchPairConnecting" is not listed</action>
     <action>Press Back and verify the sheet closes: "PairedWatchStatus" is not listed and "PairedWatchSettings" is</action>
   </actions>
