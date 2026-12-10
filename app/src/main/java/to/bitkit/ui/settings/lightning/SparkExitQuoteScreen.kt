@@ -3,6 +3,7 @@ package to.bitkit.ui.settings.lightning
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -22,9 +23,6 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppTopBar
-import to.bitkit.ui.scaffold.DrawerNavIcon
-import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccentBoldBright
@@ -48,75 +46,77 @@ private fun Content(
     onContinue: () -> Unit = {},
 ) {
     val block = uiState.quoteBlock
-    ScreenColumn {
-        AppTopBar(
-            titleText = stringResource(R.string.lightning__spark_exit__nav_title),
-            onBackClick = onBack,
-            actions = { DrawerNavIcon() },
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            VerticalSpacer(32.dp)
-            Display(text = stringResource(R.string.lightning__spark_exit__quote_title).withExitAccent())
-            BodyM(
-                text = stringResource(R.string.lightning__spark_exit__quote_text).withAccentBoldBright(),
-                color = Colors.White64,
-            )
-            VerticalSpacer(32.dp)
-            when {
-                uiState.quote != null -> SparkExitQuoteRows(uiState.quote)
-                uiState.isQuoting && uiState.isSettling -> BodyM(
-                    text = stringResource(R.string.lightning__spark_exit__quote_settling),
-                    color = Colors.White64,
-                )
-                uiState.isQuoting -> BodyM(
-                    text = stringResource(R.string.lightning__spark_exit__quote_loading),
-                    color = Colors.White64,
-                )
-            }
-            block?.let {
-                VerticalSpacer(16.dp)
-                BodyM(
-                    text = stringResource(
-                        when (it) {
-                            SparkExitQuoteBlock.Error -> R.string.lightning__spark_exit__quote_error
-                            SparkExitQuoteBlock.Nothing -> R.string.lightning__spark_exit__nothing
-                            SparkExitQuoteBlock.Uneconomic -> R.string.lightning__spark_exit__uneconomic
-                        },
-                    ),
-                    color = Colors.Red,
-                    modifier = Modifier.testTag("SparkExitQuoteBlocked")
-                )
-            }
-            VerticalSpacer(32.dp)
-        }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth(),
+    SparkExitScreen(
+        title = stringResource(R.string.lightning__spark_exit__nav_title),
+        onBackClick = onBack,
+        content = { topPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .verticalScroll(rememberScrollState())
             ) {
-                SecondaryButton(
-                    text = stringResource(R.string.common__cancel),
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f)
+                VerticalSpacer(topPadding)
+                VerticalSpacer(32.dp)
+                Display(text = stringResource(R.string.lightning__spark_exit__quote_title).withExitAccent())
+                BodyM(
+                    text = stringResource(R.string.lightning__spark_exit__quote_text).withAccentBoldBright(),
+                    color = Colors.White64,
                 )
-                PrimaryButton(
-                    text = stringResource(R.string.common__continue),
-                    onClick = onContinue,
-                    isLoading = uiState.isQuoting,
-                    enabled = uiState.quote != null && block == null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("SparkExitQuoteContinue")
-                )
+                VerticalSpacer(32.dp)
+                when {
+                    uiState.quote != null -> SparkExitQuoteRows(uiState.quote)
+                    uiState.isQuoting && uiState.isSettling -> BodyM(
+                        text = stringResource(R.string.lightning__spark_exit__quote_settling),
+                        color = Colors.White64,
+                    )
+                    uiState.isQuoting -> BodyM(
+                        text = stringResource(R.string.lightning__spark_exit__quote_loading),
+                        color = Colors.White64,
+                    )
+                }
+                block?.let {
+                    VerticalSpacer(16.dp)
+                    BodyM(
+                        text = stringResource(
+                            when (it) {
+                                SparkExitQuoteBlock.Error -> R.string.lightning__spark_exit__quote_error
+                                SparkExitQuoteBlock.Nothing -> R.string.lightning__spark_exit__nothing
+                                SparkExitQuoteBlock.Uneconomic -> R.string.lightning__spark_exit__uneconomic
+                            },
+                        ),
+                        color = Colors.Red,
+                        modifier = Modifier.testTag("SparkExitQuoteBlocked")
+                    )
+                }
+                VerticalSpacer(32.dp)
             }
-            VerticalSpacer(16.dp)
-        }
-    }
+        },
+        footer = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SecondaryButton(
+                        text = stringResource(R.string.common__cancel),
+                        onClick = onBack,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryButton(
+                        text = stringResource(R.string.common__continue),
+                        onClick = onContinue,
+                        isLoading = uiState.isQuoting,
+                        enabled = uiState.quote != null && block == null,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("SparkExitQuoteContinue")
+                    )
+                }
+                VerticalSpacer(16.dp)
+            }
+        },
+    )
 }
 
 @Preview(showSystemUi = true)

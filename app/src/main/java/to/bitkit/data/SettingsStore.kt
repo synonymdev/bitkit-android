@@ -241,6 +241,8 @@ data class SettingsData(
     val isQuickPayEnabled: Boolean = false,
     val quickPayAmount: Int = 5,
     val quickPayDailyLimitMultiplier: Int = 5,
+    /** Whether the prompt to install Bitkit on a connected watch was shown; it shows once. */
+    val watchInstallPromptSeen: Boolean = false,
     val isPinEnabled: Boolean = false,
     val isBiometricEnabled: Boolean = false,
     val isPinForPaymentsEnabled: Boolean = false,

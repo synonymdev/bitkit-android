@@ -253,6 +253,7 @@ class HwConnectViewModel @Inject constructor(
                 pairedWalletId = walletId,
                 deviceName = name,
                 balanceSats = wallet?.balanceSats ?: 0uL,
+                isBalanceLoaded = wallet?.isBalanceLoaded ?: false,
                 labelInput = name,
             )
         }
@@ -367,6 +368,7 @@ class HwConnectViewModel @Inject constructor(
                 deviceName = name,
                 vendor = device.vendor,
                 balanceSats = wallet?.balanceSats ?: it.balanceSats,
+                isBalanceLoaded = wallet?.isBalanceLoaded ?: false,
                 labelInput = name,
                 errorMessage = null,
             )
@@ -418,6 +420,7 @@ class HwConnectViewModel @Inject constructor(
                         pairedWalletId = wallet.id,
                         deviceName = wallet.name,
                         balanceSats = wallet.balanceSats,
+                        isBalanceLoaded = wallet.isBalanceLoaded,
                         labelInput = if (labelInitialized) it.labelInput else wallet.name,
                     )
                 }
@@ -446,6 +449,8 @@ data class HwConnectUiState(
     /** A Jade is waiting for its PIN on the device while connecting. */
     val isUnlocking: Boolean = false,
     val balanceSats: ULong = 0uL,
+    /** Until the wallet's balance is first reported, the paired copy claims neither funds nor their absence. */
+    val isBalanceLoaded: Boolean = false,
     val labelInput: String = "",
     val errorMessage: String? = null,
 )

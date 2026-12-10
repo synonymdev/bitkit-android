@@ -9,6 +9,10 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.deliveredSat
+import to.bitkit.ext.paykitBalances
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.services.SparkError
@@ -50,10 +54,9 @@ class PaykitRouteRepo @Inject constructor(
     ): Result<PaykitRoute> = withContext(ioDispatcher) {
         runSuspendCatching {
             val request = PaykitRouteRequest(
-                amountSat = amountSats,
+                amount = paykitSats(amountSats),
                 contactEndpoints = endpoints,
-                lightningSpendableSat = lightningSpendableSats,
-                onchainSpendableSat = onchainSpendableSats,
+                balances = paykitBalances(lightningSpendableSats, onchainSpendableSats, Env.network),
                 serviceLegs = emptyList(),
                 // Only bitkit-core's Pubky Swaps route reads these, and the app never asks it, so no Swap comes back.
                 providers = emptyList(),

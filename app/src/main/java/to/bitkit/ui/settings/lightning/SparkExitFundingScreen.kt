@@ -3,6 +3,7 @@ package to.bitkit.ui.settings.lightning
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -23,9 +24,6 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppTopBar
-import to.bitkit.ui.scaffold.DrawerNavIcon
-import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 
@@ -64,69 +62,71 @@ private fun Content(
     onBack: () -> Unit = {},
     onContinue: () -> Unit = {},
 ) {
-    ScreenColumn {
-        AppTopBar(
-            titleText = stringResource(R.string.lightning__spark_exit__nav_title),
-            onBackClick = onBack,
-            actions = { DrawerNavIcon() },
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            VerticalSpacer(32.dp)
-            Display(text = stringResource(R.string.lightning__spark_exit__fees_title).withExitAccent())
-            BodyM(
-                text = stringResource(R.string.lightning__spark_exit__fees_text),
-                color = Colors.White64,
-            )
-            VerticalSpacer(32.dp)
-            val savingsCost = uiState.savingsCostSats
-            when {
-                uiState.paysExternally -> SparkExitFeesRow(
-                    label = stringResource(R.string.lightning__spark_exit__fees_other_wallet),
-                    sats = uiState.fundingSats,
-                    modifier = Modifier.testTag("SparkExitFeesExternal")
-                )
-                savingsCost != null -> SparkExitFeesRow(
-                    label = stringResource(R.string.lightning__spark_exit__fees_savings_note),
-                    sats = savingsCost,
-                    modifier = Modifier.testTag("SparkExitFeesSavings")
-                )
-            }
-            if (uiState.paysExternally || savingsCost != null) {
+    SparkExitScreen(
+        title = stringResource(R.string.lightning__spark_exit__nav_title),
+        onBackClick = onBack,
+        content = { topPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                VerticalSpacer(topPadding)
                 VerticalSpacer(32.dp)
-                BodyS(
-                    text = stringResource(R.string.lightning__spark_exit__fees_unused),
+                Display(text = stringResource(R.string.lightning__spark_exit__fees_title).withExitAccent())
+                BodyM(
+                    text = stringResource(R.string.lightning__spark_exit__fees_text),
                     color = Colors.White64,
                 )
+                VerticalSpacer(32.dp)
+                val savingsCost = uiState.savingsCostSats
+                when {
+                    uiState.paysExternally -> SparkExitFeesRow(
+                        label = stringResource(R.string.lightning__spark_exit__fees_other_wallet),
+                        sats = uiState.fundingSats,
+                        modifier = Modifier.testTag("SparkExitFeesExternal")
+                    )
+                    savingsCost != null -> SparkExitFeesRow(
+                        label = stringResource(R.string.lightning__spark_exit__fees_savings_note),
+                        sats = savingsCost,
+                        modifier = Modifier.testTag("SparkExitFeesSavings")
+                    )
+                }
+                if (uiState.paysExternally || savingsCost != null) {
+                    VerticalSpacer(32.dp)
+                    BodyS(
+                        text = stringResource(R.string.lightning__spark_exit__fees_unused),
+                        color = Colors.White64,
+                    )
+                }
+                VerticalSpacer(32.dp)
             }
-            VerticalSpacer(32.dp)
-        }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SecondaryButton(
-                    text = stringResource(R.string.common__cancel),
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f)
-                )
-                PrimaryButton(
-                    text = stringResource(R.string.common__continue),
-                    onClick = onContinue,
-                    isLoading = uiState.isLoadingFees,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("SparkExitFundingContinue")
-                )
+        },
+        footer = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    SecondaryButton(
+                        text = stringResource(R.string.common__cancel),
+                        onClick = onBack,
+                        modifier = Modifier.weight(1f)
+                    )
+                    PrimaryButton(
+                        text = stringResource(R.string.common__continue),
+                        onClick = onContinue,
+                        isLoading = uiState.isLoadingFees,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("SparkExitFundingContinue")
+                    )
+                }
+                VerticalSpacer(16.dp)
             }
-            VerticalSpacer(16.dp)
-        }
-    }
+        },
+    )
 }
 
 @Preview(showSystemUi = true)

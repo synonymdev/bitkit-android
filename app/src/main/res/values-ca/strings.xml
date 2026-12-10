@@ -889,11 +889,7 @@
     <string name="settings__support__title_unsuccess">Error en enviar</string>
     <string name="settings__support__copyright">Bitkit ha estat creat per Synonym Software, S.A. DE C.V. ©2025. Tots els drets reservats.</string>
     <string name="settings__support_title">Suport</string>
-    <string name="settings__watch__erase">Desvincular i esborrar el rellotge</string>
-    <string name="settings__watch__erase_confirm">Esborrar</string>
     <string name="settings__watch__erase_pending">S\'està esperant que el rellotge esborri la seva cartera. Un rellotge que no es torni a connectar la conservarà.</string>
-    <string name="settings__watch__erase_text">El rellotge oblidarà aquest telèfon i eliminarà la seva cartera la pròxima vegada que es connecti. Un rellotge que no es torni a connectar conservarà la cartera, així que mou els teus fons a una cartera nova si perds el rellotge.</string>
-    <string name="settings__watch__erase_title">Esborrar el rellotge?</string>
     <string name="settings__watch__error_cancelled">Vinculació cancel·lada.</string>
     <string name="settings__watch__error_cancelled_watch">La vinculació s\'ha cancel·lat al rellotge.</string>
     <string name="settings__watch__error_different_wallet">El rellotge conté una cartera diferent.</string>
@@ -908,6 +904,11 @@
     <string name="settings__watch__error_unverified">No s\'ha pogut verificar el maquinari segur d\'aquest rellotge, de manera que la teva cartera no s\'ha enviat.</string>
     <string name="settings__watch__error_update">Actualitza Bitkit al telèfon i al rellotge.</string>
     <string name="settings__watch__full_wallet">Aquest rellotge conté la teva cartera completa i en pot gastar els fons.</string>
+    <string name="settings__watch__install_button">Instal·la</string>
+    <string name="settings__watch__install_on_watch">Instal·la al rellotge</string>
+    <string name="settings__watch__install_opened">Continua al rellotge.</string>
+    <string name="settings__watch__install_text">{name} encara no té Bitkit. Instal·la\'l per pagar des del canell.</string>
+    <string name="settings__watch__install_title">Bitkit al teu rellotge</string>
     <string name="settings__watch__key_strongbox">Claus del rellotge verificades a StrongBox.</string>
     <string name="settings__watch__key_tee">Claus del rellotge verificades al maquinari segur.</string>
     <string name="settings__watch__key_unverified">Maquinari segur del rellotge no verificat.</string>
@@ -921,6 +922,8 @@
     <string name="settings__watch__pair_confirm">Vincular</string>
     <string name="settings__watch__pair_connecting">Obre Bitkit al teu rellotge.</string>
     <string name="settings__watch__pair_done">El teu rellotge està vinculat.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit és al teu rellotge. Vincula\'l amb aquest telèfon per fer-hi servir la cartera i mantenir-ne la configuració sincronitzada.</string>
+    <string name="settings__watch__pair_prompt_title">Vincula el teu rellotge</string>
     <string name="settings__watch__pair_sending">S\'està enviant la teva cartera al rellotge…</string>
     <string name="settings__watch__pair_sends_wallet">Aquest rellotge no té cartera. En vincular-lo se li envia la teva frase de recuperació, de manera que contindrà la teva cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular rellotge</string>
@@ -930,8 +933,7 @@
     <string name="settings__watch__settings_synced">Configuració del rellotge actualitzada.</string>
     <string name="settings__watch__stop_waiting">Deixar d\'esperar</string>
     <string name="settings__watch__unpair">Desvincular</string>
-    <string name="settings__watch__unpair_pending">S\'està esperant que el rellotge es desvinculi.</string>
-    <string name="settings__watch__unpair_text">El rellotge oblidarà aquest telèfon. La cartera es queda al rellotge.</string>
+    <string name="settings__watch__unpair_text">El rellotge oblidarà aquest telèfon i eliminarà la seva cartera la pròxima vegada que es connecti. Un rellotge que no es torni a connectar conservarà la cartera, així que mou els teus fons a una cartera nova si perds el rellotge.</string>
     <string name="settings__watch__unpair_title">Desvincular el rellotge?</string>
     <string name="settings__widgets__nav_title">Ginys</string>
     <string name="settings__widgets__showWidgets">Ginys</string>
@@ -1455,6 +1457,7 @@
     <string name="hardware__paired_label">Etiquetar fons</string>
     <string name="hardware__paired_text">Bitkit ha trobat fons al teu dispositiu i els ha afegit al teu saldo.</string>
     <string name="hardware__paired_text_empty">El teu dispositiu està vinculat. Els fons que hi rebis es mostraran al teu saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit està comprovant si aquesta cartera té fons.</string>
     <string name="hardware__paired_title">Dispositiu connectat</string>
     <string name="hardware__pairing_text">Introdueix el codi de 6 dígits que es mostra al teu dispositiu de maquinari.</string>
     <string name="hardware__pairing_title">Vincular dispositiu</string>
@@ -1467,6 +1470,7 @@
     <string name="hardware__passphrase_paired_header_empty">Cartera amb frase de pas &lt;accent&gt;vinculada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Bitkit ha trobat fons protegits amb una frase de pas i els ha afegit al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_paired_text_empty">Encara no s\'han trobat fons protegits amb aquesta frase de pas. Els fons que hi rebis es mostraran al saldo de la teva cartera.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit està comprovant si hi ha fons darrere d\'aquesta frase de pas.</string>
     <string name="hardware__passphrase_sign_text">Introdueix la frase de pas d\'aquesta cartera perquè el teu dispositiu de maquinari pugui signar la transacció.</string>
     <string name="hardware__passphrase_text">Si tens fons protegits amb una frase de pas, introdueix-la a continuació per afegir també aquests fons al saldo de la teva cartera.</string>
     <string name="hardware__passphrase_verify_address_text">Introdueix la frase de pas d\'aquesta cartera perquè el teu dispositiu de maquinari pugui mostrar l\'adreça de recepció per verificar-la.</string>

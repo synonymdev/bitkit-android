@@ -64,6 +64,18 @@ sealed interface LaunchRequest {
             return text?.takeIf { it.isNotBlank() }?.let(::nfcPaymentRequest)
         }
 
+        /**
+         * Whether the app's reader takes a tag whose first record reads as [firstRecordUri], as the manifest's filter
+         * would: Android's dispatch matches that record as a URI (`NdefRecord.toUri`, null for a Text record or
+         * another kind) of a scheme the watch pays, lowercased.
+         */
+        fun isPaymentTag(firstRecordUri: String?): Boolean =
+            firstRecordUri?.substringBefore(':', missingDelimiterValue = "")?.lowercase() in SEND_SCHEMES
+
+        /** The request of a tag read in reader mode, whose records hold [tagTexts], as a dispatched tap would ask. */
+        fun fromTag(tagTexts: List<String>): LaunchRequest? =
+            from(NfcAdapter.ACTION_NDEF_DISCOVERED, data = null, open = null, tagTexts = tagTexts)
+
         fun from(intent: Intent?): LaunchRequest? =
             intent?.let { from(it.action, it.dataString, it.getStringExtra(EXTRA_OPEN), it.tagTexts()) }
 

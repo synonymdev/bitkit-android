@@ -425,10 +425,10 @@ class BackupRepo @Inject constructor(
         }
         dataListenerJobs.add(watchOnlyAccountsJob)
 
-        // METADATA - Observe entire CacheStore excluding backup statuses
+        // METADATA - Observe the CacheStore fields the backup carries
         val cacheMetadataJob = scope.launch {
             cacheStore.data
-                .map { it.copy(backupStatuses = mapOf()) }
+                .map { it.withoutDeviceOnlyFields() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -1097,7 +1097,7 @@ class BackupRepo @Inject constructor(
         MetadataBackupV1(
             createdAt = currentTimeMillis(),
             tagMetadata = tagMetadata,
-            cache = cacheData,
+            cache = cacheData.withoutDeviceOnlyFields(),
             pubkySession = pubkySession,
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
@@ -1432,7 +1432,7 @@ class BackupRepo @Inject constructor(
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
         val parsed = decodeBackup<MetadataBackupV1>(migration.json)
-        val cleanCache = parsed.cache.resetBip21() // Force address rotation
+        val cleanCache = parsed.cache.resetBip21().withoutDeviceOnlyFields() // Force address rotation
         val restoredIndexKeys = cleanCache.sparkExitNextFundingIndexes.keys
         // The backed-up send hashes can predate either rail's latest sends, so each rail's own list seeds them again.
         val restoredAt = currentTimeMillis().milliseconds.inWholeSeconds
@@ -1442,6 +1442,8 @@ class BackupRepo @Inject constructor(
                 .copy(heldTagRowIds = parsed.tagMetadata.tagRowIds())
             cleanCache.copy(
                 backupStatuses = it.backupStatuses + (BackupCategory.METADATA to metadataStatus),
+                // The rates this install already fetched, so fiat shows until the next poll.
+                cachedRates = it.cachedRates,
                 sparkHistoryUnseededSince = restoredAt,
                 ldkHistoryUnseededSince = restoredAt,
                 sparkRestoredAt = restoredAt,

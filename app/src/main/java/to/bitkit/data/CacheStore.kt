@@ -180,7 +180,7 @@ class CacheStore internal constructor(
     /**
      * Remembers the Spark invoice with [paymentHash] as one this wallet created, until [expiresAt] in epoch seconds,
      * so the wallet refuses to pay it. Invoices expired at [now] are dropped, as nobody can pay them. A paired
-     * device's invoices are added the same way.
+     * watch's invoices are not kept here but in [WatchLinkStore], so they never push the phone's own out.
      */
     suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) {
         var dropped = 0
@@ -519,6 +519,27 @@ data class AppCacheData(
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
+
+    /**
+     * The cache without what only means something on this phone, which the backup leaves out and whose changes
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
+     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
+     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     */
+    fun withoutDeviceOnlyFields() = copy(
+        cachedRates = listOf(),
+        bolt11 = "",
+        bolt11PaymentHash = "",
+        bip21 = "",
+        balance = null,
+        usdtDisplayBalance = null,
+        backupStatuses = mapOf(),
+        backgroundReceive = null,
+        sparkSentDeposits = mapOf(),
+        sparkHistoryUnseededSince = null,
+        ldkHistoryUnseededSince = null,
+        sparkRestoredAt = null,
+    )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")
 

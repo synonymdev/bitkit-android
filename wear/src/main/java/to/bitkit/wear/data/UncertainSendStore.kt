@@ -4,19 +4,25 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import to.bitkit.wearlink.OpenSend
 import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
  * A send this watch handed to Spark under the idempotency [key], whose outcome it has not learned. [sparkPayee] is
  * set for a transfer to a Spark address: the Spark identity public key the address encodes, in hex, which is the
- * same for every spelling of a wallet's address. [expiresAtSecs] is set for an invoice: its expiry in epoch seconds.
+ * same for every spelling of a wallet's address. [expiresAtSecs] and [paymentHash] are set for an invoice: its expiry
+ * in epoch seconds and its payment hash in hex.
  */
 data class UncertainSend(
     val key: String,
     val sparkPayee: String? = null,
     val expiresAtSecs: ULong? = null,
+    val paymentHash: String? = null,
 )
 
 /**
@@ -49,6 +55,9 @@ interface UncertainSendStore {
 
     /** Drops the send under [key], whose outcome is known. */
     suspend fun settle(key: String)
+
+    /** The noted sends as they change, for the paired phone, which does not pay what the watch may be paying. */
+    val open: Flow<List<OpenSend>>
 
     /**
      * The keys of the noted transfers to the wallet with the identity key [sparkPayee], in either case, the newest
@@ -98,7 +107,10 @@ class SettingsUncertainSendStore internal constructor(
         /** How long a send whose outcome the wearer was not told is remembered, in seconds: 30 days. */
         const val WATCHED_KEPT_SECS = 2_592_000uL
         private const val SEPARATOR = '|'
-        private const val FIELDS = 4
+        private const val FIELDS = 5
+
+        /** Notes written before the payment hash was kept have one field less. */
+        private const val OLD_FIELDS = 4
         private const val WATCHED_FIELDS = 6
         private const val SENT = "sent"
         private const val FAILED = "failed"
@@ -128,6 +140,18 @@ class SettingsUncertainSendStore internal constructor(
         }
         return wasNoted
     }
+
+    override val open: Flow<List<OpenSend>> = dataStore.data.map { prefs ->
+        decode(prefs[key]).map {
+            OpenSend(
+                key = it.send.key,
+                paymentHash = it.send.paymentHash,
+                sparkPayee = it.send.sparkPayee,
+                expiresAtSecs = it.send.expiresAtSecs?.toLong(),
+                startedAtSecs = it.startedAtSecs.toLong(),
+            )
+        }.sortedByDescending { it.startedAtSecs }
+    }.distinctUntilChanged()
 
     override suspend fun settle(key: String) {
         dataStore.edit { prefs ->
@@ -220,16 +244,19 @@ class SettingsUncertainSendStore internal constructor(
             send.sparkPayee.orEmpty(),
             send.expiresAtSecs?.toString().orEmpty(),
             startedAtSecs.toString(),
+            send.paymentHash.orEmpty(),
         ).joinToString(SEPARATOR.toString())
     }
 
     private fun decode(entries: Set<String>?): List<Entry> = entries.orEmpty().mapNotNull { entry ->
-        val fields = entry.split(SEPARATOR).takeIf { it.size == FIELDS } ?: return@mapNotNull null
+        val fields = entry.split(SEPARATOR).takeIf { it.size == FIELDS || it.size == OLD_FIELDS }
+            ?: return@mapNotNull null
         val startedAt = fields[3].toULongOrNull() ?: return@mapNotNull null
         val send = UncertainSend(
             key = fields[0],
             sparkPayee = fields[1].takeIf { it.isNotEmpty() },
             expiresAtSecs = fields[2].toULongOrNull(),
+            paymentHash = fields.getOrNull(4)?.takeIf { it.isNotEmpty() },
         )
         Entry(send, startedAt)
     }

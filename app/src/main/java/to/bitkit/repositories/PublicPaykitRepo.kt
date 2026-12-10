@@ -1,7 +1,9 @@
 package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.Scanner
+import com.synonym.bitkitcore.paykitRouteFilterEndpoints
 import com.synonym.bitkitcore.validateBitcoinAddress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,7 +24,10 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toLdkNetwork
+import to.bitkit.nfc.isAddresslessRequest
+import to.bitkit.nfc.reachesLnurlFallback
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
@@ -174,6 +179,37 @@ class PublicPaykitRepo @Inject constructor(
             )
         }
 
+        /**
+         * Parses an endpoint a contact published. One the app can't pay is logged with the reason bitkit-core's
+         * shared endpoint filter gives, so an unknown identifier is never dropped silently.
+         */
+        fun parseContactEndpoint(
+            methodId: String,
+            endpointData: String,
+            network: Network = Env.network,
+        ): Endpoint? {
+            parseEndpoint(methodId, endpointData, network)?.let { endpoint ->
+                // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
+                // address as the request inside it, which the send and allowance paths do not pay, so such a value is
+                // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL
+                // fallback.
+                val skipReason = when {
+                    isAddresslessRequest(endpoint.value) -> "AddresslessUri"
+                    reachesLnurlFallback(endpoint.value) -> "LnurlFallback"
+                    else -> return endpoint
+                }
+                Logger.info("Skipped contact endpoint '$methodId': '$skipReason'", context = "PublicPaykitRepo")
+                return null
+            }
+            val reason = runCatching {
+                val endpoint = PaykitEndpoint(methodId, PaykitIssuerInterop.endpointValue(endpointData))
+                paykitRouteFilterEndpoints(listOf(endpoint), network.toCoreNetwork())
+                    .skipped.firstOrNull()?.reason?.name
+            }.getOrNull() ?: "UnreadablePayload"
+            Logger.info("Skipped contact endpoint '$methodId': '$reason'", context = "PublicPaykitRepo")
+            return null
+        }
+
         fun serializePayload(value: String): String {
             return PaykitIssuerInterop.serializeEndpointPayload(value)
                 ?: throw PublicPaykitError.InvalidPayload
@@ -217,6 +253,10 @@ class PublicPaykitRepo @Inject constructor(
     private val publishMutex = Mutex()
     private val lastAcknowledgedPublication = AtomicReference<EndpointPublication?>(null)
     private val invoiceMutex = Mutex()
+
+    /** Set while the published invoice is a cached one whose Spark replacement failed, so publication retries. */
+    @Volatile
+    private var isSparkReplacementPending = false
 
     private class EndpointPublication(
         val signIn: PubkySignIn,
@@ -398,7 +438,7 @@ class PublicPaykitRepo @Inject constructor(
             paykitSdkService.resolvePublicContactPayment(
                 counterparty = normalizedKey,
             ).payableEndpoints
-                .mapNotNull { parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+                .mapNotNull { parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
                 .sortedBy { endpoint -> payablePreferenceOrder.indexOf(endpoint.methodId) }
         }
     }
@@ -527,6 +567,7 @@ class PublicPaykitRepo @Inject constructor(
                         if (isOnchainPaymentOptionEnabled(it)) !addressMatches else publishedOnchain != null
                     it.copy(
                         publicPaykitCleanupPending = it.publicPaykitBolt11 != publishedInvoice ||
+                            (publishedInvoice.isNotEmpty() && isSparkReplacementPending) ||
                             usdtPending || onchainPending,
                     )
                 } else {
@@ -553,7 +594,9 @@ class PublicPaykitRepo @Inject constructor(
         val includeLightning = isLightningPaymentOptionEnabled(settings)
         val includeOnchain = isOnchainPaymentOptionEnabled(settings)
 
-        if (refresh) {
+        // Spark makes the Lightning invoice without the node, so the node is waited for only for the on-chain address,
+        // whose balance check needs it, or a Lightning invoice Spark can't make.
+        if (refresh && (includeOnchain || includeLightning && !lightningRepo.canReceiveWithSpark())) {
             lightningRepo.executeWhenNodeRunning(
                 operationName = "sync public Paykit endpoints",
             ) {
@@ -620,18 +663,39 @@ class PublicPaykitRepo @Inject constructor(
         val shouldReuseCachedBolt11 = !forceRefreshLightning &&
             cachedBolt11.isNotBlank() &&
             !settings.shouldRefreshPublicBolt11(clock.now().toEpochMilliseconds())
+        var cachedEndpoint: Endpoint? = null
         if (shouldReuseCachedBolt11) {
             if (!hasLightningRouteHints(cachedBolt11)) {
                 clearPublicBolt11Metadata()
             } else {
-                return Endpoint(
+                cachedEndpoint = Endpoint(
                     methodId = MethodId.Bolt11,
                     value = cachedBolt11,
                     rawPayload = serializePayload(cachedBolt11),
                 )
+                if (!lightningRepo.needsSparkInvoice(cachedBolt11, settings.publicPaykitBolt11PaymentHash)) {
+                    isSparkReplacementPending = false
+                    return cachedEndpoint
+                }
             }
         }
 
+        // A failed Spark replacement keeps the cached invoice, so the other endpoints still publish
+        return runSuspendCatching { createPublicBolt11Endpoint() }.onSuccess {
+            isSparkReplacementPending = false
+        }.getOrElse {
+            if (cachedEndpoint == null) throw it
+            isSparkReplacementPending = true
+            Logger.warn(
+                "Kept the cached public invoice after its Spark replacement failed",
+                it,
+                context = "PublicPaykitRepo",
+            )
+            cachedEndpoint
+        }
+    }
+
+    private suspend fun createPublicBolt11Endpoint(): Endpoint? {
         val bolt11 = lightningRepo.createInvoice(
             amountSats = null,
             description = "",

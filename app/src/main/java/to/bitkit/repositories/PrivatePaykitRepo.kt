@@ -637,7 +637,7 @@ class PrivatePaykitRepo @Inject constructor(
 
             val eligible = eligibleIdentifiers.toSet() intersect request.acceptedPaymentEndpointIdentifiers.toSet()
             val candidates = prepared.resolution.payableEndpoints
-                .mapNotNull { PublicPaykitRepo.parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+                .mapNotNull { PublicPaykitRepo.parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
                 .filter {
                     it.methodId.rawValue in eligible && (it.methodId == MethodId.Bolt11 || it.methodId.isOnchain)
                 }
@@ -1041,7 +1041,7 @@ class PrivatePaykitRepo @Inject constructor(
         paymentRequest: PaykitPaymentRequest?,
     ): PublicPaykitPaymentResult {
         val privateEndpoints = resolution.payableEndpoints
-            .mapNotNull { PublicPaykitRepo.parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+            .mapNotNull { PublicPaykitRepo.parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
         if (resolution.privatePaymentListVersion != null) {
             cacheResolvedPrivateEndpoints(publicKey, privateEndpoints)
         }
@@ -2480,7 +2480,7 @@ class PrivatePaykitRepo @Inject constructor(
     private suspend fun canRouteToPayee(bolt11: String, invoice: LightningInvoice): Boolean {
         if (PublicPaykitRepo.hasLightningRouteHints(bolt11)) return true
         val payeeNodeId = invoice.payeeNodeId?.toHex() ?: return false
-        return lightningRepo.hasPublicChannels(payeeNodeId).getOrDefault(false)
+        return lightningRepo.canRouteWithoutHints(payeeNodeId)
     }
 
     /** Null while the node or Spark can't list its payments, so a payment either may have made isn't read as none. */

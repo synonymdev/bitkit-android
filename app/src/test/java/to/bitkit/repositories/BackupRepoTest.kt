@@ -85,6 +85,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.BackupCategory
 import to.bitkit.models.BackupItemStatus
+import to.bitkit.models.FxRate
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.MetadataBackupV1
 import to.bitkit.models.PaykitAllowanceStateBackup
@@ -2215,6 +2216,21 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a restore drops the device-only fields an older backup carried`() = test {
+        applyCacheUpdates()
+        val backedUp = AppCacheData(
+            usdtDisplayBalance = CachedUsdtBalance(address = "0xaddress", network = "regtest", balance = 1u),
+            deletedActivities = listOf("activity"),
+        )
+        stubMetadataRestore(envelope = metadataEnvelope(cache = backedUp))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNull(cacheData.value.usdtDisplayBalance)
+        assertEquals(listOf("activity"), cacheData.value.deletedActivities)
+    }
+
+    @Test
     fun `a restore marks each restored spark exit funding index for a look at its funding addresses`() = test {
         applyCacheUpdates()
         val backedUp = mapOf("regtest/wallet0" to 3)
@@ -2321,6 +2337,28 @@ class BackupRepoTest : BaseUnitTest() {
         sut.performFullRestoreFromLatestBackup().getOrThrow()
 
         assertEquals(listOf(preActivityMetadata()).tagRowIds(), heldTagRows())
+    }
+
+    @Test
+    fun `a metadata restore keeps the rates this install already fetched`() = test {
+        val rate = FxRate(
+            symbol = "BTCUSD", lastPrice = "100000", base = "BTC", baseName = "Bitcoin", quote = "USD",
+            quoteName = "US Dollar", currencySymbol = "$", currencyFlag = "", lastUpdatedAt = 1L,
+        )
+        cacheData.value = cacheData.value.copy(cachedRates = listOf(rate))
+        val publicAddress = "bcrt1qpublic"
+        stubPublicAddressRestore(publicAddress)
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                cache = AppCacheData(onchainAddress = publicAddress),
+            ),
+        )
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        assertNotNull(cacheData.value.sparkRestoredAt, "the metadata restore ran")
+        assertEquals(listOf(rate), cacheData.value.cachedRates)
     }
 
     @Test
@@ -3315,6 +3353,35 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `metadata backup leaves out the fields that only mean something on this device`() = test {
+        stubMetadataBackupReads()
+        cacheData.value = cacheData.value.copy(
+            onchainAddress = "bcrt1qaddress",
+            bolt11 = "lnbcrt1invoice",
+            bip21 = "bitcoin:bcrt1qaddress",
+            sparkRestoredAt = 1L,
+            deletedActivities = listOf("activity"),
+            pendingSparkWithdrawal = PendingSparkWithdrawal(address = "bcrt1qcontact", amountSats = 1u, contact = null),
+            sparkSentDeposits = mapOf("txid" to SparkSentDeposit(amountSats = 1u, sentAt = 1L)),
+        )
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) {
+            putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture())
+        }
+        val cache = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString()).cache
+        assertEquals("bcrt1qaddress", cache.onchainAddress)
+        assertEquals(listOf("activity"), cache.deletedActivities)
+        assertEquals("", cache.bolt11)
+        assertEquals("", cache.bip21)
+        assertNull(cache.sparkRestoredAt)
+        assertEquals("bcrt1qcontact", cache.pendingSparkWithdrawal?.address)
+        assertTrue(cache.sparkSentDeposits.isEmpty())
+    }
+
+    @Test
     fun `metadata backup omits the hardware wallet names when none are set`() = test {
         stubMetadataBackupReads()
         val dataCaptor = argumentCaptor<ByteArray>()
@@ -3442,6 +3509,37 @@ class BackupRepoTest : BaseUnitTest() {
 
             // Tagging does bump the tag signal, which the metadata backup must follow.
             activityTagsChanged.update { 2L }
+            runCurrent()
+            advanceTimeBy(10_000)
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `device-only cache changes alone do not trigger a metadata backup`() = test {
+        stubMetadataBackupReads()
+        stubBackupObservers()
+        stubBackupStatuses(
+            MutableStateFlow(emptyMap()),
+            CompletableDeferred<Unit>().apply { complete(Unit) },
+        ) {}
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            cacheData.update { it.copy(bip21 = "bitcoin:bcrt1qaddress", sparkRestoredAt = 1L) }
+            runCurrent()
+            advanceTimeBy(10_000)
+            runCurrent()
+
+            verify(vssBackupClient, never()).putObject(eq(BackupCategory.METADATA.name), any())
+
+            cacheData.update { it.copy(deletedActivities = listOf("activity")) }
             runCurrent()
             advanceTimeBy(10_000)
             runCurrent()

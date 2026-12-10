@@ -53,11 +53,13 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
+import to.bitkit.data.WatchGuardState
 import to.bitkit.di.BgDispatcher
 import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
@@ -67,6 +69,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.LinkGuards
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -100,6 +103,7 @@ class SparkRepo @Inject constructor(
     private val coreService: Provider<CoreService>,
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
+    private val watchGuards: WatchGuardState,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -550,16 +554,37 @@ class SparkRepo @Inject constructor(
      * Whether [bolt11], with [paymentHash] in hex, pays this Spark wallet: an unexpired invoice this wallet remembers
      * creating, or one that carries this wallet's Spark address. Remembered invoices that cannot be read count as
      * own, so the invoice is refused instead of paid unchecked. The second check needs Spark connected and is skipped
-     * without it, as on a build or network without Spark. An invoice a paired watch created is known only once its
-     * hash was added to the cache.
+     * without it, as on a build or network without Spark. An invoice a paired watch created is own too, once the
+     * watch said so; those are kept apart from the phone's own, and a set of them that cannot be read refuses
+     * nothing, as without a watch.
      */
     suspend fun isOwnInvoice(bolt11: String, paymentHash: String): Boolean = withContext(bgDispatcher) {
-        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, clock.now().epochSeconds) }
+        val now = clock.now().epochSeconds
+        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, now) }
             .onFailure { Logger.warn("Failed to read the wallet's own Spark invoices", it, context = TAG) }
             .getOrDefault(true)
-        isRemembered || runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }
+        isRemembered || isWatchInvoice(paymentHash, now) || carriesOwnSparkAddress(bolt11)
+    }
+
+    private suspend fun carriesOwnSparkAddress(bolt11: String): Boolean =
+        runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }
             .onFailure { Logger.debug("Skipped the Spark address check of an invoice: '${it.message}'", context = TAG) }
             .getOrDefault(false)
+
+    private suspend fun isWatchInvoice(paymentHash: String, now: Long): Boolean =
+        runSuspendCatching { watchGuards.hasWatchInvoice(paymentHash, now) }
+            .onFailure { Logger.warn("Failed to read the watch's invoices", it, context = TAG) }
+            .getOrDefault(false)
+
+    /**
+     * Whether this Spark wallet made [bolt11], with [paymentHash] in hex, so it can be paid without the node. Unlike
+     * [isOwnInvoice], an unreadable cache counts as not made here, so a node invoice is never shown as payable.
+     */
+    suspend fun madeInvoice(bolt11: String, paymentHash: String): Boolean = withContext(bgDispatcher) {
+        val isRemembered = runSuspendCatching { cacheStore.hasSparkOwnInvoice(paymentHash, clock.now().epochSeconds) }
+            .onFailure { Logger.warn("Failed to read the wallet's own Spark invoices", it, context = TAG) }
+            .getOrDefault(false)
+        isRemembered || runSuspendCatching { sparkService.carriesOwnSparkAddress(bolt11) }.getOrDefault(false)
     }
 
     /** Returns the Lightning routing fee plus Spark's 0.25% service fee for paying [bolt11]. */
@@ -598,9 +623,13 @@ class SparkRepo @Inject constructor(
      * again right before the send; refused there, it fails with [ServiceError.PaymentStoppedAtSubmission]. A failure
      * inside the send is a [PaymentPendingException], as the payment may have been dispatched, and its event decides
      * it. An invoice this wallet already sends is not sent again: one in flight or
-     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. After a restore, a
-     * still-valid invoice created before it that the Spark operators can't show unsent fails with
-     * [SparkError.RestoredInvoiceUnverified], under the same rule as the node's send.
+     * pending fails with [PaymentPendingException], and one Spark completed returns its hash. So does one a paired
+     * watch lists as an open send, until the watch drops it, Spark's list shows that attempt failed, or it is
+     * [LinkGuards.OPEN_SEND_HOLD_SECS] old, when one Spark still does not list never reached it. A watch list that
+     * cannot be read holds nothing; the two devices still derive the same keys for an invoice, which Spark pays once.
+     * After a restore, a still-valid invoice created before it that the Spark
+     * operators can't show unsent fails with [SparkError.RestoredInvoiceUnverified], under the same rule as the
+     * node's send.
      */
     suspend fun payInvoice(
         bolt11: String,
@@ -662,6 +691,11 @@ class SparkRepo @Inject constructor(
             if (readsLocally && isPaidLocally(paymentHash, local, isKeyedRetry)) {
                 Logger.info("Skipped Spark send of '$paymentHash', already paid", context = TAG)
                 return@runSuspendCatching paymentHash
+            }
+            // The paired watch may be paying the invoice under a key Spark does not list yet: it stays pending here.
+            if (isOpenOnWatch(paymentHash, local)) {
+                Logger.info("Skipped Spark send of '$paymentHash', open on the watch", context = TAG)
+                throw PaymentPendingException(paymentHash)
             }
             // A cancel, block or identity change can land while Spark prepares, so the caller checks again here, and
             // once more right before the send.
@@ -769,6 +803,15 @@ class SparkRepo @Inject constructor(
                 Logger.error("Failed to pay invoice with Spark", it, context = TAG)
             }
         }
+    }
+
+    private suspend fun isOpenOnWatch(paymentHash: String, local: List<Payment>?): Boolean {
+        val sends = runSuspendCatching { watchGuards.watchSends() }
+            .onFailure { Logger.warn("Failed to read the watch's open sends", it, context = TAG) }
+            .getOrDefault(emptyList())
+        if (sends.isEmpty()) return false
+        val failed = local.orEmpty().filter { it.status == PaymentStatus.FAILED }.mapTo(HashSet()) { it.id }
+        return LinkGuards.pendingSend(sends, paymentHash, failed, clock.now().epochSeconds) != null
     }
 
     /**
@@ -1370,8 +1413,8 @@ class SparkRepo @Inject constructor(
                 ServiceRouteLeg(
                     service = ROUTE_SERVICE,
                     endpoint = endpoint,
-                    deliveredSat = amountSats,
-                    debitSat = debitSats,
+                    delivered = paykitSats(amountSats),
+                    debit = paykitSats(debitSats),
                     atomicity = ROUTE_ATOMICITY,
                     validUntilUnix = quote.expiresAt,
                 )
@@ -2086,6 +2129,7 @@ class SparkRepo @Inject constructor(
             }
             if (payments == null) {
                 startedSend(paymentHash)?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, local = null)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
                 return@withContext null
             }
@@ -2098,11 +2142,13 @@ class SparkRepo @Inject constructor(
             if (send == null) {
                 (retried() ?: paymentHash?.lowercase()?.takeIf { it in unlisted })
                     ?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
                 return@withContext null
             }
             if (send.status == PaymentStatus.FAILED) {
                 retried()?.let { return@withContext EarlierSend.Pending(it) }
+                openOnWatch(paymentHash, payments)?.let { return@withContext it }
                 refuseUnverifiedRestoredInvoice(bolt11, invoiceCreatedAt, invoiceExpiresAt)
             }
             val hash = (send.details as PaymentDetails.Lightning).htlcDetails.paymentHash
@@ -2112,6 +2158,16 @@ class SparkRepo @Inject constructor(
                 PaymentStatus.FAILED -> null
             }
         }
+
+    /**
+     * The paired watch's open send of [paymentHash] as pending, so the node does not pay an invoice the watch may be
+     * paying under a key Spark does not list yet, as the Spark path refuses it too; null when the watch has none.
+     */
+    private suspend fun openOnWatch(paymentHash: String?, local: List<Payment>?): EarlierSend? {
+        val hash = paymentHash?.takeIf { isOpenOnWatch(it, local) } ?: return null
+        Logger.info("Skipped node send of '$hash', open on the watch", context = TAG)
+        return EarlierSend.Pending(hash.lowercase())
+    }
 
     /** Whether a node send needs its invoice's times for the checks after a restore in [earlierLightningSend]. */
     suspend fun holdsRestoredInvoices(): Boolean {

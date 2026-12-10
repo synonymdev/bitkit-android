@@ -728,11 +728,7 @@
     <string name="settings__general__tags_previously">Etiquetas utilizadas anteriormente</string>
     <string name="settings__general__section_interface">Interfaz</string>
     <string name="settings__general__section_payments">Pagos</string>
-    <string name="settings__watch__erase">Desvincular y borrar el reloj</string>
-    <string name="settings__watch__erase_confirm">Borrar</string>
     <string name="settings__watch__erase_pending">Esperando a que el reloj borre la cartera. Un reloj que no vuelva a conectarse la conservará.</string>
-    <string name="settings__watch__erase_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueva sus fondos a una cartera nueva si pierde el reloj.</string>
-    <string name="settings__watch__erase_title">¿Borrar el reloj?</string>
     <string name="settings__watch__error_cancelled">Vinculación cancelada.</string>
     <string name="settings__watch__error_cancelled_watch">La vinculación se canceló en el reloj.</string>
     <string name="settings__watch__error_different_wallet">El reloj contiene una cartera distinta.</string>
@@ -747,6 +743,11 @@
     <string name="settings__watch__error_unverified">No se pudo verificar el hardware seguro de este reloj, por lo que no se envió su cartera.</string>
     <string name="settings__watch__error_update">Actualice Bitkit en su teléfono y en su reloj.</string>
     <string name="settings__watch__full_wallet">Este reloj contiene su cartera completa y puede gastar sus fondos.</string>
+    <string name="settings__watch__install_button">Instalar</string>
+    <string name="settings__watch__install_on_watch">Instalar en el reloj</string>
+    <string name="settings__watch__install_opened">Continúa en tu reloj.</string>
+    <string name="settings__watch__install_text">{name} aún no tiene Bitkit. Instálalo para pagar desde tu muñeca.</string>
+    <string name="settings__watch__install_title">Bitkit en tu reloj</string>
     <string name="settings__watch__key_strongbox">Claves del reloj verificadas en StrongBox.</string>
     <string name="settings__watch__key_tee">Claves del reloj verificadas en hardware seguro.</string>
     <string name="settings__watch__key_unverified">Hardware seguro del reloj no verificado.</string>
@@ -760,6 +761,8 @@
     <string name="settings__watch__pair_confirm">Vincular</string>
     <string name="settings__watch__pair_connecting">Abra Bitkit en su reloj.</string>
     <string name="settings__watch__pair_done">Su reloj está vinculado.</string>
+    <string name="settings__watch__pair_prompt_text">Bitkit está en tu reloj. Vincúlalo con este teléfono para usar tu cartera ahí y mantener sus ajustes sincronizados.</string>
+    <string name="settings__watch__pair_prompt_title">Vincula tu reloj</string>
     <string name="settings__watch__pair_sending">Enviando su cartera al reloj…</string>
     <string name="settings__watch__pair_sends_wallet">Este reloj no tiene cartera. Al vincularlo se le envía su frase de recuperación, por lo que contendrá su cartera completa.</string>
     <string name="settings__watch__pair_title">Vincular reloj</string>
@@ -769,8 +772,7 @@
     <string name="settings__watch__settings_synced">Ajustes del reloj actualizados.</string>
     <string name="settings__watch__stop_waiting">Dejar de esperar</string>
     <string name="settings__watch__unpair">Desvincular</string>
-    <string name="settings__watch__unpair_pending">Esperando a que el reloj se desvincule.</string>
-    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono. La cartera permanece en el reloj.</string>
+    <string name="settings__watch__unpair_text">El reloj olvidará este teléfono y eliminará la cartera la próxima vez que se conecte. Un reloj que no vuelva a conectarse conservará la cartera, así que mueva sus fondos a una cartera nueva si pierde el reloj.</string>
     <string name="settings__watch__unpair_title">¿Desvincular el reloj?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>
@@ -1451,6 +1453,7 @@
     <string name="hardware__paired_label">Etiquetar fondos</string>
     <string name="hardware__paired_text">Bitkit encontró fondos en su dispositivo y los añadió a su saldo.</string>
     <string name="hardware__paired_text_empty">Su dispositivo está vinculado. Los fondos que reciba en él aparecerán en su saldo.</string>
+    <string name="hardware__paired_text_loading">Bitkit está buscando fondos en esta billetera.</string>
     <string name="hardware__paired_title">Dispositivo conectado</string>
     <string name="hardware__pairing_text">Introduzca el código de 6 dígitos que se muestra en su dispositivo de hardware.</string>
     <string name="hardware__pairing_title">Vincular dispositivo</string>
@@ -1463,6 +1466,7 @@
     <string name="hardware__passphrase_paired_header_empty">&lt;accent&gt;Billetera vinculada&lt;/accent&gt; con frase de acceso</string>
     <string name="hardware__passphrase_paired_text">Bitkit encontró fondos protegidos por una frase de acceso y los añadió al saldo de su monedero.</string>
     <string name="hardware__passphrase_paired_text_empty">Aún no se encontraron fondos protegidos por esta frase de acceso. Los fondos que reciba en ella aparecerán en el saldo de su billetera.</string>
+    <string name="hardware__passphrase_paired_text_loading">Bitkit está buscando fondos detrás de esta frase de acceso.</string>
     <string name="hardware__passphrase_sign_text">Introduzca la frase de acceso de este monedero para que su dispositivo de hardware pueda firmar la transacción.</string>
     <string name="hardware__passphrase_text">Si tiene fondos protegidos por una frase de acceso, introdúzcala a continuación para añadir también esos fondos al saldo de su monedero.</string>
     <string name="hardware__passphrase_verify_address_text">Introduzca la frase de acceso de este monedero para que su dispositivo de hardware pueda mostrar la dirección de recepción para verificarla.</string>

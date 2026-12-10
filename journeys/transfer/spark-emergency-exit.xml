@@ -27,6 +27,7 @@
     <action>Verify no reason shows in red (testTag "SparkExitQuoteBlocked") and "Continue" (testTag "SparkExitQuoteContinue") is enabled</action>
     <action>Tap "Continue" and verify the "Emergency fees" screen shows one amount, "Deducted from your Savings balance*" (testTag "SparkExitFeesSavings"), and the note that unused fees return to savings</action>
     <action>Tap "Continue" (testTag "SparkExitFundingContinue") and verify "Please confirm" lists the overview and the emergency fees, with a yellow swipe</action>
+    <action>Scroll "Please confirm" up and verify its content passes under the header, blurred, starting below the header's bottom edge before the scroll, while the swipe stays pinned at the bottom</action>
     <action>Go back to the Spark connection screen and verify "Transfer To Savings" is still enabled: nothing started</action>
   </actions>
 </journey>
