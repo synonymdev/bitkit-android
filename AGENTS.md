@@ -357,7 +357,7 @@ investigate, not a bug report on its own.
 - **Architecture**: MVVM with Hilt dependency injection
 - **Database**: Room
 - **Networking**: Ktor
-- **Bitcoin/Lightning**: LDK Node, bitkitcore library
+- **Bitcoin/Lightning**: LDK Node, bitkitcore library, Breez Spark SDK (the Spending balance; see `docs/spark.md`)
 - **State Management**: StateFlow, SharedFlow
 - **Navigation**: Compose Navigation with strongly typed routes
 - **Push Notifications**: Firebase
@@ -427,6 +427,8 @@ suspend fun getData() = withContext(Dispatchers.IO) { }
 - **Main Activity**: `app/src/main/java/to/bitkit/ui/MainActivity.kt`
 - **Navigation**: `app/src/main/java/to/bitkit/ui/ContentView.kt`
 - **Lightning Service**: `app/src/main/java/to/bitkit/services/LightningService.kt`
+- **Spark Service**: `app/src/main/java/to/bitkit/services/SparkService.kt`
+- **Spark Repo**: `app/src/main/java/to/bitkit/repositories/SparkRepo.kt`
 - **App ViewModel**: `app/src/main/java/to/bitkit/viewmodels/AppViewModel.kt`
 - **Wallet ViewModel**: `app/src/main/java/to/bitkit/viewmodels/WalletViewModel.kt`
 
@@ -601,6 +603,8 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `LightningNodeService` to manage background notifications while the node is running
 - Use `LightningService` to wrap node's RUST APIs and manage the inner lifecycle of the node
 - Use `LightningRepo` to defining the business logic for the node operations, usually delegating to `LightningService`
+- Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic; `LightningRepo` decides per payment whether Spark or the node pays or receives (`docs/spark.md`)
+- Use `SparkExitRepo` to run the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`docs/spark-exit.md`)
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup

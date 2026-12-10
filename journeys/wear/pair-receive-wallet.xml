@@ -13,7 +13,7 @@
   </description>
   <actions>
     <action>Wait 3 s on the phone's Home; if it then lists "PairedWatchPrompt" (README › Phone and watch over the debug socket, The Pair prompt), tap Later (tag "PairedWatchPromptLater")</action>
-    <action>Verify the watch lists "WatchOnboardingRestore", "WatchOnboardingStartOnPhone" reading "Start on phone", and no button that starts a pairing ("WatchOnboardingFromPhone" is not listed)</action>
+    <action>Verify the watch lists "WatchOnboardingLogo" and "WatchOnboardingRestore", no "WatchOnboardingStartOnPhone", and no button that starts a pairing ("WatchOnboardingFromPhone" is not listed)</action>
     <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
     <action>Wait up to 10 s until "PairedWatchStatus" names the watch as ready to pair (the sheet looks again every 3 s), then tap "PairedWatchPair"</action>
     <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen above onboarding</action>
