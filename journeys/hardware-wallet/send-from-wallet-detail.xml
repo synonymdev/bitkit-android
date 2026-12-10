@@ -56,9 +56,10 @@
       (testTag "SendConfirmContent")
     </action>
     <action>
-      Verify the review amount (testTag "ReviewAmount") equals the AVAILABLE value shown on the
-      amount screen just before Continue, and that the amount plus the network fee shown on the review
-      equals the hardware wallet balance shown on its detail screen
+      Verify the review amount (testTag "ReviewAmount") is at least the AVAILABLE value shown on the
+      amount screen just before Continue (it rises when the exact maximum lands during Continue), and
+      that the amount plus the network fee shown on the review equals the hardware wallet balance shown
+      on its detail screen
     </action>
     <action>
       Do not swipe to pay. Press system Back and verify the Send amount screen shows the same amount
