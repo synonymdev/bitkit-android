@@ -2,6 +2,7 @@ package to.bitkit.ui.settings.lightning
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,10 +22,10 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.StatusBarSpacer
+import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
-import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.rememberSubscriptionNotificationsRequest
@@ -83,57 +84,61 @@ private fun Content(
 ) {
     // A start in flight finishes here, so nothing leaves the screen until it ends.
     BackHandler(enabled = uiState.isStarting) {}
-    ScreenColumn {
-        AppTopBar(
-            titleText = stringResource(R.string.lightning__spark_exit__nav_title),
-            onBackClick = onBack.takeUnless { uiState.isStarting },
-            actions = { if (!uiState.isStarting) DrawerNavIcon() },
-        )
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(horizontal = 16.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            VerticalSpacer(32.dp)
-            Display(text = stringResource(R.string.lightning__spark_exit__pay_title).withExitAccent())
-            BodyM(
-                text = stringResource(R.string.lightning__spark_exit__pay_text).withAccentBoldBright(),
-                color = Colors.White64,
-            )
-            VerticalSpacer(32.dp)
-            SparkExitFeesRow(stringResource(R.string.lightning__spark_exit__pay_amount), uiState.fundingSats)
-            uiState.fundingAddress?.let {
+    SparkExitScreen(
+        title = stringResource(R.string.lightning__spark_exit__nav_title),
+        onBackClick = onBack.takeUnless { uiState.isStarting },
+        actions = { if (!uiState.isStarting) DrawerNavIcon() },
+        content = {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                StatusBarSpacer()
+                TopBarSpacer()
                 VerticalSpacer(32.dp)
-                SparkExitFundingAddress(
-                    address = it,
-                    requiredSats = uiState.fundingSats,
-                    seenSats = uiState.fundingSeenSats,
-                    partial = uiState.prestartFunding.partial,
+                Display(text = stringResource(R.string.lightning__spark_exit__pay_title).withExitAccent())
+                BodyM(
+                    text = stringResource(R.string.lightning__spark_exit__pay_text).withAccentBoldBright(),
+                    color = Colors.White64,
                 )
+                VerticalSpacer(32.dp)
+                SparkExitFeesRow(stringResource(R.string.lightning__spark_exit__pay_amount), uiState.fundingSats)
+                uiState.fundingAddress?.let {
+                    VerticalSpacer(32.dp)
+                    SparkExitFundingAddress(
+                        address = it,
+                        requiredSats = uiState.fundingSats,
+                        seenSats = uiState.fundingSeenSats,
+                        partial = uiState.prestartFunding.partial,
+                    )
+                }
+                VerticalSpacer(32.dp)
             }
-            VerticalSpacer(32.dp)
-        }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            // A start can wait minutes for Spark, so its button stays and spins until it ends.
-            if (uiState.canTapStartFunding || uiState.isStarting) {
-                PrimaryButton(
-                    text = stringResource(R.string.common__try_again),
-                    onClick = onStart,
-                    isLoading = uiState.isStarting,
-                    modifier = Modifier.testTag("SparkExitPayRetry")
+        },
+        footer = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                // A start can wait minutes for Spark, so its button stays and spins until it ends.
+                if (uiState.canTapStartFunding || uiState.isStarting) {
+                    PrimaryButton(
+                        text = stringResource(R.string.common__try_again),
+                        onClick = onStart,
+                        isLoading = uiState.isStarting,
+                        modifier = Modifier.testTag("SparkExitPayRetry")
+                    )
+                    VerticalSpacer(16.dp)
+                }
+                SecondaryButton(
+                    text = stringResource(R.string.common__cancel),
+                    onClick = onBack,
+                    enabled = !uiState.isStarting,
+                    testTag = "SparkExitPayCancel",
                 )
                 VerticalSpacer(16.dp)
             }
-            SecondaryButton(
-                text = stringResource(R.string.common__cancel),
-                onClick = onBack,
-                enabled = !uiState.isStarting,
-                testTag = "SparkExitPayCancel",
-            )
-            VerticalSpacer(16.dp)
-        }
-    }
+        },
+    )
 }
 
 @Preview(showSystemUi = true)

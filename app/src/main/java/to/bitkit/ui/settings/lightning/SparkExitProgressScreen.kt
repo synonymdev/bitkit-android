@@ -8,6 +8,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults.Indicator
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -15,6 +17,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -34,15 +37,16 @@ import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.StatusBarSpacer
+import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.openNotificationSettings
 import to.bitkit.ui.scaffold.AppAlertDialog
-import to.bitkit.ui.scaffold.AppTopBar
-import to.bitkit.ui.scaffold.DrawerNavIcon
-import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
+import to.bitkit.ui.theme.Insets
+import to.bitkit.ui.theme.TopBarHeight
 import to.bitkit.ui.utils.withAccentBoldBright
 
 /** The running exit's steps and countdown, and its result once it ends. */
@@ -98,115 +102,130 @@ private fun Content(
     onRetrySavingsPayment: (SparkExitSavingsRetry?) -> Unit = {},
 ) {
     val record = uiState.record
-    ScreenColumn {
-        AppTopBar(
-            titleText = stringResource(R.string.lightning__spark_exit__progress_nav_title),
-            onBackClick = null,
-            actions = { DrawerNavIcon() },
-        )
-        PullToRefreshBox(
-            isRefreshing = uiState.isRefreshing,
-            onRefresh = onRefresh,
-            modifier = Modifier.weight(1f)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp)
-                    .verticalScroll(rememberScrollState())
-                    .testTag("SparkExitProgress")
-            ) {
-                VerticalSpacer(32.dp)
-                Display(text = progressTitle(record?.phase, uiState.progressFunding).withExitAccent())
-                BodyM(
-                    text = progressText(
-                        record = record,
-                        progressFunding = uiState.progressFunding,
-                        staysOnSparkSats = uiState.staysOnSparkSats,
-                    ).withAccentBoldBright(),
-                    color = Colors.White64,
-                )
-                VerticalSpacer(16.dp)
-                record?.let { ProgressDetails(it, uiState, onPayHigherFee) }
-                if (record?.isActive == true) BackgroundNotes(uiState.backgroundLimits)
-                VerticalSpacer(32.dp)
-            }
-        }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            if (record?.isActive == true && !uiState.backgroundLimits.areNotificationsEnabled) {
-                SecondaryButton(
-                    text = stringResource(R.string.lightning__spark_exit__note_notifications_button),
-                    onClick = onNotificationSettings,
-                    testTag = "SparkExitNotificationSettings",
-                )
-                VerticalSpacer(16.dp)
-            }
-            if (uiState.offersSavingsRetry) {
-                SecondaryButton(
-                    text = stringResource(R.string.lightning__spark_exit__fund_savings),
-                    onClick = { onRetrySavingsPayment(uiState.savingsRetryOffer) },
-                    isLoading = uiState.isRetryingSavingsPayment,
-                    testTag = "SparkExitRetrySavings",
-                )
-                VerticalSpacer(16.dp)
-            }
-            if (uiState.canPayHigherFee) {
-                SecondaryButton(
-                    text = stringResource(R.string.lightning__spark_exit__fee_bump_button),
-                    onClick = onPayHigherFee,
-                    testTag = "SparkExitPayHigherFee",
-                )
-                VerticalSpacer(16.dp)
-            }
-            if (uiState.canCancel) {
-                var isConfirming by remember { mutableStateOf(false) }
-                SecondaryButton(
-                    text = stringResource(R.string.lightning__spark_exit__cancel),
-                    onClick = { isConfirming = true },
-                    testTag = "SparkExitCancel",
-                )
-                VerticalSpacer(16.dp)
-                if (isConfirming) {
-                    AppAlertDialog(
-                        title = stringResource(R.string.lightning__spark_exit__cancel_title),
-                        text = stringResource(R.string.lightning__spark_exit__cancel_text),
-                        confirmText = stringResource(R.string.lightning__spark_exit__cancel),
-                        dismissText = stringResource(R.string.common__cancel),
-                        confirmTextColor = Colors.Red,
-                        onConfirm = {
-                            isConfirming = false
-                            onCancel()
-                        },
-                        onDismiss = { isConfirming = false },
-                        confirmTestTag = "SparkExitCancelConfirm",
+    val pullToRefreshState = rememberPullToRefreshState()
+    SparkExitScreen(
+        title = stringResource(R.string.lightning__spark_exit__progress_nav_title),
+        onBackClick = null,
+        content = {
+            PullToRefreshBox(
+                isRefreshing = uiState.isRefreshing,
+                onRefresh = onRefresh,
+                state = pullToRefreshState,
+                indicator = {
+                    // Below the top bar, which the content scrolls behind.
+                    Indicator(
+                        isRefreshing = uiState.isRefreshing,
+                        state = pullToRefreshState,
+                        modifier = Modifier
+                            .padding(top = Insets.Top + TopBarHeight)
+                            .align(Alignment.TopCenter)
                     )
+                },
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 16.dp)
+                        .verticalScroll(rememberScrollState())
+                        .testTag("SparkExitProgress")
+                ) {
+                    StatusBarSpacer()
+                    TopBarSpacer()
+                    VerticalSpacer(32.dp)
+                    Display(text = progressTitle(record?.phase, uiState.progressFunding).withExitAccent())
+                    BodyM(
+                        text = progressText(
+                            record = record,
+                            progressFunding = uiState.progressFunding,
+                            staysOnSparkSats = uiState.staysOnSparkSats,
+                        ).withAccentBoldBright(),
+                        color = Colors.White64,
+                    )
+                    VerticalSpacer(16.dp)
+                    record?.let { ProgressDetails(it, uiState, onPayHigherFee) }
+                    if (record?.isActive == true) BackgroundNotes(uiState.backgroundLimits)
+                    VerticalSpacer(32.dp)
                 }
             }
-            if (record?.phase == SparkExitRecord.Phase.Done) {
-                PrimaryButton(
-                    text = stringResource(R.string.lightning__spark_exit__done_button),
-                    onClick = onWalletOverview,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("SparkExitWalletOverview")
-                )
-            } else {
-                PrimaryButton(
-                    text = stringResource(
-                        when (record?.phase) {
-                            is SparkExitRecord.Phase.Failed, null -> R.string.common__ok
-                            else -> R.string.lightning__setting_up_button
-                        }
-                    ),
-                    onClick = onDone,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("SparkExitProgressOk")
-                )
+        },
+        footer = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                if (record?.isActive == true && !uiState.backgroundLimits.areNotificationsEnabled) {
+                    SecondaryButton(
+                        text = stringResource(R.string.lightning__spark_exit__note_notifications_button),
+                        onClick = onNotificationSettings,
+                        testTag = "SparkExitNotificationSettings",
+                    )
+                    VerticalSpacer(16.dp)
+                }
+                if (uiState.offersSavingsRetry) {
+                    SecondaryButton(
+                        text = stringResource(R.string.lightning__spark_exit__fund_savings),
+                        onClick = { onRetrySavingsPayment(uiState.savingsRetryOffer) },
+                        isLoading = uiState.isRetryingSavingsPayment,
+                        testTag = "SparkExitRetrySavings",
+                    )
+                    VerticalSpacer(16.dp)
+                }
+                if (uiState.canPayHigherFee) {
+                    SecondaryButton(
+                        text = stringResource(R.string.lightning__spark_exit__fee_bump_button),
+                        onClick = onPayHigherFee,
+                        testTag = "SparkExitPayHigherFee",
+                    )
+                    VerticalSpacer(16.dp)
+                }
+                if (uiState.canCancel) {
+                    var isConfirming by remember { mutableStateOf(false) }
+                    SecondaryButton(
+                        text = stringResource(R.string.lightning__spark_exit__cancel),
+                        onClick = { isConfirming = true },
+                        testTag = "SparkExitCancel",
+                    )
+                    VerticalSpacer(16.dp)
+                    if (isConfirming) {
+                        AppAlertDialog(
+                            title = stringResource(R.string.lightning__spark_exit__cancel_title),
+                            text = stringResource(R.string.lightning__spark_exit__cancel_text),
+                            confirmText = stringResource(R.string.lightning__spark_exit__cancel),
+                            dismissText = stringResource(R.string.common__cancel),
+                            confirmTextColor = Colors.Red,
+                            onConfirm = {
+                                isConfirming = false
+                                onCancel()
+                            },
+                            onDismiss = { isConfirming = false },
+                            confirmTestTag = "SparkExitCancelConfirm",
+                        )
+                    }
+                }
+                if (record?.phase == SparkExitRecord.Phase.Done) {
+                    PrimaryButton(
+                        text = stringResource(R.string.lightning__spark_exit__done_button),
+                        onClick = onWalletOverview,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("SparkExitWalletOverview")
+                    )
+                } else {
+                    PrimaryButton(
+                        text = stringResource(
+                            when (record?.phase) {
+                                is SparkExitRecord.Phase.Failed, null -> R.string.common__ok
+                                else -> R.string.lightning__setting_up_button
+                            }
+                        ),
+                        onClick = onDone,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("SparkExitProgressOk")
+                    )
+                }
+                VerticalSpacer(16.dp)
             }
-            VerticalSpacer(16.dp)
-        }
-    }
+        },
+    )
 }
 
 @Composable
