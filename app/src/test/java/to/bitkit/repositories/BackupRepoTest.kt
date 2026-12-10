@@ -4351,6 +4351,7 @@ class BackupRepoTest : BaseUnitTest() {
             ldkSendHashes = listOf(id),
             ldkSendExpiries = mapOf(id to 1),
             sparkSentDeposits = mapOf(id to SparkSentDeposit(amountSats = 1uL, sentAt = 1)),
+            heldUsdtSendRecipients = setOf(id),
         )
 
         assertFalse(id in jsonLogOf(cache.withoutPaymentDetails()))

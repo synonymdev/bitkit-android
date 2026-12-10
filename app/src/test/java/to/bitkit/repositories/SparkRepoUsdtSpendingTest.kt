@@ -316,11 +316,16 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     @Test
     fun `a send whose call failed continues as submitted when spark lists it`() = test {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("connection reset") }
-        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment()))
+        // Spark lists the deposit under the journal's transfer id.
+        var transferId: String? = null
+        whenever { sparkService.listPayments() }.thenAnswer {
+            transferId = cacheData.value.pendingUsdtSpendingSend?.transferId ?: transferId
+            listOfNotNull(transferId?.let { UsdtSpendingFixtures.payment(id = it) })
+        }
 
         val result = createSut().sendUsdt(quote)
 
-        assertEquals(PAYMENT_ID, result.getOrThrow().id)
+        assertEquals(transferId, result.getOrThrow().id)
         assertNull(cacheData.value.pendingUsdtSpendingSend)
         verify(sparkService, times(1)).send(any(), anyOrNull())
     }
@@ -332,7 +337,8 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         val sut = createSut()
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
 
-        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment()))
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
 
         assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
@@ -345,14 +351,50 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a held recipient stays held once across a relaunch`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
+        assertIs<UsdtSpendingError.Pending>(createSut().sendUsdt(quote).exceptionOrNull())
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
+
+        // The settle closes the journal and holds the recipient in the same write, so it survives the process.
+        assertFalse(createSut().hasOpenUsdtSend("0xsomeoneelse"))
+        assertNull(cacheData.value.pendingUsdtSpendingSend)
+
+        val relaunched = createSut()
+        assertTrue(relaunched.hasOpenUsdtSend(RECIPIENT.uppercase()))
+        assertFalse(relaunched.hasOpenUsdtSend(RECIPIENT))
+    }
+
+    @Test
+    fun `a journal that fails to close keeps holding payments until the next settle closes it`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
+        val sut = createSut()
+        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
+        whenever { cacheStore.update(any()) }.thenAnswer { throw IOException("disk full") }
+
+        assertTrue(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertNotNull(cacheData.value.pendingUsdtSpendingSend)
+
+        whenever { cacheStore.update(any()) }.thenAnswer {
+            cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
+        }
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertTrue(sut.hasOpenUsdtSend(RECIPIENT))
+    }
+
+    @Test
     fun `an unknown outcome that turned out failed holds no payment`() = test {
         whenever { sparkService.send(any(), anyOrNull()) }.thenAnswer { throw IOException("timeout") }
         whenever { sparkService.listPayments() }.thenReturn(emptyList())
         val sut = createSut()
         assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
 
+        val transferId = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId)
         whenever { sparkService.listPayments() }
-            .thenReturn(listOf(UsdtSpendingFixtures.payment(status = PaymentStatus.FAILED)))
+            .thenReturn(listOf(UsdtSpendingFixtures.payment(status = PaymentStatus.FAILED, id = transferId)))
 
         assertFalse(sut.hasOpenUsdtSend(quote.recipient))
         assertNull(cacheData.value.pendingUsdtSpendingSend)

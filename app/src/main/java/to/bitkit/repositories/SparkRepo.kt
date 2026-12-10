@@ -82,7 +82,6 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -191,9 +190,6 @@ class SparkRepo @Inject constructor(
     /** Sends recorded before Spark knew their fee; its completion event reports 0 until a later sync. */
     private val sendsRecordedWithoutFee = ConcurrentHashMap.newKeySet<String>()
 
-    /** The recipient of a send whose unknown outcome turned out sent, held once for its next payment. */
-    private val unseenUsdtSendRecipient = AtomicReference<String?>(null)
-
     /** Payments whose activity failed to save, written again at the next refresh. */
     private val unsavedPayments = ConcurrentHashMap.newKeySet<String>()
 
@@ -201,6 +197,9 @@ class SparkRepo @Inject constructor(
     private val eventsSubscribed = CompletableDeferred<Unit>()
 
     private val refreshMutex = Mutex()
+
+    /** Held while a USDT send's row is read and written, so a pending view never lands over a settled one. */
+    private val usdtRowMutex = Mutex()
 
     /** The invoice of each send still inside Spark's send call, by lowercase payment hash. */
     private val sendsInFlight = ConcurrentHashMap<String, String>()
@@ -378,7 +377,6 @@ class SparkRepo @Inject constructor(
         withdrewAllAtSecs = null
         broadcastDeposits.clear()
         sendsRecordedWithoutFee.clear()
-        unseenUsdtSendRecipient.set(null)
         unsavedPayments.clear()
         sendsInFlight.clear()
         uncertainSends.clear()
@@ -1773,9 +1771,14 @@ class SparkRepo @Inject constructor(
      */
     private suspend fun isUsdtSendHeld(recipient: String): Boolean {
         if (settleUsdtSendJournal()) return true
-        val unseen = unseenUsdtSendRecipient.get() ?: return false
-        if (!unseen.equals(recipient, ignoreCase = true)) return false
-        return unseenUsdtSendRecipient.compareAndSet(unseen, null)
+        val key = recipient.lowercase()
+        if (key !in cacheStore.data.first().heldUsdtSendRecipients) return false
+        var isHeld = false
+        cacheStore.update {
+            isHeld = key in it.heldUsdtSendRecipients
+            if (isHeld) it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) else it
+        }
+        return isHeld
     }
 
     /** Spark's payment [id] to a USDT address, read again, as when one of its events was missed. */
@@ -1808,15 +1811,14 @@ class SparkRepo @Inject constructor(
         val payment = findUsdtSend(journal).getOrElse { return true }
         if (payment != null) {
             if (!recordJournaledUsdtSend(payment, journal) || !payment.isRecordedFinal()) return true
-            // Set before the journal clears, so a payment checking in between is held either way. A send that failed
-            // or was refunded paid no one, so it holds nothing.
+            // Held in the same write that clears the journal, so a payment checking in between or a relaunch is held
+            // either way. A send that failed or was refunded paid no one, so it holds nothing.
             val paid = payment.status != PaymentStatus.FAILED && payment.orchestraInfo()?.status !in setOf(
                 ConversionStatus.FAILED,
                 ConversionStatus.REFUNDED,
             )
-            if (paid && !journal.isOutcomeSeen) unseenUsdtSendRecipient.set(journal.recipient)
-            clearUsdtSendJournal(journal)
-            return false
+            // A failed write leaves the journal open, which holds every payment until the next settle.
+            return !clearUsdtSendJournal(journal, holdRecipient = paid && !journal.isOutcomeSeen)
         }
         if (!isSynced) return true
         Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
@@ -1832,13 +1834,23 @@ class SparkRepo @Inject constructor(
             }
             .map { payments -> payments.firstOrNull { journal.matches(it) } }
 
-    private suspend fun clearUsdtSendJournal(journal: PendingUsdtSpendingSend) {
-        bestEffort("close the USDT send journal") {
+    /** Closes [journal], holding the next payment to its recipient once with [holdRecipient]; false when it failed. */
+    private suspend fun clearUsdtSendJournal(
+        journal: PendingUsdtSpendingSend,
+        holdRecipient: Boolean = false,
+    ): Boolean =
+        runSuspendCatching {
             cacheStore.update {
-                if (it.pendingUsdtSpendingSend == journal) it.copy(pendingUsdtSpendingSend = null) else it
+                when {
+                    it.pendingUsdtSpendingSend != journal -> it
+                    holdRecipient -> it.copy(
+                        pendingUsdtSpendingSend = null,
+                        heldUsdtSendRecipients = it.heldUsdtSendRecipients + journal.recipient.lowercase(),
+                    )
+                    else -> it.copy(pendingUsdtSpendingSend = null)
+                }
             }
-        }
-    }
+        }.onFailure { Logger.warn("Failed to close the USDT send journal", it, context = TAG) }.isSuccess
 
     /** This wallet's Spark identity key, which a cross-chain record keeps; null when Spark can't read it. */
     private suspend fun sparkIdentity(): String? = runSuspendCatching { sparkService.getInfo().identityPubkey }
@@ -1857,18 +1869,20 @@ class SparkRepo @Inject constructor(
      */
     private suspend fun recordJournaledUsdtSend(payment: Payment, journal: PendingUsdtSpendingSend): Boolean {
         if (payment.orchestraInfo() != null) return recordActivity(payment)
-        val stored = activityRepo.get().getActivity(payment.id).getOrElse { return false }
-        val existing = (stored as? Activity.Lightning)?.v1
-        // A row Orchestra's details already settled never changes back to this older view.
-        if (existing != null && existing.status != PaymentState.PENDING) return true
-        val activity = usdtSpendingActivity(
-            payment,
-            transfer = null,
-            existing = existing,
-            invoice = journal.invoice ?: "ethereum:${journal.recipient}",
-        )
-        return activityRepo.get().upsertActivity(Activity.Lightning(activity))
-            .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
+        return usdtRowMutex.withLock {
+            val stored = activityRepo.get().getActivity(payment.id).getOrElse { return false }
+            val existing = (stored as? Activity.Lightning)?.v1
+            // A row Orchestra's details already settled never changes back to this older view.
+            if (existing != null && existing.status != PaymentState.PENDING) return true
+            val activity = usdtSpendingActivity(
+                payment,
+                transfer = null,
+                existing = existing,
+                invoice = journal.invoice ?: "ethereum:${journal.recipient}",
+            )
+            activityRepo.get().upsertActivity(Activity.Lightning(activity))
+                .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
+        }
     }
 
     /**
@@ -1880,23 +1894,27 @@ class SparkRepo @Inject constructor(
 
     /** Records [payment] to a USDT address as a sent Lightning activity in Spending, and reports its update. */
     private suspend fun recordUsdtSend(payment: Payment, info: ConversionInfo.Orchestra): Boolean {
-        // A failed read would drop the stored contact and seen time, so the write waits for the next refresh.
-        val stored = activityRepo.get().getActivity(payment.id).getOrElse {
-            unsavedPayments.add(payment.id)
-            return false
-        }
         val transfer = info.toCrossChainTransfer(sparkIdentity())
-        val existing = (stored as? Activity.Lightning)?.v1
-        val activity = usdtSpendingActivity(payment, transfer, existing)
-        // An older pending view never writes a settled row back to pending.
-        val isSettled = existing != null && existing.status != PaymentState.PENDING
-        if (isSettled && activity.status == PaymentState.PENDING) {
-            unsavedPayments.remove(payment.id)
-            return true
+        // Under the lock both USDT row writers share, so a read-then-write never lands over a settled row.
+        val saved = usdtRowMutex.withLock {
+            // A failed read would drop the stored contact and seen time, so the write waits for the next refresh.
+            val stored = activityRepo.get().getActivity(payment.id).getOrElse {
+                unsavedPayments.add(payment.id)
+                return false
+            }
+            val existing = (stored as? Activity.Lightning)?.v1
+            val activity = usdtSpendingActivity(payment, transfer, existing)
+            // An older pending view never writes a settled row back to pending.
+            val isSettled = existing != null && existing.status != PaymentState.PENDING
+            if (isSettled && activity.status == PaymentState.PENDING) {
+                unsavedPayments.remove(payment.id)
+                return true
+            }
+            val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
+                .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
+            if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
+            saved
         }
-        val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
-            .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
-        if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
         _usdtSpendingPayments.emit(UsdtSpendingPayment(payment.id, payment.status == PaymentStatus.FAILED, transfer))
         return saved
     }

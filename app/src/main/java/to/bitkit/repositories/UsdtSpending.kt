@@ -205,11 +205,12 @@ data class PendingUsdtSpendingSend(
     val isOutcomeSeen: Boolean = false,
 ) {
     /**
-     * Whether [payment] is this send: by [transferId], else by Orchestra's quote id when the payment has one, else a
-     * send to [recipient] since [startedAt].
+     * Whether [payment] is this send: by [transferId], so a missing deposit is never taken for another order; on a
+     * journal without it, by Orchestra's quote id when the payment has one, else a send to [recipient] since
+     * [startedAt].
      */
     fun matches(payment: Payment): Boolean {
-        if (transferId != null && payment.id == transferId && payment.paymentType == SparkPaymentType.SEND) return true
+        if (transferId != null) return payment.id == transferId && payment.paymentType == SparkPaymentType.SEND
         val info = payment.orchestraInfo() ?: return false
         if (info.quoteId.isNotEmpty()) return info.quoteId == quoteId
         return info.recipientAddress.equals(recipient, ignoreCase = true) && payment.timestamp.toLong() >= startedAt

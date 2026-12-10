@@ -184,6 +184,8 @@ class UsdtSpendingTest : BaseUnitTest() {
         assertTrue(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-1")))
         assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-2")))
         assertFalse(journal.matches(UsdtSpendingFixtures.payment(info = null, id = "t-1", type = PaymentType.RECEIVE)))
+        // Another order for the same quote and recipient is not this send.
+        assertFalse(journal.matches(UsdtSpendingFixtures.payment(id = "t-2")))
     }
 
     @Test

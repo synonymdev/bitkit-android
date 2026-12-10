@@ -1885,6 +1885,7 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     pendingLightningMessages = emptyMap(),
     pendingSparkWithdrawal = null,
     pendingUsdtSpendingSend = null,
+    heldUsdtSendRecipients = emptySet(),
     sentSparkWithdrawals = emptyList(),
     sparkSentDeposits = emptyMap(),
     unfinishedPubkySwaps = emptyList(),
