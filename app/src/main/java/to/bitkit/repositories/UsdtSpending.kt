@@ -12,6 +12,8 @@ import breez_sdk_spark.PrepareSendPaymentResponse
 import breez_sdk_spark.SdkException
 import breez_sdk_spark.SendPaymentMethod
 import breez_sdk_spark.SparkAsset
+import com.synonym.bitkitcore.CrossChainTransfer
+import com.synonym.bitkitcore.CrossChainTransferStatus
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
@@ -226,8 +228,8 @@ internal fun Payment.orchestraInfo(): ConversionInfo.Orchestra? =
         ?.takeIf { paymentType == SparkPaymentType.SEND }
 
 /**
- * Mirrors bitkit-core's `CrossChainTransfer`, a Lightning activity's delivery on another chain, until the app pins the
- * release that has it. Amounts are decimal strings in the asset's base units ([assetDecimals]).
+ * A Lightning activity's delivery on another chain, as read from Spark and stored on the activity as bitkit-core's
+ * `CrossChainTransfer`. Amounts are decimal strings in the asset's base units ([assetDecimals]).
  */
 data class CrossChainTransferRecord(
     val provider: String,
@@ -314,7 +316,52 @@ internal fun usdtSpendingActivity(
     fee = payment.fees.toULongSafe(),
     contact = existing?.contact,
     seenAt = existing?.seenAt,
-    // TODO(bitkit-core cross_chain): set crossChain from transfer once the bitkit-core pin has CrossChainTransfer.
+    crossChain = storedCrossChain(transfer, existing?.crossChain),
+)
+
+/**
+ * The cross-chain record to store: [transfer] as read, keeping the [stored] wallet key when the read has none, or
+ * [stored] when there is no read or the read is behind an ended delivery.
+ */
+private fun storedCrossChain(transfer: CrossChainTransferRecord?, stored: CrossChainTransfer?): CrossChainTransfer? {
+    if (transfer == null || (stored?.toRecord()?.isEnded == true && !transfer.isEnded)) return stored
+    return transfer.toCore().let { it.copy(sourcePubkey = it.sourcePubkey ?: stored?.sourcePubkey) }
+}
+
+/** The cross-chain record stored on an activity, as the app's record. */
+internal fun CrossChainTransfer.toRecord() = CrossChainTransferRecord(
+    provider = provider,
+    orderId = orderId,
+    quoteId = quoteId,
+    sourcePubkey = sourcePubkey,
+    chain = chain,
+    chainId = chainId,
+    asset = asset,
+    assetDecimals = assetDecimals,
+    assetContract = assetContract,
+    recipient = recipient,
+    estimatedAmount = estimatedAmount,
+    deliveredAmount = deliveredAmount,
+    txHash = txHash,
+    status = CrossChainTransferRecordStatus.valueOf(status.name),
+)
+
+/** This record as bitkit-core's cross-chain transfer, stored on the activity. */
+internal fun CrossChainTransferRecord.toCore() = CrossChainTransfer(
+    provider = provider,
+    orderId = orderId,
+    quoteId = quoteId,
+    sourcePubkey = sourcePubkey,
+    chain = chain,
+    chainId = chainId,
+    asset = asset,
+    assetDecimals = assetDecimals,
+    assetContract = assetContract,
+    recipient = recipient,
+    estimatedAmount = estimatedAmount,
+    deliveredAmount = deliveredAmount,
+    txHash = txHash,
+    status = CrossChainTransferStatus.valueOf(status.name),
 )
 
 /** Whether Orchestra's delivery failed or was refunded, so the recipient got nothing. */

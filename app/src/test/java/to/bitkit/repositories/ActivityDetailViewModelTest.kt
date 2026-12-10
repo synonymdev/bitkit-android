@@ -13,6 +13,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -116,6 +117,47 @@ class ActivityDetailViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(listOf(completed), seen)
+    }
+
+    @Test
+    fun `usdt delivery falls back to the record stored on the activity`() = test {
+        for (read in listOf(
+            Result.failure(IllegalStateException()),
+            Result.success(crossChainRecord(CrossChainTransferRecordStatus.PENDING)),
+        )) {
+            assertStoredDeliveryShown(read)
+        }
+    }
+
+    private suspend fun assertStoredDeliveryShown(read: Result<CrossChainTransferRecord>) {
+        val sparkRepo = mock<SparkRepo>()
+        val stored = crossChainRecord(CrossChainTransferRecordStatus.COMPLETED).copy(txHash = "0xabc")
+        whenever(sparkRepo.usdtSpendingPayments).thenReturn(MutableSharedFlow())
+        whenever { sparkRepo.crossChainTransfer(ACTIVITY_ID) }.thenReturn(read)
+        val viewModel = ActivityDetailViewModel(
+            context = context,
+            bgDispatcher = testDispatcher,
+            activityRepo = activityRepo,
+            blocktankRepo = blocktankRepo,
+            settingsStore = settingsStore,
+            hwWalletRepo = hwWalletRepo,
+            transferRepo = transferRepo,
+            sparkRepo = sparkRepo,
+            rbfBoostRepo = mock(),
+        )
+        val activity = Activity.Lightning(
+            LightningActivity.create(
+                id = ACTIVITY_ID,
+                txType = PaymentType.SENT,
+                status = PaymentState.SUCCEEDED,
+                value = 1_000uL,
+                invoice = stored.paymentUri,
+                timestamp = 1_700_000_000uL,
+                crossChain = stored.toCore(),
+            )
+        )
+
+        assertEquals(stored, viewModel.crossChainTransfers(activity).first())
     }
 
     private fun crossChainRecord(status: CrossChainTransferRecordStatus) = CrossChainTransferRecord(

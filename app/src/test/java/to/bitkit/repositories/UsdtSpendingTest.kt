@@ -7,6 +7,7 @@ import breez_sdk_spark.PaymentStatus
 import breez_sdk_spark.PaymentType
 import breez_sdk_spark.SdkException
 import breez_sdk_spark.SendPaymentMethod
+import com.synonym.bitkitcore.CrossChainTransferStatus
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.UsdtDestination
 import org.junit.Test
@@ -221,6 +222,24 @@ class UsdtSpendingTest : BaseUnitTest() {
         val transfer = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null)
 
         assertEquals(PaymentState.PENDING, usdtSpendingActivity(payment, transfer, existing = null).status)
+    }
+
+    @Test
+    fun `a sent row stores orchestra's record and keeps it when spark has none`() {
+        val payment = UsdtSpendingFixtures.payment(status = PaymentStatus.COMPLETED)
+        val transfer = UsdtSpendingFixtures.orchestra(ConversionStatus.COMPLETED).toCrossChainTransfer("02ab")
+
+        val stored = usdtSpendingActivity(payment, transfer, existing = null).crossChain
+        assertEquals(transfer.orderId, stored?.orderId)
+        assertEquals("02ab", stored?.sourcePubkey)
+        assertEquals(CrossChainTransferStatus.COMPLETED, stored?.status)
+
+        val existing = usdtSpendingActivity(payment, transfer, existing = null)
+        assertEquals(stored, usdtSpendingActivity(payment, transfer = null, existing = existing).crossChain)
+        val withoutKey = transfer.copy(sourcePubkey = null)
+        assertEquals("02ab", usdtSpendingActivity(payment, withoutKey, existing = existing).crossChain?.sourcePubkey)
+        val behind = UsdtSpendingFixtures.orchestra().toCrossChainTransfer("02ab")
+        assertEquals(stored, usdtSpendingActivity(payment, behind, existing = existing).crossChain)
     }
 
     @Test

@@ -45,6 +45,7 @@ import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
 import to.bitkit.repositories.isEnded
+import to.bitkit.repositories.toRecord
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -288,7 +289,8 @@ class ActivityDetailViewModel @Inject constructor(
     suspend fun isSparkWithdrawal(txId: String, isSent: Boolean): Boolean = sparkRepo.isWithdrawal(txId, isSent)
 
     /**
-     * The USDT delivery of a payment from Spending to a USDT address, then each update Spark reports for it, as its
+     * The USDT delivery of a payment from Spending to a USDT address, from Spark or else as stored on the activity,
+     * then each update Spark reports for it, as its
      * delivered amount and transaction land after the payment itself; nothing for any other activity.
      */
     fun crossChainTransfers(activity: Activity): Flow<CrossChainTransferRecord> = flow {
@@ -299,10 +301,14 @@ class ActivityDetailViewModel @Inject constructor(
                 .filter { it.id == lightning.id }
                 .mapNotNull { it.transfer }
                 .produceIn(this)
-            var latest = sparkRepo.crossChainTransfer(lightning.id)
+            val stored = lightning.crossChain?.toRecord()
+            val read = sparkRepo.crossChainTransfer(lightning.id)
                 .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
                 .getOrNull()
-                ?.also { emit(it) }
+            // Spark offline, without Orchestra's details or behind an ended delivery: the record stored on the
+            // activity.
+            var latest = if (read == null || (stored?.isEnded == true && !read.isEnded)) stored else read
+            latest?.let { emit(it) }
             for (update in updates) {
                 // An update older than an ended delivery never takes it back to pending.
                 if (latest?.isEnded == true && !update.isEnded) continue
