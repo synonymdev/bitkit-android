@@ -46,6 +46,7 @@ class WearApp : Application() {
     override fun onCreate() {
         if (Env.isDebug) logMainThreadBlocking()
         super.onCreate()
+        if (Env.isDebug) Logger.init { filesDir }
         // Off the main thread, which a cold start needs for the first frame: building the wallet's singletons for
         // these two took about 100 ms there, and so did the clock's first time zone and pattern lookups.
         CoroutineScope(ioDispatcher).launch {
@@ -53,13 +54,8 @@ class WearApp : Application() {
             phoneLinkRepo.get()
             tileUpdates.get().start()
         }
-        if (Env.isDebug) Logger.init { filesDir }
     }
 
-    /**
-     * Loads the ICU data that the clock at the top of the screen reads on the first frame, so the main thread finds
-     * it cached: the time zone and the hour and minute pattern, in either hour cycle.
-     */
     private fun warmUpClock() {
         TimeZone.getDefault()
         val locale = Locale.getDefault()

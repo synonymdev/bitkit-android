@@ -53,10 +53,6 @@ object Logger {
         if (hasMessage) ": ${e::class.simpleName}: ${e.message}" else ": ${e::class.simpleName}"
 }
 
-/**
- * Writes the log on its own thread, where it also reads the clock's time zone and formats each line: the first time
- * zone lookup loads ICU data, which on a cold start held the main thread about 100 ms.
- */
 private class LogFileSaver(lazyDirectory: Lazy<File>) {
     companion object {
         /** How many log files are kept, this process's included. */
