@@ -914,12 +914,15 @@ class JadeRepo @Inject constructor(
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
         // Only once the entry carrying the adopted name is stored: until then the kept copy is the only one.
-        if (saved) {
-            legacyWalletIds.forEach { legacyWalletId ->
-                if (legacyNames[legacyWalletId] != null) {
-                    runSuspendCatching { hwWalletStore.setPendingName(legacyWalletId, name = null) }
+        if (saved && legacyWalletIds.isNotEmpty()) {
+            legacyWalletIds.filter { legacyNames[it] != null }.forEach {
+                runSuspendCatching { hwWalletStore.setPendingName(it, name = null) }
+            }
+            // Off the connect path, which must not wait on Core or outlive a disconnect.
+            scope.launch {
+                legacyWalletIds.forEach {
+                    preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = resolvedWalletId)
                 }
-                preActivityMetadataRepo.moveWalletMetadata(fromWalletId = legacyWalletId, toWalletId = resolvedWalletId)
             }
         }
         known
