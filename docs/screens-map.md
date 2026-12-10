@@ -114,6 +114,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | Android | Figma |
 | - | - |
 | ShopIntroScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Onboarding |
+| pubkyMarket/PubkyMarketScreen.kt | Shop (Bitrefill & BTCMaps, Pubky Market) › External browser (maximize space) |
 | shopDiscover/ShopDiscoverScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Discover |
 | shopWebView/ShopWebViewScreen.kt | Shop (Bitrefill & BTCMaps) › Shop Gift Cards |
 

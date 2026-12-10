@@ -133,6 +133,7 @@ import to.bitkit.ui.screens.settings.LegacyRnRecoveryScreen
 import to.bitkit.ui.screens.settings.ProbingToolScreen
 import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
+import to.bitkit.ui.screens.shop.pubkyMarket.PubkyMarketScreen
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
 import to.bitkit.ui.screens.subscriptions.AllowanceSheet
@@ -1881,7 +1882,18 @@ private fun NavGraphBuilder.shop(
             onBack = { navController.popBackStack() },
             navigateWebView = { page, title ->
                 navController.navigateTo(Routes.ShopWebView(page = page, title = title))
-            }
+            },
+            navigateMarket = { categoryId ->
+                navController.navigateTo(Routes.PubkyMarket(categoryId = categoryId))
+            },
+        )
+    }
+    deepLinkableComposable<Routes.PubkyMarket> {
+        PubkyMarketScreen(
+            categoryId = it.toRoute<Routes.PubkyMarket>().categoryId,
+            onBack = { navController.popBackStack() },
+            onClose = { navController.navigateToHome() },
+            onAppLink = { url -> appViewModel.handleMarketLink(url) },
         )
     }
     deepLinkableComposable<Routes.ShopWebView> {
@@ -2805,6 +2817,9 @@ sealed interface Routes {
 
     @Serializable
     data class ShopWebView(val page: String, val title: String) : Routes.DeepLinkable
+
+    @Serializable
+    data class PubkyMarket(val categoryId: String? = null) : Routes.DeepLinkable
 
     @Serializable
     data object WidgetsIntro : Routes.DeepLinkable

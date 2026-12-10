@@ -62,6 +62,9 @@ internal object Env {
 
     val isDebug = BuildConfig.DEBUG
 
+    /** Basic auth (`user:password`) for the staging Pubky App; debug builds only, from `PUBKY_STAGING_AUTH`. */
+    val pubkyStagingAuth: String? get() = BuildConfig.PUBKY_STAGING_AUTH.takeIf { isDebug && it.isNotBlank() }
+
     const val isE2eTest = BuildConfig.E2E
     val e2eBackend = BuildConfig.E2E_BACKEND.lowercase()
     val isLocalE2eBackend = isE2eTest && e2eBackend == "local"
@@ -270,6 +273,16 @@ internal object Env {
     const val BITREFILL_URL = "https://embed.bitrefill.com"
     const val BITREFILL_APP = "Bitkit"
     const val BITREFILL_REF = "AL6dyZYt"
+
+    /** Pubky Market, served by the Pubky App at `/shop`. */
+    const val PUBKY_MARKET_URL = "https://pubky.app/shop"
+
+    /** Pubky Market on the staging Pubky App, behind HTTP Basic auth (see [pubkyStagingAuth]). */
+    const val PUBKY_MARKET_STAGING_URL = "https://staging.pubky.app/shop"
+
+    /** Regtest builds open the staging Market; every other network opens production. */
+    val pubkyMarketUrl: String
+        get() = if (network == Network.REGTEST) PUBKY_MARKET_STAGING_URL else PUBKY_MARKET_URL
 
     val homegateUrl: String
         get() {

@@ -10929,6 +10929,12 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /** Handles an app link Pubky Market opens (such as `pubkyauth://`) like a deeplink from the system. */
+    fun handleMarketLink(url: String) {
+        Logger.debug("Received market link '${url.sanitizedDeeplinkLogValue()}'", context = TAG)
+        processDeeplink(url.toUri())
+    }
+
     private fun showNfcReadError() = toast(
         type = Toast.ToastType.ERROR,
         title = context.getString(R.string.other__nfc_read_error_title),
