@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -84,6 +83,7 @@ private const val PHONE_COLUMNS = 2
 private const val WIDE_COLUMNS = 3
 private val WIDE_LAYOUT_MIN_WIDTH = 600.dp
 private val SHOP_CARD_MIN_SIZE = 160.dp
+private const val MAX_CARD_ASPECT_RATIO = 2f
 private val CARD_SPACING = 16.dp
 
 @Composable
@@ -153,18 +153,17 @@ private fun OverviewTabContent(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWide = maxWidth >= WIDE_LAYOUT_MIN_WIDTH
         val columns = if (isWide) WIDE_COLUMNS else PHONE_COLUMNS
-        // Wide screens size the square cards so every row fits on screen, and center the grid.
-        val gridWidth = if (isWide) {
+        // Wide screens stretch the cards to fill the width and the height, so every row fits on screen.
+        val cardAspectRatio = if (isWide) {
             val rows = (cards.size + columns - 1) / columns
-            val widthPerCard = (maxWidth - CARD_SPACING * (columns + 1)) / columns
-            val heightPerCard = (
+            val cardWidth = (maxWidth - CARD_SPACING * (columns + 1)) / columns
+            val cardHeight = (
                 maxHeight - contentPadding.calculateTopPadding() -
                     contentPadding.calculateBottomPadding() - CARD_SPACING * (rows + 1)
                 ) / rows
-            val cardSide = minOf(widthPerCard, heightPerCard).coerceAtLeast(SHOP_CARD_MIN_SIZE)
-            cardSide * columns + CARD_SPACING * (columns + 1)
+            (cardWidth / cardHeight.coerceAtLeast(SHOP_CARD_MIN_SIZE)).coerceIn(1f, MAX_CARD_ASPECT_RATIO)
         } else {
-            maxWidth
+            1f
         }
 
         LazyVerticalGrid(
@@ -172,10 +171,7 @@ private fun OverviewTabContent(
             horizontalArrangement = Arrangement.spacedBy(CARD_SPACING),
             verticalArrangement = Arrangement.spacedBy(CARD_SPACING),
             contentPadding = contentPadding,
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .width(gridWidth)
-                .padding(horizontal = CARD_SPACING)
+            modifier = Modifier.padding(horizontal = CARD_SPACING)
         ) {
             item(span = { GridItemSpan(maxLineSpan) }) { VerticalSpacer(0.dp) }
             items(items = cards, key = { it.name }) { card ->
@@ -189,6 +185,7 @@ private fun OverviewTabContent(
                         val page = card.page
                         if (page == null) navigateMarket(null) else navigateWebView(page, title)
                     },
+                    aspectRatio = cardAspectRatio,
                     modifier = Modifier.testTag(card.testTag)
                 )
             }
@@ -264,6 +261,7 @@ private fun ShopCard(
     @DrawableRes icon: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    aspectRatio: Float = 1f,
 ) {
     SuggestionCard(
         gradientColor = gradientColor,
@@ -272,6 +270,7 @@ private fun ShopCard(
         icon = icon,
         captionColor = Colors.Gray1,
         disableGlow = true,
+        aspectRatio = aspectRatio,
         onClick = onClick,
         modifier = modifier
     )
