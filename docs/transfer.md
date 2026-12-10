@@ -4,10 +4,16 @@
 
 **Transfer Directions:**
 - **Transfers to Spending** = Moving from savings (onchain) → spending (lightning)
+  - Spark deposits: Savings pays Spark's deposit address and the deposit is claimed into the Spark balance. These create
+    no transfer record; see [spark.md](spark.md#transfer-to-spending)
   - Channel orders: legacy Blocktank orders paid before Blocktank stopped selling channels
   - Manual channels: Fund channel to non-LSP node
 - **Transfers to Savings** = Moving from spending (lightning) → savings (onchain)
+  - Spark withdrawals: the Spark balance sent to a Savings address, before any channel closes. These create no transfer
+    record; see [spark.md](spark.md#transfer-to-savings)
   - Channel closes: Funds swept from spending to savings
+  - Spark emergency exits: the Spark balance leaving on chain without the Spark operators; see
+    [spark-exit.md](spark-exit.md)
 
 ## Overview
 Transfers are first-class domain objects that track funds moving between spending and savings. They enable proper balance calculations and UI display of pending transfers.
@@ -27,9 +33,10 @@ When a transfer is settled:
 - User can now spend/use the funds
 
 **This applies consistently to all transfer types:**
-- Channel orders (LSP)
+- Channel orders (legacy LSP)
 - Manual channels
 - Channel closes (coop/force)
+- Spark emergency exits
 
 **Why:** Users expect to see only spendable funds in their balances. Pending transfers are in-flight and not yet usable.
 
@@ -41,6 +48,7 @@ When a transfer is settled:
 - `TO_SAVINGS`: Generic channel close
 - `COOP_CLOSE`: Cooperative channel close
 - `FORCE_CLOSE`: Force channel close
+- `SPARK_EXIT`: Spark emergency exit
 
 See: `TransferType.kt`
 
@@ -48,7 +56,7 @@ See: `TransferType.kt`
 
 Transfers are grouped into two categories:
 - **toSpending**: `TO_SPENDING`, `MANUAL_SETUP` (funds moving from savings → spending)
-- **toSavings**: `TO_SAVINGS`, `COOP_CLOSE`, `FORCE_CLOSE` (funds moving from spending → savings)
+- **toSavings**: `TO_SAVINGS`, `COOP_CLOSE`, `FORCE_CLOSE`, `SPARK_EXIT` (funds moving from spending → savings)
 
 See: `TransferType.kt` for category extension functions
 
@@ -187,6 +195,7 @@ See: `TransferRepo.resolveChannelIdForTransfer()`
 ### Settlement Conditions
 - toSpending (TO_SPENDING/MANUAL_SETUP): When channel.isChannelReady == true, or its channel is in LDK's closed channels; a transfer with an `lspOrderId` settles unless its channel is still open and not ready
 - toSavings (TO_SAVINGS/COOP_CLOSE/FORCE_CLOSE): When balance.channelId not in lightning_balances
+- SPARK_EXIT: left out of the channel checks; `SparkExitRepo` settles it when the exit ends
 
 ### Event-Driven Updates
 Listen to LDK events for immediate state transitions:
@@ -308,7 +317,10 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 
 ## Functional Tests
 
-### 1. To Savings - LSP Channel Coop Close
+### 1. To Savings - Legacy LSP Channel Coop Close
+
+Needs a wallet that still has a channel from a Blocktank order; new channels come from Manual Setup (test 2).
+
 
 - transfer to savings → back home
 - **expect:**
@@ -324,6 +336,8 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
   - activity: entry CONFIRMED
 
 ### 2. Manual Setup - Fund Channel to External Node
+
+The `manual-channel` plugin has the full recipe for bitkit-docker's LND.
 
 - uninstall app
 - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
@@ -359,14 +373,10 @@ Transfers are serialized to JSON and included in backup. Restore deserializes an
 
 ### 4. Force Close - Manual Channel Force Close
 
-- in `TransferViewModel.kt:55-56` use:
-    ```kt
-    const val RETRY_INTERVAL_MS = 15_000L  
-    const val GIVE_UP_MS = 15_000L
-    ```
+- in `TransferViewModel.kt` set `RETRY_INTERVAL_MS` and `GIVE_UP_MS` to 15 seconds
 - uninstall app
 - open a channel manually: [bitkit-docker: External Node Channel][external-node-channel]
-- drawer → app status → lightning node → disconnect peer with port `9735`
+- drawer → app status → lightning node → disconnect LND's peer (port `23735`)
 - transfer to savings → back home → wait ± 15 sec
 - **expect:** force transfer sheet → tap 'force transfer'
 - **expect:**

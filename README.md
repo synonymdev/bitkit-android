@@ -117,6 +117,8 @@ The repo ships Claude Code plugins under `.claude/plugins/` to give Claude domai
 
 - [**blocktank-api**](.claude/plugins/blocktank-api/README.md) — `/lsp` skill for Blocktank staging's regtest tools (mine, deposit, pay invoice) and lookups of existing orders.
 - [**spark-regtest**](.claude/plugins/spark-regtest/README.md) — build, fund and pay on Spark's regtest, hosted by Lightspark or local through bitkit-docker's `./spark`.
+- [**manual-channel**](.claude/plugins/manual-channel/README.md) — open, fund and close a regtest Lightning channel to bitkit-docker's LND through Manual Setup.
+- [**spark-exit**](.claude/plugins/spark-exit/README.md) — read a Spark emergency exit's record, step states, broadcasts and logs on a device.
 
 Install or update all bundled plugins with:
 
@@ -275,6 +277,8 @@ Claude Code plugins provide specialized skills for development workflows. See [`
 
 - [blocktank-api](.claude/plugins/blocktank-api/README.md) — Blocktank staging regtest tools and order lookups
 - [spark-regtest](.claude/plugins/spark-regtest/README.md) — Spark regtest builds and funding
+- [manual-channel](.claude/plugins/manual-channel/README.md) — regtest Lightning channels to bitkit-docker's LND
+- [spark-exit](.claude/plugins/spark-exit/README.md) — Spark emergency exit inspection
 
 ## License
 
