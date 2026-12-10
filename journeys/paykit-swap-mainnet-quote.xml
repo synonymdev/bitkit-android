@@ -1,0 +1,28 @@
+<journey name="paykit swap mainnet quote">
+  <description>
+    Verify that a mainnet release built with PUBKY_SWAPS_ROUTES=true can quote a Pubky Swaps payment
+    to an on-chain Paykit contact. This test ends before payment. Never swipe to pay.
+
+    Use a separate, backed-up test wallet with a Pubky profile, a usable Lightning channel, no spendable
+    Savings or Spark balance, and QuickPay off. Save a funded mainnet swap provider and a separate
+    controlled recipient as contacts. The recipient publishes only a mainnet Bitcoin on-chain endpoint.
+    Choose an amount in sats within the provider's limits that Spending can cover with fees.
+    The wallet and the provider must be online. Start on Home in English with balances visible in sats.
+  </description>
+  <actions>
+    <action>Verify Savings shows zero and Spending covers the chosen amount plus fees</action>
+    <action>Tap Send (tag "Send"), then Contact (tag "RecipientContact")</action>
+    <action>Verify both contacts appear, then tap the recipient (tag "SendContact_" followed by the recipient's pubky)</action>
+    <action>Verify the amount screen (tag "send_amount_screen") shows SPENDING as the source</action>
+    <action>Enter the chosen amount in sats and tap Continue (tag "ContinueAmount")</action>
+    <action>Verify the Confirm screen (tag "SendConfirm") shows the chosen amount with details already open and the toggle (tag "SendConfirmToggleDetails") reading "Hide Details"</action>
+    <action>Verify FROM is SPENDING and TO is the recipient (tag "ReviewContactRecipient")</action>
+    <action>Scroll within the details to the fee and change note if needed</action>
+    <action>Verify the Pubky Swaps fee (tag "ReviewSwapFee") shows the full amount marked "max", without "Instant", an approximation sign or an ellipsis</action>
+    <action>Verify the note (tag "ReviewSwapChange") says any unused fees will return to Savings</action>
+    <action>Scroll within the details to the Route row if needed</action>
+    <action>Verify ROUTE (tag "ReviewSwapRoute") reads "Pubky Swaps" followed by the expected provider's name or shortened pubky</action>
+    <action>Press Back without swiping to pay</action>
+    <action>Verify the amount screen (tag "send_amount_screen") is visible again</action>
+  </actions>
+</journey>

@@ -59,19 +59,25 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.launch
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.R
+import to.bitkit.env.Env
 import to.bitkit.ext.commentAllowed
 import to.bitkit.ext.ellipsisMiddle
 import to.bitkit.ext.formatInvoiceExpiryRelative
+import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.FeeRate
 import to.bitkit.models.PaykitAsset
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.formatMoney
 import to.bitkit.repositories.MethodId
 import to.bitkit.repositories.PaykitPaymentRequest
+import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.AddTagButton
 import to.bitkit.ui.components.BalanceHeaderView
 import to.bitkit.ui.components.BiometricsView
+import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
 import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.ButtonSize
@@ -363,7 +369,7 @@ internal fun SendConfirmContent(
                     isLoading = isLoading,
                     preparingRequest = preparingRequest,
                     preparingContact = preparingContact,
-                    initialShowDetails = initialShowDetails,
+                    initialShowDetails = initialShowDetails || uiState.mainnetSwapFee != null,
                     // The payment's inputs stay as swiped while the swipe runs
                     onEvent = { if (!isLocked) onEvent(it) },
                     onClickAddTag = { if (!isLocked) onClickAddTag() },
@@ -490,7 +496,8 @@ private fun ContentRunning(
                     .verticalScroll(rememberScrollState())
                     .heightIn(min = maxHeight)
             ) {
-                VerticalSpacer(if (isPreparing || uiState.isPaymentRequest) 24.dp else 44.dp)
+                val compact = isPreparing || uiState.isPaymentRequest || (showDetails && uiState.mainnetSwapFee != null)
+                VerticalSpacer(if (compact) 24.dp else 44.dp)
 
                 if (isLnurlPay && !uiState.isPaymentRequest) {
                     LnurlPayDetails(uiState = uiState, isLoading = isLoading, onEvent = onEvent)
@@ -872,6 +879,11 @@ private fun LightningDetails(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.height(IntrinsicSize.Min)
         ) {
+            val swapFee = uiState.mainnetSwapFee
+            if (swapFee != null) {
+                MainnetSwapFee(swapFee)
+                return@Row
+            }
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -944,7 +956,7 @@ private fun LightningDetails(
             }
         }
 
-        val swapRoute = uiState.paykitSwapRoute
+        val swapRoute = if (Env.network == Network.BITCOIN) uiState.activePaykitSwapRoute else uiState.paykitSwapRoute
         val swapQuote = swapRoute?.quote
         if (swapQuote != null) {
             val provider = swapRoute.providerName?.takeIf { it.isNotBlank() }
@@ -981,6 +993,29 @@ private fun LightningDetails(
 }
 
 @Composable
+private fun MainnetSwapFee(feeSats: ULong, modifier: Modifier = Modifier) {
+    val fees = stringResource(R.string.lightning__fees)
+    val maximum = stringResource(R.string.lightning__spending_confirm__fee_max)
+    val unit = LocalCurrencies.current.displayUnit
+    val amount = remember(feeSats, unit) { feeSats.formatMoney(unit) }
+    SendCell(
+        caption = stringResource(R.string.wallet__send_swap_route_provider, fees),
+        modifier = modifier
+    ) {
+        BodySSB(
+            text = "$BITCOIN_SYMBOL $amount ($maximum)*",
+            modifier = Modifier.testTag("ReviewSwapFee")
+        )
+        VerticalSpacer(8.dp)
+        BodyS(
+            text = stringResource(R.string.lightning__spark_exit__fees_unused),
+            color = Colors.White64,
+            modifier = Modifier.testTag("ReviewSwapChange")
+        )
+    }
+}
+
+@Composable
 private fun ContactRecipient(
     profile: PubkyProfile,
     modifier: Modifier = Modifier,
@@ -1005,6 +1040,9 @@ private fun ContactRecipient(
 private val SendUiState.paysLnurl: Boolean
     get() = lnurl is LnurlParams.LnurlPay && payMethod == SendMethod.LIGHTNING &&
         routedPaykitRoute?.serviceLeg == null && activePaykitSwapRoute == null
+
+private val SendUiState.mainnetSwapFee: ULong?
+    get() = activePaykitSwapRoute?.quote?.totalFeeSat?.takeIf { Env.network == Network.BITCOIN }
 
 private val SendUiState.confirmationRequestNote: String?
     get() = paymentRequestNote?.trim()?.takeIf { isPaymentRequest && it.isNotEmpty() }

@@ -1412,8 +1412,8 @@ class SparkRepo @Inject constructor(
                 ServiceRouteLeg(
                     service = ROUTE_SERVICE,
                     endpoint = endpoint,
-                    deliveredSat = amountSats,
-                    debitSat = debitSats,
+                    delivered = paykitSats(amountSats),
+                    debit = paykitSats(debitSats),
                     atomicity = ROUTE_ATOMICITY,
                     validUntilUnix = quote.expiresAt,
                 )

@@ -97,6 +97,7 @@ import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ChannelDataMigration
 import org.lightningdevkit.ldknode.ClosureReason
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.SpendableUtxo
@@ -256,6 +257,8 @@ import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WidgetsRepo
+import to.bitkit.repositories.debitSat
+import to.bitkit.repositories.deliveredSat
 import to.bitkit.repositories.incomingPaymentRequestFailureReason
 import to.bitkit.repositories.onchainPaymentTerms
 import to.bitkit.repositories.parseUsdtPaymentRequest
@@ -4700,10 +4703,10 @@ class AppViewModel @Inject constructor(
                 payment = payment,
                 methodId = onchainEndpoint?.first?.methodId,
                 address = address,
-                canPayDirectly = canUseLightning || canUseOnchain || useUsdt,
+                canPayDirectly = canUseLightning || useUsdt || (canUseOnchain && !requiresPaykitSwapRoute(payment)),
             )
         }
-        val payMethod = if (swapRoute != null || offersSparkLeg && !canUseOnchain) {
+        val payMethod = if ((swapRoute != null || offersSparkLeg) && !canUseOnchain) {
             SendMethod.LIGHTNING
         } else {
             paykitBitcoinMethod(canUseLightning, address, invoice, lnurl)
@@ -5429,7 +5432,8 @@ class AppViewModel @Inject constructor(
         val payment = synchronized(contactPaymentContextLock) { activeContactPaymentContext } ?: return null
         val methodId = route.endpoints.lastOrNull { it.isOnchain() }?.methodId
             ?.let { MethodId.fromRawValue(it) }
-        val canPayFromSavings = walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong()
+        val canPayFromSavings = walletRepo.balanceState.value.maxSendOnchainSats > Defaults.dustLimit.toULong() &&
+            !requiresPaykitSwapRoute(payment, _sendUiState.value.amount)
         return paykitSwapRoute(payment, methodId, address, canPayDirectly = canPayFromSavings)
     }
 
@@ -6134,11 +6138,19 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private fun requiresPaykitSwapRoute(payment: ContactPaymentContext): Boolean {
+    @VisibleForTesting
+    internal fun requiresPaykitSwapRoute(
+        payment: ContactPaymentContext,
+        amountSats: ULong? = null,
+        network: Network = Env.network,
+    ): Boolean {
         if (!pubkySwapsRouteRepo.isEnabled || payment.incomingPaymentRequest != null) return false
         if (payment.endpoints.isEmpty() || !payment.endpoints.all { it.methodId.isOnchain }) return false
         val balances = walletRepo.balanceState.value
-        return balances.maxSendOnchainSats <= Defaults.dustLimit.toULong() && balances.maxSendLightningSats > 0uL
+        if (balances.maxSendLightningSats == 0uL) return false
+        if (balances.maxSendOnchainSats <= Defaults.dustLimit.toULong()) return true
+        // A previous claim can leave change in Savings. Offer Spending before the keypad caps entry at that change.
+        return network == Network.BITCOIN && (amountSats ?: balances.maxSendLightningSats) > balances.maxSendOnchainSats
     }
 
     /** Any on-chain endpoint lets Spark pay an amount the contact's Lightning endpoints or Savings can't. */
@@ -7394,7 +7406,8 @@ class AppViewModel @Inject constructor(
         // A Spark leg spends its debit, the amount plus Spark's fees, from Spark's balance; a swap quote its debit
         // from Spending.
         val leg = _sendUiState.value.routedPaykitRoute?.serviceLeg
-        val spentSats = _sendUiState.value.activePaykitSwapRoute?.quote?.debitSat ?: leg?.debitSat ?: amountSats
+        val swapQuote = _sendUiState.value.activePaykitSwapRoute?.quote
+        val spentSats = swapQuote?.debitSat ?: leg?.debitSat ?: amountSats
         val balanceToCheck = when (_sendUiState.value.payMethod) {
             SendMethod.ONCHAIN -> {
                 _sendUiState.value.hardwareAvailableSats
@@ -7427,10 +7440,12 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        if (_sendUiState.value.payMethod != SendMethod.ONCHAIN && leg == null) return
+        if (_sendUiState.value.payMethod != SendMethod.ONCHAIN && leg == null && swapQuote == null) return
 
         val totalFee = if (preparedFeeSats != null) {
             preparedFeeSats
+        } else if (swapQuote != null) {
+            swapQuote.totalFeeSat
         } else if (leg != null) {
             leg.debitSat.safe() - leg.deliveredSat.safe()
         } else if (_sendUiState.value.hardwareWalletId != null) {

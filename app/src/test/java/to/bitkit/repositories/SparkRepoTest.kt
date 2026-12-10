@@ -1343,8 +1343,8 @@ class SparkRepoTest : BaseUnitTest() {
             ServiceRouteLeg(
                 service = "spark",
                 endpoint = contactEndpoint,
-                deliveredSat = 20_000uL,
-                debitSat = 20_500uL,
+                delivered = paykitSats(20_000uL),
+                debit = paykitSats(20_500uL),
                 atomicity = "trusted",
                 validUntilUnix = 1_900_000_000uL,
             ),

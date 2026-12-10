@@ -1,5 +1,9 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaykitBalance
+import com.synonym.bitkitcore.PaykitEndpoint
+import com.synonym.bitkitcore.PaykitRoute
+import com.synonym.bitkitcore.PaykitRouteRequest
 import com.synonym.bitkitcore.PubkySwapException
 import com.synonym.bitkitcore.PubkySwapRestoreReport
 import com.synonym.bitkitcore.PubkySwapRoutePayment
@@ -8,6 +12,8 @@ import com.synonym.bitkitcore.PubkySwapRouteStatus
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
+import com.synonym.bitkitcore.pubkySwapsRoutePaykitPayment
+import com.synonym.bitkitcore.pubkySwapsRoutePaykitPaymentWithChange
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -24,6 +30,7 @@ import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
@@ -43,14 +50,17 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.TransactionSpeed
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
+import com.synonym.bitkitcore.Network as BitkitCoreNetwork
 
 class PubkySwapsRouteRepoTest : BaseUnitTest() {
     companion object {
@@ -86,6 +96,65 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             lightningRepo = lightningRepo,
             cacheStore = cacheStore,
         )
+    }
+
+    @Test
+    fun `mainnet quotes use the fast claim fee and fresh wallet change each time`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(TransactionSpeed.Fast)).thenReturn(Result.success(9uL))
+        whenever(lightningRepo.newAddress()).thenReturn(Result.success("change1"), Result.success("change2"))
+        mockStatic(CORE).use { core ->
+            listOf("change1", "change2").forEach { change ->
+                val expected = PaykitRoute.None("No offer for $change")
+                core.`when`<PaykitRoute> {
+                    runBlocking {
+                        pubkySwapsRoutePaykitPaymentWithChange(
+                            routeRequest(9uL),
+                            BitkitCoreNetwork.BITCOIN,
+                            change,
+                            "mnemonic",
+                            null,
+                        )
+                    }
+                }.thenReturn(expected)
+                assertEquals(expected, sut.quoteRoute(Network.BITCOIN, ::routeRequest).getOrThrow())
+            }
+        }
+        verify(lightningRepo, times(2)).getFeeRateForSpeed(TransactionSpeed.Fast)
+        verify(lightningRepo, times(2)).newAddress()
+    }
+
+    @Test
+    fun `mainnet refuses a missing or zero estimate before reserving change`() = test {
+        val error = AppError("Missing fee estimate")
+        whenever(lightningRepo.getFeeRateForSpeed(TransactionSpeed.Fast))
+            .thenReturn(Result.failure(error), Result.success(0uL))
+        assertSame(error, sut.quoteRoute(Network.BITCOIN, ::routeRequest).exceptionOrNull())
+        assertIs<AppError>(sut.quoteRoute(Network.BITCOIN, ::routeRequest).exceptionOrNull())
+        verify(lightningRepo, never()).newAddress()
+    }
+
+    @Test
+    fun `mainnet refuses to quote without wallet change`() = test {
+        val error = AppError("Missing change address")
+        whenever(lightningRepo.getFeeRateForSpeed(TransactionSpeed.Fast)).thenReturn(Result.success(9uL))
+        whenever(lightningRepo.newAddress()).thenReturn(Result.failure(error), Result.success(""))
+        assertSame(error, sut.quoteRoute(Network.BITCOIN, ::routeRequest).exceptionOrNull())
+        assertIs<AppError>(sut.quoteRoute(Network.BITCOIN, ::routeRequest).exceptionOrNull())
+    }
+
+    @Test
+    fun `regtest quotes keep the fixed fee and do not reserve change`() = test {
+        mockStatic(CORE).use { core ->
+            val expected = PaykitRoute.None("No offer")
+            core.`when`<PaykitRoute> {
+                runBlocking {
+                    pubkySwapsRoutePaykitPayment(routeRequest(2uL), BitkitCoreNetwork.REGTEST, "mnemonic", null)
+                }
+            }.thenReturn(expected)
+            assertEquals(expected, sut.quoteRoute(Network.REGTEST, ::routeRequest).getOrThrow())
+        }
+        verify(lightningRepo, never()).getFeeRateForSpeed(any(), anyOrNull())
+        verify(lightningRepo, never()).newAddress()
     }
 
     @Test
@@ -510,6 +579,15 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         }
     }
 
+    private fun routeRequest(feeRate: ULong) = PaykitRouteRequest(
+        amount = paykitSats(20_000uL),
+        contactEndpoints = listOf(PaykitEndpoint("btc-bitcoin-p2wpkh", "recipient")),
+        balances = listOf(PaykitBalance("lightning", paykitSats(25_000uL))),
+        serviceLegs = emptyList(),
+        providers = listOf("provider"),
+        feeRateSatVb = feeRate,
+    )
+
     private fun swapPayment() = PubkySwapRoutePayment(
         swapId = SWAP_ID,
         invoice = "invoice",
@@ -518,6 +596,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         destinationAddress = "address",
         htlcAddress = "htlc",
         timeoutBlockHeight = 0u,
+        providerTakesWake = false,
     )
 
     private fun report(

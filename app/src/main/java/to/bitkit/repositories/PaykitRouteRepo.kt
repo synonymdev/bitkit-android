@@ -1,5 +1,7 @@
 package to.bitkit.repositories
 
+import com.synonym.bitkitcore.PaykitAmount
+import com.synonym.bitkitcore.PaykitBalance
 import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PaykitRouteRequest
@@ -10,6 +12,7 @@ import kotlinx.coroutines.withContext
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PaykitAsset
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.services.SparkError
 import to.bitkit.utils.AppError
@@ -50,10 +53,9 @@ class PaykitRouteRepo @Inject constructor(
     ): Result<PaykitRoute> = withContext(ioDispatcher) {
         runSuspendCatching {
             val request = PaykitRouteRequest(
-                amountSat = amountSats,
+                amount = paykitSats(amountSats),
                 contactEndpoints = endpoints,
-                lightningSpendableSat = lightningSpendableSats,
-                onchainSpendableSat = onchainSpendableSats,
+                balances = paykitBalances(lightningSpendableSats, onchainSpendableSats),
                 serviceLegs = emptyList(),
                 // Only bitkit-core's Pubky Swaps route reads these, and the app never asks it, so no Swap comes back.
                 providers = emptyList(),
@@ -112,3 +114,17 @@ class PaykitRouteRepo @Inject constructor(
         else -> Result.failure(AppError("Unsupported route service '${leg.service}'"))
     }
 }
+
+internal fun paykitSats(amountSats: ULong): PaykitAmount = PaykitAmount(
+    asset = PaykitAsset.BTC.code,
+    decimals = PaykitAsset.BTC.decimals.toUByte(),
+    atomic = amountSats,
+)
+
+internal fun paykitBalances(lightningSpendableSats: ULong, onchainSpendableSats: ULong): List<PaykitBalance> = listOf(
+    PaykitBalance(rail = "lightning", amount = paykitSats(lightningSpendableSats)),
+    PaykitBalance(rail = Env.network.name.lowercase(), amount = paykitSats(onchainSpendableSats)),
+)
+
+internal val ServiceRouteLeg.deliveredSat: ULong get() = delivered.atomic
+internal val ServiceRouteLeg.debitSat: ULong get() = debit.atomic

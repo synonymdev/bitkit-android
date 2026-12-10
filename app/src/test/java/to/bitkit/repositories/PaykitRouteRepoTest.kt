@@ -35,8 +35,9 @@ class PaykitRouteRepoTest : BaseUnitTest() {
         core = mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt"))
         core.`when`<PaykitRoute> { paykitRoutePayment(any(), any()) }.thenAnswer {
             val request = it.getArgument<PaykitRouteRequest>(0)
+            val lightningSats = request.balances.single { it.rail == "lightning" }.amount.atomic
             when {
-                request.lightningSpendableSat >= request.amountSat -> PaykitRoute.Direct(request.contactEndpoints[0])
+                lightningSats >= request.amount.atomic -> PaykitRoute.Direct(request.contactEndpoints[0])
                 request.serviceLegs.isNotEmpty() -> PaykitRoute.Service(request.serviceLegs[0])
                 else -> PaykitRoute.None("No balance can reach an endpoint this contact accepts.")
             }
@@ -45,6 +46,19 @@ class PaykitRouteRepoTest : BaseUnitTest() {
 
     @After
     fun tearDown() = core.close()
+
+    @Test
+    fun `bitcoin balances use the same rails as the contact endpoints`() {
+        val balances = paykitBalances(lightningSpendableSats = 1_000uL, onchainSpendableSats = 2_000uL)
+        assertEquals(2, balances.size)
+        assertEquals(1_000uL, balances.single { it.rail == "lightning" }.amount.atomic)
+        val chain = balances.single { "btc-${it.rail}-p2wpkh" == onchain.methodId }
+        assertEquals(2_000uL, chain.amount.atomic)
+        balances.forEach {
+            assertEquals("btc", it.amount.asset)
+            assertEquals(8.toUByte(), it.amount.decimals)
+        }
+    }
 
     @Test
     fun `a contact lightning can pay routes direct without a spark quote`() = test {
@@ -67,8 +81,8 @@ class PaykitRouteRepoTest : BaseUnitTest() {
         val leg = ServiceRouteLeg(
             service = SparkRepo.ROUTE_SERVICE,
             endpoint = onchain,
-            deliveredSat = 10_000uL,
-            debitSat = 10_300uL,
+            delivered = paykitSats(10_000uL),
+            debit = paykitSats(10_300uL),
             atomicity = "trusted",
             validUntilUnix = 0uL,
         )

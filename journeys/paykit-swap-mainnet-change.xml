@@ -1,0 +1,18 @@
+<journey name="paykit swap mainnet change">
+  <description>
+    Verify that change from a previous swap does not prevent another quote. Never swipe to pay.
+    Use the mainnet build, contacts and wallet setup from paykit-swap-mainnet-quote.xml, except that
+    Savings has a confirmed spendable balance above dust. Choose a provider-supported amount above
+    the whole Savings balance, with enough in Spending for the amount plus fees. Start on Home.
+  </description>
+  <actions>
+    <action>Tap Send (tag "Send"), then Contact (tag "RecipientContact")</action>
+    <action>Tap the on-chain-only recipient (tag "SendContact_" followed by the recipient's pubky)</action>
+    <action>Verify the amount screen shows SAVINGS by default and the source button (tag "AssetButton-switch") is enabled</action>
+    <action>Tap SAVINGS, verify the funding menu (tag "SendFundingSources") opens, then tap Spending</action>
+    <action>Verify the amount screen shows SPENDING and enter the chosen amount above Savings</action>
+    <action>Tap Continue (tag "ContinueAmount") and verify the Confirm screen (tag "SendConfirm") shows the full chosen amount</action>
+    <action>Scroll to the fee and route if needed and verify the maximum fee (tag "ReviewSwapFee") and expected provider (tag "ReviewSwapRoute")</action>
+    <action>Press Back without swiping to pay and verify the amount screen (tag "send_amount_screen") is visible</action>
+  </actions>
+</journey>

@@ -12,6 +12,7 @@ import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
 import com.synonym.bitkitcore.pubkySwapsRoutePaykitPayment
+import com.synonym.bitkitcore.pubkySwapsRoutePaykitPaymentWithChange
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -34,6 +35,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.lightningdevkit.ldknode.Event
+import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
@@ -45,6 +47,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -73,7 +76,10 @@ class PubkySwapsRouteRepo @Inject constructor(
 ) {
     companion object {
         private const val TAG = "PubkySwapsRouteRepo"
-        private const val CLAIM_FEE_RATE_SAT_VB = 2uL
+
+        /** Fixed fee rate for the regtest provider fixture. */
+        private const val REGTEST_CLAIM_FEE_RATE_SAT_VB = 2uL
+
         private val POLL_INTERVAL = 2.seconds
         private val CLAIM_TIMEOUT = 10.minutes
 
@@ -125,23 +131,43 @@ class PubkySwapsRouteRepo @Inject constructor(
         lightningSpendableSats: ULong,
         onchainSpendableSats: ULong,
         serviceLegs: List<ServiceRouteLeg> = emptyList(),
-    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase ->
+    ): Result<PaykitRoute> = quoteRoute(Env.network) { feeRate ->
         val candidates = candidates()
         Logger.debug("Routing Paykit payment via '${candidates.map(PubkyPublicKeyFormat::redacted)}'", context = TAG)
-        pubkySwapsRoutePaykitPayment(
-            request = PaykitRouteRequest(
-                amountSat = amountSats,
-                contactEndpoints = endpoints,
-                lightningSpendableSat = lightningSpendableSats,
-                onchainSpendableSat = onchainSpendableSats,
-                providers = candidates,
-                feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
-                serviceLegs = serviceLegs,
-            ),
-            network = Env.network.toCoreNetwork(),
+        PaykitRouteRequest(
+            amount = paykitSats(amountSats),
+            contactEndpoints = endpoints,
+            balances = paykitBalances(lightningSpendableSats, onchainSpendableSats),
+            providers = candidates,
+            feeRateSatVb = feeRate,
+            serviceLegs = serviceLegs,
+        )
+    }
+
+    internal suspend fun quoteRoute(
+        network: Network,
+        request: (ULong) -> PaykitRouteRequest,
+    ): Result<PaykitRoute> = withSecrets { mnemonic, passphrase ->
+        val routeRequest = request(claimFeeRate(network))
+        if (network != Network.BITCOIN) {
+            return@withSecrets pubkySwapsRoutePaykitPayment(routeRequest, network.toCoreNetwork(), mnemonic, passphrase)
+        }
+        val changeAddress = lightningRepo.newAddress().getOrThrow()
+        if (changeAddress.isBlank()) throw AppError()
+        pubkySwapsRoutePaykitPaymentWithChange(
+            request = routeRequest,
+            network = network.toCoreNetwork(),
+            changeAddress = changeAddress,
             mnemonic = mnemonic,
             bip39Passphrase = passphrase,
         )
+    }
+
+    private suspend fun claimFeeRate(network: Network): ULong {
+        if (network == Network.REGTEST) return REGTEST_CLAIM_FEE_RATE_SAT_VB
+        val feeRate = lightningRepo.getFeeRateForSpeed(TransactionSpeed.Fast).getOrThrow()
+        if (feeRate == 0uL) throw AppError()
+        return feeRate
     }
 
     /**
@@ -200,6 +226,7 @@ class PubkySwapsRouteRepo @Inject constructor(
         // One address for the whole run, so restores asked again reveal no unused addresses.
         val payoutAddress = run.payoutAddress ?: lightningRepo.newAddress().getOrThrow().also { run.payoutAddress = it }
         val sentPayments = sentPayments()
+        val feeRate = claimFeeRate(Env.network)
         val restored = mutableListOf<String>()
         val known = mutableListOf<String>()
         val incomplete = mutableListOf<String>()
@@ -211,7 +238,7 @@ class PubkySwapsRouteRepo @Inject constructor(
                 sentPayments = sentPayments,
                 electrumUrl = Env.electrumServerUrl,
                 payoutAddress = payoutAddress,
-                feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
+                feeRateSatVb = feeRate,
                 network = Env.network.toCoreNetwork(),
                 mnemonic = mnemonic,
                 bip39Passphrase = passphrase,
