@@ -15,6 +15,10 @@ class ClipboardPromptValidatorTest {
             "BITCOIN:?lightning=$lnurl",
             "bitkit://bitcoin:?lightning=$lnurl",
             "lightning:bitcoin:?lightning=$lnurl",
+            "LIGHTNING:bitcoin:?lightning=$lnurl",
+            "lnurl:bitcoin:?lightning=$lnurl",
+            "lightning:lightning:bitcoin:?lightning=$lnurl",
+            "lightning: bitkit://bitcoin:?lightning=$lnurl",
         )) {
             val supported = ClipboardPromptValidator.isSupported(input) {
                 fail("An address-less LNURL request must not be resolved before consent: $input")

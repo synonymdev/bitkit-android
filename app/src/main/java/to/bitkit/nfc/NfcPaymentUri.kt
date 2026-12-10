@@ -103,7 +103,8 @@ fun isRefusedScan(uri: String): Boolean {
 fun isAddresslessRequest(uri: String): Boolean =
     decoderInput(uri).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true)
 
-private fun decoderInput(uri: String): String {
+/** [uri] as the decoder receives it, with every wrapper it strips removed. */
+internal fun decoderInput(uri: String): String {
     var decoded = uri.coreTrim()
     while (true) {
         val wrapper = DECODER_WRAPPERS.firstOrNull { decoded.startsWith(it, ignoreCase = true) }

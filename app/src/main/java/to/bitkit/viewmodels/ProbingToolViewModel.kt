@@ -180,6 +180,10 @@ class ProbingToolViewModel @Inject constructor(
                 updateInputType(isNodeId = true)
                 return@launch
             }
+            if (isRefusedScan(trimmed)) {
+                updateInputType()
+                return@launch
+            }
 
             val data = runCatching { coreService.decode(trimmed) }.getOrNull()
             when (data) {

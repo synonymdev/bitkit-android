@@ -1,6 +1,7 @@
 package to.bitkit.utils
 
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.nfc.decoderInput
 import to.bitkit.nfc.isRefusedScan
 
 object ClipboardPromptValidator {
@@ -12,6 +13,8 @@ object ClipboardPromptValidator {
 
     suspend fun isSupported(input: String, decode: suspend (String) -> Unit): Boolean {
         if (isRefusedScan(input)) return false
+        // Fetching remote metadata must wait for the user's OK tap.
+        if (resolvesAddresslessLnurl(decoderInput(input))) return true
         var payload = input.coreTrim().removePrefix("lightning:")
         while (payload.startsWith("bitkit://")) {
             payload = payload.replace("bitkit://", "").coreTrim().removePrefix("lightning:")
@@ -22,8 +25,7 @@ object ClipboardPromptValidator {
         ) {
             return true
         }
-        // Fetching remote metadata must wait for the user's OK tap.
-        if (resolvesAddresslessLnurl(payload)) return true
+
         return runSuspendCatching { decode(input) }.isSuccess
     }
 
