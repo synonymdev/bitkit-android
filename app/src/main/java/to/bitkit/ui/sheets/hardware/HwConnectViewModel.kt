@@ -27,6 +27,7 @@ import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.Toast
 import to.bitkit.repositories.HwPassphraseAlreadyAddedError
 import to.bitkit.repositories.HwPassphraseDisabledError
+import to.bitkit.repositories.HwQrSigner
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.HwWalletRepo.Companion.DEVICE_LABEL_MAX_LENGTH
 import to.bitkit.repositories.resolveHwWalletName
@@ -62,9 +63,6 @@ class HwConnectViewModel @Inject constructor(
 
         /** The QR code a Jade shows under Options > Wallet > Export Xpub. */
         private const val UR_TYPE_ACCOUNT = "crypto-account"
-
-        /** The QR code a locked Jade shows to unlock in QR mode, answered through its PIN server. */
-        private const val UR_TYPE_JADE_PIN = "jade-pin"
     }
 
     private val _uiState = MutableStateFlow(HwConnectUiState())
@@ -110,13 +108,13 @@ class HwConnectViewModel @Inject constructor(
         if (connectJob?.isActive == true || _uiState.value.qrPinReply != null) return
         val urType = (payload as? UrPayload.Cbor)?.urType
         val cbor = (payload as? UrPayload.Cbor)?.cbor
-        if (cbor == null || urType !in setOf(UR_TYPE_ACCOUNT, UR_TYPE_JADE_PIN)) {
+        if (cbor == null || urType !in setOf(UR_TYPE_ACCOUNT, HwQrSigner.UR_TYPE_JADE_PIN)) {
             _uiState.update { it.copy(errorMessage = context.getString(R.string.hardware__qr_scan_error)) }
             return
         }
         _uiState.update { it.copy(isConnecting = true, errorMessage = null) }
         connectJob = viewModelScope.launch {
-            if (urType == UR_TYPE_JADE_PIN) {
+            if (urType == HwQrSigner.UR_TYPE_JADE_PIN) {
                 hwWalletRepo.jadeQrPinReply(cbor)
                     .onSuccess { reply -> _uiState.update { it.copy(isConnecting = false, qrPinReply = reply) } }
                     .onFailure { onQrFailed(it, R.string.hardware__qr_unlock_error) }

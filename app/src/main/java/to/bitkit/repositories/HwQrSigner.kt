@@ -24,6 +24,9 @@ class HwQrSigner @Inject constructor() {
     companion object {
         /** Small frames, which the Jade's camera reads quickly: about a version 6 QR code each. */
         const val PSBT_FRAGMENT_LENGTH = 80u
+
+        /** The QR code a locked Jade shows to unlock in QR mode, answered through its PIN server. */
+        const val UR_TYPE_JADE_PIN = "jade-pin"
     }
 
     private val _request = MutableStateFlow<HwQrRequest?>(null)

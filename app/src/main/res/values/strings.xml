@@ -240,7 +240,10 @@
     <string name="hardware__qr_sign_scan_button">Scan Signed Transaction</string>
     <string name="hardware__qr_sign_scan_text">Scan the signed transaction QR code your Jade shows.</string>
     <string name="hardware__qr_sign_show_text">Scan this QR code with your Jade and confirm the transaction on it.</string>
+    <string name="hardware__qr_unlock_button">Unlock Jade</string>
     <string name="hardware__qr_unlock_error">Could not reach the Jade PIN server. Check your connection and try again.</string>
+    <string name="hardware__qr_unlock_reply_text">Scan this QR code with your Jade to unlock it, then continue.</string>
+    <string name="hardware__qr_unlock_scan_text">Scan the unlock QR code your Jade shows.</string>
     <string name="hardware__qr_unlock_text">Scan this QR code with your Jade to unlock it, then show its xpub QR code.</string>
     <string name="hardware__receive_address_error">Could not load the hardware wallet address.</string>
     <string name="hardware__receive_tab_hardware">Hardware</string>

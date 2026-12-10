@@ -41,14 +41,12 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.graphics.createBitmap
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
-import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.synonym.bitkitcore.UrDecoder
 import com.synonym.bitkitcore.UrPayload
-import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -61,6 +59,7 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.QrCodeImage
 import to.bitkit.ui.components.SecondaryButton
+import to.bitkit.ui.components.TertiaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.scanner.QrScanningScreen
@@ -68,7 +67,6 @@ import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.theme.Colors
 import to.bitkit.utils.Logger
 import java.util.Locale
-import javax.inject.Inject
 import kotlin.time.Duration.Companion.milliseconds
 
 private const val TAG = "HwQrSheets"
@@ -267,9 +265,6 @@ fun HwQrScanSheet(
     }
 }
 
-@HiltViewModel
-class HwQrViewModel @Inject constructor(val signer: HwQrSigner) : ViewModel()
-
 /**
  * Full-screen device step for a wallet added by QR code, shown whenever [HwQrSigner] has a request: an address
  * for the Jade to check, or a PSBT for it to sign and show back. Sits above every sheet, so the send, transfer
@@ -279,11 +274,15 @@ class HwQrViewModel @Inject constructor(val signer: HwQrSigner) : ViewModel()
 fun HwQrOverlay(viewModel: HwQrViewModel = hiltViewModel()) {
     val signer = viewModel.signer
     val request by signer.request.collectAsStateWithLifecycle()
+    val unlock by viewModel.unlock.collectAsStateWithLifecycle()
     // A dialog sits above the PIN lock, so the step waits behind it until the app is unlocked.
     if (LocalIsAppLocked.current) return
     val current = request ?: return
     Dialog(
-        onDismissRequest = { signer.cancel(current) },
+        // Back from the unlock returns to its step; from a step it declines, like Cancel.
+        onDismissRequest = {
+            if (unlock?.request === current) viewModel.onUnlockDone() else signer.cancel(current)
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false, dismissOnClickOutside = false),
     ) {
         Column(
@@ -296,17 +295,29 @@ fun HwQrOverlay(viewModel: HwQrViewModel = hiltViewModel()) {
                 .semantics { testTagsAsResourceId = true }
                 .testTag("HwQrOverlay")
         ) {
-            when (current) {
-                is HwQrRequest.SignPsbt -> SignContent(
-                    request = current,
-                    onSign = { signer.complete(current, it) },
-                    onCancel = { signer.cancel(current) },
+            val currentUnlock = unlock?.takeIf { it.request === current }
+            if (currentUnlock != null) {
+                UnlockContent(
+                    state = currentUnlock,
+                    onPinRequest = { viewModel.onPinRequestScanned(current, it) },
+                    onDone = viewModel::onUnlockDone,
                 )
-                is HwQrRequest.VerifyAddress -> AddressContent(
-                    address = current.address,
-                    onDone = { signer.complete(current) },
-                    onCancel = { signer.cancel(current) },
-                )
+            } else {
+                when (current) {
+                    is HwQrRequest.SignPsbt -> SignContent(
+                        request = current,
+                        onSign = { signer.complete(current, it) },
+                        onPinRequest = { viewModel.onPinRequestScanned(current, it) },
+                        onUnlock = { viewModel.onUnlockClick(current) },
+                        onCancel = { signer.cancel(current) },
+                    )
+                    is HwQrRequest.VerifyAddress -> AddressContent(
+                        address = current.address,
+                        onDone = { signer.complete(current) },
+                        onUnlock = { viewModel.onUnlockClick(current) },
+                        onCancel = { signer.cancel(current) },
+                    )
+                }
             }
         }
     }
@@ -316,6 +327,8 @@ fun HwQrOverlay(viewModel: HwQrViewModel = hiltViewModel()) {
 private fun ColumnScope.SignContent(
     request: HwQrRequest.SignPsbt,
     onSign: (String) -> Unit,
+    onPinRequest: (ByteArray) -> Unit,
+    onUnlock: () -> Unit,
     onCancel: () -> Unit,
 ) {
     var isScanning by remember(request) { mutableStateOf(false) }
@@ -339,7 +352,12 @@ private fun ColumnScope.SignContent(
         if (isScanning) {
             UrFrameScanner(
                 onPayload = { payload ->
-                    if (payload is UrPayload.CryptoPsbt) onSign(payload.psbt) else showsError = true
+                    when (payload) {
+                        is UrPayload.CryptoPsbt -> onSign(payload.psbt)
+                        // A Jade that powered off since asks to unlock before it signs.
+                        is UrPayload.Cbor if payload.urType == HwQrSigner.UR_TYPE_JADE_PIN -> onPinRequest(payload.cbor)
+                        else -> showsError = true
+                    }
                 },
             )
             if (showsError) {
@@ -358,6 +376,7 @@ private fun ColumnScope.SignContent(
                 modifier = Modifier.testTag("HwQrScanSigned"),
             )
             VerticalSpacer(16.dp)
+            UnlockButton(onClick = onUnlock)
         }
         SecondaryButton(
             text = stringResource(R.string.common__cancel),
@@ -372,6 +391,7 @@ private fun ColumnScope.SignContent(
 private fun ColumnScope.AddressContent(
     address: String,
     onDone: () -> Unit,
+    onUnlock: () -> Unit,
     onCancel: () -> Unit,
 ) {
     SheetTopBar(titleText = stringResource(R.string.hardware__verify_address))
@@ -394,11 +414,80 @@ private fun ColumnScope.AddressContent(
             modifier = Modifier.testTag("HwQrAddressDone"),
         )
         VerticalSpacer(16.dp)
+        UnlockButton(onClick = onUnlock)
         SecondaryButton(
             text = stringResource(R.string.common__cancel),
             onClick = onCancel,
             modifier = Modifier.testTag("HwQrCancel"),
         )
+    }
+    VerticalSpacer(16.dp)
+}
+
+@Composable
+private fun UnlockButton(onClick: () -> Unit) {
+    TertiaryButton(
+        text = stringResource(R.string.hardware__qr_unlock_button),
+        onClick = onClick,
+        modifier = Modifier.testTag("HwQrUnlock"),
+    )
+    VerticalSpacer(16.dp)
+}
+
+/** Unlocks a Jade that powered off: scan its unlock QR code, show the PIN server's reply, then go back. */
+@Composable
+private fun ColumnScope.UnlockContent(
+    state: HwQrUnlockState,
+    onPinRequest: (ByteArray) -> Unit,
+    onDone: () -> Unit,
+) {
+    val reply = state.reply
+    SheetTopBar(titleText = stringResource(R.string.hardware__qr_unlock_button))
+    // Scrolls on short screens, so the QR code never pushes the buttons off.
+    Column(
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp)
+    ) {
+        BodyM(
+            text = stringResource(
+                if (reply != null) R.string.hardware__qr_unlock_reply_text else R.string.hardware__qr_unlock_scan_text
+            ),
+            color = Colors.White64,
+        )
+        VerticalSpacer(16.dp)
+        if (reply != null) {
+            AnimatedQrCode(frames = reply, modifier = Modifier.align(Alignment.CenterHorizontally))
+        } else {
+            UrFrameScanner(
+                onPayload = { payload ->
+                    if (payload is UrPayload.Cbor && payload.urType == HwQrSigner.UR_TYPE_JADE_PIN) {
+                        onPinRequest(payload.cbor)
+                    }
+                },
+            )
+        }
+        if (state.showsError) {
+            VerticalSpacer(8.dp)
+            BodyM(text = stringResource(R.string.hardware__qr_unlock_error), color = Colors.Red)
+        }
+    }
+    Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+        if (reply != null) {
+            PrimaryButton(
+                text = stringResource(R.string.common__continue),
+                onClick = onDone,
+                modifier = Modifier.testTag("HwQrUnlockDone"),
+            )
+        } else {
+            SecondaryButton(
+                text = stringResource(R.string.common__back),
+                onClick = onDone,
+                modifier = Modifier.testTag("HwQrUnlockBack"),
+            )
+        }
     }
     VerticalSpacer(16.dp)
 }
