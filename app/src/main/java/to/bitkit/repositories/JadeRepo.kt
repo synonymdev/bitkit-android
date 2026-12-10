@@ -887,7 +887,7 @@ class JadeRepo @Inject constructor(
         // live in Core, which the connect path must not wait on.
         val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
         val legacyNameIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = pendingNames.keys)
-        val pendingName = pendingNameFor(resolvedWalletId)
+        val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
             ?: legacyNameIds.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
         val known = KnownDevice(
             id = id,
@@ -936,7 +936,6 @@ class JadeRepo @Inject constructor(
             refreshed
         }
 
-    /** Moves tags an older version kept under a Jade's all-accounts ids onto its wallet [toWalletId]. */
     private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String) {
         val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
