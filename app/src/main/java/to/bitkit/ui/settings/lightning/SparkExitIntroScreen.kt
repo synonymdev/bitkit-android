@@ -1,10 +1,8 @@
 package to.bitkit.ui.settings.lightning
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -78,21 +76,17 @@ fun SparkExitIntroScreen(
         },
         footer = {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                val cancelText = stringResource(R.string.common__cancel)
+                val continueText = stringResource(R.string.common__continue)
+                SparkExitButtonPair(secondaryLabel = cancelText, primaryLabel = continueText) {
                     SecondaryButton(
-                        text = stringResource(R.string.common__cancel),
+                        text = cancelText,
                         onClick = onBack,
-                        modifier = Modifier.weight(1f)
                     )
                     PrimaryButton(
-                        text = stringResource(R.string.common__continue),
+                        text = continueText,
                         onClick = onContinue,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("SparkExitIntroContinue")
+                        modifier = Modifier.testTag("SparkExitIntroContinue")
                     )
                 }
                 VerticalSpacer(16.dp)

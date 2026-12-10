@@ -1,10 +1,7 @@
 package to.bitkit.ui.settings.lightning
 
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -105,22 +102,18 @@ private fun Content(
         },
         footer = {
             Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
+                val cancelText = stringResource(R.string.common__cancel)
+                val continueText = stringResource(R.string.common__continue)
+                SparkExitButtonPair(secondaryLabel = cancelText, primaryLabel = continueText) {
                     SecondaryButton(
-                        text = stringResource(R.string.common__cancel),
+                        text = cancelText,
                         onClick = onBack,
-                        modifier = Modifier.weight(1f)
                     )
                     PrimaryButton(
-                        text = stringResource(R.string.common__continue),
+                        text = continueText,
                         onClick = onContinue,
                         isLoading = uiState.isLoadingFees,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("SparkExitFundingContinue")
+                        modifier = Modifier.testTag("SparkExitFundingContinue")
                     )
                 }
                 VerticalSpacer(16.dp)
