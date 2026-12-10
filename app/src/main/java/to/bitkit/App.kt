@@ -21,6 +21,7 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.services.BluetoothInit
+import to.bitkit.services.RustlsInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
@@ -64,6 +65,7 @@ internal open class App : Application(), Configuration.Provider {
     override fun onCreate() {
         // Runs before super.onCreate(), where Hilt starts building services that open TLS connections
         Crypto.installSecurityProvider()
+        RustlsInit.ensureInitialized(this)
         super.onCreate()
         Env.initAppStoragePath(filesDir.absolutePath)
         installUncaughtExceptionLogger()
