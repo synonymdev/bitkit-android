@@ -188,7 +188,31 @@ class MainActivity : FragmentActivity() {
                         }
                         CriticalUpdateScreen()
                     },
-                    migrationLoading = { MigrationLoadingScreen(isVisible = true) },
+                    migrationLoading = {
+                        // The loader hides the wallet screen, whose foreground starts the node.
+                        val lifecycle = LocalLifecycleOwner.current.lifecycle
+                        DisposableEffect(lifecycle, walletExists, isRecoveryMode, notificationsGranted, keepActive) {
+                            val observer = LifecycleEventObserver { _, event ->
+                                when (event) {
+                                    Lifecycle.Event.ON_START -> walletViewModel.startAfterMigration()
+                                    // The wallet screen's background stop is hidden too.
+                                    Lifecycle.Event.ON_STOP -> {
+                                        val keptAliveByService = notificationsGranted &&
+                                            keepActive &&
+                                            appViewModel.isForegroundServiceRunning()
+                                        if (walletExists && !isRecoveryMode && !keptAliveByService) {
+                                            walletViewModel.stop()
+                                        }
+                                    }
+
+                                    else -> Unit
+                                }
+                            }
+                            lifecycle.addObserver(observer)
+                            onDispose { lifecycle.removeObserver(observer) }
+                        }
+                        MigrationLoadingScreen(isVisible = true)
+                    },
                     onboarding = {
                         CompositionLocalProvider(LocalAppViewModel provides appViewModel) {
                             OnboardingNav(

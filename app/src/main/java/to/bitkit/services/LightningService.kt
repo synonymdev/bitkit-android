@@ -84,6 +84,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendInput
@@ -214,6 +215,7 @@ class LightningService internal constructor(
     private val clock: Clock = Clock.System,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
+    private val cancelNodeStopWork: () -> Unit = {},
 ) : BaseCoroutineScope(bgDispatcher, TAG) {
 
     companion object {
@@ -274,6 +276,7 @@ class LightningService internal constructor(
         watchOnlyAccountStore: WatchOnlyAccountStore,
         loggerLdk: LoggerLdk,
         watchOnlyAccountLifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
+        nodeStopWork: NodeStopWork,
         clock: Clock = Clock.System,
     ) : this(
         bgDispatcher = bgDispatcher,
@@ -286,6 +289,7 @@ class LightningService internal constructor(
         watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
         ldkQueue = ServiceQueue.LDK.queueContext,
         clock = clock,
+        cancelNodeStopWork = nodeStopWork::cancel,
     )
 
     @Volatile
@@ -685,6 +689,8 @@ class LightningService internal constructor(
 
     private suspend fun exitBeforeDetachedWorkOverlaps(): Boolean {
         Logger.warn("Exiting process: node stop left ldk_node tasks detached while in background", context = TAG)
+        // Cancelled before the wait, so WorkManager does not run the killed job again and start the app for it.
+        cancelNodeStopWork()
         delay(EXIT_LOG_FLUSH_DELAY)
         if (!isAppInBackground()) {
             Logger.warn("Cancelled process exit: app returned to foreground", context = TAG)

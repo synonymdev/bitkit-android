@@ -31,10 +31,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -173,6 +175,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val electrumProbeService = mock<ElectrumProbeService>()
     private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
+    private val nodeStopWork = mock<NodeStopWork>()
     private val urlValidator = UrlValidator { Result.success(Unit) }
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
@@ -208,6 +211,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
     }
 
@@ -510,13 +514,13 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.blocktank).thenReturn(blocktank)
         whenever(blocktank.info(any())).thenReturn(null)
 
-        sut.lightningState.test {
-            assertEquals(NodeLifecycleState.Initializing, awaitItem().nodeLifecycleState)
+        sut.lightningState.map { it.nodeLifecycleState }.distinctUntilChanged().test {
+            assertEquals(NodeLifecycleState.Initializing, awaitItem())
 
             sut.start()
 
-            assertEquals(NodeLifecycleState.Starting, awaitItem().nodeLifecycleState)
-            assertEquals(NodeLifecycleState.Running, awaitItem().nodeLifecycleState)
+            assertEquals(NodeLifecycleState.Starting, awaitItem())
+            assertEquals(NodeLifecycleState.Running, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -1066,6 +1070,506 @@ class LightningRepoTest : BaseUnitTest() {
 
         verify(lightningService, never()).stop()
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `stopDebounced queues the work that keeps the network open for the stop`() = test {
+        startNodeForTesting()
+
+        sut.stopDebounced()
+
+        verify(nodeStopWork).schedule()
+    }
+
+    @Test
+    fun `a foreground that cancels the deferred stop cancels its work`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        sut.cancelPendingStop()
+        sut.cancelPendingStop()
+
+        verify(nodeStopWork, times(1)).cancel()
+    }
+
+    @Test
+    fun `the deferred stop cancels its work once it ran`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        runCurrent()
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        verify(nodeStopWork).cancel()
+    }
+
+    @Test
+    fun `a second deferred stop keeps the work it queued`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        sut.stopDebounced()
+        runCurrent()
+
+        verify(nodeStopWork, times(2)).schedule()
+        verify(nodeStopWork, never()).cancel()
+    }
+
+    @Test
+    fun `a stop keeps whether the last start reached the chain source`() = test {
+        startNodeForTesting()
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+
+        sut.stop()
+
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `a failed start clears that the chain source was reached`() = test {
+        startNodeForTesting()
+        sut.stop()
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        sut.start(shouldRetry = false)
+
+        assertFalse(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `a start told to keep pending stops yields to a stop deferred before it`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // The deferred stop found nothing to stop, so a start after it would leave the node running in the background
+    @Test
+    fun `a start told to keep pending stops yields to a deferred stop that already ran`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+        testScheduler.advanceUntilIdle()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a restart told to keep pending stops yields to a stop deferred during its own stop`() = test {
+        stubNodeForRestart()
+        var stops = 0
+        whenever { lightningService.stop() }.thenAnswer {
+            if (stops++ == 0) sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a start that keeps pending stops starts the node when none was requested`() = test {
+        stubNodeForRestart()
+
+        assertTrue(sut.start(shouldCancelPendingStop = false).isSuccess)
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false).isSuccess)
+
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a start told to keep pending stops does not start the node when a stop is deferred during its build`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred, like the keep-alive service's, leaves no pending job to see
+    @Test
+    fun `a start told to keep pending stops yields to a direct stop requested while it waits for the lock`() = test {
+        stubNodeForRestart()
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+
+        val heldStop = async { sut.stop() }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        val directStop = async { sut.stop() }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        assertTrue(heldStop.await().isSuccess)
+        assertTrue(directStop.await().isSuccess)
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    // Its own stop finds nothing to stop but still counts, and must not read as another stop
+    @Test
+    fun `a restart told to keep pending stops starts a node that was already stopped`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        sut.stop()
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, never()) { stop() }
+    }
+
+    @Test
+    fun `a start told to keep pending stops does not rebuild after a graph reset once a stop is deferred`() = test {
+        stubNodeForRestart()
+        whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenAnswer {
+            sut.stopDebounced()
+            false
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred leaves no pending job, so the retry sees it by the count of stops
+    @Test
+    fun `start skips its retry when a direct stop ran during the wait before it`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start() }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a node built after an adopted one keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        var isAdopted = true
+        whenever(status.isRunning).thenAnswer { isAdopted }
+        whenever(lightningService.status).thenReturn(status)
+        whenever(lightningService.node).thenAnswer { if (isAdopted) mock<Node>() else null }
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+        whenever { lightningService.stop() }.thenAnswer { isAdopted = false }
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+
+        assertEquals(listOf(true), duringSetup)
+    }
+
+    // The caller checked its own conditions after this reading, so a stop since then wins too
+    @Test
+    fun `a start told to keep pending stops yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+
+        val result = sut.start(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
+    @Test
+    fun `a start retry yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()) }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+    }
+
+    // The node may be one a server change started since, which this restart must not stop
+    @Test
+    fun `a restart told to keep pending stops yields without stopping to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+        clearInvocations(lightningService)
+
+        val result = sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { stop() }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
+    @Test
+    fun `a node built for the server the last start reached keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+        sut.stop()
+        sut.start(customRgsServerUrl = "https://rgs.example")
+        sut.stop()
+        sut.start(customServerUrl = "ssl://other.example:50002")
+
+        assertEquals(listOf(false, true, true, false), duringSetup)
+    }
+
+    @Test
+    fun `adopting a running node marks the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        whenever(status.isRunning).thenReturn(true)
+        whenever(lightningService.status).thenReturn(status)
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+
+        sut.start()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `awaitPendingStop returns once the deferred stop ran`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        val waiting = async { sut.awaitPendingStop() }
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS - 1)
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+
+        testScheduler.advanceTimeBy(1)
+        runCurrent()
+
+        assertTrue(waiting.isCompleted)
+        verify(lightningService).stop()
+    }
+
+    @Test
+    fun `awaitPendingStop returns when a foreground cancels the deferred stop`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        val waiting = async { sut.awaitPendingStop() }
+        runCurrent()
+        sut.cancelPendingStop()
+        runCurrent()
+
+        assertTrue(waiting.isCompleted)
+        verify(lightningService, never()).stop()
+    }
+
+    @Test
+    fun `awaitPendingStop returns at once when no stop is deferred`() = test {
+        sut.awaitPendingStop()
+
+        verify(lightningService, never()).stop()
+    }
+
+    // Regression #2220: a failed foreground start must not rebuild the node once the app is in the background
+    @Test
+    fun `start skips its retry when the app went to the background during the failed attempt`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        val error = AppError("Connection failed")
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) {
+                sut.stopDebounced()
+                throw error
+            }
+            Unit
+        }
+
+        val result = sut.start()
+
+        val yieldError = assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        assertEquals(error, yieldError.cause)
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+
+        val foregroundResult = sut.start()
+
+        assertTrue(foregroundResult.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start retries once in the foreground`() = test {
+        stubNodeForRestart()
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) throw AppError("Connection failed")
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `start retries when a foreground cancels the stop requested during the failed attempt`() = test {
+        stubNodeForRestart()
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) {
+                sut.stopDebounced()
+                throw AppError("Connection failed")
+            }
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        sut.cancelPendingStop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService, never()).stop()
+    }
+
+    @Test
+    fun `a start retry does not start the node it built once the app went to the background`() = test {
+        stubNodeForRestart()
+        var builds = 0
+        val builtNode = mock<Node>()
+        whenever(lightningService.node).thenAnswer { builtNode.takeIf { builds == 2 } }
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            builds++
+            if (builds == 2) sut.stopDebounced()
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `the chain source connects only while the built node starts`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        var duringSetup: Boolean? = null
+        var duringStart: Boolean? = null
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup = sut.lightningState.value.isConnectingChainSource
+            Unit
+        }
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            duringStart = sut.lightningState.value.isConnectingChainSource
+            Unit
+        }
+
+        sut.start()
+
+        assertEquals(false, duringSetup)
+        assertEquals(true, duringStart)
+        assertFalse(sut.lightningState.value.isConnectingChainSource)
     }
 
     private suspend fun stubNodeForRestart() {
@@ -2871,6 +3375,7 @@ class LightningRepoTest : BaseUnitTest() {
         electrumProbeService = electrumProbeService,
         sparkRepo = sparkRepo,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
+        nodeStopWork = nodeStopWork,
     )
 
     @Test
@@ -2993,6 +3498,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = spark,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -4380,6 +4886,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -4841,6 +5348,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5244,6 +5752,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5316,6 +5825,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5399,6 +5909,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5899,6 +6410,81 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         assertNull(builtWith, "Node left on '$builtWith', the server of the cancelled change")
+    }
+
+    // The start would build from the saved server, and the change would then find a node it did not configure
+    @Test
+    fun `a start told to keep pending stops waits for a server change between its stop and start`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            stopEntered.complete(Unit)
+            finishStop.await()
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertTrue(change.await().isSuccess)
+        assertTrue(start.await().isSuccess)
+        assertEquals(listOf<String?>(newUrl), builtWith)
+    }
+
+    // Its count of its own stop would otherwise read as another stop, or miss the change's
+    @Test
+    fun `a restart told to keep pending stops keeps a server change out until its own stop ran`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val restart = async { sut.restartNode(shouldCancelPendingStop = false) }
+        runCurrent()
+        stopEntered.await()
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+
+        assertEquals(1, stops)
+        assertTrue(builtWith.isEmpty())
+
+        finishStop.complete(Unit)
+        restart.await()
+
+        assertTrue(change.await().isSuccess)
+        assertEquals(newUrl, builtWith.last())
     }
 
     @Test
@@ -6464,6 +7050,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
