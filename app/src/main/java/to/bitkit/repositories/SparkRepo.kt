@@ -59,6 +59,7 @@ import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
@@ -1412,8 +1413,8 @@ class SparkRepo @Inject constructor(
                 ServiceRouteLeg(
                     service = ROUTE_SERVICE,
                     endpoint = endpoint,
-                    deliveredSat = amountSats,
-                    debitSat = debitSats,
+                    delivered = paykitSats(amountSats),
+                    debit = paykitSats(debitSats),
                     atomicity = ROUTE_ATOMICITY,
                     validUntilUnix = quote.expiresAt,
                 )
