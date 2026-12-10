@@ -769,8 +769,24 @@ class LightningService internal constructor(
         return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("network_graph_cache")
     }
 
+    /** Whether the routing data earlier versions stored was already deleted for the wallet in this storage. */
+    fun isLegacyRoutingDataCleared(walletIndex: Int): Boolean = legacyRoutingDataClearedMarker(walletIndex).exists()
+
+    /** Holds no data: without it the deletion is simply repeated. Wiping the storage removes it with the wallet. */
+    fun markLegacyRoutingDataCleared(walletIndex: Int) {
+        val marker = legacyRoutingDataClearedMarker(walletIndex)
+        marker.parentFile?.mkdirs()
+        marker.createNewFile()
+    }
+
+    private fun legacyRoutingDataClearedMarker(walletIndex: Int): File {
+        return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_cleared")
+    }
+
     fun aresRequiredPeersInNetworkGraph(): Boolean {
         val node = this.node ?: return true
+        // Only a usable channel needs the graph: without one the node routes nothing, and an empty graph is expected.
+        if (node.listChannels().none { it.isUsable }) return true
         val graph = node.networkGraph()
 
         val nodes = graph.listNodes().toSet()

@@ -543,6 +543,7 @@ class LightningRepo @Inject constructor(
 
                 // Setup if needed
                 if (lightningService.node == null) {
+                    clearLegacyRoutingDataIfNeeded(walletIndex)
                     val setupResult =
                         setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
                     if (setupResult.isFailure) {
@@ -1031,6 +1032,51 @@ class LightningRepo @Inject constructor(
         }
     }
 
+    /**
+     * Deletes, once per wallet storage, the routing data earlier versions stored: the network graph and the
+     * pathfinding scores in VSS, then the local graph cache. Lightning payments go through Spark, so a wallet
+     * without a channel needs none of it, and one with a channel downloads it again. Runs before the build, while
+     * no node can write the data back. Never fails the start: a failure or a timeout is logged and the next start
+     * tries again.
+     */
+    private suspend fun clearLegacyRoutingDataIfNeeded(walletIndex: Int) {
+        val startedAtMs = nowMillis()
+        val wipesBefore = wipeCount.get()
+        // A wipe in progress or begun since means the storage and the VSS client may belong to another wallet.
+        val checkSameWallet = { check(!isWiping && wipeCount.get() == wipesBefore) { "Wallet is being wiped" } }
+        runSuspendCatching {
+            if (lightningService.isLegacyRoutingDataCleared(walletIndex)) return@runSuspendCatching
+            val isCleared = withTimeoutOrNull(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT) {
+                lightningService.awaitNodeRelease()
+                checkSameWallet()
+                vssBackupClientLdk.setup(walletIndex).getOrThrow()
+                for (key in listOf(VSS_KEY_NETWORK_GRAPH, VSS_KEY_SCORER, VSS_KEY_EXTERNAL_SCORES_CACHE)) {
+                    checkSameWallet()
+                    vssBackupClientLdk.deleteObject(key).getOrThrow()
+                }
+                // Only once the graph is gone from VSS: a build without the local cache reads the VSS copy back.
+                checkSameWallet()
+                lightningService.resetNetworkGraph(walletIndex)
+                lightningService.markLegacyRoutingDataCleared(walletIndex)
+                true
+            } == true
+            val elapsedMs = nowMillis() - startedAtMs
+            if (isCleared) {
+                Logger.info("Cleared legacy routing data in '${elapsedMs}ms'", context = TAG)
+            } else {
+                Logger.warn("Timed out clearing legacy routing data after '${elapsedMs}ms'", context = TAG)
+            }
+        }.onFailure {
+            Logger.warn("Failed to clear legacy routing data", it, context = TAG)
+        }
+    }
+
+    /** A wallet created now has no earlier routing data, so its starts skip the deletion. Best effort. */
+    fun markLegacyRoutingDataCleared(walletIndex: Int = 0) {
+        runCatching { lightningService.markLegacyRoutingDataCleared(walletIndex) }
+            .onFailure { Logger.warn("Failed to note a new wallet as free of legacy routing data", it, context = TAG) }
+    }
+
     private suspend fun clearNetworkGraph(walletIndex: Int): Result<Unit> {
         runSuspendCatching {
             lightningService.resetNetworkGraph(walletIndex)
@@ -1041,7 +1087,7 @@ class LightningRepo @Inject constructor(
 
         return runSuspendCatching {
             vssBackupClientLdk.setup(walletIndex).getOrThrow()
-            vssBackupClientLdk.deleteObject("network_graph").getOrThrow()
+            vssBackupClientLdk.deleteObject(VSS_KEY_NETWORK_GRAPH).getOrThrow()
             Logger.info("Cleared network graph from VSS", context = TAG)
         }.onFailure {
             Logger.warn("Failed to clear network graph from VSS", it, context = TAG)
@@ -3842,6 +3888,7 @@ class LightningRepo @Inject constructor(
     companion object {
         private const val TAG = "LightningRepo"
         private const val LENGTH_CHANNEL_ID_PREVIEW = 10
+        private const val VSS_KEY_NETWORK_GRAPH = "network_graph"
         private const val VSS_KEY_SCORER = "scorer"
         private const val VSS_KEY_EXTERNAL_SCORES_CACHE = "external_pathfinding_scores_cache"
         private const val MS_SYNC_LOOP_DEBOUNCE = 500L
@@ -3866,6 +3913,9 @@ class LightningRepo @Inject constructor(
 
         /** Wait before a failed start is tried again. */
         private val START_RETRY_DELAY = 2.seconds
+
+        /** The most a start waits for the one-time deletion of the routing data earlier versions stored. */
+        private val LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT = 5.seconds
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds

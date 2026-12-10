@@ -694,6 +694,7 @@ class WalletRepo @Inject constructor(
             connectionRecovery.withIdentityChange {
                 val mnemonic = generateEntropyMnemonic()
                 keychain.saveString(Keychain.Key.BIP39_MNEMONIC.name, mnemonic)
+                lightningRepo.markLegacyRoutingDataCleared()
                 if (bip39Passphrase != null) {
                     keychain.saveString(Keychain.Key.BIP39_PASSPHRASE.name, bip39Passphrase)
                 }
