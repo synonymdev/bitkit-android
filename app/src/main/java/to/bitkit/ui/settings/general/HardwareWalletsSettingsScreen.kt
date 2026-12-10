@@ -4,21 +4,25 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -111,7 +115,7 @@ fun HardwareWalletsSettingsScreen(
 }
 
 @Composable
-private fun Content(
+internal fun Content(
     wallets: ImmutableList<HwWallet>,
     uiState: HwWalletDetailUiState,
     onBack: () -> Unit = {},
@@ -209,38 +213,45 @@ private fun Content(
 
 @Composable
 private fun EmptyState(modifier: Modifier = Modifier) {
-    Column(
-        verticalArrangement = Arrangement.Bottom,
-        modifier = modifier.fillMaxWidth()
-    ) {
-        Image(
-            painter = painterResource(R.drawable.trezor_angled),
-            contentDescription = null,
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        // Scrolls only when the text alone is taller than the slot (a short split-screen window). With the slot as
+        // the minimum height, the weighted image still gets the room left over, as in an unscrolled column.
+        Column(
+            verticalArrangement = Arrangement.Bottom,
             modifier = Modifier
-                .weight(1f, fill = false)
-                .align(Alignment.CenterHorizontally)
-                // With no height left (a short split-screen window) aspectRatio measures past its slot,
-                // and the art would draw over the top bar: leave it out, with its gap, when it does not fit.
-                .layout { measurable, constraints ->
-                    val gap = EMPTY_ILLUSTRATION_GAP.roundToPx()
-                    val placeable = measurable.measure(constraints.offset(vertical = -gap))
-                    // measuredWidth/Height: width and height are already clamped to the constraints.
-                    val fits = placeable.measuredWidth <= constraints.maxWidth &&
-                        placeable.measuredHeight > 0 &&
-                        placeable.measuredHeight + gap <= constraints.maxHeight
-                    if (fits) {
-                        layout(placeable.width, placeable.height + gap) { placeable.place(0, 0) }
-                    } else {
-                        layout(0, 0) {}
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .heightIn(min = maxHeight)
+        ) {
+            Image(
+                painter = painterResource(R.drawable.trezor_angled),
+                contentDescription = null,
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .align(Alignment.CenterHorizontally)
+                    // With no height left (a short split-screen window) aspectRatio measures past its slot,
+                    // and the art would draw over the top bar: leave it out, with its gap, when it does not fit.
+                    .layout { measurable, constraints ->
+                        val gap = EMPTY_ILLUSTRATION_GAP.roundToPx()
+                        val placeable = measurable.measure(constraints.offset(vertical = -gap))
+                        // measuredWidth/Height: width and height are already clamped to the constraints.
+                        val fits = placeable.measuredWidth <= constraints.maxWidth &&
+                            placeable.measuredHeight > 0 &&
+                            placeable.measuredHeight + gap <= constraints.maxHeight
+                        if (fits) {
+                            layout(placeable.width, placeable.height + gap) { placeable.place(0, 0) }
+                        } else {
+                            layout(0, 0) {}
+                        }
                     }
-                }
-                // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
-                .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
-        )
-        Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
-        VerticalSpacer(8.dp)
-        BodyM(stringResource(R.string.hardware__intro_text), color = Colors.White64)
-        VerticalSpacer(32.dp)
+                    // No fillMaxWidth: on a short screen the box keeps its ratio and shrinks to the room left.
+                    .aspectRatio(EMPTY_ILLUSTRATION_ASPECT_RATIO)
+            )
+            Display(stringResource(R.string.hardware__intro_header).withAccent(accentColor = Colors.Blue))
+            VerticalSpacer(8.dp)
+            BodyM(stringResource(R.string.hardware__intro_text), color = Colors.White64)
+            VerticalSpacer(32.dp)
+        }
     }
 }
 

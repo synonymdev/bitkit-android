@@ -23,11 +23,13 @@ object Routes {
 
     /**
      * The send flow for the payment input in [SEND_INPUT], from a deeplink, with the screen's pause count when the
-     * link arrived in [SEND_PAUSES].
+     * link arrived in [SEND_PAUSES]; [SEND_HANDOFF] when the paired phone handed the request over, which never goes
+     * out under QuickPay.
      */
     const val SEND_INPUT = "input"
     const val SEND_PAUSES = "pauses"
-    const val SEND = "send?$SEND_INPUT={$SEND_INPUT}&$SEND_PAUSES={$SEND_PAUSES}"
+    const val SEND_HANDOFF = "handoff"
+    const val SEND = "send?$SEND_INPUT={$SEND_INPUT}&$SEND_PAUSES={$SEND_PAUSES}&$SEND_HANDOFF={$SEND_HANDOFF}"
 
     /** The one-line refusal of a tapped NFC tag without a payment request the watch takes. */
     const val TAG_REFUSED = "tag_refused"
@@ -42,8 +44,8 @@ object Routes {
 
     fun restoreWord(index: Int): String = "restore/word/$index"
 
-    fun send(input: String, pausesAtArrival: Long): String =
-        "send?$SEND_INPUT=${Uri.encode(input)}&$SEND_PAUSES=$pausesAtArrival"
+    fun send(input: String, pausesAtArrival: Long, isHandoff: Boolean = false): String =
+        "send?$SEND_INPUT=${Uri.encode(input)}&$SEND_PAUSES=$pausesAtArrival&$SEND_HANDOFF=$isHandoff"
 
     fun activityDetail(paymentId: String): String = "activity/${Uri.encode(paymentId)}"
 }

@@ -478,10 +478,12 @@ in any other state.
 
 ### QuickPay
 
-The watch has no QuickPay switch. It follows the phone's: QuickPay on or off, the amount per payment in US dollars
-and the daily limit, which is that amount times a multiplier, all read from the phone's settings backup (see
-Settings sync). The decision follows the rules of the phone's own `QuickPayRepo`, with two differences that the
-watch needs, listed below. A send skips the review and the hold, and goes from pricing straight to sending and the
+The watch has no QuickPay switch of its own on its screen. The phone sets it: **QuickPay on Watch**, in the phone's
+Watch sheet (Pairing › Watch limits), with its own amount per payment in US dollars and its own daily limit, that
+amount times a multiplier. It is off until the phone's user turns it on, and it holds only while the phone's own
+QuickPay is on too. The watch reads both from the phone's settings, pushed by a paired phone or read from its
+settings backup (see Settings sync). The decision follows the rules of the phone's own `QuickPayRepo`, with two
+differences that the watch needs, listed below. A send skips the review and the hold, and goes from pricing straight to sending and the
 usual result screens, only when every one of these holds:
 
 - The wallet is connected and synced (`WalletStatus.Ready`), and no wipe runs.
@@ -492,16 +494,20 @@ usual result screens, only when every one of these holds:
   link's scheme and case change nothing, since the request is what `PaymentsRepo.decoderInput` leaves of it: an
   uppercase `BITCOIN:` URI with an amount counts like a lowercase one, and an `lnurlp://` link like any LNURL. An
   amount the wearer typed always gets the review and the hold, and so does a Spark address, which names no amount.
-- QuickPay is on in the settings last imported from the phone. They count however long ago the import was, as the
-  phone's own settings do on the phone.
-- The amount, without the fee, is no more than the phone's QuickPay amount. As on the phone, the QuickPay amount is
+- QuickPay on Watch is on, and so is the phone's own QuickPay, in the settings last imported from the phone. They
+  count however long ago the import was, as the phone's own settings do on the phone.
+- The amount, without the fee, is no more than the lower of the watch's QuickPay amount and the phone's own: the
+  watch's may be set above the phone's, but the watch never skips the hold for a payment the phone itself would ask
+  about. As on the phone, that amount is
   turned into sats at the dollar rate, rounded half up, and the invoice's sats are compared with that. The
   invoice's unrounded dollar value is compared with the QuickPay amount too, which is the phone's check when it
   pays: where the sats rounded up, the last sat is worth a fraction of a cent too much and is reviewed.
-- Today's QuickPay payments from this watch, with this one, and those a paired phone last said it made today stay
-  within the daily limit. The payment counts as its dollar value in cents, rounded half up and at least one cent, as
+- Today's QuickPay payments from this watch, with this one, stay within the watch's own daily limit, and with those a
+  paired phone last said it made today they stay within the phone's daily limit, the wallet's. The payment counts as its dollar value in cents, rounded half up and at least one cent, as
   on the phone.
 - The wearer is there: the first of the two differences below.
+- The request was not handed over by the paired phone (Pairing › Payment handoff): such a request always ends on the
+  review and the hold.
 
 The rate is the last one the watch fetched, whatever its age: the phone has no age limit on its rates either. The
 phone keeps its rates across restarts and the watch does not, so when QuickPay is on and no dollar rate is in yet,
@@ -536,10 +542,13 @@ The two differences from the phone:
     (`FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY`), minutes or hours after the wearer saw it. `MainActivity` takes such a
     launch as a plain one (`isReplayedLaunch`): the app opens on Home and nothing is priced or paid. The check is
     made where a task is started, `onCreate`, and again in `onNewIntent`, where a link reaches the running app.
-- **QuickPay is off until the phone's settings were imported.** The phone has its settings at hand; the watch has
-  none of its own. So QuickPay is off before the first import, and it is turned off by an import that finds no
-  backup, a backup that cannot be decrypted or read, one with a newer layout, or QuickPay values outside what the
-  phone's sliders offer (1 to 50 dollars, 1× to 50×). An import that fails, as without a network, changes nothing.
+- **QuickPay is off until the phone's settings were imported, and turned on for the watch.** The phone has its
+  settings at hand; the watch has none of its own. So QuickPay is off before the first import, and it is turned off
+  by an import that finds no backup, a backup that cannot be decrypted or read, one with a newer layout, or QuickPay
+  values outside what the phone's sliders offer (1 to 50 dollars, 1× to 50×). The watch's own three values are read
+  the same way: missing, mistyped or out of range, as in the backup of a phone that predates them or of bitkit-ios,
+  they keep QuickPay off on the watch and leave the phone's values as read. An import that fails, as without a
+  network, changes nothing.
 
 Anything that cannot be read answers no, and the wearer holds to pay as without QuickPay: no rate, a settings file
 or a count that cannot be read.
@@ -558,21 +567,26 @@ or a count that cannot be read.
   applies on the watch from the first import after the phone uploaded its settings. A watch that cannot read the
   backup, as without a network, and a phone that could not upload it, leave the old settings in force. The Phone
   settings row shows when they were last imported.
-- **Two counts, one limit when paired.** Each device keeps its own count of the day's QuickPay payments. A paired
-  phone and watch tell each other theirs and stay together within the phone's daily limit (Pairing › Shared
-  guards). **Known gap:** unpaired, each allows the daily limit, together up to twice it a day; paired but apart,
-  the two can go over it by what the other spent since they last reached each other.
-- **Known limit: a link sent from the phone.** Being there is measured as the watch unlocked, the app on screen
+- **Two counts, two limits.** Each device keeps its own count of the day's QuickPay payments. The watch's own count
+  stays within the watch's daily limit, whatever the phone did. A paired phone and watch also tell each other their
+  counts and stay together within the phone's daily limit (Pairing › Shared guards). **Known gap:** unpaired, the
+  watch allows its own daily limit and the phone its own, together up to the sum a day; paired but apart, the two
+  can go over the phone's limit by what the other spent since they last reached each other.
+- **Known limit: a link sent from another app on the phone.** Bitkit's own Pay on Watch never goes out under
+  QuickPay (Pairing › Payment handoff). Being there is measured as the watch unlocked, the app on screen
   and out of ambient mode. It is not measured as a look or a touch: the watch has no sensor it could ask. An app on
   the paired phone can open a `lightning:` link on the watch (`RemoteActivityHelper`) while the wearer looks at the
   phone. A tapped NFC tag is measured the same way: the tap itself is the wearer's act, and Android reads a tag
   only with the screen on and the watch unlocked. With the watch on the wrist and unlocked, and the screen lit by the launch, that send counts as attended
   and goes out under QuickPay with no touch on the watch, as a link from another app on the watch does. It is
-  bounded by the phone's QuickPay amount per payment and by the daily limit, and by the two counts above. Whether
+  bounded by the lower of the watch's and the phone's QuickPay amounts per payment and the watch's daily limit, and
+  by the two counts above. Whether
   a remote launch lights the screen was not tried on a device. Nothing in V1 tells such a launch from a tap on
-  the watch; turning QuickPay off on the phone is the wearer's way to rule it out.
-- **Known gap: the phone's payment PIN.** The phone can ask for its PIN before a QuickPay limit is raised; the
-  watch has no PIN and adopts whatever the phone saved.
+  the watch; QuickPay on Watch is off until the user turns it on, and turning it off is the way to rule it out.
+- **The phone's PIN guards the watch's limits.** The watch has no PIN. Turning QuickPay on for the watch or raising
+  its amount or daily limit asks for the phone app's PIN or biometric check by the rule of the phone's own QuickPay
+  settings: while payments need the PIN on the phone (a PIN is set and PIN for payments is on). Turning it off or
+  lowering a limit never asks (Pairing › Watch limits).
 
 ## NFC
 
@@ -762,14 +776,25 @@ from VSS and never writes there.
   `SettingsData` in the phone's `SettingsStore.kt`), stored on VSS under the key `SETTINGS`. The phone uploads it
   about 5 s after a setting changes. The phone reads a bitkit-ios backup under the same keys, with enums in
   Swift's form (`BackupJson.kt`), and the watch reads those the same way; no bitkit-ios backup was tried.
-- **What the watch adopts.** Six of those keys, and nothing else:
+- **What the watch adopts.** Nine of those keys, and nothing else:
   - `primaryDisplay` (bitcoin or fiat first) and `displayUnit` (`MODERN` for sats, `CLASSIC` for bitcoin with
     eight decimals). The balance, the send review and result, the paid receive and the activity list and detail
     are written in that unit; the amount entry of a send stays in sats.
   - `selectedCurrency`, the fiat currency.
   - `isQuickPayEnabled`, `quickPayAmount` (US dollars) and `quickPayDailyLimitMultiplier`.
+  - The watch's own QuickPay, set in the phone's Watch sheet: `isWatchQuickPayEnabled`, `watchQuickPayAmount` (US
+    dollars) and `watchQuickPayDailyLimitMultiplier`.
 
-  The phone stores no other QuickPay value and no watch-specific limit; none is invented here.
+  The phone stores no other QuickPay value; none is invented here.
+- **The backup's contract across apps and versions.** The watch's three values are plain optional keys of the
+  phone's `SettingsData` with defaults (off, $5, 5×), so the settings backup carries them with no new version:
+  `SettingsBackupV1` stays at version 1. An older Android build restores a backup that has them, since it reads the
+  settings key by key and skips keys it does not know (`decodeSettingsBackup`, `ignoreUnknownKeys`); bitkit-ios's
+  `JSONDecoder` ignores unknown keys the same way. A backup without them, from an older build or from bitkit-ios,
+  restores their defaults on the phone, and on the watch keeps QuickPay off. bitkit-ios has no watch app and no Watch
+  sheet, so it neither writes nor shows them; a wallet restored from an iOS backup has QuickPay on Watch off until
+  it is turned on from an Android phone. The same goes for `watchInstallPromptSeen`, the install prompt's flag.
+  `BackupJsonTest` checks both directions on the phone, and `PhoneSettingsParserTest` on the watch.
 - **Access.** `VssPhoneBackupReader` sets vss-client up exactly as the phone's `VssBackupClient` and
   `VssStoreIdProvider` do: the server (`Env.vssServerUrl`), the store id derived from the recovery phrase and
   passphrase with the prefix `bitkit_v1_` plus the network name, and the LNURL-auth sign-in
@@ -779,7 +804,7 @@ from VSS and never writes there.
   a key from the seed too. Dev and tnet builds use Blocktank's staging servers, as the phone does; the phone's
   `E2E_VSS_SERVER_URL` override for local backup tests has no counterpart on the watch.
 - **Kept equal to the phone.** `wear/src/test/resources/phone-backup-contract.json` holds what the watch relies on:
-  the backup's key, the six settings in the phone's encoding, and each network's store id prefix and two servers.
+  the backup's key, the nine settings in the phone's encoding, and each network's store id prefix and two servers.
   The phone's `WatchBackupContractTest` compares it with what the phone app's own serializer writes and with the
   phone's `Env` for the network it is built for; the watch's `PhoneBackupContractTest` reads the same file with the
   watch's parser and compares the watch's `Env` for every network. A renamed setting or a moved server fails one of
@@ -791,20 +816,21 @@ from VSS and never writes there.
   build when the interface gains a call, when another file names the library, or when any source names one of the
   library's store, delete, put, list or LDK calls. The sign-in itself asks the LNURL-auth server for a token and
   changes nothing on VSS; in the library's source the client's constructor and its get make no put or delete
-  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28; the shipped binary is 0.5.26-rc2).
+  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.26-rc12).
 - **No client kept.** The library keeps one client for the process, with keys derived from the seed. Each import
   builds it, reads and shuts it down, so nothing of the wallet stays in it once the read is over. The library runs
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
   given up is abandoned, ends with the HTTP call it is in and only then shuts its client down. Until then, a
   moment after a lock or a pause, the client is still alive.
-- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc2` and its `vss-client-ng`
+- **The library's timeouts** (read in synonymdev/vss-rust-client-ffi at `v0.5.26-rc12` and its `vss-client-ng`
   0.4.0). Each request to the VSS server ends after 10 s, for the connection, for a read and in all, and a failed
   one is tried again up to 10 times with at most 15 s of pauses in total, so a read of the backup ends by itself.
-  The sign-in before it does not: the LNURL-auth requests go through an HTTP client built without a timeout. A
-  sign-in server that accepts the connection and never answers would hold the read, and the reader behind it,
-  until the connection drops, and every later import would wait its 30 s behind it and import nothing until the
-  app's process ends. The watch then goes on with the settings last imported, and a tap on the Phone settings row
-  shows the failure. A timeout there has to come from the library.
+  The sign-in before it is bounded too: each attempt, both LNURL-auth requests and their bodies, ends after 10 s,
+  and the read retries a failed sign-in like any other request. A sign-in server that accepts the connection and
+  never answers therefore fails the read after about 105 s (10 attempts and their pauses) instead of holding it
+  forever. The import stops waiting after 30 s, so imports started in that window time out behind the abandoned
+  read until it ends. The watch then goes on with the settings last imported, and a tap on the Phone settings row
+  shows the failure.
 - **Who waits.** `SettingsSyncRepo` runs each import in a scope of its own, and the read apart from the import.
   A caller only waits: one that is cancelled returns at once, and the import goes on and lands. The import stops waiting for its read after 30 s or when the wallet stops being
   ready, at once in both cases, and then writes nothing.
@@ -816,7 +842,7 @@ from VSS and never writes there.
   up the moment the wallet stops being ready, as on a lock or a pause, whoever started it, and its client is shut
   down when its HTTP call returns. An import under way when the watch goes ambient or its caller leaves still
   lands. Reading takes about 2 s; it is given up after 30 s.
-- **Outcomes.** A backup that was read replaces the six values. The phone's `primaryDisplay` is adopted when it
+- **Outcomes.** A backup that was read replaces the nine values. The phone's `primaryDisplay` is adopted when it
   differs from the one last imported, so the wearer's own swap on the balance lasts until the phone's setting
   changes. A display value the backup lacks, or holds in a form the watch cannot read, keeps the watch's. A backup
   that is missing, cannot be decrypted or decoded, is not the envelope, or has a `version` above 1 keeps the display
@@ -845,7 +871,6 @@ from VSS and never writes there.
 - **One sink.** The import does not write the settings itself: it hands what it read to `PhoneStateSink`, as the
   paired phone's push does. The sink decides which version holds, and whatever reads the settings afterwards never
   learns where they came from.
-- **Later.** The watch-specific limits come with a later part of the pairing work.
 
 ### Self-send guard
 
@@ -882,8 +907,9 @@ sending it the wallet, it gives the phone a live, authenticated way to push its 
 the phone unpair the watch or erase its wallet. The watch still works without it, by the backup import above.
 
 Part 2 of the pairing work adds the shared guards: the self-send guard's invoice hashes, the QuickPay counts and
-the open sends travel both ways (Shared guards, below). Part 3, a later PR, adds watch-specific limits, a payment
-handed from the phone to the watch and the prompt to install the watch app.
+the open sends travel both ways (Shared guards, below). Part 3 adds the watch's own QuickPay limits, set on the
+phone (Watch limits), a payment handed from the phone to the watch (Payment handoff), the prompt to install the
+watch app (Install prompt) and the prompt to pair a watch that has it (Pair prompt).
 
 - **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
   phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
@@ -935,8 +961,11 @@ handed from the phone to the watch and the prompt to install the watch app.
   capability array, so `res/raw/keep.xml` keeps it; without that rule the capability would vanish from release
   builds only. The phone's release build does not shrink resources.
 - **Opening the watch app.** The phone opens the watch's Pair screen with a `bitkitwear://pair` link through
-  `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. The wearer can also open
-  it from the watch's settings or onboarding. The link only shows a screen, so any app may send it.
+  `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. This is the only way to the
+  watch's Pair screen: the watch has no button that starts a pairing, the phone always starts it. The link opens the
+  screen above Home, or above onboarding for a watch without a wallet, which is how that watch receives one; anywhere
+  else, as during the restore or on Wallet removed, it is dropped. The link only shows a screen, so any app may send
+  it.
 - **Debug socket.** Two emulators cannot pair over the Data Layer without a Google account. A debug build
   therefore swaps the carrier for one TCP connection on the loopback interface when the file `wearlink-socket`
   exists in its files directory: the watch listens, the phone connects, and `adb forward` with `adb reverse`
@@ -1092,13 +1121,13 @@ associated data. One key per direction, so a message cannot be sent back to its 
   whatever the carrier does. The reader records a counter after it applied the body, so a document whose effect a
   crash cut short is applied again when it is delivered again.
 - **Documents**, each a full snapshot with one writer: `p2w/control` (paired, revoked, erase), `p2w/settings`
-  (the six settings and the phone's time of the change) and `w2p/status` (the settings counter the watch applied,
+  (the nine settings the watch adopts and the phone's time of the change) and `w2p/status` (the settings counter the watch applied,
   whether it still holds the pairing). Each is stored for delivery after a reconnect and also sent at once.
 - **A new pairing** has new keys and a new id, so nothing of an earlier one opens.
 
 ### Settings push
 
-- The phone publishes the six settings the watch adopts when the pairing is made, at each app start and whenever
+- The phone publishes the nine settings the watch adopts when the pairing is made, at each app start and whenever
   one of them changes, with the phone's time of the change, made strictly later than the last one sent.
 - The phone finishes a pairing a moment before the watch has noted it, so the watch may drop that first push. Its
   first status then says it has applied none, and the phone publishes again; this happens at most once per pairing.
@@ -1168,7 +1197,7 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   other's last count, so the two can together go over the limit by what the other spent since, at most one day's
   limit. A send the watch made under QuickPay and still watches, cut off inside the call, that the phone then pays
   under QuickPay after the 5 minutes below, is one payment both count, so the day's shared limit is used twice for
-  it. That only refuses more, and ends with the day. A per-device cap for the watch comes with part 3.
+  it. That only refuses more, and ends with the day. The watch also holds its own count to its own daily limit (Watch limits).
 - **Open sends: the pending rule.** Before an invoice is sent, the watch (`PaymentsRepo`, before the review and
   again at the send) and the phone (`SparkRepo.payInvoice`, after its checks of Spark's list and before anything is
   noted, and `SparkRepo.earlierLightningSend` for a payment over its channels, where Spark's shared key does not
@@ -1236,6 +1265,110 @@ for delivery after a reconnect. Each device publishes its three when the pairing
   `send-phone-invoice-guard.xml` and `quickpay-shared-daily-limit.xml` over the debug socket, on the local
   `./spark` stack only (see the note on #2152 in `journeys/wear/README.md`).
 
+### Watch limits
+
+- **Where.** The phone's Watch sheet has a row **QuickPay on Watch** (`PairedWatchQuickPay`), shown with or without a
+  paired watch, since the settings backup carries the limits to an unpaired watch too. It opens, in the same sheet,
+  the switch (`PairedWatchQuickPayToggle`), the amount of one payment (`PairedWatchQuickPayAmount`) and the daily
+  limit (`PairedWatchQuickPayLimit`), with the sliders and stops of the phone's own QuickPay settings ($1 to $50, 1×
+  to 50×; stop tags `PairedWatchQuickPayAmountStop-<dollars>` and `PairedWatchQuickPayLimitStop-<multiplier>`), and
+  for a paired watch what it spent under QuickPay today (`PairedWatchSpentToday`), its own count of the phone's day
+  as it last published it. While the phone's QuickPay is off a line says the watch's is off too
+  (`PairedWatchQuickPayPhoneOff`).
+- **Stored.** In the phone's `SettingsData` (`isWatchQuickPayEnabled`, `watchQuickPayAmount`,
+  `watchQuickPayDailyLimitMultiplier`), so the settings backup carries them; see Settings sync for what older builds
+  and bitkit-ios do with them. Pushed to a paired watch in `p2w/settings`, three more fields of `SettingsDoc` whose
+  defaults, as from a phone that predates them, keep QuickPay off on the watch.
+- **The PIN.** Turning QuickPay on for the watch or raising one of its limits asks for the phone app's PIN or
+  biometric check while payments need the PIN (`SettingsData.requiresPaymentAuth`: a PIN is set and PIN for payments
+  is on), the same rule as the phone's own QuickPay settings and through their queue
+  (`QuickPayRepo.requestSettingsChange`): the check opens over the sheet and only its success saves the change.
+  Turning it off or lowering a limit saves at once, and so does any change while payments need no PIN.
+- **On the watch** (`QuickPayRepo`): QuickPay holds only while it is on for the watch and on the phone; one payment
+  is held to the lower of the watch's amount and the phone's, and the day's payments to the watch's own daily limit for its own count and to the
+  phone's daily limit for its count with the phone's (`QuickPaySpendStore.reserve`, `ownCapCents`).
+- **Defaults.** Off, $5 and 5×. A watch that was paired before part 3 follows the phone's QuickPay no longer: its
+  QuickPay is off until the user turns it on for the watch.
+
+### Payment handoff
+
+On the phone's send review, a BOLT11 invoice that carries its amount and that the wallet pays over Lightning, while
+the paired watch is reachable, offers **Pay on Watch** (`SendPayOnWatch`), a small secondary button above the
+details (`payOnWatchInput`, which reads the review's decoded invoice). An invoice without an amount does not: only
+the invoice is handed over, so the amount typed on the phone would be lost and the watch would ask for it again.
+Nor do LNURL, a contact's payment request or one that goes over a Spark leg or a swap, a subscription and a hardware
+wallet's send. A tap hands the request to the watch, which reviews it and asks
+for its hold to pay; the phone's swipe stays, and the phone shows one line (`SendPayOnWatchResult`): "Sent to your
+watch. Hold to pay there.", "Your watch is busy with another payment.", "Your watch couldn't take this payment." or
+"Your watch is not reachable."
+
+1. **The request** goes over the link as a one-shot message, `p2w/pay` (`PayRequestDoc`: a random 16-byte id and
+   the invoice as the phone read it), in the envelope, so it is authenticated, encrypted and never stored by the
+   carrier. A watch that is away fails it at once.
+2. **The watch** (`PhoneLinkRepo.onPayRequest`) takes only a BOLT11 invoice that carries its amount, with or without
+   the `lightning:` scheme (`HandoffStore.lightningLink`, which reads the invoice's human-readable part: mainnet,
+   testnet, signet or regtest, and an amount). It refuses everything else, as an invoice without an amount, an
+   LNURL, a Lightning address or another scheme, and anything without a wallet; answers busy while a send is under way; and otherwise keeps it in memory (`HandoffStore`, over
+   `:wearlink`'s `HandoffInbox`) and answers `w2p/pay` received. It takes a request once, only within 60 s of its
+   arrival, and remembers the last 20 ids; the counters of the envelope already refuse a replay.
+3. **The link.** A listener service may not start an activity on Wear OS, so the phone then opens
+   `bitkitwear://pay?id=<id>` on the watch (`RemoteActivityHelper`). The link carries the id alone, so any app may
+   send it: without the request that arrived over the link it opens nothing.
+4. **On the watch** `LaunchGate` takes the request by its id and opens the existing Send flow with it. The flow ends
+   on the review and the hold whatever QuickPay says (`SendViewModel`, `Routes.SEND_HANDOFF`): the wearer did not
+   start it on the watch. A request the watch kept and then drops is answered again, which turns the phone's line
+   while the phone still listens, 60 s: busy for a send under way (`LaunchGate.admit`, and the screens' own check
+   of a send that started a frame before, `LaunchGate.onDrop`), and refused where nothing can show it, as outside
+   Home during the restore or on the Wallet removed notice.
+5. **The phone's line** follows the answer: received and the link opened reads sent; busy reads busy; a refusal,
+   at once or later, reads "Your watch couldn't take this payment."; no answer within 10 s, a watch that is away
+   and a link that cannot be opened read not reachable.
+
+Not logged: the invoice. The apps log the answer.
+
+### Install prompt
+
+A timed sheet (`docs/timed-sheets.md`), `WatchInstallTimedSheet`, shown once from Home when a connected watch has
+no Bitkit and the phone has a wallet: "Bitkit on Your Watch" (`WatchInstallSheet`), Install (`WatchInstallConfirm`)
+and Later (`WatchInstallLater`). Install opens `market://details?id=<application id>` on that watch
+(`RemoteActivityHelper`), the Play listing of the watch build, which shares the phone's application id. It waits for
+the look for the watch, and closes the prompt only once the listing opened, with the toast "Continue on your
+watch."; a watch that is gone or a listing that cannot be opened shows the error toast "Your watch is not reachable.
+Keep it nearby with Bluetooth on." and leaves the prompt up. Closing it, by Install that opened the listing, by Later
+or by any other dismissal, marks it seen (`watchInstallPromptSeen`). The Watch sheet offers the same install for a
+watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
+watch build until #2152 is resolved.
+
+### Pair prompt
+
+A timed sheet (`docs/timed-sheets.md`), `WatchPairTimedSheet`, shown from Home when a connected watch has Bitkit and
+is reached directly, no watch is paired or being removed, and the phone has a wallet: "Pair Your Watch"
+(`PairedWatchPrompt`), Pair (`PairedWatchPromptPair`) and Later (`PairedWatchPromptLater`). It is checked 2 s after
+Home shows, and again 2 s after a watch with Bitkit connects or gets Bitkit while Home shows (the capability
+listener in `WatchDataLayerTransport`, or the debug socket connecting), so a watch connected meanwhile gets its
+prompt without a new Home visit. Pair opens the Watch sheet on a pairing with the watch the prompt offered
+(`Sheet.Watch(pairNodeId)`), as its own Pair Watch does: the phone opens the watch's Pair screen, both show the
+code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The
+ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`,
+so not on mainnet.
+
+When it shows again:
+
+- **Once per watch.** Later or any other dismissal notes that watch's node id in the phone's link store
+  (`WatchLinkStore`, in no backup); a watch noted there is never offered again. The last 10 watches are
+  remembered. Pair does not note it: only a pairing that succeeds does, so one that fails, as on a phone without a
+  PIN ("Set a PIN in Bitkit first, then pair your watch."), a timeout or a cancel, lets the prompt return on the
+  next app start.
+- **Once per request.** The sheet takes the prompt's request once: composed again, as after the activity was
+  recreated, it starts no other pairing, and none while a watch is paired.
+- **Not after a pairing.** A watch paired with this phone, from the prompt or from Settings, is noted too, so
+  unpairing it does not bring the prompt back. Settings › General › Watch pairs it again.
+- **Another watch** connected later gets its own prompt, once there is no paired watch.
+- **After a wipe.** Wiping the phone's wallet (`WipeWalletUseCase`) forgets the watches noted, so the next wallet is
+  offered to pair them again from the next app start (the queue dropped the sheet once it was presented). A watch
+  that kept the earlier wallet then ends on "The watch holds a different wallet."
+- **Once per app start at most**, as every timed sheet: the queue drops a sheet once it was presented.
+
 ### Unpair, erase and wipe
 
 - **Unpair from the phone.** The phone publishes "revoked" and marks its record. The watch forgets the phone,
@@ -1264,7 +1397,8 @@ for delivery after a reconnect. Each device publishes its three when the pairing
 Phone: Settings › General has one row, Watch (`PairedWatchSettings`), after Hardware Wallets, with the paired
 watch's name or "Not paired". It opens one bottom sheet (`WatchSheet`; its container's tag `PairedWatchSheet` has no
 text, so `android layout` does not list it), in the app's sheet host
-like Send and Receive, that holds the whole flow:
+like Send and Receive, that holds the whole flow. The Pair prompt's Pair opens the same sheet already on a pairing
+with the watch it offered, as if Pair Watch had been tapped:
 
 - **Watch found.** One line about the connected watch (`PairedWatchStatus`): ready to pair, Bitkit missing on it,
   has Bitkit but is not reached directly ("Keep it nearby with Bluetooth on"), or none connected; and Pair Watch
@@ -1281,6 +1415,8 @@ like Send and Receive, that holds the whole flow:
 - **Transfer and end.** "Sending your wallet…" (`PairedWatchPairSending`), then `PairedWatchPairDone` or one line
   (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state. A phone
   without a PIN gets its line here: "Set a PIN in Bitkit first, then pair your watch."
+- **QuickPay on Watch** (`PairedWatchQuickPay`), in the two states above and below: see Watch limits. A watch
+  without Bitkit gets Install on Watch (`PairedWatchInstall`) instead of Pair.
 - **Paired watch.** Its name (`PairedWatchName`), "holds your full wallet" (`PairedWatchFullWallet`), its key's
   verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`), Unpair (`PairedWatchUnpair`),
   OK (`PairedWatchClose`) and Unpair and Erase Watch (`PairedWatchErase`), each removal behind a dialog
@@ -1296,7 +1432,10 @@ The phone's tags start with `PairedWatch` because the watch app's own start with
 
 Watch:
 
-- **Pair** (`PairScreen`, `WatchPairScreen`): "Start on phone" (`WatchPairWaiting`), then the phone's name
+- **Onboarding** (`OnboardingScreen`): the Bitkit mark (`WatchOnboardingLogo`), the phone icon with "Start on
+  phone" (`WatchOnboardingStartOnPhone`), which is text and no button, and Restore (`WatchOnboardingRestore`).
+- **Pair** (`PairScreen`, `WatchPairScreen`): "Connecting…" (`WatchPairWaiting`) while it waits for the phone's
+  hello, then the phone's name
   (`WatchPairPhone`), the code (`WatchPairCode`) and one `EdgeButton` that says "Match" (`WatchPairConfirm`), then
   the ring, then a check with "Paired" (`WatchPairDone`) or one line (`WatchPairError`). There is no cancel
   button: swiping the screen away cancels, at every step. The code and the button are hidden in ambient mode, and
@@ -1306,9 +1445,11 @@ Watch:
   anew, so the phone's retry is answered. A request that comes while a pairing runs past the phone's hello never
   interrupts it; it is kept, and when that pairing fails or the phone aborts it the screen waits anew. It is
   dropped when the wearer swipes the pairing away or it pairs.
-- **Onboarding** has a second way in, "From phone" (`WatchOnboardingFromPhone`), which opens Pair.
-- **Settings** has a row: "Pair phone" (`WatchSettingsPair`), or "Phone" with the phone's name
-  (`WatchSettingsPaired`, `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
+- **Pair is opened by the phone only.** Neither onboarding nor Settings has a button that starts a pairing: the Pair
+  screen comes up when the phone's pair request arrives (The carrier, Opening the watch app), above onboarding or
+  Home.
+- **Settings** has a row only while paired: "Phone" with the phone's name (`WatchSettingsPaired`,
+  `WatchSettingsPairedName`), whose tap asks "Unpair phone?" above one `EdgeButton` that
   says "Unpair" (`WatchPhoneUnpairConfirm`); swiping the dialog away cancels. An unpair that fails shows one line
   under the row (`WatchPhoneUnpairFailed`) while the phone stays paired; the line goes when the pairing changes.
 
@@ -1345,8 +1486,20 @@ Watch:
   reconnect (Shared guards). A send started on both within the moment it takes a document to cross is refused by
   neither, and neither is one started more than 5 minutes after the other's that Spark never listed; Spark's shared
   idempotency key for an invoice still pays it once.
-- Not in this part: watch-specific limits, the payment handoff and the install prompt (part 3). Until part 3 the
-  watch's QuickPay follows the phone's, within the one daily limit the two share.
+- A handed-off request that the watch kept and then dropped, for a send under way or outside Home, turns the
+  phone's line to busy or refused only while the phone still listens, 60 s, and only when the watch's later answer
+  reaches the phone. The phone still shows "Sent" for a request that opens nothing on the watch when the watch's app
+  never sees the link in time: a link Wear OS did not deliver or a remote launch it ignored, and a link that arrives
+  more than 60 s after the request. Nothing is paid in any of these: the request is only ever paid by the hold on the
+  watch.
+- **Unreleased version skew.** A watch still on a part 2 build, paired with a phone on part 3, does not know the
+  three watch keys: it ignores QuickPay on Watch and follows the phone's own QuickPay as before, also while QuickPay
+  on Watch is off. No such build was released (the link is off on mainnet), so the two parts ship together and no
+  compatibility code exists for it.
+- The install prompt opens a Play listing that has no watch build until #2152 is resolved.
+- A watch that never receives the phone's `bitkitwear://pair` link, as when Wear OS ignores the remote launch,
+  cannot be paired: it has no button of its own to open the Pair screen any more. The phone's pairing then ends
+  with a timeout, and Pair Watch tries again. Manual test 2b checks the remote launch on a closed app.
 
 ## Seed storage
 
@@ -1458,8 +1611,8 @@ still works if it ever happens.
 ## Restoring with a recovery phrase
 
 Onboarding's Restore leads to the length choice (12 or 24 words), then one screen per word, the checksum check, the
-optional passphrase and Home. Its other way in, From phone, receives the wallet from the paired phone instead (see
-Pairing).
+optional passphrase and Home. A watch on onboarding can also receive the wallet from the phone instead: the phone
+starts the pairing and opens the watch's Pair screen above onboarding (see Pairing).
 
 - The length is one control: tapping 12 or 24 starts typing.
 - Each word screen shows the progress, such as 3/12, and a text field. After two letters up to six wordlist words

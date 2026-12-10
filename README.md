@@ -168,7 +168,9 @@ Example for dev: `app/build/outputs/bitkit/devRelease/bitkit-dev-release-{versio
 
 ### Build for Release
 
-To build the mainnet flavor for release run:
+For a store release, follow [the release command](.agents/commands/release.md) and manually run the [Release workflow](.github/workflows/release.yml) on the candidate tag. The workflow publishes a signed AAB, APKs and native symbols as one artifact.
+
+To build the mainnet flavor locally, run:
 
 ```sh
 just release
@@ -182,7 +184,7 @@ Release artifacts:
 - AAB: `app/build/outputs/bitkit/mainnetRelease/bitkit-mainnet-release-{versionCode}.aab`
 - Native debug symbols: `app/build/outputs/native-debug-symbols/mainnetRelease/native-debug-symbols-{versionCode}.zip`
 
-The native debug symbols archive must come from the same `just release` build as the APK/AAB being published. Keep the build-numbered filename, e.g. `native-debug-symbols-182.zip`, so it matches the APK/AAB build number. Native Rust dependencies publish stripped release AARs for app size and separate `native-debug-symbols` classifier artifacts for crash symbolication; `just release` merges those upstream symbol artifacts into the final archive and refuses placeholder symbols from stripped packaged `.so` files.
+For a store or GitHub release, use the native debug symbols archive that the Release workflow packaged with that exact APK and AAB. Keep the build-numbered filename, e.g. `native-debug-symbols-182.zip`, so it matches the APK/AAB build number. Native Rust dependencies publish stripped release AARs for app size and separate `native-debug-symbols` classifier artifacts for crash symbolication; `just release` merges those upstream symbol artifacts into the final archive and refuses placeholder symbols from stripped packaged `.so` files.
 
 For Play Store releases, upload the AAB as usual, then upload `native-debug-symbols-{versionCode}.zip` for that exact version/build in Play Console: App bundle explorer → Downloads → Assets. Verify Play lists the native debug symbols after upload.
 
