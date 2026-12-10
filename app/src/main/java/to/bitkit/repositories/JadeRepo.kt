@@ -52,7 +52,7 @@ import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isBlePath
 import to.bitkit.models.isReplacedBy
-import to.bitkit.models.legacyJadeWalletId
+import to.bitkit.models.legacyJadeWalletIds
 import to.bitkit.models.matches
 import to.bitkit.models.toJadeNetwork
 import to.bitkit.models.walletKey
@@ -882,8 +882,14 @@ class JadeRepo @Inject constructor(
                 vendor = HwWalletVendor.BLOCKSTREAM,
                 keptWalletIds = keptWalletIds,
             )
-        val legacyWalletId = legacyJadeWalletId(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
-        val pendingName = pendingNameFor(resolvedWalletId) ?: legacyWalletId?.let { pendingNameFor(it) }
+        // Checked on a Jade's first wired add, the first connect that reads every account; a reconnect has its entry.
+        val legacyWalletIds = if (previous == null) {
+            legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
+        } else {
+            emptyList()
+        }
+        val legacyNames = legacyWalletIds.associateWith { pendingNameFor(it) }
+        val pendingName = pendingNameFor(resolvedWalletId) ?: legacyNames.values.firstNotNullOfOrNull { it }
         val known = KnownDevice(
             id = id,
             name = device.name,
@@ -906,14 +912,19 @@ class JadeRepo @Inject constructor(
         // Another seed on the same Jade is kept: an on-device passphrase looks exactly like a wipe, and its
         // wallet is still signable. A stale one is removed from Settings, where its data can be kept.
         val updated = knownDevices.filterNot { it.isReplacedBy(known, refreshed = previous) } + known
-        saveKnownDevices(
+        val saved = saveKnownDevices(
             updated,
             pendingName = pendingName?.let { PendingNameUpdate(resolvedWalletId, name = null) },
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-        if (legacyWalletId != null) {
-            runSuspendCatching { hwWalletStore.setPendingName(legacyWalletId, name = null) }
-            preActivityMetadataRepo.moveWalletMetadata(fromWalletId = legacyWalletId, toWalletId = resolvedWalletId)
+        // Only once the entry carrying the adopted name is stored: until then the kept copy is the only one.
+        if (saved) {
+            legacyWalletIds.forEach { legacyWalletId ->
+                if (legacyNames[legacyWalletId] != null) {
+                    runSuspendCatching { hwWalletStore.setPendingName(legacyWalletId, name = null) }
+                }
+                preActivityMetadataRepo.moveWalletMetadata(fromWalletId = legacyWalletId, toWalletId = resolvedWalletId)
+            }
         }
         known
     }
@@ -1042,11 +1053,11 @@ class JadeRepo @Inject constructor(
         Logger.error("Failed to load known Jade devices", it, context = TAG)
     }.getOrDefault(emptyList())
 
-    private suspend fun saveKnownDevices(devices: List<KnownDevice>, pendingName: PendingNameUpdate? = null) {
+    /** Returns whether the list was saved. */
+    private suspend fun saveKnownDevices(devices: List<KnownDevice>, pendingName: PendingNameUpdate? = null): Boolean =
         runSuspendCatching {
             hwWalletStore.saveKnownDevices(devices, pendingName, vendor = HwWalletVendor.BLOCKSTREAM)
-        }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }
-    }
+        }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }.isSuccess
 
     private fun errorMessage(error: Throwable): String? = when {
         error.isJadeUserCancellation() -> null

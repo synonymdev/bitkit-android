@@ -191,12 +191,27 @@ class KnownDeviceTest {
             keptWalletIds = kept,
             derive = derive,
         )
-        val legacy = legacyJadeWalletId(wiredXpubs, walletId = walletId, keptWalletIds = kept, derive = derive)
-        val noneKept = legacyJadeWalletId(wiredXpubs, walletId = walletId, keptWalletIds = emptySet(), derive = derive)
+        val legacy = legacyJadeWalletIds(wiredXpubs, walletId = walletId, keptWalletIds = kept, derive = derive)
+        val noneKept = legacyJadeWalletIds(wiredXpubs, walletId = walletId, keptWalletIds = emptySet(), derive = derive)
 
         assertEquals("jade:zpub", walletId)
-        assertEquals("jade:xpubTr+zpub", legacy)
-        assertNull(noneKept)
+        assertEquals(listOf("jade:xpubTr+zpub"), legacy)
+        assertTrue(noneKept.isEmpty())
+    }
+
+    @Test
+    fun `a jade paired before taproot finds data kept under both of its older ids`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val wiredXpubs = mapOf("nativeSegwit" to "zpub", "nestedSegwit" to "ypub", "taproot" to "xpubTr")
+
+        val legacy = legacyJadeWalletIds(
+            wiredXpubs,
+            walletId = "jade:zpub",
+            keptWalletIds = setOf("jade:xpubTr+ypub+zpub", "jade:ypub+zpub"),
+            derive = derive,
+        )
+
+        assertEquals(listOf("jade:xpubTr+ypub+zpub", "jade:ypub+zpub"), legacy)
     }
 
     @Test
