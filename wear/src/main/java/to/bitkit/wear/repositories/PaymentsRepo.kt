@@ -794,13 +794,16 @@ private fun Payment.toWatchPayment() = WatchPayment(
 )
 
 private fun Payment.message(): String? {
-    val note = when (val details = details) {
-        is PaymentDetails.Lightning ->
-            details.lnurlPayInfo?.comment ?: details.lnurlReceiveMetadata?.senderComment ?: details.description
-        is PaymentDetails.Spark -> details.invoiceDetails?.description
-        else -> null
+    val notes = when (val details = details) {
+        is PaymentDetails.Lightning -> listOf(
+            details.lnurlPayInfo?.comment,
+            details.lnurlReceiveMetadata?.senderComment,
+            details.description,
+        )
+        is PaymentDetails.Spark -> listOf(details.invoiceDetails?.description)
+        else -> emptyList()
     }
-    return note?.trim()?.takeIf { it.isNotEmpty() }
+    return notes.firstNotNullOfOrNull { note -> note?.trim()?.takeIf { it.isNotEmpty() } }
 }
 
 /** Spark refuses an expired Lightning invoice with this input error, at prepare and again at send. */

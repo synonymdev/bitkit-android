@@ -7,6 +7,7 @@ import breez_sdk_spark.Bolt11RouteHint
 import breez_sdk_spark.Bolt11RouteHintHop
 import breez_sdk_spark.GetInfoResponse
 import breez_sdk_spark.InputType
+import breez_sdk_spark.LnurlReceiveMetadata
 import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentDetails
 import breez_sdk_spark.PaymentMethod
@@ -100,6 +101,7 @@ object SparkFixtures {
         feeSats: Long = 3,
         timestamp: ULong = TIMESTAMP,
         description: String? = null,
+        senderComment: String? = null,
     ) = Payment(
         id = id,
         paymentType = type,
@@ -116,7 +118,7 @@ object SparkFixtures {
                 htlcDetails = SparkHtlcDetails(it, null, TIMESTAMP + EXPIRY, SparkHtlcStatus.WAITING_FOR_PREIMAGE),
                 lnurlPayInfo = null,
                 lnurlWithdrawInfo = null,
-                lnurlReceiveMetadata = null,
+                lnurlReceiveMetadata = senderComment?.let { LnurlReceiveMetadata(null, null, it, null) },
                 conversionInfo = null,
             )
         },

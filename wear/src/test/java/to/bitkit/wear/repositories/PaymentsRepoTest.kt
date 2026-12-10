@@ -1818,18 +1818,20 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a payment's note is its invoice's description, and none when it is blank or missing`() = test {
+    fun `a payment's note is its first non-blank comment or description, and none when all are blank`() = test {
         whenever(sparkService.listPayments(20u)).thenReturn(
             listOf(
                 payment("described", PaymentStatus.COMPLETED, description = " Coffee "),
                 payment("blank", PaymentStatus.COMPLETED, description = " "),
                 payment("plain", PaymentStatus.COMPLETED),
+                payment("commented", PaymentStatus.COMPLETED, description = "Coffee", senderComment = "Thanks"),
+                payment("blank comment", PaymentStatus.COMPLETED, description = "Tea", senderComment = " "),
             ),
         )
 
         val payments = sut.recentPayments().getOrThrow()
 
-        assertEquals(listOf("Coffee", null, null), payments.map { it.message })
+        assertEquals(listOf("Coffee", null, null, "Thanks", "Tea"), payments.map { it.message })
     }
 
     @Test
