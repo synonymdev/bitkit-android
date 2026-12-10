@@ -1729,20 +1729,9 @@ class SparkRepo @Inject constructor(
             }
         }
         Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
-        // A row from the journal that isn't saved, or isn't final, is saved again when the journal next settles.
-        if (recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()) {
-            clearUsdtSendJournal(journal)
-        } else {
-            bestEffort("mark the USDT send as seen") {
-                cacheStore.update {
-                    if (it.pendingUsdtSpendingSend == journal) {
-                        it.copy(pendingUsdtSpendingSend = journal.copy(isOutcomeSeen = true))
-                    } else {
-                        it
-                    }
-                }
-            }
-        }
+        // The journal stays until the screen shows the outcome (finishUsdtSend), so a kill before that settles it later
+        // with the retry hold.
+        recordJournaledUsdtSend(payment, journal)
         runSuspendCatching { refresh() }.onFailure {
             Logger.warn("Failed to refresh Spark after USDT send '${payment.id}'", it, context = TAG)
         }
@@ -1779,6 +1768,35 @@ class SparkRepo @Inject constructor(
             if (isHeld) it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) else it
         }
         return isHeld
+    }
+
+    /**
+     * Called once the screen shows the outcome of the send [paymentId] to [recipient]: closes its journal when its row
+     * is saved and final, else marks the outcome seen, so its later settle holds nothing. A settle that closed the
+     * journal meanwhile held the recipient, which this releases: that hold came from this send, as the send passed it.
+     */
+    suspend fun finishUsdtSend(paymentId: String, recipient: String) = withContext(bgDispatcher + NonCancellable) {
+        runSuspendCatching {
+            val journal = cacheStore.data.first().pendingUsdtSpendingSend
+            if (journal != null && journal.transferId == paymentId) {
+                val payment = runSuspendCatching { sparkService.getPayment(paymentId) }.getOrNull()
+                val isFinal = payment != null && recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()
+                // Checked in the write: a settle meanwhile may have closed the journal, holding the recipient.
+                var isOpen = false
+                cacheStore.update {
+                    isOpen = it.pendingUsdtSpendingSend == journal
+                    when {
+                        !isOpen -> it
+                        isFinal -> it.copy(pendingUsdtSpendingSend = null)
+                        else -> it.copy(pendingUsdtSpendingSend = journal.copy(isOutcomeSeen = true))
+                    }
+                }
+                if (isOpen) return@runSuspendCatching
+            }
+            val key = recipient.lowercase()
+            cacheStore.update { it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) }
+        }.onFailure { Logger.warn("Failed to finish the USDT send '$paymentId'", it, context = TAG) }
+        Unit
     }
 
     /** Spark's payment [id] to a USDT address, read again, as when one of its events was missed. */
@@ -1841,13 +1859,16 @@ class SparkRepo @Inject constructor(
     ): Boolean =
         runSuspendCatching {
             cacheStore.update {
+                val current = it.pendingUsdtSpendingSend
                 when {
-                    it.pendingUsdtSpendingSend != journal -> it
-                    holdRecipient -> it.copy(
+                    current == journal && holdRecipient -> it.copy(
                         pendingUsdtSpendingSend = null,
                         heldUsdtSendRecipients = it.heldUsdtSendRecipients + journal.recipient.lowercase(),
                     )
-                    else -> it.copy(pendingUsdtSpendingSend = null)
+                    // The screen showed the outcome meanwhile (finishUsdtSend), so it closes without a hold.
+                    current == journal || current == journal.copy(isOutcomeSeen = true) ->
+                        it.copy(pendingUsdtSpendingSend = null)
+                    else -> it
                 }
             }
         }.onFailure { Logger.warn("Failed to close the USDT send journal", it, context = TAG) }.isSuccess

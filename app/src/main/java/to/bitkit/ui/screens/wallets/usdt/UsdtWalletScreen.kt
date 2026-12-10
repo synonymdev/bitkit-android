@@ -264,6 +264,7 @@ fun UsdtWalletScreen(
                         wallet = wallet, state = state, page = page, recipient = recipient, amount = amount,
                         destination = destination,
                         destinations = destinations,
+                        onSpendingOutcomeShown = viewModel::spendingOutcomeShown,
                         onDestinationChange = {
                             if (destination != it) {
                                 if (amount == maximumAmount) amount = ""

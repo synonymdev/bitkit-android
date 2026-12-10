@@ -28,6 +28,7 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -116,18 +117,25 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         var journalAtSend: PendingUsdtSpendingSend? = null
         whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
             journalAtSend = cacheData.value.pendingUsdtSpendingSend
-            UsdtSpendingFixtures.payment()
+            UsdtSpendingFixtures.payment(id = requireNotNull(journalAtSend?.transferId))
         }
+        val sut = createSut()
 
-        val result = createSut().sendUsdt(quote).getOrThrow()
+        val result = sut.sendUsdt(quote).getOrThrow()
 
         assertEquals(QUOTE_ID, journalAtSend?.quoteId)
         assertEquals(1_503uL, journalAtSend?.debitSats)
+        assertEquals(journalAtSend?.transferId, result.id)
+        // The journal closes once the screen shows the outcome.
+        assertNotNull(cacheData.value.pendingUsdtSpendingSend)
+        whenever { sparkService.getPayment(result.id) }.thenReturn(UsdtSpendingFixtures.payment(id = result.id))
+        sut.finishUsdtSend(result.id, quote.recipient)
         assertNull(cacheData.value.pendingUsdtSpendingSend)
-        assertEquals(PAYMENT_ID, result.id)
         assertEquals("pubkey", result.transfer?.sourcePubkey)
-        val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
-        assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
+        val saved = argumentCaptor<Activity>()
+            .apply { verify(activityRepo, atLeastOnce()).upsertActivity(capture()) }
+            .firstValue
+        assertEquals(result.id, (saved as Activity.Lightning).v1.id)
         // The deposit's Spark id is the journal's, so Spark lists it under that id also without Orchestra's details.
         verify(sparkService).send(eq(quote.prepared), eq(journalAtSend?.transferId))
         assertNotNull(journalAtSend?.transferId)
@@ -229,6 +237,10 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         }
         val sut = createSut()
         sut.sendUsdt(quote).getOrThrow()
+        assertEquals(false, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
+        whenever { sparkService.getPayment(transferId) }
+            .thenReturn(UsdtSpendingFixtures.payment(info = null, id = transferId))
+        sut.finishUsdtSend(transferId, quote.recipient)
         assertEquals(true, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
 
         whenever { sparkService.listPayments() }.thenReturn(
@@ -299,7 +311,8 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
 
         val saved = argumentCaptor<Activity>().apply { verify(activityRepo).upsertActivity(capture()) }.firstValue
         assertEquals(PAYMENT_ID, (saved as Activity.Lightning).v1.id)
-        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        // No screen showed the outcome, so the journal stays and its settle holds the recipient.
+        assertEquals(false, cacheData.value.pendingUsdtSpendingSend?.isOutcomeSeen)
     }
 
     @Test
@@ -326,7 +339,7 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         val result = createSut().sendUsdt(quote)
 
         assertEquals(transferId, result.getOrThrow().id)
-        assertNull(cacheData.value.pendingUsdtSpendingSend)
+        assertNotNull(cacheData.value.pendingUsdtSpendingSend)
         verify(sparkService, times(1)).send(any(), anyOrNull())
     }
 
@@ -383,6 +396,36 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         }
         assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
         assertTrue(sut.hasOpenUsdtSend(RECIPIENT))
+    }
+
+    @Test
+    fun `a send whose outcome no screen showed holds the next payment to its recipient once`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            UsdtSpendingFixtures.payment(id = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId))
+        }
+        val transferId = createSut().sendUsdt(quote).getOrThrow().id
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
+
+        // A relaunch before the screen showed it: the settle holds the recipient once.
+        val relaunched = createSut()
+        assertTrue(relaunched.hasOpenUsdtSend(RECIPIENT))
+        assertFalse(relaunched.hasOpenUsdtSend(RECIPIENT))
+    }
+
+    @Test
+    fun `showing the outcome after an early settle releases its hold`() = test {
+        whenever { sparkService.send(any(), anyOrNull()) }.doSuspendableAnswer {
+            UsdtSpendingFixtures.payment(id = requireNotNull(cacheData.value.pendingUsdtSpendingSend?.transferId))
+        }
+        val sut = createSut()
+        val transferId = sut.sendUsdt(quote).getOrThrow().id
+        whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
+        assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
+        assertEquals(setOf(RECIPIENT.lowercase()), cacheData.value.heldUsdtSendRecipients)
+
+        sut.finishUsdtSend(transferId, quote.recipient)
+
+        assertTrue(cacheData.value.heldUsdtSendRecipients.isEmpty())
     }
 
     @Test

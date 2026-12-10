@@ -872,6 +872,7 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(
             sparkRepo.quoteUsdt(any(), any(), any(), any(), any(), any())
         ).thenReturn(Result.success(spendingQuote))
+        whenever(repo.hasPendingSend(any())).thenReturn(Result.success(false))
     }
 
     private fun spendingPayment(status: CrossChainTransferRecordStatus, isFailed: Boolean = false) =
@@ -970,6 +971,25 @@ class UsdtViewModelTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a pending usdt payment to the recipient keeps spending from paying it`() = test {
+        offerSpending()
+        whenever(repo.hasPendingSend(quote.recipient)).thenReturn(Result.success(true))
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        viewModel.confirm().join()
+        viewModel.authenticationVerified()
+        advanceUntilIdle()
+
+        verify(sparkRepo, never()).sendUsdt(any())
+        assertEquals(R.string.usdt__error_pending, viewModel.state.value.error)
+        assertFalse(viewModel.state.value.submitted)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `a spending payment goes out once per quote and follows orchestra to delivery`() = test {
         offerSpending()
         whenever(sparkRepo.sendUsdt(any()))
@@ -990,6 +1010,11 @@ class UsdtViewModelTest : BaseUnitTest() {
 
         verify(sparkRepo, times(1)).sendUsdt(spendingQuote)
         assertTrue(viewModel.state.value.submitted)
+        verify(sparkRepo, never()).finishUsdtSend(any(), any())
+        viewModel.spendingOutcomeShown()
+        viewModel.spendingOutcomeShown()
+        runCurrent()
+        verify(sparkRepo, times(1)).finishUsdtSend(any(), eq(spendingQuote.recipient))
         spendingPayments.emit(spendingPayment(CrossChainTransferRecordStatus.COMPLETED))
         runCurrent()
         assertEquals(

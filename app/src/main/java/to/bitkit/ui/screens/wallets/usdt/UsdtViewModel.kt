@@ -548,6 +548,16 @@ class UsdtViewModel @Inject constructor(
         }
     }
 
+    /** The id and recipient of a Spending send whose outcome isn't on screen yet (see `SparkRepo.finishUsdtSend`). */
+    private var unfinishedSpendingSend: Pair<String, String>? = null
+
+    /** The submitted screen shows the Spending send's outcome, so its journal can close or mark it seen. */
+    fun spendingOutcomeShown() {
+        val (id, recipient) = unfinishedSpendingSend ?: return
+        unfinishedSpendingSend = null
+        viewModelScope.launch { sparkRepo.finishUsdtSend(id, recipient) }
+    }
+
     /** Sends [quote] once: a second swipe, or a send racing this one, sends nothing. */
     private fun sendSpending(quote: UsdtSpendingQuote) = viewModelScope.launch {
         val state = _state.value
@@ -559,10 +569,20 @@ class UsdtViewModel @Inject constructor(
         preparedSpendingQuote = null
         _state.update { it.copy(busy = true, error = null) }
         try {
+            // A USDT payment to this recipient still pending may deliver too, so Spending doesn't pay meanwhile.
+            val isUsdtPending = repo.hasPendingSend(quote.recipient).getOrElse {
+                _state.update { state -> state.failedSpendingQuote(it) }
+                return@launch
+            }
+            if (isUsdtPending) {
+                _state.update { it.failedSpendingQuote(UsdtException.PendingTransfer()) }
+                return@launch
+            }
             sparkRepo.sendUsdt(quote)
                 .onSuccess { payment ->
                     requotedExpiredSubmission = false
                     _state.update { it.copy(busy = false, submitted = true, spendingPayment = payment) }
+                    unfinishedSpendingSend = payment.id to quote.recipient
                     trackSpending(payment.id)
                 }
                 .onFailure { error ->

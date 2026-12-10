@@ -135,6 +135,7 @@ internal fun UsdtPaymentContent(
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
     destinations: ImmutableList<UsdtDestination> = Env.usdtDestinations.toImmutableList(),
     fundingSource: (@Composable () -> Unit)? = null,
+    onSpendingOutcomeShown: () -> Unit = {},
 ) {
     if (page == UsdtPage.WALLET) return
 
@@ -175,6 +176,10 @@ internal fun UsdtPaymentContent(
         }
     }
     val showSubmitted = pending || (completed && hasShownSubmitted)
+    // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
+    LaunchedEffect(spendingPayment?.id, showSubmitted) {
+        if (showSubmitted && spendingPayment != null) onSpendingOutcomeShown()
+    }
     // A fixed amount (a payment request, or a scanned or linked one) waits for its quote on a confirm screen.
     val preparingConfirmation = !hasReview && page == UsdtPage.AMOUNT && !amountEditable &&
         (isPaymentRequest || isScannedAmount)
