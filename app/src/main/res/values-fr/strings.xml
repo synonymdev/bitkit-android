@@ -578,7 +578,7 @@
     <string name="other__shop__intro__description">Passez à la norme Bitcoin. Dépensez vos bitcoins en cartes-cadeaux numériques, eSIM, recharges téléphoniques, et plus encore.</string>
     <string name="other__shop__discover__nav_title">Boutique</string>
     <string name="other__shop__discover__tabs__overview">Aperçu</string>
-    <string name="other__shop__discover__tabs__gift_cards">Cartes cadeaux</string>
+    <string name="other__shop__discover__tabs__gift_cards">Cadeaux</string>
     <string name="other__shop__discover__tabs__market">Marché</string>
     <string name="other__shop__discover__services__title">Services</string>
     <string name="other__shop__discover__services__description">Parcourir les abonnements</string>

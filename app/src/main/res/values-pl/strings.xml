@@ -581,7 +581,7 @@
     <string name="other__shop__intro__description">Przestaw się na standard Bitcoina. Wydawaj swoje Bitcoiny na karty podarunkowe, eSIM-y, doładowania telefonu i inne usługi.</string>
     <string name="other__shop__discover__nav_title">Sklep</string>
     <string name="other__shop__discover__tabs__overview">Przegląd</string>
-    <string name="other__shop__discover__tabs__gift_cards">Karty podarunkowe</string>
+    <string name="other__shop__discover__tabs__gift_cards">Bony</string>
     <string name="other__shop__discover__tabs__market">Rynek</string>
     <string name="other__shop__discover__services__title">Usługi</string>
     <string name="other__shop__discover__services__description">Przeglądaj subskrypcje</string>

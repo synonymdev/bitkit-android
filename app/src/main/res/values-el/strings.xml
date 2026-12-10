@@ -540,8 +540,8 @@
     <string name="other__shop__discover__gift_cards__description">Αγορές με Bitcoin</string>
     <string name="other__shop__discover__gift_cards__title">Δωροκάρτες</string>
     <string name="other__shop__discover__nav_title">Κατάστημα</string>
-    <string name="other__shop__discover__tabs__overview">Επισκόπηση</string>
-    <string name="other__shop__discover__tabs__gift_cards">Δωροκάρτες</string>
+    <string name="other__shop__discover__tabs__overview">Σύνοψη</string>
+    <string name="other__shop__discover__tabs__gift_cards">Δώρα</string>
     <string name="other__shop__discover__tabs__market">Αγορά</string>
     <string name="other__shop__discover__services__title">Υπηρεσίες</string>
     <string name="other__shop__discover__services__description">Δείτε συνδρομές</string>
