@@ -442,6 +442,7 @@ private fun ColumnScope.UnlockContent(
     onDone: () -> Unit,
 ) {
     val reply = state.reply
+    var showsWrongCode by remember { mutableStateOf(false) }
     SheetTopBar(titleText = stringResource(R.string.hardware__qr_unlock_button))
     // Scrolls on short screens, so the QR code never pushes the buttons off.
     Column(
@@ -463,11 +464,15 @@ private fun ColumnScope.UnlockContent(
         } else {
             UrFrameScanner(
                 onPayload = { payload ->
-                    if (payload is UrPayload.Cbor && payload.urType == HwQrSigner.UR_TYPE_JADE_PIN) {
-                        onPinRequest(payload.cbor)
-                    }
+                    val isUnlockCode = payload is UrPayload.Cbor && payload.urType == HwQrSigner.UR_TYPE_JADE_PIN
+                    showsWrongCode = !isUnlockCode
+                    if (payload is UrPayload.Cbor && isUnlockCode) onPinRequest(payload.cbor)
                 },
             )
+            if (showsWrongCode) {
+                VerticalSpacer(8.dp)
+                BodyM(text = stringResource(R.string.hardware__qr_unlock_wrong_code), color = Colors.Red)
+            }
         }
         if (state.showsError) {
             VerticalSpacer(8.dp)

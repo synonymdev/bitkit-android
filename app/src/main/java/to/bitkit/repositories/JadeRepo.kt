@@ -84,6 +84,7 @@ class JadeRepo @Inject constructor(
     private val jadeService: JadeService,
     private val jadeTransport: JadeTransport,
     private val hwWalletStore: HwWalletStore,
+    private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -399,11 +400,20 @@ class JadeRepo @Inject constructor(
             if (!xpubs.values.all { it.startsWith(expectedPrefix) }) {
                 throw JadeException.NetworkMismatch("The QR export is for another network")
             }
-            val stored = loadKnownDevices()
+            // Read here and not through loadKnownDevices, which turns a failed read into no entries: the
+            // save below writes the whole list, and would drop the stored ones.
+            val stored = runSuspendCatching {
+                hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM).withHardwareWalletIds()
+            }.getOrElse { throw HwWalletSaveException(it) }
             val storedEntries = stored.map { it.id to it.walletKey }.toSet()
             val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
             val id = "jade:qr:${export.masterFingerprint}"
-            val walletId = knownDevices.findHardwareWalletId(xpubs, fallback = id, vendor = HwWalletVendor.BLOCKSTREAM)
+            val walletId = knownDevices.findHardwareWalletId(
+                xpubs,
+                fallback = id,
+                vendor = HwWalletVendor.BLOCKSTREAM,
+                keptWalletIds = keptWalletIds(),
+            )
             val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
             val pendingName = pendingNameFor(walletId)
             val known = KnownDevice(
@@ -425,10 +435,15 @@ class JadeRepo @Inject constructor(
                 masterFingerprint = export.masterFingerprint,
             )
             val updated = knownDevices.filterNot { it.id == id && it.walletKey == known.walletKey } + known
-            saveKnownDevices(
-                updated,
-                pendingName = pendingName?.let { PendingNameUpdate(walletId, name = null) },
-            )
+            // Saved here and not through saveKnownDevices, which only logs a failure: an unsaved wallet
+            // must not reach Paired, where Finish would leave nothing behind.
+            runSuspendCatching {
+                hwWalletStore.saveKnownDevices(
+                    updated,
+                    pendingName?.let { PendingNameUpdate(walletId, name = null) },
+                    vendor = HwWalletVendor.BLOCKSTREAM,
+                )
+            }.getOrElse { throw HwWalletSaveException(it) }
             _state.update { it.copy(knownDevices = updated.toImmutableList()) }
             known
         }.onFailure { Logger.error("Adding a Jade by QR code failed", it, context = TAG) }
@@ -848,7 +863,12 @@ class JadeRepo @Inject constructor(
         val identityKey = walletKey(xpubs, id)
         val named = previous ?: knownDevices.firstOrNull { it.walletKey == identityKey }
         val resolvedWalletId = previous?.walletId?.takeIf { it.isNotBlank() }
-            ?: knownDevices.findHardwareWalletId(xpubs, fallback = id, vendor = HwWalletVendor.BLOCKSTREAM)
+            ?: knownDevices.findHardwareWalletId(
+                xpubs,
+                fallback = id,
+                vendor = HwWalletVendor.BLOCKSTREAM,
+                keptWalletIds = keptWalletIds(),
+            )
         val pendingName = pendingNameFor(resolvedWalletId)
         val known = KnownDevice(
             id = id,
@@ -886,6 +906,15 @@ class JadeRepo @Inject constructor(
         saveKnownDevices(updated)
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
         return refreshed
+    }
+
+    /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
+    private suspend fun keptWalletIds(): Set<String> {
+        val names = runSuspendCatching { hwWalletStore.loadPendingNames().keys }.getOrDefault(emptySet())
+        val tags = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
+            .map { it.walletId }
+            .filter { it.isNotBlank() }
+        return names + tags
     }
 
     private suspend fun pendingNameFor(walletId: String): String? = walletId
@@ -1018,6 +1047,9 @@ class JadeRepo @Inject constructor(
 }
 
 private class JadeIdentityMismatchError : AppError("A different Jade is connected")
+
+/** A paired hardware wallet whose store could not be read or written, so it was not added. */
+class HwWalletSaveException(cause: Throwable) : AppError("Could not save the hardware wallet", cause)
 
 @Stable
 data class JadeRepoState(

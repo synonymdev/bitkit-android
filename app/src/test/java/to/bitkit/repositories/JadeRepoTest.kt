@@ -59,6 +59,7 @@ class JadeRepoTest : BaseUnitTest() {
     private val jadeService = mock<JadeService>()
     private val jadeTransport = mock<JadeTransport>()
     private val hwWalletStore = mock<HwWalletStore>()
+    private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val externalDisconnect = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val transportRestored = MutableSharedFlow<TransportType>(extraBufferCapacity = 1)
 
@@ -106,6 +107,7 @@ class JadeRepoTest : BaseUnitTest() {
         whenever(context.getString(any())).thenReturn("message")
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(emptyList())
         whenever { hwWalletStore.loadPendingNames() }.thenReturn(emptyMap())
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
         whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(accountExport())
@@ -763,6 +765,7 @@ class JadeRepoTest : BaseUnitTest() {
         jadeService = jadeService,
         jadeTransport = jadeTransport,
         hwWalletStore = hwWalletStore,
+        preActivityMetadataRepo = preActivityMetadataRepo,
         clock = Clock.System,
         ioDispatcher = testDispatcher,
     )
@@ -804,6 +807,20 @@ class JadeRepoTest : BaseUnitTest() {
 
         assertIs<IllegalArgumentException>(result.exceptionOrNull())
         verify(hwWalletStore, never()).saveKnownDevices(any(), anyOrNull(), anyOrNull())
+    }
+
+    @Test
+    fun `a qr export that fails to save is not reported as added`() = test {
+        val xpub = if (Env.network == Network.BITCOIN) "xpubNS" else "tpubNS"
+        whenever { jadeService.parseAccountExport(any()) }.thenReturn(accountExport(xpub = xpub))
+        whenever { hwWalletStore.saveKnownDevices(any(), anyOrNull(), anyOrNull()) }
+            .thenThrow(IllegalStateException("disk full"))
+        val sut = createRepo()
+
+        val result = sut.addQrDevice(byteArrayOf())
+
+        assertIs<HwWalletSaveException>(result.exceptionOrNull())
+        assertTrue(sut.state.value.knownDevices.isEmpty())
     }
 
     private fun accountExport(xpub: String = "zpubNS", accountIndex: UInt = 0u) = JadeAccountExport(

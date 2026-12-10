@@ -17,7 +17,7 @@
       Open the menu (testTag "HeaderMenu"), tap Settings (testTag "DrawerSettings"), tap "Hardware Wallets" (testTag "HardwareWalletsSettings") and tap "Add Hardware Wallet" (testTag "AddHardwareWallet")
     </action>
     <action>
-      Tap "Continue" (testTag "HardwareWalletIntroContinue"), deny the nearby devices permission and tap "No, Cancel" (testTag "DialogCancel"), then tap "Use QR Code" (testTag "HardwareWalletSearchingQr") and verify the QR step (testTag "HardwareWalletQrScreen") asks to scan the Jade's xpub QR code
+      Tap "Continue" (testTag "HardwareWalletIntroContinue"), deny the nearby devices permission and tap "No, Cancel" (testTag "DialogCancel"), then tap "Use QR Code" (testTag "HardwareWalletSearchingQr"), allow the camera permission and verify the QR step (testTag "HardwareWalletQrScreen") asks to scan the Jade's xpub QR code
     </action>
     <action>
       On the Jade choose QR Mode, then QR PIN Unlock, enter its PIN and enter the unlock QR code it shows in the app. Verify the app shows a QR code (testTag "HwQrCode") to scan with the Jade, show it to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HardwareWalletQrUnlockDone")
@@ -32,7 +32,7 @@
       Restart the Jade emulator so the Jade locks again, as after a power cycle
     </action>
     <action>
-      Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade". Verify an animated QR code (testTag "HwQrCode") appears. On the Jade choose QR Mode, then QR PIN Unlock, and enter its PIN; tap "Unlock Jade" (testTag "HwQrUnlock"), enter the unlock QR code the Jade shows, show the app's QR code to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HwQrUnlockDone") and verify the transaction QR code shows again. Scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
+      If the Jade has less than 60 000 sats, send it 100 000 sats from the regtest node to the address shown on Receive and mine a block. Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade". Verify an animated QR code (testTag "HwQrCode") appears. On the Jade choose QR Mode, then QR PIN Unlock, and enter its PIN; tap "Unlock Jade" (testTag "HwQrUnlock"), enter the unlock QR code the Jade shows, show the app's QR code to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HwQrUnlockDone") and verify the transaction QR code shows again. Scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
     </action>
     <action>
       Tap "Scan Signed Transaction" (testTag "HwQrScanSigned"), enter the signed QR code the Jade shows and verify the send completes and appears in the activity list

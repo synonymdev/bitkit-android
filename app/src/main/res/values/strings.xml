@@ -235,6 +235,7 @@
     <string name="hardware__qr_address_text">Scan this address with your Jade. It confirms on its screen that the address belongs to it.</string>
     <string name="hardware__qr_pair_text">On your Jade, open Options, Wallet, Export Xpub, and scan the QR code it shows. If your Jade asks to unlock first, scan its unlock QR code.</string>
     <string name="hardware__qr_progress">Scanned {percent}%</string>
+    <string name="hardware__qr_save_error">Could not save your Jade. Try again.</string>
     <string name="hardware__qr_scan_error">This is not a native segwit Jade account. On your Jade, open Options, Wallet, Export Xpub, and try again.</string>
     <string name="hardware__qr_sign_error">This is not a signed transaction. Scan the QR code your Jade shows after you confirm.</string>
     <string name="hardware__qr_sign_scan_button">Scan Signed Transaction</string>
@@ -245,6 +246,7 @@
     <string name="hardware__qr_unlock_reply_text">Scan this QR code with your Jade to unlock it, then continue.</string>
     <string name="hardware__qr_unlock_scan_text">Scan the unlock QR code your Jade shows.</string>
     <string name="hardware__qr_unlock_text">Scan this QR code with your Jade to unlock it, then show its xpub QR code.</string>
+    <string name="hardware__qr_unlock_wrong_code">This is not your Jade\'s unlock QR code. Scan the QR code your Jade shows after you enter its PIN.</string>
     <string name="hardware__receive_address_error">Could not load the hardware wallet address.</string>
     <string name="hardware__receive_tab_hardware">Hardware</string>
     <string name="hardware__remove_button">Remove %1$s</string>

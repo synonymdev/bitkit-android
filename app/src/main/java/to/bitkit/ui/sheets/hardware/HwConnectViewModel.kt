@@ -30,6 +30,7 @@ import to.bitkit.repositories.HwPassphraseDisabledError
 import to.bitkit.repositories.HwQrSigner
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.HwWalletRepo.Companion.DEVICE_LABEL_MAX_LENGTH
+import to.bitkit.repositories.HwWalletSaveException
 import to.bitkit.repositories.resolveHwWalletName
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.HwErrorPresenter
@@ -122,12 +123,12 @@ class HwConnectViewModel @Inject constructor(
                 hwWalletRepo.addJadeQrDevice(cbor)
                     .onSuccess { onConnected(it.id, it) }
                     .onFailure { error ->
-                        val isOtherNetwork = generateSequence(error) { it.cause }
-                            .any { it is JadeException.NetworkMismatch }
-                        val message = if (isOtherNetwork) {
-                            R.string.hardware__jade_network_mismatch
-                        } else {
-                            R.string.hardware__qr_scan_error
+                        val causes = generateSequence(error) { it.cause }
+                        val message = when {
+                            causes.any { it is JadeException.NetworkMismatch } ->
+                                R.string.hardware__jade_network_mismatch
+                            causes.any { it is HwWalletSaveException } -> R.string.hardware__qr_save_error
+                            else -> R.string.hardware__qr_scan_error
                         }
                         onQrFailed(error, message)
                     }
