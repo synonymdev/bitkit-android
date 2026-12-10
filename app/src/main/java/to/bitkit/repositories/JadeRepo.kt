@@ -48,7 +48,6 @@ import to.bitkit.models.HwNearbyDevice
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.TransportType
-import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isBlePath
 import to.bitkit.models.isReplacedBy
@@ -422,6 +421,7 @@ class JadeRepo @Inject constructor(
                     fallback = id,
                     vendor = HwWalletVendor.BLOCKSTREAM,
                     keptWalletIds = keptWalletIds(),
+                    derive = jadeService::deriveWalletId,
                 )
                 val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
                 val pendingName = pendingNameFor(walletId)
@@ -603,7 +603,7 @@ class JadeRepo @Inject constructor(
     }
 
     fun deriveWalletId(xpubs: Map<String, String>): String? =
-        deriveHardwareWalletId(xpubs, HwWalletVendor.BLOCKSTREAM)?.takeIf { it.isNotBlank() }
+        jadeService.deriveWalletId(xpubs)?.takeIf { it.isNotBlank() }
 
     fun onTransportRestored(transportType: TransportType) = launchTransportReconnect(transportType)
 
@@ -882,11 +882,17 @@ class JadeRepo @Inject constructor(
                 fallback = id,
                 vendor = HwWalletVendor.BLOCKSTREAM,
                 keptWalletIds = keptWalletIds(),
+                derive = jadeService::deriveWalletId,
             )
         // Checked on every wired connect, so a move that failed runs again. Only names are read here, so a reconnect
         // never waits on Core for tag rows; a first add reads them above, to find a derived id's kept tags.
         val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
-        val legacyNameIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = pendingNames.keys)
+        val legacyNameIds = legacyJadeWalletIds(
+            xpubs,
+            walletId = resolvedWalletId,
+            keptWalletIds = pendingNames.keys,
+            derive = jadeService::deriveWalletId,
+        )
         val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
             ?: legacyNameIds.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
         val known = KnownDevice(
@@ -940,7 +946,13 @@ class JadeRepo @Inject constructor(
         val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
             .toSet()
-        val tagsApplied = legacyJadeWalletIds(xpubs, walletId = toWalletId, keptWalletIds = tagged).map {
+        val legacyIds = legacyJadeWalletIds(
+            xpubs,
+            walletId = toWalletId,
+            keptWalletIds = tagged,
+            derive = jadeService::deriveWalletId,
+        )
+        val tagsApplied = legacyIds.map {
             preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = toWalletId).getOrDefault(false)
         }.any { it }
         if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()

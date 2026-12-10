@@ -29,6 +29,8 @@ import com.synonym.bitkitcore.jadeSignPsbt
 import com.synonym.bitkitcore.jadeUnlock
 import com.synonym.bitkitcore.jadeVerifyAddress
 import to.bitkit.async.ServiceQueue
+import to.bitkit.models.HwWalletVendor
+import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -48,6 +50,10 @@ class JadeService @Inject constructor(
         /** Matches the Trezor transport's scan window so one search loop iteration stays predictable. */
         const val SCAN_TIMEOUT_MS = 3_000u
     }
+
+    /** A Jade wallet's id derived from [xpubs] by bitkit-core, or null when it cannot be derived. */
+    fun deriveWalletId(xpubs: Map<String, String>): String? =
+        deriveHardwareWalletId(xpubs, HwWalletVendor.BLOCKSTREAM)
 
     @Volatile
     private var callbackRegistered = false
