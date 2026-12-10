@@ -107,8 +107,8 @@ Under `{network}/wallet{n}/` in the app's files directory:
 
 - `spark-exit.json`: the exit record (version 1), written atomically. Its `recovery` field uses the SDK's JSON shape,
   so the same record works on iOS and with the Breez CLI. An unreadable record is copied aside as
-  `spark-exit.unreadable-<time>.json`, then salvaged to rebuild from chain when it still holds what a rebuild needs;
-  otherwise the record is deleted and only the copy stays.
+  `spark-exit.unreadable-<time>.json`, then salvaged when it still holds enough: a running exit rebuilds from chain, an ended
+  one keeps its phase. Otherwise the record is deleted and only the copy stays.
 - `spark-exit-lost-leaves.json` and `spark-exit-earlier-addresses.json`.
 
 The record is not in any backup category: a restored wallet rebuilds an exit from the `SPARK_EXIT` exit state. The

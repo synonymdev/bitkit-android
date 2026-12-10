@@ -11,8 +11,8 @@ version: 0.1.0
 # Inspect a Spark emergency exit
 
 How the exit works is in `docs/spark-exit.md`. This skill reads what a running or finished exit did. The commands need
-a debug build (`run-as`). Set `<package>` to the build you debug: `to.bitkit.dev` on regtest, `to.bitkit.tnet` on
-testnet, `to.bitkit` on mainnet; `{network}` is `regtest`, `testnet` or `bitcoin`, and `wallet<n>` is the wallet index
+a debug build (`run-as`). Set `<package>` to the build you debug: `to.bitkit.dev` on regtest, `to.bitkit` on mainnet
+(testnet has no Spark); `{network}` is `regtest` or `bitcoin`, and `wallet<n>` is the wallet index
 (`wallet0` for most wallets).
 
 ## 1. The record
@@ -41,8 +41,9 @@ Read in this order:
 - After the end: `leftover` and `leftoverSweep`, the sweep of unused fee funding back to Savings.
 
 Next to it, `spark-exit-lost-leaves.json` and `spark-exit-earlier-addresses.json`. A `spark-exit.unreadable-*.json`
-copy means only that the record could not be decoded. The app then salvaged it to rebuild from chain when it held
-enough (`isRebuiltFromChain` in the new record), or deleted the record and kept only the copy when it did not.
+copy means only that the record could not be decoded. When the copy still held enough, the app salvaged a new record from it: an
+exit that was still running rebuilds from chain (`isRebuiltFromChain` until a rebuilt step confirms), and one that had
+ended keeps its phase. When it held too little, the app deleted the record and kept only the copy.
 
 ## 2. The chain
 
