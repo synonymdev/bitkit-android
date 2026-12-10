@@ -27,6 +27,7 @@ private const val BITCOIN_WITHOUT_ADDRESS = "bitcoin:?"
 private const val REQUIRED_PARAM_PREFIX = "req-"
 private const val BITCOIN_SCHEME = "bitcoin:"
 private const val DEEPLINK_SCHEME = "bitkit://"
+private const val LIGHTNING_SCHEME = "lightning:"
 private val DECODER_WRAPPERS = listOf("lightning:", "lnurl:", "lnurlw:", "lnurlc:", "lnurlp:")
 
 /**
@@ -96,7 +97,30 @@ fun hasRequiredParam(uri: String): Boolean {
 fun isRefusedScan(uri: String): Boolean {
     val request = decoderInput(uri)
     return request.startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true) &&
-        scannedPaymentRequest(request).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true)
+        scannedPaymentRequest(request).startsWith(BITCOIN_WITHOUT_ADDRESS, ignoreCase = true) ||
+        reachesLnurlFallback(uri)
+}
+
+/**
+ * The text bitkit-core's decoder reads the request type from, given [text] as passed to it: it trims, drops one
+ * `lightning:` without trimming again, and while the rest starts with `bitkit://` deletes every `bitkit://` and
+ * starts over.
+ */
+internal fun decoderDispatchInput(text: String): String {
+    var value = text.coreTrim()
+    if (value.startsWith(LIGHTNING_SCHEME, ignoreCase = true)) value = value.substring(LIGHTNING_SCHEME.length)
+    return if (value.startsWith(DEEPLINK_SCHEME)) decoderDispatchInput(value.replace(DEEPLINK_SCHEME, "")) else value
+}
+
+/**
+ * Whether bitkit-core reads [text], as passed to its decoder, as a `bitcoin:` URI only through its LNURL fallback,
+ * which resolves the URI's LNURL over the network and drops its other fields. A space after a wrapper does it, as in
+ * `lightning: bitcoin:…?lightning=lnurl…`.
+ */
+fun reachesLnurlFallback(text: String): Boolean {
+    val input = decoderDispatchInput(text)
+    return !input.startsWith(BITCOIN_SCHEME, ignoreCase = true) &&
+        input.coreTrim().startsWith(BITCOIN_SCHEME, ignoreCase = true)
 }
 
 /** Whether [uri], as the decoder receives it, is a `bitcoin:` URI without an address. */

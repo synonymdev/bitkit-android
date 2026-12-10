@@ -3844,8 +3844,9 @@ class AppViewModel @Inject constructor(
         }
 
         val scanResult = runSuspendCatching {
-            check(!isRefusedScan(input)) { "Refused address-less request" }
-            coreService.decode(input.removeLightningSchemes())
+            val request = input.removeLightningSchemes()
+            check(!isRefusedScan(request)) { "Refused address-less request" }
+            coreService.decode(request)
         }
 
         if (scanResult.isFailure) {

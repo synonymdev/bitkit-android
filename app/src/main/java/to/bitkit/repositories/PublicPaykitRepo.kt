@@ -27,6 +27,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.nfc.isAddresslessRequest
+import to.bitkit.nfc.reachesLnurlFallback
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
@@ -190,8 +191,9 @@ class PublicPaykitRepo @Inject constructor(
             parseEndpoint(methodId, endpointData, network)?.let { endpoint ->
                 // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
                 // address as the request inside it, which the send and allowance paths do not pay, so such a value is
-                // skipped and the contact's other endpoints stay reachable.
-                if (!isAddresslessRequest(endpoint.value)) return endpoint
+                // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL
+                // fallback.
+                if (!isAddresslessRequest(endpoint.value) && !reachesLnurlFallback(endpoint.value)) return endpoint
                 Logger.info("Skipped contact endpoint '$methodId': 'AddresslessUri'", context = "PublicPaykitRepo")
                 return null
             }

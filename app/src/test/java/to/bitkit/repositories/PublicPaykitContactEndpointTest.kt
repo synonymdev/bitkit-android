@@ -63,6 +63,7 @@ class PublicPaykitContactEndpointTest {
         val savings = listOfNotNull(
             parse(MethodId.Bolt11.rawValue, "bitcoin:?lightning=$invoice&amount=0.5"),
             parse(MethodId.Lnurl.rawValue, "lightning:bitcoin:?lightning=lnurl1example"),
+            parse(MethodId.Lnurl.rawValue, "lightning: bitcoin:$address?lightning=lnurl1example"),
             parse(onchain, address),
         )
         assertEquals(listOf(address), savings.map { it.value })
