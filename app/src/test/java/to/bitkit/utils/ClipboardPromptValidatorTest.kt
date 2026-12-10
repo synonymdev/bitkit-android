@@ -30,16 +30,16 @@ class ClipboardPromptValidatorTest {
     @Test
     fun `a request the decoder reads only through its lnurl fallback is not offered or decoded`() = runTest {
         val address = "bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk"
+        var decoded = 0
         for (input in listOf(
             "lightning: bitcoin:$address?lightning=$lnurl",
             "lightning: bitcoin:?bcrt=$address&lightning=$lnurl",
             "lightning: bitcoin:$address?lightning=$lnurl&req-pop=callback",
         )) {
-            val supported = ClipboardPromptValidator.isSupported(input) {
-                fail("A request the decoder reads through its LNURL fallback must not be decoded: $input")
-            }
+            val supported = ClipboardPromptValidator.isSupported(input) { decoded++ }
             assertEquals(false, supported, input)
         }
+        assertEquals(0, decoded, "A request the decoder reads through its LNURL fallback must not be decoded")
     }
 
     @Test
@@ -51,10 +51,9 @@ class ClipboardPromptValidatorTest {
         assertEquals(true, fallback)
         assertEquals(1, decoded)
 
-        val refused = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") {
-            fail("A refused request must not be decoded")
-        }
+        val refused = ClipboardPromptValidator.isSupported("bitcoin:?lightning=$lnurl&lightning=$lnurl") { decoded++ }
         assertEquals(false, refused)
+        assertEquals(1, decoded, "A refused request must not be decoded")
     }
 
     @Test

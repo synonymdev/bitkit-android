@@ -193,8 +193,12 @@ class PublicPaykitRepo @Inject constructor(
                 // address as the request inside it, which the send and allowance paths do not pay, so such a value is
                 // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL
                 // fallback.
-                if (!isAddresslessRequest(endpoint.value) && !reachesLnurlFallback(endpoint.value)) return endpoint
-                Logger.info("Skipped contact endpoint '$methodId': 'AddresslessUri'", context = "PublicPaykitRepo")
+                val skipReason = when {
+                    isAddresslessRequest(endpoint.value) -> "AddresslessUri"
+                    reachesLnurlFallback(endpoint.value) -> "LnurlFallback"
+                    else -> return endpoint
+                }
+                Logger.info("Skipped contact endpoint '$methodId': '$skipReason'", context = "PublicPaykitRepo")
                 return null
             }
             val reason = runCatching {
