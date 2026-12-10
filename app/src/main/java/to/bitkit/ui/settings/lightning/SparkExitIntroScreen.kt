@@ -27,8 +27,6 @@ import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.StatusBarSpacer
-import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
@@ -43,7 +41,7 @@ fun SparkExitIntroScreen(
     SparkExitScreen(
         title = stringResource(R.string.lightning__spark_exit__nav_title),
         onBackClick = onBack,
-        content = {
+        content = { topPadding ->
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -56,8 +54,7 @@ fun SparkExitIntroScreen(
                         .heightIn(min = maxHeight)
                         .padding(horizontal = 16.dp)
                 ) {
-                    StatusBarSpacer()
-                    TopBarSpacer()
+                    VerticalSpacer(topPadding)
                     FillHeight()
                     Image(
                         painter = painterResource(R.drawable.exclamation_mark),

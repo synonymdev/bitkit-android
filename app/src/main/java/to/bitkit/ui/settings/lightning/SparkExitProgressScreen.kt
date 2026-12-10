@@ -37,16 +37,12 @@ import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.StatusBarSpacer
-import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.openNotificationSettings
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
-import to.bitkit.ui.theme.Insets
-import to.bitkit.ui.theme.TopBarHeight
 import to.bitkit.ui.utils.withAccentBoldBright
 
 /** The running exit's steps and countdown, and its result once it ends. */
@@ -106,7 +102,7 @@ private fun Content(
     SparkExitScreen(
         title = stringResource(R.string.lightning__spark_exit__progress_nav_title),
         onBackClick = null,
-        content = {
+        content = { topPadding ->
             PullToRefreshBox(
                 isRefreshing = uiState.isRefreshing,
                 onRefresh = onRefresh,
@@ -117,7 +113,7 @@ private fun Content(
                         isRefreshing = uiState.isRefreshing,
                         state = pullToRefreshState,
                         modifier = Modifier
-                            .padding(top = Insets.Top + TopBarHeight)
+                            .padding(top = topPadding)
                             .align(Alignment.TopCenter)
                     )
                 },
@@ -130,8 +126,7 @@ private fun Content(
                         .verticalScroll(rememberScrollState())
                         .testTag("SparkExitProgress")
                 ) {
-                    StatusBarSpacer()
-                    TopBarSpacer()
+                    VerticalSpacer(topPadding)
                     VerticalSpacer(32.dp)
                     Display(text = progressTitle(record?.phase, uiState.progressFunding).withExitAccent())
                     BodyM(

@@ -22,8 +22,6 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
-import to.bitkit.ui.components.StatusBarSpacer
-import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
@@ -51,15 +49,14 @@ private fun Content(
     SparkExitScreen(
         title = stringResource(R.string.lightning__spark_exit__nav_title),
         onBackClick = onBack,
-        content = {
+        content = { topPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 16.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                StatusBarSpacer()
-                TopBarSpacer()
+                VerticalSpacer(topPadding)
                 VerticalSpacer(32.dp)
                 Display(text = stringResource(R.string.lightning__spark_exit__quote_title).withExitAccent())
                 BodyM(
