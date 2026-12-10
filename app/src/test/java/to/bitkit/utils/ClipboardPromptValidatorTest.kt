@@ -41,4 +41,19 @@ class ClipboardPromptValidatorTest {
         }
         assertEquals(false, refused)
     }
+
+    @Test
+    fun `a lightning address or lnurl behind any-case wrappers is offered without decoding`() = runTest {
+        for (input in listOf(
+            "LIGHTNING:alice@example.com",
+            "Lightning:alice@example.com",
+            "bitkit://LIGHTNING:alice@example.com",
+            "LIGHTNING:bitkit://$lnurl",
+        )) {
+            val supported = ClipboardPromptValidator.isSupported(input) {
+                fail("A remote request must not be resolved before consent: $input")
+            }
+            assertEquals(true, supported, input)
+        }
+    }
 }

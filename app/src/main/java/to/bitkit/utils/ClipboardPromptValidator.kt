@@ -13,13 +13,10 @@ object ClipboardPromptValidator {
 
     suspend fun isSupported(input: String, decode: suspend (String) -> Unit): Boolean {
         if (isRefusedScan(input)) return false
-        // Fetching remote metadata must wait for the user's OK tap.
-        if (resolvesAddresslessLnurl(decoderInput(input))) return true
-        var payload = input.coreTrim().removePrefix("lightning:")
-        while (payload.startsWith("bitkit://")) {
-            payload = payload.replace("bitkit://", "").coreTrim().removePrefix("lightning:")
-        }
-        payload = payload.coreTrim()
+        // The text the decoder reads, after every wrapper it strips in any case. Fetching remote metadata must wait
+        // for the user's OK tap.
+        val payload = decoderInput(input)
+        if (resolvesAddresslessLnurl(payload)) return true
         if (!payload.startsWith("bitcoin:", ignoreCase = true) &&
             (lnurlPattern.containsMatchIn(payload) || lightningAddressPattern.matches(payload))
         ) {
@@ -46,6 +43,4 @@ object ClipboardPromptValidator {
     }
 
     private val SEGWIT_KEYS = setOf("bc", "tb", "bcrt")
-
-    private fun String.coreTrim() = trim { it.isWhitespace() || it == '\u0085' }
 }
