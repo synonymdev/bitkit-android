@@ -354,7 +354,8 @@ class SparkRepoUsdtSpendingTest : BaseUnitTest() {
         whenever { sparkService.listPayments() }.thenReturn(listOf(UsdtSpendingFixtures.payment(id = transferId)))
 
         assertFalse(sut.hasOpenUsdtSend("0xsomeoneelse"))
-        assertIs<UsdtSpendingError.Pending>(sut.sendUsdt(quote).exceptionOrNull())
+        // Refused once, saying the earlier send went out.
+        assertIs<UsdtSpendingError.SentEarlier>(sut.sendUsdt(quote).exceptionOrNull())
         assertNull(cacheData.value.pendingUsdtSpendingSend)
         verify(sparkService, times(1)).send(any(), anyOrNull())
 

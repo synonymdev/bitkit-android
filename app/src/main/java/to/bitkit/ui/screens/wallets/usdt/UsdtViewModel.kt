@@ -594,7 +594,9 @@ class UsdtViewModel @Inject constructor(
                     }
                     // A send that may have gone out stays on Spending, where its retry waits for it to settle.
                     _state.update {
-                        if (error is UsdtSpendingError.Pending) it.failedQuote(error) else it.failedSpendingQuote(error)
+                        val staysOnSpending =
+                            error is UsdtSpendingError.Pending || error is UsdtSpendingError.SentEarlier
+                        if (staysOnSpending) it.failedQuote(error) else it.failedSpendingQuote(error)
                     }
                 }
         } finally {
@@ -669,7 +671,7 @@ class UsdtViewModel @Inject constructor(
         _state.update { it.copy(busy = true, error = null) }
         runSuspendCatching {
             // A payment from Spending whose outcome is unknown may already pay this recipient.
-            if (sparkRepo.hasOpenUsdtSend(quote.recipient)) throw UsdtSpendingError.Pending()
+            sparkRepo.heldUsdtSend(quote.recipient)?.let { throw it }
             val payment = sendPayment
             if (requiresPaymentContext && payment == null) throw PaykitPaymentRequestError.RequestUnavailable
             if (payment != null) payment(quote) else repo.send(quote).getOrThrow()
@@ -851,6 +853,7 @@ private fun UsdtSpendingError.messageResource(): Int = when (this) {
     is UsdtSpendingError.InsufficientFunds -> R.string.usdt__error_balance_spending
     is UsdtSpendingError.QuoteExpired -> R.string.usdt__error_expired
     is UsdtSpendingError.Pending -> R.string.usdt__error_pending
+    is UsdtSpendingError.SentEarlier -> R.string.usdt__error_sent_earlier
     is UsdtSpendingError.RateUnavailable -> R.string.wallet__payment_request_rate_unavailable
 }
 

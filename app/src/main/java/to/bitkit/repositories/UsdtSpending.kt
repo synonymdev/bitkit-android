@@ -166,6 +166,9 @@ sealed class UsdtSpendingError(message: String, cause: Throwable? = null) : AppE
      */
     class Pending(cause: Throwable? = null) :
         UsdtSpendingError("An earlier USDT payment from Spending is still pending", cause)
+
+    /** An earlier send to this recipient, whose outcome the user never saw, went out: this payment is refused once. */
+    class SentEarlier : UsdtSpendingError("An earlier USDT payment from Spending to this address went out")
 }
 
 /** Spark's error as the [UsdtSpendingError] the review shows, or itself. */

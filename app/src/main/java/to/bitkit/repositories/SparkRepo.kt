@@ -1681,7 +1681,7 @@ class SparkRepo @Inject constructor(
             quote.expiresAt?.let { if (it <= nowSecs) throw UsdtSpendingError.QuoteExpired() }
             if (!isSendingUsdt.compareAndSet(false, true)) throw UsdtSpendingError.Pending()
             try {
-                if (isUsdtSendHeld(quote.recipient)) throw UsdtSpendingError.Pending()
+                usdtSendHold(quote.recipient)?.let { throw it }
                 // A caller that left before the journal is written sends nothing.
                 currentCoroutineContext().ensureActive()
                 withContext(NonCancellable) { sendJournaledUsdt(quote) }
@@ -1745,10 +1745,13 @@ class SparkRepo @Inject constructor(
      * Whether a payment from Spending to a USDT address is sending, or sent with an outcome still unknown, settling its
      * journal first. Any other USDT payment waits for it, so an unknown outcome is never paid twice.
      */
-    suspend fun hasOpenUsdtSend(recipient: String): Boolean = withContext(bgDispatcher) {
-        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext true
+    suspend fun hasOpenUsdtSend(recipient: String): Boolean = heldUsdtSend(recipient) != null
+
+    /** Why a payment to [recipient] waits, as in [hasOpenUsdtSend], or null when it can go. */
+    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = withContext(bgDispatcher) {
+        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
         try {
-            isUsdtSendHeld(recipient)
+            usdtSendHold(recipient)
         } finally {
             isSendingUsdt.set(false)
         }
@@ -1758,16 +1761,16 @@ class SparkRepo @Inject constructor(
      * Whether a payment to [recipient] waits: the journaled send's outcome is unknown, or it turned out sent to
      * [recipient] since the last payment, which then waits once so the user sees it before paying again.
      */
-    private suspend fun isUsdtSendHeld(recipient: String): Boolean {
-        if (settleUsdtSendJournal()) return true
+    private suspend fun usdtSendHold(recipient: String): UsdtSpendingError? {
+        if (settleUsdtSendJournal()) return UsdtSpendingError.Pending()
         val key = recipient.lowercase()
-        if (key !in cacheStore.data.first().heldUsdtSendRecipients) return false
+        if (key !in cacheStore.data.first().heldUsdtSendRecipients) return null
         var isHeld = false
         cacheStore.update {
             isHeld = key in it.heldUsdtSendRecipients
             if (isHeld) it.copy(heldUsdtSendRecipients = it.heldUsdtSendRecipients - key) else it
         }
-        return isHeld
+        return if (isHeld) UsdtSpendingError.SentEarlier() else null
     }
 
     /**

@@ -1078,7 +1078,7 @@ class UsdtViewModelTest : BaseUnitTest() {
     @OptIn(ExperimentalCoroutinesApi::class)
     fun `a usdt payment waits while a spending payment's outcome is unknown`() = test {
         val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
-        whenever(sparkRepo.hasOpenUsdtSend(any())).thenReturn(true)
+        whenever(sparkRepo.heldUsdtSend(any())).thenReturn(UsdtSpendingError.Pending())
         viewModel.quote(quote.recipient, "1", quote.destination).join()
 
         viewModel.confirm().join()
