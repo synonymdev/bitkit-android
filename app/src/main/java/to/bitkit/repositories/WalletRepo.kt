@@ -48,6 +48,7 @@ import to.bitkit.models.BalanceState
 import to.bitkit.models.DEFAULT_ADDRESS_TYPE_STRING
 import to.bitkit.models.ReceiveLiquidityDecision
 import to.bitkit.models.WalletScope
+import to.bitkit.models.safe
 import to.bitkit.models.toAccountDerivationPath
 import to.bitkit.models.toBalance
 import to.bitkit.models.toDerivationPath
@@ -1099,7 +1100,8 @@ class WalletRepo @Inject constructor(
             (coreService.decode(state.bolt11) as? Scanner.Lightning)?.invoice
         }.getOrNull() ?: return false
         // The open sheet only checks expiry on refresh, so an invoice close to expiry is replaced now
-        val expiresAtSeconds = (invoice.timestampSeconds + invoice.expirySeconds).toLong()
+        val expiresAtSeconds = (invoice.timestampSeconds.safe() + invoice.expirySeconds.safe())
+            .coerceAtMost(Long.MAX_VALUE.toULong()).toLong()
         val keepsEnoughValidity = expiresAtSeconds - nowTimestamp().epochSecond >=
             KEPT_SPARK_INVOICE_MIN_VALIDITY.inWholeSeconds
         return !invoice.isExpired && keepsEnoughValidity &&

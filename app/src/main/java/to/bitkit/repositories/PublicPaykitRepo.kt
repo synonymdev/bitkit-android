@@ -217,6 +217,7 @@ class PublicPaykitRepo @Inject constructor(
     private val publishMutex = Mutex()
     private val lastAcknowledgedPublication = AtomicReference<EndpointPublication?>(null)
     private val invoiceMutex = Mutex()
+
     /** Set while the published invoice is a cached one whose Spark replacement failed, so publication retries. */
     @Volatile
     private var isSparkReplacementPending = false

@@ -838,6 +838,12 @@ class PublicPaykitRepoTest : BaseUnitTest() {
         assertEquals("lnbc1node", captor.firstValue.first { it.methodId == MethodId.Bolt11 }.value)
         assertEquals("lnbc1node", settingsFlow.value.publicPaykitBolt11)
         assertTrue(settingsFlow.value.publicPaykitCleanupPending, "The Spark replacement is retried")
+
+        stubPublicInvoice(PUBLIC_BOLT11, byteArrayOf(4, 5, 6))
+        sut.syncPublishedEndpoints(publish = true).getOrThrow()
+
+        assertEquals(PUBLIC_BOLT11, settingsFlow.value.publicPaykitBolt11)
+        assertFalse(settingsFlow.value.publicPaykitCleanupPending, "A replacement that succeeds ends the retry")
     }
 
     @Test
