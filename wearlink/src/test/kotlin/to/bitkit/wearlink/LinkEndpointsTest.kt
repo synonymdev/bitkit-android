@@ -238,6 +238,26 @@ class LinkEndpointsTest {
     }
 
     @Test
+    fun `an erase whose caller is cancelled and whose write then fails is unmarked`() = runTest {
+        val harness = paired()
+        val gate = CompletableDeferred<Unit>()
+        harness.network.stateWriteGate = gate
+
+        val removal = launch { runCatching { harness.phoneLink.remove() } }
+        runCurrent()
+        removal.cancel()
+        runCurrent()
+        harness.network.isStateWriteFailing = true
+        gate.complete(Unit)
+        removal.join()
+        runCurrent()
+
+        assertNull(assertNotNull(harness.phoneStore.load()).removal)
+        assertNotNull(harness.watchStore.load())
+        assertEquals(0, harness.erases)
+    }
+
+    @Test
     fun `an erase reaches a watch that was away, after the phone stopped waiting`() = runTest {
         val harness = paired()
         harness.network.isConnected = false

@@ -200,19 +200,18 @@ class PhoneLink(
      * watch. The record stays, marked, until the watch acknowledges or [forget] drops it: an erase is best effort,
      * since a watch that never reconnects never reads it. An erase that could not be stored for the watch is
      * unmarked again and fails, so the phone never waits for a watch that was told nothing. The write runs to its end
-     * even when the caller is cancelled: the Data Layer finishes a write it started anyway, so only its result tells
-     * whether the watch was told.
+     * even when the caller is cancelled, and so does undoing the mark after it fails: the Data Layer finishes a write
+     * it started anyway, so only its result tells whether the watch was told.
      */
     suspend fun remove(): Unit = locked {
         val record = store.load() ?: throw LinkError.NotPaired()
         store.update { if (it?.pairingId == record.pairingId) it.copy(removal = Removal.Erase) else it }
         val erase = encode(ControlDoc(ControlDoc.State.Erase))
-        val published = runSuspendCatching {
-            withContext(NonCancellable) { publish(record, LinkPaths.CONTROL, erase) }
-        }
-        published.onFailure { error ->
-            store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
-            throw error
+        withContext(NonCancellable) {
+            runSuspendCatching { publish(record, LinkPaths.CONTROL, erase) }.onFailure { error ->
+                store.update { if (it?.pairingId == record.pairingId) it.copy(removal = record.removal) else it }
+                throw error
+            }
         }
     }
 
