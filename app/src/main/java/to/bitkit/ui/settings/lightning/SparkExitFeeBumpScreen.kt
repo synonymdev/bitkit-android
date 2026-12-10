@@ -26,8 +26,6 @@ import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.Caption
 import to.bitkit.ui.components.Display
 import to.bitkit.ui.components.PrimaryButton
-import to.bitkit.ui.components.StatusBarSpacer
-import to.bitkit.ui.components.TopBarSpacer
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.screens.wallets.send.FeeItem
 import to.bitkit.ui.theme.AppThemeSurface
@@ -71,15 +69,14 @@ private fun Content(
     SparkExitScreen(
         title = stringResource(R.string.lightning__spark_exit__nav_title),
         onBackClick = onBack,
-        content = {
+        content = { topPadding ->
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
             ) {
                 Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-                    StatusBarSpacer()
-                    TopBarSpacer()
+                    VerticalSpacer(topPadding)
                     VerticalSpacer(32.dp)
                     Display(text = stringResource(R.string.lightning__spark_exit__fee_bump_title).withExitAccent())
                     BodyM(
