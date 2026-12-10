@@ -36,6 +36,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import to.bitkit.androidServices.NdefTagService
+import to.bitkit.env.Env
 import to.bitkit.ext.cameraManager
 import to.bitkit.nfc.CameraNfcStopTracker
 import to.bitkit.nfc.NdefCodec
@@ -283,7 +284,9 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
             val published = NfcTagEmitter.publish(uri)
             token = published
             if (registerTagService(cardEmulation, activity, service)) {
-                if (adapter != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                // For the watch, off on mainnet with the watch's other features until it is tried on devices.
+                val isWanted = adapter != null && Env.isWatchLinkEnabled
+                if (isWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     isPollingStopped = stopPollingWhileOffering(adapter, activity)
                 }
                 return
