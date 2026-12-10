@@ -65,11 +65,12 @@ sealed interface LaunchRequest {
         }
 
         /**
-         * Whether the app's reader takes a tag whose records hold [tagTexts], as the manifest's filter would: its
-         * first record is a link of a scheme the watch pays. Android lowercases that scheme before matching.
+         * Whether the app's reader takes a tag whose first record reads as [firstRecordUri], as the manifest's filter
+         * would: Android's dispatch matches that record as a URI (`NdefRecord.toUri`, null for a Text record or
+         * another kind) of a scheme the watch pays, lowercased.
          */
-        fun isPaymentTag(tagTexts: List<String>): Boolean =
-            tagTexts.firstOrNull()?.substringBefore(':', missingDelimiterValue = "")?.lowercase() in SEND_SCHEMES
+        fun isPaymentTag(firstRecordUri: String?): Boolean =
+            firstRecordUri?.substringBefore(':', missingDelimiterValue = "")?.lowercase() in SEND_SCHEMES
 
         /** The request of a tag read in reader mode, whose records hold [tagTexts], as a dispatched tap would ask. */
         fun fromTag(tagTexts: List<String>): LaunchRequest? =

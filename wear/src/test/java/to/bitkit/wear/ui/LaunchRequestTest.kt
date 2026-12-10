@@ -87,12 +87,13 @@ class LaunchRequestTest {
     }
 
     @Test
-    fun `only a tag whose first record is a payment link is one Home takes, as the manifest's filter`() {
-        assertTrue(LaunchRequest.isPaymentTag(listOf("LIGHTNING:LNBCRT1ABC")))
-        assertTrue(LaunchRequest.isPaymentTag(listOf("bitcoin:?req-foo=1")))
-        assertFalse(LaunchRequest.isPaymentTag(listOf("https://example.com", "lightning:lnbcrt1abc")))
-        assertFalse(LaunchRequest.isPaymentTag(listOf("lnurlw://example.com/withdraw")))
-        assertFalse(LaunchRequest.isPaymentTag(emptyList()))
+    fun `only a tag whose first record is a payment uri is one the app's reader takes, as the manifest's filter`() {
+        assertTrue(LaunchRequest.isPaymentTag("LIGHTNING:LNBCRT1ABC"))
+        assertTrue(LaunchRequest.isPaymentTag("bitcoin:?req-foo=1"))
+        assertFalse(LaunchRequest.isPaymentTag("https://example.com"))
+        assertFalse(LaunchRequest.isPaymentTag("lnurlw://example.com/withdraw"))
+        // A Text record, or a first record of another kind, has no URI: the link in a later record does not count.
+        assertFalse(LaunchRequest.isPaymentTag(null))
     }
 
     @Test

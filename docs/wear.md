@@ -710,12 +710,14 @@ A tap on a tag whose first record is a payment link opens the send flow, also wh
   screen but the receive QR, `NfcReaderEffect` (in `WearNavHost`) holds reader mode, as the phone's scanner does. The
   watch then only looks for tags, with its own card emulation paused, so a phone that touches it cannot read it first,
   and the watch reads the phone's tag whatever wallet app offers it and whether or not that phone keeps polling. A tag
-  whose first record is not a payment link of a scheme the watch pays is ignored (`LaunchRequest.isPaymentTag`), as the
-  manifest's filter would; so is one without NDEF records, such as a bank card. A read goes through
-  `LaunchRequest.fromTag` and `LaunchGate` as a dispatched tap does, with the same repeat filter, and engages
-  `NfcRepeatGuard`, which hands reader mode back to the reader once the tag left the field. The receive QR, the one
-  screen that offers the watch's tag, turns reader mode off; the always-on screen does too. The cost: while Bitkit is
-  in front, a tap no longer reaches another app on the watch, and the watch polls for as long as Bitkit shows.
+  whose first record is not a payment URI of a scheme the watch pays is ignored (`LaunchRequest.isPaymentTag`), as the
+  manifest's filter would: the record is matched as Android's dispatch matches it (`NdefRecord.toUri`), so a Text record
+  holding a link, or a link after a record of another kind, does not count. A tag without NDEF records, such as a bank
+  card, is ignored too. A read goes through `LaunchRequest.fromTag` and `LaunchGate` as a dispatched tap does, with the
+  same repeat filter, and engages `NfcRepeatGuard`, which hands reader mode back to the reader once the tag left the
+  field. The receive QR, the one screen that offers the watch's tag, turns reader mode off; the always-on screen does
+  too. The cost: while Bitkit is in front, a tap no longer reaches another app on the watch, and the watch polls for as
+  long as Bitkit shows.
 - **Reading.** `LaunchRequest` reads the tag as the phone's reader does. When the intent carries the tag's message
   (`EXTRA_NDEF_MESSAGES`), `NdefCodec` decodes its URI, Text and absolute-URI records and takes the one request they
   hold; a tag with several different requests asks for nothing. Without the message, as for an intent sent with

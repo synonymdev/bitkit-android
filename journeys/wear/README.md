@@ -830,6 +830,9 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    - 1m. Reading on another screen: repeat 1j with Bitkit open on the Activity page, then on a payment's detail.
      Expected: the same review opens. On the receive QR instead, the watch reads nothing and the phone, in its Send
      scanner, reads the watch's invoice (case 4).
+   - 1n. Two record layouts, with Bitkit open and again in the background: a tag whose one record is a Text record
+     holding `lightning:<invoice>`, and a tag whose first record is of another kind (a MIME record) followed by a
+     URI record `lightning:<invoice>`. Expected: nothing opens for either, in both states.
 2. **QuickPay on a tap.** With QuickPay on in the phone settings the watch imported and an amount within its limit
    (the private settings wallet, see [Phone settings on VSS](#phone-settings-on-vss)), repeat 1 with a tag of
    another wallet.

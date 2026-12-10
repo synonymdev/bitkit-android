@@ -1,5 +1,6 @@
 package to.bitkit.wear.ui.components
 
+import android.nfc.NdefMessage
 import android.nfc.NfcAdapter
 import android.nfc.Tag
 import android.nfc.tech.Ndef
@@ -52,9 +53,12 @@ fun NfcReaderEffect(
         var isOpen = false
 
         fun callback(readActivation: Int) = NfcAdapter.ReaderCallback { tag ->
-            val texts = readTexts(tag)
+            val message = readMessage(tag)
+            // Android's dispatch matches the first record as a URI, which a Text record never is.
+            val firstUri = message?.records?.firstOrNull()?.toUri()?.toString()
+            val texts = message?.let { NdefCodec.decodeTexts(it.toByteArray()) }
             mainHandler.post {
-                if (texts == null || !LaunchRequest.isPaymentTag(texts)) return@post
+                if (texts == null || !LaunchRequest.isPaymentTag(firstUri)) return@post
                 if (!isOpen || readActivation != activation) return@post
                 // The tag stays in range after the read; hold reader mode so Android does not deliver it again.
                 NfcRepeatGuard.engage(activity, tag)
@@ -108,15 +112,14 @@ fun NfcReaderEffect(
     }
 }
 
-private fun readTexts(tag: Tag): List<String>? {
+private fun readMessage(tag: Tag): NdefMessage? {
     val ndef = Ndef.get(tag) ?: return null
-    val message = runCatching {
+    return runCatching {
         ndef.cachedNdefMessage ?: ndef.use {
             it.connect()
             it.ndefMessage
         }
     }.onFailure {
         Logger.warn("Failed to read NFC tag", it, context = TAG)
-    }.getOrNull() ?: return null
-    return NdefCodec.decodeTexts(message.toByteArray())
+    }.getOrNull()
 }
