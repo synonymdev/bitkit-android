@@ -1,7 +1,8 @@
 <journey name="wear send deeplink bolt11">
   <description>
     A `lightning:` link to a BOLT11 invoice opens the review with the amount; holding the pay button fills the ring
-    around the bezel and pays; the check shows "Sent" and the flow closes by itself after about 2 s. Emulator and
+    around the bezel and pays; the check shows "Sent" under purple confetti and the flow closes by itself after about
+    2 s. Emulator and
     physical watch.
 
     Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats (run receive-paid.xml first),
@@ -9,16 +10,20 @@
     stopped. README › Holding to pay has the hold gesture.
   </description>
   <actions>
-    <action>Run `../bitkit-docker/spark invoice 1000` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>From the bitkit-docker checkout, with `ALICE` set as in README › Hold invoices, run `$ALICE bolt11-receive 1000sat -d Coffee | jq -r .invoice` and note the BOLT11 invoice it prints as &lt;invoice&gt;: its description, "Coffee", is the note activity-list.xml checks</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
     <action>Wait up to 10 s until "WatchSendHold" is listed</action>
+    <action>Verify from a screenshot that the Hold to pay button is purple, not orange</action>
     <action>Verify "WatchSendAmount" reads "1 000"</action>
     <action>Verify "WatchSendAmountSymbol" reads "₿"</action>
+    <action>Run `adb logcat -c`</action>
     <action>Hold "WatchSendHold" for 2 s as in README › Holding to pay</action>
-    <action>Wait up to 15 s until "WatchSendSent" is listed</action>
-    <action>Verify "WatchSendResultAmount" reads "1 000"</action>
+    <action>Run `adb shell 'for i in $(seq 100); do logcat -d -s BitkitWear | grep -q "Showed the success celebration" &amp;&amp; break; sleep 0.1; done; screencap -p /sdcard/sent.png'`, which waits on the watch for the celebration's log line and takes a screenshot as soon as it appears, since the Sent screen closes 2 s after it shows (README › The confetti)</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -oE "Finished send with outcome '[^']*'|Showed the success celebration for '[^']*'"` and verify it prints "Finished send with outcome 'Sent'" and "Showed the success celebration for 'sent'": the send went out and the confetti started</action>
+    <action>Run `adb pull /sdcard/sent.png &amp;&amp; adb shell rm /sdcard/sent.png` and verify from sent.png, the screenshot the step above took, that it shows the purple check, "Sent" and "1 000"</action>
     <action>Wait 4 s</action>
     <action>Verify the Balance page: "WatchHomeBalance" is listed</action>
     <action>Verify "WatchSendSent" is not listed</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -c "Showed the success celebration"` and verify it prints "1": the send celebrated once</action>
   </actions>
 </journey>

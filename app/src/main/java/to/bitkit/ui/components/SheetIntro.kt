@@ -5,15 +5,18 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -25,6 +28,34 @@ import to.bitkit.ui.theme.Colors
 
 /** Width fraction used by intro sheet artwork. */
 const val SHEET_INTRO_IMAGE_WIDTH_FRACTION = 0.8f
+
+/** The size of a one-colour icon that stands in for intro sheet artwork, centred in the artwork's slot. */
+private val SHEET_INTRO_ICON_SIZE = 160.dp
+
+/**
+ * A one-colour [icon] that stands in for intro sheet artwork where none exists, enlarged and centred in the artwork's
+ * slot, in Brand orange, as the intro sheets' accented titles.
+ */
+@Composable
+fun ColumnScope.SheetIntroIcon(
+    @DrawableRes icon: Int,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f)
+    ) {
+        Image(
+            painter = painterResource(icon),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            colorFilter = ColorFilter.tint(Colors.Brand),
+            modifier = modifier.size(SHEET_INTRO_ICON_SIZE)
+        )
+    }
+}
 
 @Composable
 fun SheetIntro(
@@ -42,6 +73,7 @@ fun SheetIntro(
     testTag: String = "SheetIntro",
     cancelTestTag: String = "${testTag}Cancel",
     continueTestTag: String = "${testTag}Continue",
+    isImageIcon: Boolean = false,
 ) {
     Column(
         modifier = modifier
@@ -55,21 +87,25 @@ fun SheetIntro(
         Column(
             modifier = Modifier.padding(horizontal = 32.dp),
         ) {
-            Box(
-                contentAlignment = Alignment.BottomCenter,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            ) {
-                Image(
-                    painter = painterResource(image),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
+            if (isImageIcon) {
+                SheetIntroIcon(icon = image, modifier = Modifier.testTag("${testTag}Image"))
+            } else {
+                Box(
+                    contentAlignment = Alignment.BottomCenter,
                     modifier = Modifier
-                        .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
-                        .heightIn(max = 320.dp)
-                        .testTag("${testTag}Image")
-                )
+                        .fillMaxWidth()
+                        .weight(1f)
+                ) {
+                    Image(
+                        painter = painterResource(image),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .fillMaxWidth(SHEET_INTRO_IMAGE_WIDTH_FRACTION)
+                            .heightIn(max = 320.dp)
+                            .testTag("${testTag}Image")
+                    )
+                }
             }
 
             VerticalSpacer(32.dp)

@@ -1,19 +1,26 @@
 <journey name="wear pair unpair from phone">
   <description>
-    Unpair on the phone asks first, then ends the pairing on both devices. The watch keeps its wallet. Two emulators
-    over the debug socket.
+    Unpair on the phone asks first, then ends the pairing on both devices and deletes the wallet from the watch: the
+    watch shows Wallet removed, then onboarding, and its encrypted seed is gone. The paired watch has one button,
+    Unpair, and no separate erase. With the watch app open; an unpair that reaches a closed app or a locked watch
+    needs the Data Layer (manual test 5 in journeys/wear/README.md › Manual tests for pairing). Two emulators over
+    the debug socket.
 
-    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired. Phone: on Home. Watch:
-    on the Settings page, which lists "WatchSettingsPaired".
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket, paired. Watch: on the Balance
+    page. Phone: on Home. The journey leaves no wallet on the watch.
   </description>
   <actions>
-    <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
-    <action>Tap Unpair (tag "PairedWatchUnpair")</action>
-    <action>Tap Cancel in the dialog (tag "DialogCancel") and verify "PairedWatchName" is still listed</action>
-    <action>Tap Unpair (tag "PairedWatchUnpair") again, then Unpair in the dialog (tag "DialogConfirm")</action>
-    <action>Wait up to 10 s until the phone lists "PairedWatchPair" and no "PairedWatchName"</action>
-    <action>Verify the watch lists "WatchSettingsAbout" and no "WatchSettingsPaired"</action>
-    <action>On the watch, swipe right three times and verify "WatchHomeBalance" is listed: the wallet is still there</action>
     <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists one file</action>
+    <action>On the phone, open Settings and tap Watch (tag "PairedWatchSettings")</action>
+    <action>Verify "PairedWatchUnpair" is listed and neither "PairedWatchErase" nor "PairedWatchClose" is</action>
+    <action>Verify from a screenshot that the sheet shows a large orange watch icon above Unpair, not a shield, with the secure hardware line "PairedWatchKeyLevel" still listed</action>
+    <action>Tap Unpair (tag "PairedWatchUnpair")</action>
+    <action>Tap Cancel in the dialog (tag "DialogCancel") and verify "PairedWatchName" is still listed and the watch still lists "WatchHomeBalance"</action>
+    <action>Tap Unpair (tag "PairedWatchUnpair") again, verify the dialog says the watch will delete its wallet and that a watch that never reconnects keeps it, then tap Unpair in the dialog (tag "DialogConfirm")</action>
+    <action>Wait up to 15 s until the watch lists "WalletRemovedTitle"</action>
+    <action>Verify the phone lists "PairedWatchPair" and no "PairedWatchName"</action>
+    <action>On the watch, tap OK (tag "WalletRemovedConfirm") and verify "WatchOnboardingRestore" is listed</action>
+    <action>Run `adb -s $WATCH shell run-as to.bitkit.dev ls no_backup/seed` and verify it lists no seed file</action>
+    <action>Restart the watch app (README › Restart) and verify "WatchOnboardingRestore" is listed again</action>
   </actions>
 </journey>

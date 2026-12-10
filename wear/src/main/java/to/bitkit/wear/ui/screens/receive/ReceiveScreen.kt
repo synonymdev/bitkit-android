@@ -17,6 +17,7 @@ import to.bitkit.wear.R
 import to.bitkit.wear.ui.components.CenteredScreen
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.components.WearPreviewDevices
+import to.bitkit.wear.ui.theme.SpendingTheme
 
 /** The size of the receive button: the page's one large control. */
 private val BUTTON_SIZE = 88.dp
@@ -24,12 +25,12 @@ private val BUTTON_SIZE = 88.dp
 /** The size of the QR icon inside the button. */
 private val ICON_SIZE = 44.dp
 
-/** The receive page of the home pager: one large round button that opens the receive QR. */
+/** The receive page of the home pager: one large round button that opens the receive QR, in the spending purple. */
 @Composable
 fun ReceiveScreen(
     onQrClick: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+) = SpendingTheme {
     CenteredScreen(modifier = modifier) {
         FilledIconButton(
             onClick = onQrClick,
