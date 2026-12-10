@@ -619,7 +619,8 @@ rather than shared through a module. Bluetooth ("nearby") is not on the watch.
 | `nfc/NfcTagEmitter.kt` | `nfc/NfcTagEmitter.kt` | copy, with `revoke` added (see Receive by tap › Stopping) |
 | `nfc/NfcPaymentUri.kt` | `nfc/NfcPaymentUri.kt` | copy |
 | `nfc/NdefTagService.kt` | `androidServices/NdefTagService.kt` | the same service |
-| `nfc/NfcRepeatGuard.kt` | `nfc/NfcRepeatGuard.kt` | copy, without the hand-over to a scanner screen |
+| `nfc/NfcRepeatGuard.kt` | `nfc/NfcRepeatGuard.kt` | copy, handing reader mode back to the app's reader |
+| `ui/components/NfcReaderEffect.kt` | `NfcReaderEffect` in `ui/shared/effects/NfcEffects.kt` | the same steps, the app's reader |
 | `nfc/NfcTagOffer.kt`, `nfc/CardEmulationTagRoute.kt`, `ui/components/NfcTagEffect.kt` | `NfcEmitterEffect` in `ui/shared/effects/NfcEffects.kt` | the same steps, split so the offer is tested without a screen |
 | `nfc/NfcTapFilter.kt` | the repeat window of `nfc/NfcReadDispatcher.kt` | adapted, see One tap, one request |
 | `res/xml/ndef_tag_service.xml` | `res/xml/ndef_tag_service.xml` | the same |
@@ -693,21 +694,28 @@ Receive is, so the phone's Send by NFC and any wallet or terminal that reads Bit
 
 A tap on a tag whose first record is a payment link opens the send flow, also while Bitkit is not in front.
 
-- **Dispatch: the manifest, as on the phone.** `MainActivity` has an `NDEF_DISCOVERED` intent filter for the
-  schemes the watch pays: `bitcoin`, `lightning`, `lnurl`, `lnurlp` and `spark`. The filter also lists `BITCOIN`
-  and `LIGHTNING`, which no tag reaches: Android lowercases a record's scheme before it matches, so they only
-  match an intent another app or `adb` sends. Android's tag dispatch starts the activity for such a tag whatever
-  app is in front, with the screen on and the watch unlocked. It does so from an activity of its own and without
-  `FLAG_ACTIVITY_NEW_TASK` (AOSP's `NfcRootActivity`), so a `singleTop` activity would be created anew for every
-  tap, next to or in place of the running one. `MainActivity` is therefore `singleTask`, as on the phone: the tap
-  reaches the one running activity in `onNewIntent`. This is read from AOSP and from the phone's manifest and was
-  not tried on a watch; what must hold either way does not depend on it (see One tap, one request). Foreground
-  dispatch and reader mode were considered and left out. The phone turns reader mode on only on its scanner
-  screens, and the watch has none. Reader mode switches the watch's own card emulation off while it is on, so the
-  receive QR does not offer its tag while the repeat guard holds it. And neither works while the app is in the
-  background, which is the case asked for.
-  The cost: while Bitkit is in front, another app that registered the same scheme leads to Android's chooser, as it
-  does in the background.
+- **Dispatch: the manifest, as on the phone.** `MainActivity` has an `NDEF_DISCOVERED` intent filter for the schemes the
+  watch pays: `bitcoin`, `lightning`, `lnurl`, `lnurlp` and `spark`. The filter also lists `BITCOIN` and `LIGHTNING`,
+  which no tag reaches: Android lowercases a record's scheme before it matches, so they only match an intent another app
+  or `adb` sends. Android's tag dispatch starts the activity for such a tag whatever app is in front, with the screen on
+  and the watch unlocked. It does so from an activity of its own and without `FLAG_ACTIVITY_NEW_TASK` (AOSP's
+  `NfcRootActivity`), so a `singleTop` activity would be created anew for every tap, next to or in place of the running
+  one. `MainActivity` is therefore `singleTask`, as on the phone: the tap reaches the one running activity in
+  `onNewIntent`. This is read from AOSP and from the phone's manifest and was not tried on a watch; what must hold
+  either way does not depend on it (see One tap, one request). In the background this is the only way in, and it needs
+  the phone to stop polling while it offers its tag: two devices that touch both poll by default, and a phone that keeps
+  polling reads the watch, which then never reads the phone. Bitkit's phone stops polling on Android 15 and later (see
+  [nearby-payments.md](nearby-payments.md)); a phone below 15, or another wallet app, does not.
+- **Reading in the app: reader mode.** Paying comes first. While Bitkit is in front and the watch is awake, on every
+  screen but the receive QR, `NfcReaderEffect` (in `WearNavHost`) holds reader mode, as the phone's scanner does. The
+  watch then only looks for tags, with its own card emulation paused, so a phone that touches it cannot read it first,
+  and the watch reads the phone's tag whatever wallet app offers it and whether or not that phone keeps polling. A tag
+  whose first record is not a payment link of a scheme the watch pays is ignored (`LaunchRequest.isPaymentTag`), as the
+  manifest's filter would; so is one without NDEF records, such as a bank card. A read goes through
+  `LaunchRequest.fromTag` and `LaunchGate` as a dispatched tap does, with the same repeat filter, and engages
+  `NfcRepeatGuard`, which hands reader mode back to the reader once the tag left the field. The receive QR, the one
+  screen that offers the watch's tag, turns reader mode off; the always-on screen does too. The cost: while Bitkit is
+  in front, a tap no longer reaches another app on the watch, and the watch polls for as long as Bitkit shows.
 - **Reading.** `LaunchRequest` reads the tag as the phone's reader does. When the intent carries the tag's message
   (`EXTRA_NDEF_MESSAGES`), `NdefCodec` decodes its URI, Text and absolute-URI records and takes the one request they
   hold; a tag with several different requests asks for nothing. Without the message, as for an intent sent with
@@ -717,7 +725,8 @@ A tap on a tag whose first record is a payment link opens the send flow, also wh
   on one line, "Not supported" (`WatchTagRefused`), with the reject haptic and OK (`WatchSendClose`), as the send
   flow's refusals: Android already brought Bitkit to the front for it. Without a wallet or during the restore it
   opens nothing. `lnurlw:` and `lnurlc:` tags are not taken: the filter does not match them, so Android does not
-  start Bitkit for one.
+  start Bitkit for one, and the app's reader ignores them as it ignores every tag whose first record is not a payment
+  link (`LaunchRequest.isPaymentTag`).
 - **The send flow.** The request opens the same flow as a link: it waits for the wallet, runs the self-send guard,
   prices the send and ends on Review with the hold to pay. The offline refusal, the QuickPay rules and "the wearer
   has to be there" apply unchanged; the tap is the arrival from which QuickPay's 30 s count, so a tap on an
@@ -732,9 +741,10 @@ A tap on a tag whose first record is a payment link opens the send flow, also wh
   guard).
 - **One tap, one request.** Android dispatches every activation of a tag again, and a phone emulating a tag
   activates again whenever the field drops. Two things keep one tap from opening the flow twice. `NfcRepeatGuard`,
-  the phone's, holds reader mode from the next resume until the tag left the field. `NfcTapFilter` drops a request
-  equal to the last one until 3 s passed without it, so it also holds where reader mode does not. The filter and
-  the send state are one each for the process (`LaunchGate`), not fields of the activity, so they hold whichever
+  the phone's, holds reader mode from the next resume, or from the app's read, until the tag left the field, and then
+  hands it back to the app's reader while Bitkit is in front; the reader waits for it meanwhile. `NfcTapFilter` drops a
+  request equal to the last one until 3 s passed without it, so it also holds where reader mode does not. The filter
+  and the send state are one each for the process (`LaunchGate`), not fields of the activity, so they hold whichever
   activity instance Android hands a tap to. A refused tag is filtered by its first record, so its refusal shows
   once. Should a repeat get through, the flow opens again and Spark's idempotency key pays the invoice once (see
   Paying once).
@@ -743,7 +753,7 @@ A tap on a tag whose first record is a payment link opens the send flow, also wh
 
 ### Manifest
 
-- `android.permission.NFC`, for reader mode in the repeat guard and for registering the tag.
+- `android.permission.NFC`, for reader mode in the app's reader and the repeat guard, and for registering the tag.
 - `android.hardware.nfc` stays required (see Module overview).
 - `android.hardware.nfc.hce` is `required="false"`, as on the phone. Requiring it would have Play hide the app from
   a watch with NFC and without host card emulation, which could still pay by tap, the app's purpose; the receive
@@ -763,10 +773,10 @@ The emulators have no NFC adapter, so no tag is read or offered there and the hi
 - **Unit tests.** The tag's bytes and the read sequence (`Type4TagEmulatorTest`, `NdefCodecTest`,
   `NfcTagOfferTest`), the offer's lifecycle (`NfcTagEffectTest`, `ReceiveTagTest`, `ReceiveViewModelTest`), the
   hint's place and the disabled hint's touch area on the 227dp and 192dp screens (`ReceiveQrContentTest`), the
-  reading of a tag and the repeat filter (`LaunchRequestTest`, `NfcTapFilterTest`), what a tap or a link may open,
-  also during a send (`LaunchGateTest`, `SendMonitorTest`), the wall clock, the revoke and the check of Spark's
-  list (`ReceiveViewModelTest`, `NfcTagEmitterTest`), the tap's send flow with QuickPay and the own tag
-  (`SendViewModelTest`, `PaymentsRepoTest`).
+  reading of a tag, which tags the app's reader takes, and the repeat filter (`LaunchRequestTest`, `NfcTapFilterTest`),
+  what a tap or a link may open, also during a send (`LaunchGateTest`, `SendMonitorTest`), the wall clock, the
+  revoke and the check of Spark's list (`ReceiveViewModelTest`, `NfcTagEmitterTest`), the tap's send flow with
+  QuickPay and the own tag (`SendViewModelTest`, `PaymentsRepoTest`).
 - **Previews.** `ReceiveQrScreen`'s `PreviewNfc` and `PreviewNfcOff`, `SendScreen`'s `PreviewTagRefused`
   (`TagRefusedTest` checks its line and its close).
 - **Physical watch.** The manual tests in [journeys/wear/README.md](../journeys/wear/README.md#nfc). Not run yet:
@@ -778,7 +788,7 @@ The emulators have no NFC adapter, so no tag is read or offered there and the hi
   phone; manual tests 1e to 1h check it on a watch.
 - **Does the watch read tags at all?** Wear OS watches ship NFC for card emulation; whether a given watch polls for
   tags and dispatches `NDEF_DISCOVERED` with the screen on is the vendor's choice and was not tried. On a watch that
-  does not, Pay by tap needs reader mode on a screen of the app, which reads only while Bitkit is in front.
+  does not, Pay by tap works only from the app's reader, while Bitkit is in front.
 - **`requireDeviceUnlock` on a watch.** A watch counts as unlocked while it stays on the wrist. Whether the NFC
   stack of a watch without a screen lock, or one just put on, serves the tag was not tried.
 - **Observe mode and the wallet app.** Whether a watch's default wallet app answers a reader before the preferred

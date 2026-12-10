@@ -18,8 +18,11 @@ import androidx.navigation.navArgument
 import androidx.navigation.navigation
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
+import androidx.wear.compose.navigation.currentBackStackEntryAsState
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import to.bitkit.wear.ext.navigateTo
+import to.bitkit.wear.ui.components.NfcReaderEffect
+import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.activity.ActivityDetailScreen
 import to.bitkit.wear.ui.screens.activity.ActivityViewModel
 import to.bitkit.wear.ui.screens.home.HomeScreen
@@ -46,6 +49,7 @@ fun WearNavHost(
     onLaunchRequestHandle: () -> Unit,
     modifier: Modifier = Modifier,
     isSendUnderWay: () -> Boolean = { false },
+    onTagRead: (tagTexts: List<String>) -> Unit = {},
 ) {
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
@@ -69,6 +73,10 @@ fun WearNavHost(
         }
         navController.showLaunchRequest(request)
     }
+    // Paying comes first: every screen reads a tapped payment tag (see NfcReaderEffect), except the receive QR, which
+    // offers the watch's own tag that reader mode would pause. The always-on screen does not read.
+    val route = navController.currentBackStackEntryAsState().value?.destination?.route
+    NfcReaderEffect(onRead = onTagRead, enabled = route != null && route != Routes.RECEIVE_QR && !isAmbient())
     SwipeDismissableNavHost(
         navController = navController,
         startDestination = startRoute,

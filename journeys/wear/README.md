@@ -788,9 +788,9 @@ the phone app on **another** wallet: the two apps do not know each other's invoi
 same wallet the phone's invoice would be the watch's own. Debug builds log the tag's offer under `BitkitWear`
 (`Started the NFC tag`, `Stopped the NFC tag`).
 
-1. **Tap pays from the background.** On the phone open Receive with an amount of 1 000 sats, so that it offers its
-   NFC tag. On the watch leave Bitkit (press the crown) and keep the screen on. Hold the watch to the back of the
-   phone.
+1. **Tap pays from the background.** On a phone on Android 15 or later, open Receive with an amount of 1 000 sats,
+   so that it offers its NFC tag and stops polling for tags (below 15 it keeps polling and reads the watch first).
+   On the watch leave Bitkit (press the crown) and keep the screen on. Hold the watch to the back of the phone.
    - Expected: Bitkit opens on the watch on the review with "1 000" and the hold to pay; nothing is paid before the
      hold. Holding pays, and the phone shows the payment as received.
    - 1a. Keep the watch on the phone for 10 s after the review shows: the review stays, and no second review or
@@ -820,6 +820,16 @@ same wallet the phone's invoice would be the watch's own. Debug builds log the t
    - 1i. A tag the watch refuses: write `bitcoin:<address>?req-foo=1` as one URI record to a tag and tap it.
      Expected: "Not supported" with OK (`WatchTagRefused`), once, however long the watch stays on the tag; OK
      returns to Home.
+   - 1j. Another wallet's tag, read in the app: on the phone open the Receive of another wallet app that offers an NFC
+     tag (Wallet of Satoshi, or Bitkit on a phone below Android 15), with Bitkit open on the watch's Balance page.
+     Expected: the same review opens.
+   - 1k. The same with Bitkit in the background on the watch. Expected: nothing opens, as that phone keeps polling
+     and reads the watch; open Bitkit and tap again, as in 1j.
+   - 1l. A tag that is no payment link, read in the app: with Bitkit on the Balance page, tap a tag holding a website
+     link. Expected: nothing opens and no "Not supported" shows.
+   - 1m. Reading on another screen: repeat 1j with Bitkit open on the Activity page, then on a payment's detail.
+     Expected: the same review opens. On the receive QR instead, the watch reads nothing and the phone, in its Send
+     scanner, reads the watch's invoice (case 4).
 2. **QuickPay on a tap.** With QuickPay on in the phone settings the watch imported and an amount within its limit
    (the private settings wallet, see [Phone settings on VSS](#phone-settings-on-vss)), repeat 1 with a tag of
    another wallet.

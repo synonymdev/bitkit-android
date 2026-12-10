@@ -6,7 +6,9 @@ import org.junit.Test
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentUri
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LaunchRequestTest {
     @Test
@@ -74,6 +76,23 @@ class LaunchRequestTest {
         val request = fromTag(data = "lightning:lnbcrt1other", texts = NdefCodec.decodeTexts(message))
 
         assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), request)
+    }
+
+    @Test
+    fun `a tag Home reads asks for the send a tapped tag asks for, or nothing`() {
+        val message = NdefCodec.encodeUriMessage("lightning:lnbcrt1abc")
+
+        assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), LaunchRequest.fromTag(NdefCodec.decodeTexts(message)))
+        assertNull(LaunchRequest.fromTag(listOf("https://example.com")))
+    }
+
+    @Test
+    fun `only a tag whose first record is a payment link is one Home takes, as the manifest's filter`() {
+        assertTrue(LaunchRequest.isPaymentTag(listOf("LIGHTNING:LNBCRT1ABC")))
+        assertTrue(LaunchRequest.isPaymentTag(listOf("bitcoin:?req-foo=1")))
+        assertFalse(LaunchRequest.isPaymentTag(listOf("https://example.com", "lightning:lnbcrt1abc")))
+        assertFalse(LaunchRequest.isPaymentTag(listOf("lnurlw://example.com/withdraw")))
+        assertFalse(LaunchRequest.isPaymentTag(emptyList()))
     }
 
     @Test

@@ -64,6 +64,17 @@ sealed interface LaunchRequest {
             return text?.takeIf { it.isNotBlank() }?.let(::nfcPaymentRequest)
         }
 
+        /**
+         * Whether the app's reader takes a tag whose records hold [tagTexts], as the manifest's filter would: its
+         * first record is a link of a scheme the watch pays. Android lowercases that scheme before matching.
+         */
+        fun isPaymentTag(tagTexts: List<String>): Boolean =
+            tagTexts.firstOrNull()?.substringBefore(':', missingDelimiterValue = "")?.lowercase() in SEND_SCHEMES
+
+        /** The request of a tag read in reader mode, whose records hold [tagTexts], as a dispatched tap would ask. */
+        fun fromTag(tagTexts: List<String>): LaunchRequest? =
+            from(NfcAdapter.ACTION_NDEF_DISCOVERED, data = null, open = null, tagTexts = tagTexts)
+
         fun from(intent: Intent?): LaunchRequest? =
             intent?.let { from(it.action, it.dataString, it.getStringExtra(EXTRA_OPEN), it.tagTexts()) }
 
