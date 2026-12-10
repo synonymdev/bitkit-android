@@ -60,6 +60,7 @@ class JadeRepoTest : BaseUnitTest() {
     private val jadeTransport = mock<JadeTransport>()
     private val hwWalletStore = mock<HwWalletStore>()
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
+    private val activityRepo = mock<ActivityRepo>()
     private val externalDisconnect = MutableSharedFlow<String>(extraBufferCapacity = 1)
     private val transportRestored = MutableSharedFlow<TransportType>(extraBufferCapacity = 1)
 
@@ -766,6 +767,7 @@ class JadeRepoTest : BaseUnitTest() {
         jadeTransport = jadeTransport,
         hwWalletStore = hwWalletStore,
         preActivityMetadataRepo = preActivityMetadataRepo,
+        activityRepo = { activityRepo },
         clock = Clock.System,
         ioDispatcher = testDispatcher,
     )

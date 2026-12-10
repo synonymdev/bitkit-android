@@ -63,6 +63,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.HwErrorPresenter
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
@@ -86,6 +87,7 @@ class JadeRepo @Inject constructor(
     private val jadeTransport: JadeTransport,
     private val hwWalletStore: HwWalletStore,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
+    private val activityRepo: Provider<ActivityRepo>,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -874,18 +876,19 @@ class JadeRepo @Inject constructor(
         val xpubs = previous?.xpubs.orEmpty() + fetchedXpubs
         val identityKey = walletKey(xpubs, id)
         val named = previous ?: knownDevices.firstOrNull { it.walletKey == identityKey }
-        val keptWalletIds = keptWalletIds()
         val resolvedWalletId = previous?.walletId?.takeIf { it.isNotBlank() }
             ?: knownDevices.findHardwareWalletId(
                 xpubs,
                 fallback = id,
                 vendor = HwWalletVendor.BLOCKSTREAM,
-                keptWalletIds = keptWalletIds,
+                keptWalletIds = keptWalletIds(),
             )
-        // Checked on every wired connect, so a move that failed runs again.
-        val legacyWalletIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
-        val legacyNames = legacyWalletIds.associateWith { pendingNameFor(it) }
-        val pendingName = pendingNameFor(resolvedWalletId) ?: legacyNames.values.firstNotNullOfOrNull { it }
+        // Checked on every wired connect, so a move that failed runs again. Only names are read here: tag rows
+        // live in Core, which the connect path must not wait on.
+        val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
+        val legacyNameIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = pendingNames.keys)
+        val pendingName = pendingNameFor(resolvedWalletId)
+            ?: legacyNameIds.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
         val known = KnownDevice(
             id = id,
             name = device.name,
@@ -914,16 +917,10 @@ class JadeRepo @Inject constructor(
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
         // Only once the entry carrying the adopted name is stored: until then the kept copy is the only one.
-        if (saved && legacyWalletIds.isNotEmpty()) {
-            legacyWalletIds.filter { legacyNames[it] != null }.forEach {
-                runSuspendCatching { hwWalletStore.setPendingName(it, name = null) }
-            }
+        if (saved) {
+            legacyNameIds.forEach { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) } }
             // Off the connect path, which must not wait on Core or outlive a disconnect.
-            scope.launch {
-                legacyWalletIds.forEach {
-                    preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = resolvedWalletId)
-                }
-            }
+            scope.launch { moveLegacyTags(xpubs, toWalletId = resolvedWalletId) }
         }
         known
     }
@@ -938,6 +935,17 @@ class JadeRepo @Inject constructor(
             _state.update { it.copy(knownDevices = updated.toImmutableList()) }
             refreshed
         }
+
+    /** Moves tags an older version kept under a Jade's all-accounts ids onto its wallet [toWalletId]. */
+    private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String) {
+        val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
+            .map { it.walletId }
+            .toSet()
+        val tagsApplied = legacyJadeWalletIds(xpubs, walletId = toWalletId, keptWalletIds = tagged).map {
+            preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = toWalletId).getOrDefault(false)
+        }.any { it }
+        if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
+    }
 
     /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
     private suspend fun keptWalletIds(): Set<String> {

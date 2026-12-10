@@ -160,11 +160,16 @@ class PreActivityMetadataRepo @Inject constructor(
         }
     }
 
-    /** Moves a wallet's tag metadata to another wallet id, such as data kept under a wallet's older id. */
-    suspend fun moveWalletMetadata(fromWalletId: String, toWalletId: String): Result<Unit> =
+    /**
+     * Moves a wallet's tag metadata to another wallet id, such as data kept under a wallet's older id. Returns whether
+     * tags went onto activities, which the activity list then has to show.
+     */
+    suspend fun moveWalletMetadata(fromWalletId: String, toWalletId: String): Result<Boolean> =
         withContext(ioDispatcher) {
             runSuspendCatching {
-                if (coreService.activity.movePreActivityMetadata(fromWalletId, toWalletId)) notifyChanged()
+                val moved = coreService.activity.movePreActivityMetadata(fromWalletId, toWalletId)
+                if (moved.rowsChanged) notifyChanged()
+                moved.tagsApplied
             }.onFailure { e ->
                 Logger.error("moveWalletMetadata error", e, context = TAG)
             }
