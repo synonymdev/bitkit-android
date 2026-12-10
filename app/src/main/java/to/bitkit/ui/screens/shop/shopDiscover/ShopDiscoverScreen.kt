@@ -153,7 +153,7 @@ private fun OverviewTabContent(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWide = maxWidth >= WIDE_LAYOUT_MIN_WIDTH
         val columns = if (isWide) WIDE_COLUMNS else PHONE_COLUMNS
-        // Wide screens stretch the cards to fill the width and the height, so every row fits on screen.
+        // Wide screens stretch the cards to fill the width and, down to a minimum card size, the height.
         val cardAspectRatio = if (isWide) {
             val rows = (cards.size + columns - 1) / columns
             val cardWidth = (maxWidth - CARD_SPACING * (columns + 1)) / columns
