@@ -856,7 +856,7 @@ class ActivityService(
     /**
      * Moves every pre-activity metadata row of [fromWalletId] onto [toWalletId] in one Core-queue step. A payment the
      * target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
-     * holds for the same payment, or for the same receive address, which Core keeps one row for, gets them added.
+     * holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
      * Returns whether any row moved.
      */
     suspend fun movePreActivityMetadata(fromWalletId: String, toWalletId: String): Boolean =
@@ -866,7 +866,6 @@ class ActivityService(
             if (fromWalletId == toWalletId || moving.isEmpty()) return@background false
             val target = all.filter { it.walletId == toWalletId }
             val byPaymentId = target.associateBy { it.paymentId }
-            val byAddress = target.filter { it.isReceive && !it.address.isNullOrEmpty() }.associateBy { it.address }
             val rows = mutableMapOf<String, PreActivityMetadata>()
             for (row in moving) {
                 val activityId = listOfNotNull(row.paymentId, row.paymentHash)
@@ -878,11 +877,7 @@ class ActivityService(
                     if (added.isNotEmpty()) addTags(walletId = toWalletId, activityId = activityId, tags = added)
                     continue
                 }
-                val own = byPaymentId[row.paymentId]
-                    ?: byAddress[row.address].takeIf { row.isReceive && !row.address.isNullOrEmpty() }
-                val base = own?.let { rows[it.paymentId] ?: it }
-                    ?: rows[row.paymentId]
-                    ?: row.copy(walletId = toWalletId)
+                val base = rows[row.paymentId] ?: byPaymentId[row.paymentId] ?: row.copy(walletId = toWalletId)
                 rows[base.paymentId] = base.copy(tags = (base.tags + row.tags).distinct())
             }
             if (rows.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(rows.values.toList())

@@ -882,12 +882,8 @@ class JadeRepo @Inject constructor(
                 vendor = HwWalletVendor.BLOCKSTREAM,
                 keptWalletIds = keptWalletIds,
             )
-        // Checked on a Jade's first wired add, the first connect that reads every account; a reconnect has its entry.
-        val legacyWalletIds = if (previous == null) {
-            legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
-        } else {
-            emptyList()
-        }
+        // Checked on every wired connect, so a move that failed runs again.
+        val legacyWalletIds = legacyJadeWalletIds(xpubs, walletId = resolvedWalletId, keptWalletIds = keptWalletIds)
         val legacyNames = legacyWalletIds.associateWith { pendingNameFor(it) }
         val pendingName = pendingNameFor(resolvedWalletId) ?: legacyNames.values.firstNotNullOfOrNull { it }
         val known = KnownDevice(
