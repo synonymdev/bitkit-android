@@ -38,6 +38,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -191,6 +192,11 @@ private val recipientRoutes = setOf(
 internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipientRoutes
 
 internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
+
+/** Suspends until the entry [entryId] leaves the back stack, the moment a pop commits. */
+internal suspend fun NavController.awaitPopped(entryId: String) {
+    currentBackStack.first { stack -> stack.none { it.id == entryId } }
+}
 
 /**
  * A Max quote from an Amount screen already left (still composed while it animates out) must not reprice the amount
@@ -580,7 +586,12 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.Amount> {
+                composableWithDefaultTransitions<SendRoute.Amount> { entry ->
+                    // Any Back pops Amount, a predictive gesture included, and keeps the navigation preview.
+                    LaunchedEffect(entry.id) {
+                        navController.awaitPopped(entry.id)
+                        appViewModel.onAmountLeft()
+                    }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     SendAmountScreen(

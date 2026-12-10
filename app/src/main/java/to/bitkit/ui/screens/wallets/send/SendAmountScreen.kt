@@ -1,6 +1,5 @@
 package to.bitkit.ui.screens.wallets.send
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -196,14 +195,6 @@ fun SendAmountScreen(
         }
     }
 
-    val back = {
-        onEvent(SendEvent.AmountReset)
-        onBack()
-    }
-
-    // System Back leaves Amount like the toolbar does, so a waiting Continue stops.
-    BackHandler(enabled = canGoBack, onBack = back)
-
     SendAmountContent(
         nodeLifecycleState = nodeLifecycleState,
         uiState = uiState,
@@ -211,7 +202,10 @@ fun SendAmountScreen(
         syncNodeVariant = syncNodeVariant,
         currencies = currencies,
         balances = balances,
-        onBack = back.takeIf { canGoBack },
+        onBack = {
+            onEvent(SendEvent.AmountReset)
+            onBack()
+        }.takeIf { canGoBack },
         onClickMax = { maxSats ->
             if (uiState.lnurl == null && uiState.payMethod == SendMethod.LIGHTNING) {
                 app?.toast(

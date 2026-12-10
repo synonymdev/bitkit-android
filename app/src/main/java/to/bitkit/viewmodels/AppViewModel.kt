@@ -524,6 +524,11 @@ class AppViewModel @Inject constructor(
     /** True while a swipe of the current send, or the payment it confirmed, runs; the confirm stays locked. */
     val isSendSwipeRunning = _isSendSwipeRunning.asStateFlow()
 
+    /** Amount left the back stack, by any Back or a predictive gesture, so a waiting Continue stops. */
+    fun onAmountLeft() {
+        amountResets++
+    }
+
     fun setSendEvent(event: SendEvent) {
         if ((currentSheet.value as? Sheet.Send)?.preparingRequest != null) return
         if (preparedFeeReview != null && event.changesReviewedSend()) return

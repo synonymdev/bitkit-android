@@ -8551,6 +8551,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `leaving amount while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.onAmountLeft()
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
     fun `closing send while continue waits for the hardware maximum does not open confirm`() = test {
         val exact = CompletableDeferred<Result<ULong>>()
         openHardwareAmount(exact)

@@ -2,18 +2,25 @@ package to.bitkit.ui.screens.wallets.send
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.ui.sheets.awaitPopped
 import to.bitkit.ui.theme.AppThemeSurface
-import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.previewAmountInputViewModel
-import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 @Config(sdk = [34])
@@ -23,46 +30,56 @@ class SendAmountBackTest {
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
     @Test
-    fun `system back resets the amount before leaving`() {
-        val calls = mutableListOf<String>()
+    fun `amount leaves back to the navigation host`() {
         composeRule.setContent {
             AppThemeSurface {
                 SendAmountScreen(
                     uiState = SendUiState(payMethod = SendMethod.ONCHAIN, hardwareWalletId = "jade:test"),
                     nodeLifecycleState = NodeLifecycleState.Running,
                     canGoBack = true,
-                    onBack = { calls += "back" },
-                    onEvent = { if (it == SendEvent.AmountReset) calls += "reset" },
+                    onBack = {},
+                    onEvent = {},
                     amountInputViewModel = previewAmountInputViewModel(),
                 )
             }
         }
-
-        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
         composeRule.waitForIdle()
 
-        assertEquals(listOf("reset", "back"), calls)
+        // A handler here would take the predictive Back gesture from the navigation host and lose its preview.
+        assertFalse(composeRule.activity.onBackPressedDispatcher.hasEnabledCallbacks())
     }
 
     @Test
-    fun `system back is not taken when amount cannot go back`() {
-        val calls = mutableListOf<String>()
+    fun `awaiting a pop ends on back, not on forward navigation`() {
+        lateinit var nav: NavHostController
         composeRule.setContent {
-            AppThemeSurface {
-                SendAmountScreen(
-                    uiState = SendUiState(payMethod = SendMethod.ONCHAIN),
-                    nodeLifecycleState = NodeLifecycleState.Running,
-                    canGoBack = false,
-                    onBack = { calls += "back" },
-                    onEvent = { if (it == SendEvent.AmountReset) calls += "reset" },
-                    amountInputViewModel = previewAmountInputViewModel(),
-                )
+            nav = rememberNavController()
+            NavHost(nav, startDestination = "address") {
+                composable("address") {}
+                composable("amount") {}
+                composable("confirm") {}
             }
         }
-
-        composeRule.runOnUiThread { composeRule.activity.onBackPressedDispatcher.onBackPressed() }
+        composeRule.runOnUiThread { nav.navigate("amount") }
         composeRule.waitForIdle()
+        val amountId = nav.currentBackStackEntry!!.id
+        var popped = false
+        val job = CoroutineScope(Dispatchers.Main).launch {
+            nav.awaitPopped(amountId)
+            popped = true
+        }
 
-        assertTrue(calls.isEmpty())
+        composeRule.runOnUiThread { nav.navigate("confirm") }
+        composeRule.waitForIdle()
+        assertFalse(popped)
+
+        composeRule.runOnUiThread { nav.popBackStack() }
+        composeRule.waitForIdle()
+        assertFalse(popped)
+
+        composeRule.runOnUiThread { nav.popBackStack() }
+        composeRule.waitForIdle()
+        assertTrue(popped)
+        job.cancel()
     }
 }
