@@ -41,6 +41,9 @@ import kotlin.time.Duration.Companion.seconds
 
 class MnemonicNotAvailableException : Exception("Mnemonic not available")
 
+/** A reset overtook the setup, so the client it built may belong to a wallet that is gone. */
+class VssSetupSuperseded : AppError("VSS client was reset during setup")
+
 class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
@@ -66,13 +69,13 @@ class VssBackupClient @Inject constructor(
                     Logger.debug("VSS client setting up…", context = TAG)
                     val vssUrl = Env.vssServerUrl
                     val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
-                    val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
+                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+                    val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
                     Logger.verbose("Building VSS client with vssUrl: '$vssUrl'", context = TAG)
                     Logger.verbose("Building VSS client with lnurlAuthServerUrl: '$lnurlAuthServerUrl'", context = TAG)
                     if (lnurlAuthServerUrl.isBlank()) {
                         throw ServiceError.VssAuthRequired()
                     }
-                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
 
                     vssNewClientWithLnurlAuth(
                         baseUrl = vssUrl,
@@ -82,13 +85,17 @@ class VssBackupClient @Inject constructor(
                         lnurlAuthServerUrl = lnurlAuthServerUrl,
                         keyDomain = Env.lnurlAuthKeyDomain,
                     )
-                    gate.complete(Unit)
+                    if (!gate.complete(Unit)) throw VssSetupSuperseded()
                     Logger.info("VSS client setup with server: '$vssUrl'", context = TAG)
                 }
             }.onFailure {
                 gate.completeExceptionally(it)
-                if (isSetup === gate) isSetup = CompletableDeferred()
-                Logger.error("VSS client setup error", it, context = TAG)
+                synchronized(this@VssBackupClient) { if (isSetup === gate) isSetup = CompletableDeferred() }
+                if (it is VssSetupSuperseded) {
+                    Logger.warn("Dropped a VSS client setup that a reset overtook", context = TAG)
+                } else {
+                    Logger.error("VSS client setup error", it, context = TAG)
+                }
             }
         }
     }
@@ -106,6 +113,7 @@ class VssBackupClient @Inject constructor(
     ): Result<Unit> = withContext(ioDispatcher) {
         val log = SetupRetryLogger().apply(logger)
         var attempt = 0
+        var lastError: Throwable = MnemonicNotAvailableException()
         while (attempt < maxAttempts) {
             val result = setup()
             if (result.isSuccess) {
@@ -113,9 +121,11 @@ class VssBackupClient @Inject constructor(
                 return@withContext Result.success(Unit)
             }
             val exception = result.exceptionOrNull()
-            if (exception != null && exception !is MnemonicNotAvailableException) {
+            val isRetryable = exception is MnemonicNotAvailableException || exception is VssSetupSuperseded
+            if (exception != null && !isRetryable) {
                 return@withContext result
             }
+            if (exception != null) lastError = exception
             attempt++
             if (attempt < maxAttempts) {
                 val delayMs = baseDelayMs * attempt
@@ -124,7 +134,7 @@ class VssBackupClient @Inject constructor(
             }
         }
         log.onExhausted(maxAttempts)
-        Result.failure(MnemonicNotAvailableException())
+        Result.failure(lastError)
     }
 
     fun reset() {

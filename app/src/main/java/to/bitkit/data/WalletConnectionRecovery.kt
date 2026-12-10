@@ -12,6 +12,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.hasPendingWalletRestore
@@ -30,6 +32,8 @@ class WalletConnectionRecovery @Inject constructor(
     private val db: AppDb,
     private val storeIdProvider: VssStoreIdProvider,
     private val settingsStore: SettingsStore,
+    private val vssBackupClient: VssBackupClient,
+    private val vssBackupClientLdk: VssBackupClientLdk,
 ) {
     companion object {
         internal const val KEY = "WALLET_CONNECTION_RECOVERY"
@@ -132,8 +136,15 @@ class WalletConnectionRecovery @Inject constructor(
                 currentCoroutineContext().ensureActive()
                 block()
             } finally {
-                storeIdProvider.clearCache()
-                endWipe()
+                try {
+                    vssBackupClient.reset()
+                } finally {
+                    try {
+                        vssBackupClientLdk.reset()
+                    } finally {
+                        endWipe()
+                    }
+                }
             }
         }
     }

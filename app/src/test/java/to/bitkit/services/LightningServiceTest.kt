@@ -26,6 +26,7 @@ import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
+import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
@@ -144,6 +145,30 @@ class LightningServiceTest : BaseUnitTest() {
     @Before
     fun setUp() {
         sut = createService()
+    }
+
+    @Test
+    fun `the node and its VSS store id get the same secrets from one keychain read`() {
+        val builder = mock<Builder>()
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("mnemonic", "other mnemonic")
+        whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn("passphrase", "other passphrase")
+        whenever(vssStoreIdProvider.getVssStoreId(0, "mnemonic", "passphrase")).thenReturn("store-id")
+
+        val storeId = sut.applyWalletSecrets(builder, walletIndex = 0)
+
+        assertEquals("store-id", storeId)
+        verify(builder).setEntropyBip39Mnemonic("mnemonic", "passphrase")
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_MNEMONIC.name)
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+    }
+
+    @Test
+    fun `the node build fails before deriving a store id when the mnemonic is missing`() {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(null)
+
+        assertFailsWith<ServiceError.MnemonicNotFound> { sut.applyWalletSecrets(mock(), walletIndex = 0) }
+
+        verify(vssStoreIdProvider, never()).getVssStoreId(any(), any(), anyOrNull())
     }
 
     private fun createService(
