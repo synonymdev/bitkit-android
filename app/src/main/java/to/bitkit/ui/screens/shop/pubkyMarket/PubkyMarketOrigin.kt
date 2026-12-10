@@ -1,30 +1,33 @@
 package to.bitkit.ui.screens.shop.pubkyMarket
 
+import android.content.Context
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.compose.ui.graphics.toArgb
+import androidx.core.net.toUri
 import to.bitkit.env.Env
-import java.net.URI
-
-/** Root host of the Pubky App, which serves Pubky Market. */
-internal const val PUBKY_APP_ROOT_HOST = "pubky.app"
+import to.bitkit.ui.theme.Colors
+import to.bitkit.utils.Logger
 
 /** Query parameter that asks the Market to open on one category. */
 internal const val PUBKY_MARKET_CATEGORY_PARAM = "category"
 
-internal fun isPubkyMarketHost(host: String?): Boolean {
-    val normalized = host?.lowercase()?.trim('.') ?: return false
-    return normalized == PUBKY_APP_ROOT_HOST || normalized.endsWith(".$PUBKY_APP_ROOT_HOST")
-}
+private const val TAG = "PubkyMarket"
 
 internal fun pubkyMarketUrl(categoryId: String?, baseUrl: String = Env.pubkyMarketUrl): String =
     if (categoryId.isNullOrBlank()) baseUrl else "$baseUrl?$PUBKY_MARKET_CATEGORY_PARAM=$categoryId"
 
-/** The host that answers [Env.pubkyStagingAuth], when [baseUrl] is the staging Market. */
-internal fun pubkyMarketStagingHost(baseUrl: String = Env.pubkyMarketUrl): String? =
-    baseUrl.takeIf { it == Env.PUBKY_MARKET_STAGING_URL }?.let { runCatching { URI(it).host }.getOrNull() }
-
-internal data class BasicAuthCredentials(val username: String, val password: String)
-
-internal fun parseBasicAuth(value: String?): BasicAuthCredentials? {
-    val separator = value?.indexOf(':') ?: return null
-    if (separator <= 0) return null
-    return BasicAuthCredentials(value.substring(0, separator), value.substring(separator + 1))
+/**
+ * Opens Pubky Market in an in-app browser tab (Custom Tab), or the default browser when none supports it.
+ * The browser asks for the staging Pubky App's basic auth itself.
+ */
+internal fun openPubkyMarket(context: Context, categoryId: String?) {
+    val toolbar = CustomTabColorSchemeParams.Builder().setToolbarColor(Colors.Black.toArgb()).build()
+    val intent = CustomTabsIntent.Builder()
+        .setShowTitle(true)
+        .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+        .setDefaultColorSchemeParams(toolbar)
+        .build()
+    runCatching { intent.launchUrl(context, pubkyMarketUrl(categoryId).toUri()) }
+        .onFailure { Logger.warn("Failed to open Pubky Market", it, context = TAG) }
 }

@@ -1,31 +1,33 @@
 <journey name="pubky market">
   <description>
     Proves the Shop lists Pubky Market on its Overview and Market tabs and opens the Market from both
-    in Bitkit's web view. Precondition: onboarded debug build, device locale English, network access to
-    the Pubky App.
+    in an in-app browser tab: a Custom Tab on Android, Safari View Controller on iOS. Precondition:
+    onboarded debug build, device locale English, network access to the Pubky App.
 
     A regtest (dev) build opens the staging Pubky App, `https://staging.pubky.app/shop`, which sits
-    behind HTTP Basic auth: build with `PUBKY_STAGING_AUTH=user:password` (environment variable, Gradle
-    property, keychain item or `local.properties` on Android; scheme environment variable or launch
-    argument on iOS). Without it, the staging page answers 401 and this journey fails at its first
-    web view step. Other networks open `https://pubky.app/shop` and need no credentials.
+    behind HTTP Basic auth: the browser asks for the staging username and password the first time and
+    remembers them for the session. Other networks open `https://pubky.app/shop` and need no
+    credentials.
 
-    The Market does not read the `category` query parameter yet, so a category row opens the Market's
-    browse page unfiltered; the step below only checks that it lands on the Market.
+    The browser tab is not part of the app's UI tree, so the steps that check its page use a
+    screenshot. The Market does not read the `category` query parameter yet
+    (pubky/pubky-marketplace#600), so a category row opens the Market unfiltered; the step below only
+    checks that it lands on the Market.
   </description>
   <actions>
     <action>Open the drawer menu and tap Shop; if the Shop intro shows, tap its continue button</action>
     <action>Verify that the Shop screen is visible with the "Tab-overview", "Tab-giftcards", "Tab-market" and "Tab-map" tabs</action>
     <action>Verify that the Overview tab shows six cards: "GIFT CARDS", "ESIMS", "PHONE REFILL", "TRAVEL", "SERVICES" and "MARKET"</action>
     <action>Tap the MARKET card (testTag "ShopMarketCard")</action>
-    <action>Verify that the top bar title reads "Pubky Market"</action>
-    <action>Wait for the web view to load, then take a screenshot and verify the Pubky Market page is visible, not a 401 Authorization Required page</action>
-    <action>Tap the back button in the top bar</action>
+    <action>Verify that a browser tab opens over Bitkit on the Pubky Market address; on regtest, enter the staging username and password when the browser asks for them</action>
+    <action>Wait for the page to load, then take a screenshot and verify the Pubky Market page is visible, not a 401 Authorization Required page</action>
+    <action>Close the browser tab (its close button, or Done on iOS)</action>
+    <action>Verify that the Shop screen is visible again on the Overview tab</action>
     <action>Tap the Market tab (testTag "Tab-market")</action>
     <action>Verify that these 13 rows appear in order: "All categories", "Fashion", "Electronics", "Home &amp; Garden", "Art", "Collectibles", "Books &amp; Media", "Music &amp; Instruments", "Sports &amp; Outdoors", "Beauty", "Toys &amp; Games", "Jewelry &amp; Watches", "Everything else"</action>
     <action>Tap "Electronics" (testTag "MarketCategory-electronics")</action>
-    <action>Wait for the web view to load, then take a screenshot and verify the Pubky Market page is visible</action>
-    <action>Tap the back button in the top bar</action>
+    <action>Wait for the page to load, then take a screenshot and verify the browser tab shows the Pubky Market page</action>
+    <action>Close the browser tab (its close button, or Done on iOS)</action>
     <action>Verify that the Shop screen is visible again on the Market tab</action>
   </actions>
 </journey>

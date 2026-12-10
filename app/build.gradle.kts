@@ -359,8 +359,6 @@ androidComponents {
             "E2E_VSS_SERVER_URL",
             "E2E_LNURL_AUTH_SERVER_URL",
             "E2E_BLOCKTANK_API_URL",
-            // Basic auth (user:password) for the staging Pubky App, which serves Pubky Market on regtest.
-            "PUBKY_STAGING_AUTH",
             // A local wake gateway to test wakes against; see Env.wakeGatewayUrl.
             "WAKE_GATEWAY_URL",
         )
@@ -542,6 +540,7 @@ dependencies {
     implementation(libs.appcompat)
     implementation(libs.webkit)
     implementation(libs.activity.compose)
+    implementation(libs.browser)
     implementation(libs.material)
     implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.datetime)
