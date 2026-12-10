@@ -17,10 +17,12 @@ import com.synonym.bitkitcore.LnurlException
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.Scanner
+import com.synonym.vssclient.VssItem
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -45,6 +47,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.AddressTypeBalance
@@ -67,6 +70,7 @@ import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
+import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -125,6 +129,8 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
 import java.io.IOException
 import java.math.BigInteger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -160,6 +166,14 @@ class LightningRepoTest : BaseUnitTest() {
 
         /** Mirrors the most `LightningRepo.startNode` waits for the one-time legacy routing data cleanup. */
         private const val LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS = 5_000L
+
+        /** The most a test's blocked VSS call holds its thread when the test fails before releasing it. */
+        private const val BLOCKED_VSS_CALL_MAX_WAIT_MS = 10_000L
+
+        /** How long a released VSS call gets to return before its cancelled job is checked. */
+        private const val LINGERING_VSS_JOB_SETTLE_MS = 300L
+
+        private val VSS_SCHEMA_V1 = VssItem(key = "vss_schema_version", value = byteArrayOf(1, 0), version = 1)
     }
 
     private lateinit var sut: LightningRepo
@@ -1839,25 +1853,36 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
     }
 
-    @Test
-    fun `start clears the legacy routing data before the first build, VSS first, and notes it`() = test {
+    private suspend fun stubLegacyRoutingDataCleanup(schemaVersion: VssItem? = VSS_SCHEMA_V1) {
         stubNodeForRestart()
         whenever(lightningService.node).thenReturn(null)
         whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
         whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
-        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(false))
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.success(schemaVersion))
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+    }
+
+    private fun verifyLegacyRoutingDataKept(isNoted: Boolean = false) {
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+        verify(lightningService, if (isNoted) times(1) else never()).markLegacyRoutingDataCleared(any())
+    }
+
+    @Test
+    fun `start clears the legacy routing data before the first build, VSS first, and notes it`() = test {
+        stubLegacyRoutingDataCleanup()
 
         assertTrue(sut.start().isSuccess)
 
-        verifyBlocking(lightningService) { awaitNodeRelease() }
         val inOrder = inOrder(vssBackupClientLdk, lightningService)
+        inOrder.verify(lightningService).awaitNodeRelease()
+        inOrder.verify(vssBackupClientLdk).setup(0)
+        inOrder.verify(vssBackupClientLdk).getObject(eq("vss_schema_version"), any())
         inOrder.verify(vssBackupClientLdk).deleteObject(eq("network_graph"), any())
         inOrder.verify(vssBackupClientLdk).deleteObject(eq("scorer"), any())
-        inOrder.verify(vssBackupClientLdk).deleteObject(eq("external_pathfinding_scores_cache"), any())
         inOrder.verify(lightningService).resetNetworkGraph(0)
         inOrder.verify(lightningService).markLegacyRoutingDataCleared(0)
         inOrder.verify(lightningService).setup(any(), anyOrNull(), anyOrNull(), anyOrNull())
-        verifyBlocking(vssBackupClientLdk, times(3)) { deleteObject(any(), any()) }
+        verifyBlocking(vssBackupClientLdk, times(2)) { deleteObject(any(), any()) }
     }
 
     @Test
@@ -1869,64 +1894,174 @@ class LightningRepoTest : BaseUnitTest() {
 
         verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
-        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
-        verify(lightningService, never()).markLegacyRoutingDataCleared(any())
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup without noting it while offline`() = test {
+        stubLegacyRoutingDataCleanup()
+        isOnline.value = ConnectivityState.DISCONNECTED
+
+        sut.start()
+
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup when a node is already built`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, never()).isLegacyRoutingDataCleared(any())
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
     }
 
     @Test
     fun `start keeps the local graph and retries the cleanup next time when the VSS graph delete fails`() = test {
-        stubNodeForRestart()
-        whenever(lightningService.node).thenReturn(null)
-        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
-        whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
+        stubLegacyRoutingDataCleanup()
         whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
 
         assertTrue(sut.start().isSuccess)
 
-        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
-        verify(lightningService, never()).markLegacyRoutingDataCleared(any())
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(eq("scorer"), any()) }
+        verifyLegacyRoutingDataKept()
         verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
     @Test
-    fun `start builds the node when the legacy routing data cleanup times out`() = test {
-        stubNodeForRestart()
-        whenever(lightningService.node).thenReturn(null)
-        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
-        whenever { vssBackupClientLdk.setup(any()) }.doSuspendableAnswer {
-            delay(1.minutes)
-            Result.success(Unit)
-        }
+    fun `start keeps the local graph when the VSS graph delete succeeds and the scorer delete fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.deleteObject(eq("scorer"), any()))
+            .thenReturn(Result.failure(AppError("VSS down")))
 
-        val start = async { sut.start() }
-        testScheduler.advanceTimeBy(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS + 1)
-        runCurrent()
+        assertTrue(sut.start().isSuccess)
 
-        assertTrue(start.await().isSuccess)
+        verifyBlocking(vssBackupClientLdk) { deleteObject(eq("network_graph"), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start keeps the local graph and notes the cleanup when the VSS store has no schema version`() = test {
+        stubLegacyRoutingDataCleanup(schemaVersion = null)
+
+        assertTrue(sut.start().isSuccess)
+
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
-        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
-        verify(lightningService, never()).markLegacyRoutingDataCleared(any())
+        verifyLegacyRoutingDataKept(isNoted = true)
+    }
+
+    @Test
+    fun `start keeps the local graph and notes the cleanup when the VSS schema version is not 1`() = test {
+        stubLegacyRoutingDataCleanup(VssItem(key = "vss_schema_version", value = byteArrayOf(0, 0), version = 1))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept(isNoted = true)
+    }
+
+    @Test
+    fun `start retries the cleanup next time when the VSS schema version can't be read`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start retries the cleanup next time when the VSS client is reset under it`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { vssBackupClientLdk.deleteObject(any(), any()) }
+            .doSuspendableAnswer { throw CancellationException("VSS LDK client reset") }
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyLegacyRoutingDataKept()
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
     @Test
+    fun `start succeeds and retries the cleanup next time when noting it fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.markLegacyRoutingDataCleared(any())).thenThrow(IllegalStateException("disk full"))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start builds the node when a VSS call of the cleanup blocks its thread past the bound`() = test {
+        stubLegacyRoutingDataCleanup()
+        val release = CountDownLatch(1)
+        whenever { vssBackupClientLdk.deleteObject(eq("network_graph"), any()) }.doSuspendableAnswer {
+            withContext(Dispatchers.IO) { release.await(BLOCKED_VSS_CALL_MAX_WAIT_MS, TimeUnit.MILLISECONDS) }
+            Result.success(true)
+        }
+
+        try {
+            assertTrue(sut.start().isSuccess)
+
+            assertTrue(currentTime >= LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS)
+            verifyLegacyRoutingDataKept()
+            assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+
+            assertTrue(sut.stop().isSuccess)
+            assertTrue(sut.start().isSuccess)
+
+            verifyBlocking(vssBackupClientLdk, times(1)) { setup(any()) }
+        } finally {
+            release.countDown()
+        }
+        verifyBlocking(vssBackupClientLdk, after(LINGERING_VSS_JOB_SETTLE_MS).never()) {
+            deleteObject(eq("scorer"), any())
+        }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
     fun `start deletes nothing when a wipe began while the cleanup waited`() = test {
-        stubNodeForRestart()
-        whenever(lightningService.node).thenReturn(null)
-        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
-        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+        stubLegacyRoutingDataCleanup()
         whenever { vssBackupClientLdk.setup(any()) }.doSuspendableAnswer {
             sut.setWiping(true)
             Result.success(Unit)
         }
 
-        sut.start()
+        val result = sut.start()
         sut.setWiping(false)
 
+        assertTrue(result.isSuccess)
+        verifyBlocking(vssBackupClientLdk, never()) { getObject(any(), any()) }
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
-        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
-        verify(lightningService, never()).markLegacyRoutingDataCleared(any())
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start deletes nothing when a wipe was requested while the cleanup read the schema version`() = test {
+        stubLegacyRoutingDataCleanup()
+        var wipe: Job? = null
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            wipe = launch(start = CoroutineStart.UNDISPATCHED) { sut.wipeStorage(0) }
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        sut.start()
+        wipe?.join()
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
     }
 
     @Test

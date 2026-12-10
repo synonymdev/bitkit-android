@@ -17,11 +17,14 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -225,6 +228,10 @@ class LightningRepo @Inject constructor(
 
     /** Counts [wipeStorage] calls, so a send that waited for the node can tell the wallet was wiped meanwhile. */
     private val wipeCount = AtomicLong(0)
+
+    /** The last VSS part of the legacy routing data cleanup. A start that timed out on it leaves it running. */
+    @Volatile
+    private var legacyRoutingDataVssJob: Deferred<LegacyRoutingDataVssResult>? = null
 
     /**
      * Serializes a whole server-change transaction (stop, start, persist) against the background
@@ -1032,42 +1039,80 @@ class LightningRepo @Inject constructor(
         }
     }
 
-    /**
-     * Deletes, once per wallet storage, the routing data earlier versions stored: the network graph and the
-     * pathfinding scores in VSS, then the local graph cache. Lightning payments go through Spark, so a wallet
-     * without a channel needs none of it, and one with a channel downloads it again. Runs before the build, while
-     * no node can write the data back. Never fails the start: a failure or a timeout is logged and the next start
-     * tries again.
-     */
     private suspend fun clearLegacyRoutingDataIfNeeded(walletIndex: Int) {
         val startedAtMs = nowMillis()
         val wipesBefore = wipeCount.get()
-        // A wipe in progress or begun since means the storage and the VSS client may belong to another wallet.
-        val checkSameWallet = { check(!isWiping && wipeCount.get() == wipesBefore) { "Wallet is being wiped" } }
+        val isSameWallet = { !isWiping && wipeCount.get() == wipesBefore }
         runSuspendCatching {
             if (lightningService.isLegacyRoutingDataCleared(walletIndex)) return@runSuspendCatching
-            val isCleared = withTimeoutOrNull(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT) {
+            if (Env.lnurlAuthServerUrl.isBlank()) return@runSuspendCatching
+            if (connectivityRepo.isOnline.value != ConnectivityState.CONNECTED) {
+                Logger.debug("Skipped clearing legacy routing data while offline", context = TAG)
+                return@runSuspendCatching
+            }
+            if (legacyRoutingDataVssJob?.isCompleted == false) {
+                Logger.warn("Skipped clearing legacy routing data while an earlier attempt still runs", context = TAG)
+                return@runSuspendCatching
+            }
+            var vssJob: Deferred<LegacyRoutingDataVssResult>? = null
+            val vssResult = withTimeoutOrNull(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT) {
                 lightningService.awaitNodeRelease()
-                checkSameWallet()
-                vssBackupClientLdk.setup(walletIndex).getOrThrow()
-                for (key in listOf(VSS_KEY_NETWORK_GRAPH, VSS_KEY_SCORER, VSS_KEY_EXTERNAL_SCORES_CACHE)) {
-                    checkSameWallet()
-                    vssBackupClientLdk.deleteObject(key).getOrThrow()
+                scope.async { deleteLegacyRoutingDataFromVss(walletIndex, isSameWallet) }
+                    .also {
+                        vssJob = it
+                        legacyRoutingDataVssJob = it
+                    }
+                    .await()
+            }
+            when (vssResult) {
+                null -> {
+                    vssJob?.cancel()
+                    val elapsedMs = nowMillis() - startedAtMs
+                    Logger.warn("Timed out clearing legacy routing data after '${elapsedMs}ms'", context = TAG)
                 }
-                // Only once the graph is gone from VSS: a build without the local cache reads the VSS copy back.
-                checkSameWallet()
-                lightningService.resetNetworkGraph(walletIndex)
-                lightningService.markLegacyRoutingDataCleared(walletIndex)
-                true
-            } == true
-            val elapsedMs = nowMillis() - startedAtMs
-            if (isCleared) {
-                Logger.info("Cleared legacy routing data in '${elapsedMs}ms'", context = TAG)
-            } else {
-                Logger.warn("Timed out clearing legacy routing data after '${elapsedMs}ms'", context = TAG)
+
+                LegacyRoutingDataVssResult.Failed -> Unit
+
+                LegacyRoutingDataVssResult.UnsupportedSchema -> {
+                    check(isSameWallet()) { "Wallet is being wiped" }
+                    lightningService.markLegacyRoutingDataCleared(walletIndex)
+                    Logger.info("Kept legacy routing data of a VSS store without schema version 1", context = TAG)
+                }
+
+                LegacyRoutingDataVssResult.Deleted -> {
+                    check(isSameWallet()) { "Wallet is being wiped" }
+                    lightningService.resetNetworkGraph(walletIndex)
+                    lightningService.markLegacyRoutingDataCleared(walletIndex)
+                    Logger.info("Cleared legacy routing data in '${nowMillis() - startedAtMs}ms'", context = TAG)
+                }
             }
         }.onFailure {
             Logger.warn("Failed to clear legacy routing data", it, context = TAG)
+        }
+    }
+
+    private suspend fun deleteLegacyRoutingDataFromVss(
+        walletIndex: Int,
+        isSameWallet: () -> Boolean,
+    ): LegacyRoutingDataVssResult {
+        return runCatching {
+            check(isSameWallet()) { "Wallet is being wiped" }
+            vssBackupClientLdk.setup(walletIndex).getOrThrow()
+            check(isSameWallet()) { "Wallet is being wiped" }
+            val schemaVersion = vssBackupClientLdk.getObject(VSS_KEY_SCHEMA_VERSION).getOrThrow()
+            if (schemaVersion?.value?.firstOrNull() != VSS_SCHEMA_VERSION_V1) {
+                return@runCatching LegacyRoutingDataVssResult.UnsupportedSchema
+            }
+            for (key in listOf(VSS_KEY_NETWORK_GRAPH, VSS_KEY_SCORER)) {
+                currentCoroutineContext().ensureActive()
+                check(isSameWallet()) { "Wallet is being wiped" }
+                vssBackupClientLdk.deleteObject(key).getOrThrow()
+            }
+            LegacyRoutingDataVssResult.Deleted
+        }.getOrElse {
+            currentCoroutineContext().ensureActive()
+            Logger.warn("Failed to delete legacy routing data from VSS", it, context = TAG)
+            LegacyRoutingDataVssResult.Failed
         }
     }
 
@@ -3890,6 +3935,8 @@ class LightningRepo @Inject constructor(
         private const val LENGTH_CHANNEL_ID_PREVIEW = 10
         private const val VSS_KEY_NETWORK_GRAPH = "network_graph"
         private const val VSS_KEY_SCORER = "scorer"
+        private const val VSS_KEY_SCHEMA_VERSION = "vss_schema_version"
+        private const val VSS_SCHEMA_VERSION_V1: Byte = 1
         private const val VSS_KEY_EXTERNAL_SCORES_CACHE = "external_pathfinding_scores_cache"
         private const val MS_SYNC_LOOP_DEBOUNCE = 500L
         private const val SYNC_RETRY_DELAY_MS = 15_000L
@@ -4138,6 +4185,8 @@ sealed interface EarlierSend {
 /** Spark invoices hold whole sats, so an exact msat amount the channels can't receive has nowhere to go. */
 class SubSatAmountUnsupportedError(amountMsats: ULong) :
     AppError("Spark can only receive whole sats, not '$amountMsats' msat, and the channels can't receive it")
+
+private enum class LegacyRoutingDataVssResult { Deleted, UnsupportedSchema, Failed }
 
 private fun Throwable?.isKvStoreSetupFailure() =
     generateSequence(this) { it.cause }.any { (it as? LdkError)?.isKvStoreSetupFailed == true }

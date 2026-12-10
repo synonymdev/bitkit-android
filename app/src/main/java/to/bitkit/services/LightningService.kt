@@ -785,8 +785,8 @@ class LightningService internal constructor(
 
     fun aresRequiredPeersInNetworkGraph(): Boolean {
         val node = this.node ?: return true
-        // Only a usable channel needs the graph: without one the node routes nothing, and an empty graph is expected.
-        if (node.listChannels().none { it.isUsable }) return true
+        // Without a channel the node routes nothing, and an empty graph is expected.
+        if (node.listChannels().isEmpty()) return true
         val graph = node.networkGraph()
 
         val nodes = graph.listNodes().toSet()
