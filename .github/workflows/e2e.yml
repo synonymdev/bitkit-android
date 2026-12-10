@@ -42,6 +42,7 @@ jobs:
     needs: detect-changes
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 45
 
     steps:
       - name: Checkout
@@ -99,6 +100,7 @@ jobs:
     if: github.event.pull_request.draft == false && needs.detect-changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     needs: [detect-changes, build-local, e2e-branch]
+    timeout-minutes: 150
 
     strategy:
       fail-fast: false
@@ -152,6 +154,7 @@ jobs:
 
       - name: Create AVD and generate snapshot for caching
         if: steps.avd-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -209,6 +212,7 @@ jobs:
       - name: Run E2E Tests 1 (${{ matrix.shard.name }})
         continue-on-error: true
         id: test1
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -222,10 +226,23 @@ jobs:
           RECORD_VIDEO: true
           ATTEMPT: 1
 
+      - name: Clean up leftover emulator and test processes before retry 2 (${{ matrix.shard.name }})
+        if: steps.test1.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          timeout 10 adb emu kill 2>/dev/null || true
+          pattern='[c]i_run_android\.sh|[w]dio|[a]ppium|[a]db logcat|[q]emu-system'
+          pkill -f "$pattern" 2>/dev/null || true
+          for _ in $(seq 1 10); do pgrep -f "$pattern" >/dev/null || break; sleep 1; done
+          pkill -9 -f "$pattern" 2>/dev/null || true
+          rm -rf ~/.android/avd/Pixel_6.avd/*.lock || true
+
       - name: Run E2E Tests 2 (${{ matrix.shard.name }})
         continue-on-error: true
         id: test2
         if: steps.test1.outcome != 'success'
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
@@ -239,9 +256,22 @@ jobs:
           RECORD_VIDEO: true
           ATTEMPT: 2
 
+      - name: Clean up leftover emulator and test processes before retry 3 (${{ matrix.shard.name }})
+        if: steps.test1.outcome != 'success' && steps.test2.outcome != 'success'
+        continue-on-error: true
+        timeout-minutes: 2
+        run: |
+          timeout 10 adb emu kill 2>/dev/null || true
+          pattern='[c]i_run_android\.sh|[w]dio|[a]ppium|[a]db logcat|[q]emu-system'
+          pkill -f "$pattern" 2>/dev/null || true
+          for _ in $(seq 1 10); do pgrep -f "$pattern" >/dev/null || break; sleep 1; done
+          pkill -9 -f "$pattern" 2>/dev/null || true
+          rm -rf ~/.android/avd/Pixel_6.avd/*.lock || true
+
       - name: Run E2E Tests 3 (${{ matrix.shard.name }})
         id: test3
         if: steps.test1.outcome != 'success' && steps.test2.outcome != 'success'
+        timeout-minutes: 35
         uses: reactivecircus/android-emulator-runner@v2
         with:
           profile: pixel_6
