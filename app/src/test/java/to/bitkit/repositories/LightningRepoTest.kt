@@ -4389,9 +4389,42 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a hint-less payee needs a public channel once the node runs`() = test {
+    fun `a hint-less payee is routable through Spark while the running node has no ready channel`() = test {
         startNodeForTesting()
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService, never()).hasPublicChannels(any())
+    }
+
+    @Test
+    fun `a hint-less payee is routable through Spark while the only channel is not ready`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = false)))
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel once the running node has a ready channel`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertFalse(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService).hasPublicChannels("payee")
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel while Spark is not usable`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
         assertFalse(sut.canRouteWithoutHints("payee"))
