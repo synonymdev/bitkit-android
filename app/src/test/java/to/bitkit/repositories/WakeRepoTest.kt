@@ -1,6 +1,7 @@
 package to.bitkit.repositories
 
 import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import com.synonym.bitkitcore.WakeEnvironment
 import com.synonym.bitkitcore.WakeException
@@ -52,7 +53,8 @@ class WakeRepoTest : BaseUnitTest() {
     companion object {
         private const val GATEWAY_URL = "http://127.0.0.1:9020"
         private const val AUDIENCE = "wake.localhost"
-        private const val PUSH_TOKEN = "fcm-token"
+        private const val PUSH_TOKEN = "cKz0-9_aBcDeFgHiJkLmNo"
+        private const val NEW_INSTALLATION_ID = "dQw4-9_aBcDeFgHiJkLmNo"
         private const val NODE_ID = "023c72addb4fdf09af94f0c94d7fe92a386a7e70cf8a1d85916386bb2535c7b1b1"
         private const val PUBKY_KEY = "47cz1q7hnqtedgwnxt5k5pz5in1ji5oyx7r9fwr3fsc5ojppftry"
         private const val NOW_SECS = 1_790_000_000L
@@ -87,6 +89,10 @@ class WakeRepoTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
     private val firebaseMessaging = mock<FirebaseMessaging>()
+    private val registerTask = mock<Task<Void>> {
+        on { isComplete } doReturn true
+    }
+    private val firebaseInstallations = mock<FirebaseInstallations>()
     private val keychainValues = mutableMapOf<String, String>()
     private val preparedTimestamps = mutableListOf<Long>()
     private val preparedIdentities = mutableListOf<List<String>>()
@@ -150,12 +156,26 @@ class WakeRepoTest : BaseUnitTest() {
         whenever { lightningRepo.signMessage(MESSAGE) }.thenReturn(Result.success(LN_SIGNATURE))
         whenever { pubkyRepo.wakeIdentity() }.thenReturn(Result.success(null))
         whenever { pubkyRepo.signWakeRegistration(PK_IDENTITY, MESSAGE) }.thenReturn(Result.success(PK_SIGNATURE))
-        val tokenTask = mock<Task<String>> {
-            on { isComplete } doReturn true
-            on { result } doReturn PUSH_TOKEN
-        }
-        whenever(firebaseMessaging.token).thenReturn(tokenTask)
+        whenever(firebaseMessaging.register()).thenReturn(registerTask)
+        val installationId = installationIdTask(PUSH_TOKEN)
+        whenever(firebaseInstallations.id).thenReturn(installationId)
         sut = createSut()
+    }
+
+    private fun replaceInstallationIdOnRegister(during: () -> Unit = {}) {
+        var current = installationIdTask(PUSH_TOKEN)
+        val replaced = installationIdTask(NEW_INSTALLATION_ID)
+        whenever(firebaseInstallations.id).thenAnswer { current }
+        whenever(firebaseMessaging.register()).thenAnswer {
+            current = replaced
+            during()
+            registerTask
+        }
+    }
+
+    private fun installationIdTask(installationId: String) = mock<Task<String>> {
+        on { isComplete } doReturn true
+        on { result } doReturn installationId
     }
 
     private fun createSut(dispatcher: CoroutineDispatcher = testDispatcher) = WakeRepo(
@@ -166,6 +186,7 @@ class WakeRepoTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         pubkyRepo = pubkyRepo,
         firebaseMessaging = firebaseMessaging,
+        firebaseInstallations = firebaseInstallations,
         clock = clock,
     )
 
@@ -177,6 +198,74 @@ class WakeRepoTest : BaseUnitTest() {
         assertEquals(listOf(listOf(LN_IDENTITY)), preparedIdentities)
         assertEquals(listOf(listOf(WakeIdentityProof(LN_IDENTITY, LN_SIGNATURE))), sentProofs)
         assertTrue(Keychain.Key.WAKE_CREDENTIALS.name in keychainValues, "Credentials are kept for the next launch")
+    }
+
+    @Test
+    fun `a sync registers with FCM and sends the installation id`() = test {
+        sut.syncRegistration().getOrThrow()
+
+        verify(firebaseMessaging).register()
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
+    }
+
+    @Test
+    fun `FCM's report of a sync's own register sends nothing again`() = test {
+        whenever(firebaseMessaging.register()).thenAnswer {
+            sut.onFcmRegistered()
+            registerTask
+        }
+
+        sut.syncRegistration().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
+        verify(firebaseMessaging, times(1)).register()
+    }
+
+    @Test
+    fun `a sync FCM's report starts sends the installation id without registering again`() = test {
+        sut.onFcmRegistered()
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
+        verify(firebaseMessaging, never()).register()
+    }
+
+    @Test
+    fun `a new installation id from FCM syncs with it`() = test {
+        sut.syncRegistration().getOrThrow()
+
+        val rotated = installationIdTask(NEW_INSTALLATION_ID)
+        whenever(firebaseInstallations.id).thenReturn(rotated)
+        sut.onFcmRegistered()
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN, NEW_INSTALLATION_ID), preparedTokens)
+    }
+
+    @Test
+    fun `a sync sends the installation id FCM registered when register replaces it`() = test {
+        replaceInstallationIdOnRegister { sut.onFcmRegistered() }
+
+        sut.syncRegistration().getOrThrow()
+        advanceUntilIdle()
+
+        assertEquals(listOf(NEW_INSTALLATION_ID), preparedTokens)
+    }
+
+    @Test
+    fun `FCM's report after a failed register syncs at once`() = test {
+        val failedTask = mock<Task<Void>> {
+            on { isComplete } doReturn true
+            on { exception } doReturn IllegalStateException("SERVICE_NOT_AVAILABLE")
+        }
+        whenever(firebaseMessaging.register()).thenReturn(failedTask)
+        assertTrue(sut.syncRegistration().isFailure)
+
+        sut.onFcmRegistered()
+        advanceTimeBy(1.seconds)
+
+        assertEquals(listOf(PUSH_TOKEN), preparedTokens)
     }
 
     @Test
@@ -216,7 +305,9 @@ class WakeRepoTest : BaseUnitTest() {
 
         assertEquals(WakeSync.UpToDate, sut.syncRegistration().getOrThrow())
         assertEquals(WakeSync.UpToDate, createSut().syncRegistration().getOrThrow(), "Across launches")
-        assertIs<WakeSync.Registered>(sut.syncRegistration(pushToken = "rotated-token").getOrThrow())
+        val rotated = installationIdTask(NEW_INSTALLATION_ID)
+        whenever(firebaseInstallations.id).thenReturn(rotated)
+        assertIs<WakeSync.Registered>(sut.syncRegistration().getOrThrow())
         assertEquals(2, sentProofs.size)
     }
 
@@ -507,6 +598,41 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `FCM's report of an observer retry waits as long as the gateway asked`() = test {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        whenever(lightningRepo.lightningState)
+            .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+        whenever(wakeConfig.optedIn).thenReturn(MutableStateFlow(true))
+        whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow<String?>(null))
+        whenever(wakeService.setPresence(any(), any(), any())).thenReturn(NOW_SECS + 90)
+        whenever(wakeService.clearPresence(any(), any())).thenReturn(Unit)
+        var attempts = 0
+        whenever(wakeService.register(any(), any(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) throw AppError(WakeException.GatewayRejected(429u, "rate_limited", "later", null, 120uL))
+            ACCEPTED
+        }
+        whenever(firebaseMessaging.register()).thenAnswer {
+            sut.onFcmRegistered()
+            registerTask
+        }
+        sut = createSut(dispatcher)
+
+        sut.onAppForeground()
+        runCurrent()
+        advanceTimeBy(60.seconds)
+        runCurrent()
+        assertEquals(1, attempts, "The gateway asked for 120 s")
+
+        advanceTimeBy(60.seconds)
+        runCurrent()
+        assertEquals(2, attempts)
+
+        sut.onAppBackground()
+        runCurrent()
+    }
+
+    @Test
     fun `a return to the foreground leaves a retry to wait as long as the gateway asked`() = test {
         val dispatcher = StandardTestDispatcher(testScheduler)
         whenever(lightningRepo.lightningState)
@@ -567,19 +693,38 @@ class WakeRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a new push token is retried until a newer one replaces it`() = test {
+    fun `a retry sends the installation id current at that attempt`() = test {
         whenever(wakeService.register(any(), any(), any())).thenAnswer { throw lost() }
 
-        sut.onNewPushToken("token-1")
+        sut.onFcmRegistered()
         advanceTimeBy(WakeRepo.SYNC_RETRY_FIRST + 1.seconds)
-        assertEquals(listOf("token-1", "token-1"), preparedTokens)
+        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN), preparedTokens)
 
+        val rotated = installationIdTask(NEW_INSTALLATION_ID)
+        whenever(firebaseInstallations.id).thenReturn(rotated)
         whenever(wakeService.register(any(), any(), any())).thenReturn(ACCEPTED)
-        sut.onNewPushToken("token-2")
         advanceUntilIdle()
 
-        assertEquals(listOf("token-1", "token-1", "token-2"), preparedTokens)
-        assertEquals(WakeSync.UpToDate, sut.syncRegistration(pushToken = "token-2").getOrThrow())
+        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN, NEW_INSTALLATION_ID), preparedTokens)
+        assertEquals(WakeSync.UpToDate, sut.syncRegistration().getOrThrow())
+    }
+
+    @Test
+    fun `a new installation id from FCM replaces a retry for the old one`() = test {
+        whenever(wakeService.register(any(), any(), any())).thenAnswer { throw lost() }
+        sut.onFcmRegistered()
+        advanceTimeBy(WakeRepo.SYNC_RETRY_FIRST + 1.seconds)
+        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN), preparedTokens)
+
+        val rotated = installationIdTask(NEW_INSTALLATION_ID)
+        whenever(firebaseInstallations.id).thenReturn(rotated)
+        whenever(wakeService.register(any(), any(), any())).thenReturn(ACCEPTED)
+        sut.onFcmRegistered()
+        advanceUntilIdle()
+
+        assertEquals(listOf(PUSH_TOKEN, PUSH_TOKEN, NEW_INSTALLATION_ID), preparedTokens)
+        verify(lightningRepo, times(3)).getNodeId()
+        assertEquals(WakeSync.UpToDate, sut.syncRegistration().getOrThrow())
     }
 
     @Test
