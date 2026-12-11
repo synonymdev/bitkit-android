@@ -1875,7 +1875,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.start().isSuccess)
 
         val inOrder = inOrder(vssBackupClientLdk, lightningService)
-        inOrder.verify(lightningService).awaitNodeRelease()
+        inOrder.verify(lightningService).awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS.milliseconds)
         inOrder.verify(vssBackupClientLdk).setup(0)
         inOrder.verify(vssBackupClientLdk).getObject(eq("vss_schema_version"), any())
         inOrder.verify(vssBackupClientLdk).deleteObject(eq("network_graph"), any())
@@ -1950,7 +1950,8 @@ class LightningRepoTest : BaseUnitTest() {
     @Test
     fun `start skips the legacy routing data cleanup when the previous node is not released`() = test {
         stubLegacyRoutingDataCleanup()
-        whenever { lightningService.awaitNodeRelease() }.doSuspendableAnswer { throw AppError("release timed out") }
+        whenever { lightningService.awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS.milliseconds) }
+            .doSuspendableAnswer { throw AppError("release timed out") }
 
         sut.start()
 
@@ -1968,6 +1969,28 @@ class LightningRepoTest : BaseUnitTest() {
         verify(lightningService, never()).aresRequiredPeersInNetworkGraph()
         verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
         verifyBlocking(lightningService, times(1)) { resetNetworkGraph(0) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start retry skips the graph check when the failed attempt cleared the legacy routing data`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false, true)
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(false)
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            if (attempts++ == 0) throw AppError("Feerate estimation update timeout")
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+        verifyBlocking(lightningService, times(1)) { resetNetworkGraph(0) }
+        verify(lightningService, never()).aresRequiredPeersInNetworkGraph()
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 

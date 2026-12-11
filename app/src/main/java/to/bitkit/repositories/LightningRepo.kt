@@ -229,7 +229,7 @@ class LightningRepo @Inject constructor(
     /** Counts [wipeStorage] calls, so a send that waited for the node can tell the wallet was wiped meanwhile. */
     private val wipeCount = AtomicLong(0)
 
-    /** The last VSS part of the legacy routing data cleanup. A start that timed out on it leaves it running. */
+    /** The last VSS part of the legacy routing data cleanup, which a later start skips while it has not ended. */
     @Volatile
     private var legacyRoutingDataVssJob: Deferred<LegacyRoutingDataVssResult>? = null
 
@@ -518,6 +518,7 @@ class LightningRepo @Inject constructor(
 
         // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
         var shouldRetryStart = false
+        var isGraphValidated = shouldValidateGraph
         var shouldRestartForGraphReset = false
         var initialLifecycleState: NodeLifecycleState
 
@@ -548,10 +549,11 @@ class LightningRepo @Inject constructor(
             runCatching {
                 _lightningState.update { startingState(it, chainSourceUrl) }
 
-                var hasClearedLegacyRoutingData = false
                 // Setup if needed
                 if (lightningService.node == null) {
-                    hasClearedLegacyRoutingData = clearLegacyRoutingDataIfNeeded(walletIndex)
+                    // The graph this start emptied on purpose is not stale.
+                    val hasClearedLegacyRoutingData = clearLegacyRoutingDataIfNeeded(walletIndex)
+                    isGraphValidated = shouldValidateGraph && !hasClearedLegacyRoutingData
                     val setupResult =
                         setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
                     if (setupResult.isFailure) {
@@ -608,8 +610,6 @@ class LightningRepo @Inject constructor(
                 logNodeSupportSummary("node started")
                 refreshChannelCache()
 
-                // The graph this start emptied on purpose is not stale.
-                val isGraphValidated = shouldValidateGraph && !hasClearedLegacyRoutingData
                 if (isGraphValidated && !lightningService.aresRequiredPeersInNetworkGraph()) {
                     Logger.warn("Network graph is stale, resetting and restarting...", context = TAG)
 
@@ -686,7 +686,7 @@ class LightningRepo @Inject constructor(
                 customServerUrl = customServerUrl,
                 customRgsServerUrl = customRgsServerUrl,
                 channelMigration = channelMigration,
-                shouldValidateGraph = shouldValidateGraph,
+                shouldValidateGraph = isGraphValidated,
                 shouldCancelPendingStop = false,
                 // A stop that ran during the wait wins too, also one that was not deferred.
                 stopRequestsSeen = stopRequestsAtStart,
@@ -1063,7 +1063,7 @@ class LightningRepo @Inject constructor(
                     Logger.debug("Skipped clearing legacy routing data while offline", context = TAG)
                     return@runSuspendCatching
                 }
-                lightningService.awaitNodeRelease()
+                lightningService.awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT)
                 val job = scope.async { deleteLegacyRoutingDataFromVss(walletIndex, isSameWallet) }
                 vssJob = job
                 legacyRoutingDataVssJob = job
