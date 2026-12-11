@@ -119,6 +119,11 @@ class HwReceiveViewModel @Inject constructor(
                     return@launch
                 }
                 runCatching {
+                    if (hwWalletRepo.isQrWallet(walletId)) {
+                        // The address QR code stays up until the user closes it.
+                        hwWalletRepo.verifyReceiveAddress(walletId, address).getOrThrow()
+                        return@runCatching
+                    }
                     // Verification reconnects first, and a Jade reconnect may wait for its PIN.
                     withTimeout(VERIFY_TIMEOUT + hwWalletRepo.reconnectTimeout(walletId)) {
                         hwWalletRepo.verifyReceiveAddress(walletId, address).getOrThrow()

@@ -34,6 +34,11 @@ data class KnownDevice(
     val vendor: HwWalletVendor = HwWalletVendor.TREZOR,
     /** The Jade's efuse MAC: the one identifier that survives a USB replug, which renumbers [path]. */
     val jadeDeviceId: String? = null,
+    /**
+     * Root fingerprint read from the device's QR export. A QR wallet never connects, so composing its
+     * PSBTs takes the key origins from here instead of asking the device.
+     */
+    val masterFingerprint: String? = null,
 ) {
     /** The vendor's own stable device identifier, when the device reported one. */
     val hardwareId: String?
@@ -83,16 +88,84 @@ internal fun deriveHardwareWalletId(xpubs: Map<String, String>, vendor: HwWallet
         runCatching { HwWalletId.derive(xpubs, deviceType = vendor.deviceType) }.getOrNull()
     }
 
+/**
+ * The wallet id for [xpubs]: a stored entry's id when one holds the same wallet, otherwise a derived one.
+ * [keptWalletIds] are ids that still carry a removed or restored wallet's name or tags; a derived id
+ * among them wins, so that data comes back.
+ */
 internal fun List<KnownDevice>.findHardwareWalletId(
     xpubs: Map<String, String>,
     fallback: String,
     vendor: HwWalletVendor,
+    keptWalletIds: Set<String> = emptySet(),
+    derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, vendor) },
 ): String {
     val walletKey = walletKey(xpubs, fallback)
-    return firstOrNull { it.vendor == vendor && it.walletKey == walletKey }
-        ?.walletId
-        ?.takeIf { it.isNotBlank() }
-        ?: deriveHardwareWalletId(xpubs, vendor).orEmpty()
+    val stored = firstOrNull { it.vendor == vendor && it.walletKey == walletKey }
+        ?: firstOrNull { it.vendor == vendor && it.walletId.isNotBlank() && it.isSameWalletAs(xpubs) }
+    stored?.walletId?.takeIf { it.isNotBlank() }?.let { return it }
+    val candidates = hardwareWalletIdCandidates(xpubs, vendor, derive)
+    return (candidates.firstOrNull { it in keptWalletIds } ?: candidates.firstOrNull()).orEmpty()
+}
+
+/**
+ * The all-accounts ids of a Jade with [xpubs] that still have data kept under them ([keptWalletIds]) while
+ * the wallet now has another [walletId]. A Jade first added by QR code gets its native segwit id, so a name or
+ * tags an older version kept under the all-accounts id can be moved over only once a wired connect reads every
+ * account. A Jade paired on firmware without taproot kept its data under the id of its other accounts, so that
+ * id is tried too.
+ */
+internal fun legacyJadeWalletIds(
+    xpubs: Map<String, String>,
+    walletId: String,
+    keptWalletIds: Set<String>,
+    derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, HwWalletVendor.BLOCKSTREAM) },
+): List<String> = listOf(xpubs, xpubs - HwFundingAddressType.TAPROOT.settingsKey)
+    .filter { it.isNotEmpty() }
+    .distinct()
+    .mapNotNull { accounts ->
+        derive(accounts)?.takeIf { it.isNotBlank() && it != walletId && it in keptWalletIds }
+    }
+    .distinct()
+
+/**
+ * Derived ids for [xpubs], preferred first. A Jade's identity is its native segwit account: a QR export
+ * holds only that account while a wired connect reads them all, so both must reach the same id. Before
+ * that, a wired Jade's id came from all its accounts; that id stays a candidate so data kept under it
+ * is found again.
+ */
+private fun hardwareWalletIdCandidates(
+    xpubs: Map<String, String>,
+    vendor: HwWalletVendor,
+    derive: (Map<String, String>) -> String?,
+): List<String> {
+    val fromAll = xpubs.takeIf { it.isNotEmpty() }?.let(derive)
+    val fromFunding = jadeFundingWalletId(xpubs, vendor, derive)
+    return listOfNotNull(fromFunding, fromAll).filter { it.isNotBlank() }.distinct()
+}
+
+/**
+ * The id a Jade of [xpubs] is added under today, from its native segwit account alone; null for other
+ * vendors or without that account. Kept data is stored under it so either way of adding finds it.
+ */
+internal fun jadeFundingWalletId(
+    xpubs: Map<String, String>,
+    vendor: HwWalletVendor,
+    derive: (Map<String, String>) -> String? = { deriveHardwareWalletId(it, vendor) },
+): String? = xpubs[FUNDING_KEY]
+    ?.takeIf { vendor == HwWalletVendor.BLOCKSTREAM }
+    ?.let { derive(mapOf(FUNDING_KEY to it)) }
+    ?.takeIf { it.isNotBlank() }
+
+private val FUNDING_KEY = HwFundingAddressType.DEFAULT.settingsKey
+
+/**
+ * Whether this entry holds the wallet of [xpubs]. A Jade is matched on its native segwit account alone:
+ * a QR export can list other accounts, and one key shared there must not join two wallets.
+ */
+internal fun KnownDevice.isSameWalletAs(xpubs: Map<String, String>): Boolean = when (vendor) {
+    HwWalletVendor.BLOCKSTREAM -> xpubs[FUNDING_KEY]?.let { it == this.xpubs[FUNDING_KEY] } == true
+    HwWalletVendor.TREZOR -> sharesAccountWith(xpubs)
 }
 
 internal fun List<KnownDevice>.withHardwareWalletIds(): List<KnownDevice> {
@@ -108,3 +181,7 @@ internal fun List<KnownDevice>.withHardwareWalletIds(): List<KnownDevice> {
         if (it.walletId == walletId) it else it.copy(walletId = walletId)
     }
 }
+
+/** Whether an entry holds the same key as [xpubs] for an address type both of them carry. */
+internal fun KnownDevice.sharesAccountWith(xpubs: Map<String, String>): Boolean =
+    xpubs.any { (addressType, xpub) -> this.xpubs[addressType] == xpub }

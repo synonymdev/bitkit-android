@@ -19,7 +19,9 @@ import com.synonym.bitkitcore.jadeGetVersionInfo
 import com.synonym.bitkitcore.jadeIsConnected
 import com.synonym.bitkitcore.jadeListDevices
 import com.synonym.bitkitcore.jadeNotifyDisconnected
+import com.synonym.bitkitcore.jadeParseAccountExport
 import com.synonym.bitkitcore.jadePing
+import com.synonym.bitkitcore.jadeQrPinReply
 import com.synonym.bitkitcore.jadeRefreshVersionInfo
 import com.synonym.bitkitcore.jadeScan
 import com.synonym.bitkitcore.jadeSetTransportCallback
@@ -27,6 +29,8 @@ import com.synonym.bitkitcore.jadeSignPsbt
 import com.synonym.bitkitcore.jadeUnlock
 import com.synonym.bitkitcore.jadeVerifyAddress
 import to.bitkit.async.ServiceQueue
+import to.bitkit.models.HwWalletVendor
+import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -46,6 +50,10 @@ class JadeService @Inject constructor(
         /** Matches the Trezor transport's scan window so one search loop iteration stays predictable. */
         const val SCAN_TIMEOUT_MS = 3_000u
     }
+
+    /** A Jade wallet's id derived from [xpubs] by bitkit-core, or null when it cannot be derived. */
+    fun deriveWalletId(xpubs: Map<String, String>): String? =
+        deriveHardwareWalletId(xpubs, HwWalletVendor.BLOCKSTREAM)
 
     @Volatile
     private var callbackRegistered = false
@@ -135,4 +143,11 @@ class JadeService @Inject constructor(
 
     suspend fun finalizePsbt(originalPsbt: String, signedPsbt: String): CompletedTransaction =
         ServiceQueue.CORE.background { coreFinalizePsbt(originalPsbt = originalPsbt, signedPsbt = signedPsbt) }
+
+    /** Answers a Jade's QR unlock request through the PIN server; returns the QR frames for the Jade to scan. */
+    suspend fun qrPinReply(request: ByteArray): List<String> = jadeQrPinReply(request)
+
+    /** Reads the account export a Jade showed as its xpub QR code. */
+    suspend fun parseAccountExport(cbor: ByteArray): JadeAccountExport =
+        ServiceQueue.CORE.background { jadeParseAccountExport(cbor) }
 }

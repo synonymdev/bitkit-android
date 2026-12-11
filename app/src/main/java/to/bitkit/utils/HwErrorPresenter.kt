@@ -3,6 +3,7 @@ package to.bitkit.utils
 import android.content.Context
 import com.synonym.bitkitcore.JadeException
 import to.bitkit.R
+import to.bitkit.repositories.HwQrSignError
 
 /** User-facing messages for hardware wallet errors of every vendor; Jade first, then the Trezor rules. */
 object HwErrorPresenter {
@@ -13,6 +14,9 @@ object HwErrorPresenter {
         jadeMessage(context, error) ?: TrezorErrorPresenter.userMessage(context, error, fallback)
 
     private fun jadeMessage(context: Context, error: Throwable): String? {
+        if (generateSequence(error) { it.cause }.any { it is HwQrSignError }) {
+            return context.getString(R.string.hardware__qr_sign_error)
+        }
         val jadeError = generateSequence(error) { it.cause }.firstOrNull { it is JadeException } ?: return null
         val res = when (jadeError) {
             is JadeException.InvalidPin -> R.string.hardware__jade_invalid_pin

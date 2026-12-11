@@ -698,10 +698,13 @@ class HwSendViewModel @Inject constructor(
         throw error
     }
 
-    private suspend fun signOnce(walletId: String, funding: HwFundingTransaction): HwFundingSignedTx =
-        withTimeout(SIGN_TIMEOUT) {
+    private suspend fun signOnce(walletId: String, funding: HwFundingTransaction): HwFundingSignedTx {
+        // A QR wallet signs while the user moves QR codes between phone and device, at their own pace.
+        if (hwWalletRepo.isQrWallet(walletId)) return hwWalletRepo.signFunding(walletId, funding).getOrThrow()
+        return withTimeout(SIGN_TIMEOUT) {
             hwWalletRepo.signFunding(walletId, funding).getOrThrow()
         }
+    }
 
     private suspend fun persistResult(request: HwSendRequest, result: HwFundingBroadcastResult) {
         if (request.tags.isNotEmpty()) {

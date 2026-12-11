@@ -82,6 +82,7 @@ fun HwWalletConnectionIcon(
             } else {
                 R.string.hardware__connection_badge_disconnected_usb
             }
+            TransportType.QR -> R.string.hardware__connection_badge_qr
         }
     )
 
@@ -90,10 +91,12 @@ fun HwWalletConnectionIcon(
             id = when (transportType) {
                 TransportType.BLUETOOTH -> R.drawable.ic_bluetooth_connected
                 TransportType.USB -> R.drawable.ic_usb_connected
+                TransportType.QR -> R.drawable.ic_scan
             }
         ),
         contentDescription = contentDescription,
-        tint = if (isConnected) Colors.Green else Colors.Gray1,
+        // A QR wallet has no link to show; it is always ready to sign by QR codes.
+        tint = if (isConnected || transportType == TransportType.QR) Colors.Green else Colors.Gray1,
         modifier = modifier
     )
 }

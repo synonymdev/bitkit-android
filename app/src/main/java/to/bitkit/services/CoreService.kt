@@ -853,6 +853,45 @@ class ActivityService(
         PreActivityMetadataMerge(rowsChanged = changed.isNotEmpty(), tagsApplied = applied)
     }
 
+    /**
+     * Moves every pre-activity metadata row of [fromWalletId] onto [toWalletId] in one Core-queue step. A payment the
+     * target wallet already holds gets the tags on its activity, as Core does when a payment arrives; a row the target
+     * holds for the same payment gets them added. Hardware wallet rows are kept per payment, never per address.
+     */
+    suspend fun movePreActivityMetadata(fromWalletId: String, toWalletId: String): PreActivityMetadataMerge =
+        ServiceQueue.CORE.background {
+            val all = com.synonym.bitkitcore.getAllPreActivityMetadata()
+            val moving = all.filter { it.walletId == fromWalletId }
+            if (fromWalletId == toWalletId || moving.isEmpty()) {
+                return@background PreActivityMetadataMerge(rowsChanged = false, tagsApplied = false)
+            }
+            val target = all.filter { it.walletId == toWalletId }
+            val byPaymentId = target.associateBy { it.paymentId }
+            val rows = mutableMapOf<String, PreActivityMetadata>()
+            var applied = false
+            for (row in moving) {
+                val activityId = listOfNotNull(row.paymentId, row.paymentHash)
+                    .firstOrNull { getActivityById(toWalletId, it) != null }
+                    ?: row.txId?.let { getActivityByTxId(toWalletId, it)?.id }
+                if (activityId != null) {
+                    val own = getTags(walletId = toWalletId, activityId = activityId)
+                    val added = row.tags.filter { it.isNotBlank() && it !in own }
+                    if (added.isNotEmpty()) {
+                        addTags(walletId = toWalletId, activityId = activityId, tags = added)
+                        applied = true
+                    }
+                    continue
+                }
+                val base = rows[row.paymentId] ?: byPaymentId[row.paymentId] ?: row.copy(walletId = toWalletId)
+                rows[base.paymentId] = base.copy(tags = (base.tags + row.tags).distinct())
+            }
+            if (rows.isNotEmpty()) com.synonym.bitkitcore.upsertPreActivityMetadata(rows.values.toList())
+            moving.forEach {
+                com.synonym.bitkitcore.deletePreActivityMetadata(walletId = fromWalletId, paymentId = it.paymentId)
+            }
+            PreActivityMetadataMerge(rowsChanged = true, tagsApplied = applied)
+        }
+
     suspend fun addPreActivityMetadata(preActivityMetadata: PreActivityMetadata) = ServiceQueue.CORE.background {
         com.synonym.bitkitcore.addPreActivityMetadata(preActivityMetadata = preActivityMetadata)
     }
