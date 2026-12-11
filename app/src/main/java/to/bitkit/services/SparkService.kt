@@ -58,6 +58,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.Network
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.env.Env
 import to.bitkit.env.LocalSparkSettings
@@ -81,6 +82,7 @@ import breez_sdk_spark.Network as SparkNetwork
 @Singleton
 class SparkService @Inject constructor(
     private val keychain: Keychain,
+    private val profileRemovalStore: ProfileRemovalStore,
 ) {
     companion object {
         /** When an invoice made at [timestamp] with [expiry] seconds to live expires, in epoch seconds. */
@@ -229,6 +231,8 @@ class SparkService @Inject constructor(
     suspend fun connect(walletIndex: Int, isExiting: Boolean = false): Boolean = mutex.withLock {
         if (sdk != null) return@withLock false
         if (isWiping) throw SparkError.WipeInProgress()
+        // A pending wallet reset outlives the wipe flag after a failed wipe or a restart, and keeps the wallet out.
+        profileRemovalStore.requireWalletAvailable()
         val network = sparkNetwork() ?: throw SparkError.Unsupported()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)

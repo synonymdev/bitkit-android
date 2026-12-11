@@ -183,7 +183,14 @@ internal fun waitsForNode(
     hasAnyChannels: Boolean,
     hasUsableChannels: Boolean,
     sparkCanPay: Boolean,
+    destination: NavDestination? = null,
 ): Boolean {
+    if (destination?.hasRoute<SendRoute.Pending>() == true ||
+        destination?.hasRoute<SendRoute.Success>() == true ||
+        destination?.hasRoute<SendRoute.Error>() == true
+    ) {
+        return false
+    }
     if (sparkCanPay) return false
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
@@ -278,6 +285,8 @@ fun SendSheet(
     onConfirmLockChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
+    val navController = rememberNavController()
+    val entry by navController.currentBackStackEntryAsState()
     val connectivityState by appViewModel.isOnline.collectAsStateWithLifecycle()
     val isOffline by remember { derivedStateOf { connectivityState != ConnectivityState.CONNECTED } }
     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
@@ -307,8 +316,6 @@ fun SendSheet(
         sparkState = sparkState,
         isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
     )
-    val navController = rememberNavController()
-    val entry by navController.currentBackStackEntryAsState()
     // Until navigation settles the entry is null, and the sheet shows its start destination
     val isRecipientStep = entry?.destination?.isRecipientStep() ?: isRecipientStep(startDestination)
     val isAmountStep = entry?.destination?.hasRoute<SendRoute.Amount>() ?: (startDestination == SendRoute.Amount)
@@ -328,6 +335,7 @@ fun SendSheet(
             hasAnyChannels = hasAnyChannels,
             hasUsableChannels = lightningState.channels.any { it.isUsable },
             sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
+            destination = entry?.destination,
         )
     }
 

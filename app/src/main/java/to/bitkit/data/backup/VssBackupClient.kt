@@ -6,6 +6,7 @@ import com.synonym.vssclient.VssMergeException
 import com.synonym.vssclient.VssMergeHandler
 import com.synonym.vssclient.VssMergeHandlerException
 import com.synonym.vssclient.vssDelete
+import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
 import com.synonym.vssclient.vssMarkSeen
@@ -13,16 +14,15 @@ import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
 import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import to.bitkit.data.keychain.Keychain
@@ -37,31 +37,33 @@ import to.bitkit.utils.ServiceError
 import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration.Companion.seconds
 
 class MnemonicNotAvailableException : Exception("Mnemonic not available")
 
-/** A reset overtook the setup, so the client it built may belong to a wallet that is gone. */
-class VssSetupSuperseded : AppError("VSS client was reset during setup")
+internal class BackupClientSetupTimeout(cause: TimeoutCancellationException) :
+    AppError("Backup client setup timed out", cause)
+
+internal suspend fun VssBackupClient.ensureSetupForUpload() {
+    val result = setup()
+    currentCoroutineContext().ensureActive()
+    val error = result.exceptionOrNull()
+    if (error is TimeoutCancellationException) throw BackupClientSetupTimeout(error)
+    result.getOrThrow()
+}
 
 class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
 class VssBackupClient @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
-    private val vssStoreIdProvider: VssStoreIdProvider,
+    private val coordinator: VssClientCoordinator,
     private val keychain: Keychain,
 ) {
-    @Volatile
-    private var isSetup = CompletableDeferred<Unit>()
-    private val setupMutex = Mutex()
-
     suspend fun setup(walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
-        setupMutex.withLock {
-            val gate = isSetup
-            runCatching {
-                if (gate.isCompleted && !gate.isCancelled) return@runCatching
-
+        runCatching {
+            coordinator.setup(VssClientCoordinator.Domain.APP) {
                 val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
                     ?: throw MnemonicNotAvailableException()
 
@@ -69,13 +71,13 @@ class VssBackupClient @Inject constructor(
                     Logger.debug("VSS client setting up…", context = TAG)
                     val vssUrl = Env.vssServerUrl
                     val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
-                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
-                    val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
                     Logger.verbose("Building VSS client with vssUrl: '$vssUrl'", context = TAG)
                     Logger.verbose("Building VSS client with lnurlAuthServerUrl: '$lnurlAuthServerUrl'", context = TAG)
                     if (lnurlAuthServerUrl.isBlank()) {
                         throw ServiceError.VssAuthRequired()
                     }
+                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+                    val vssStoreId = vssDeriveStoreId(Env.vssStoreIdPrefix, mnemonic, passphrase)
 
                     vssNewClientWithLnurlAuth(
                         baseUrl = vssUrl,
@@ -85,18 +87,13 @@ class VssBackupClient @Inject constructor(
                         lnurlAuthServerUrl = lnurlAuthServerUrl,
                         keyDomain = Env.lnurlAuthKeyDomain,
                     )
-                    if (!gate.complete(Unit)) throw VssSetupSuperseded()
-                    Logger.info("VSS client setup with server: '$vssUrl'", context = TAG)
-                }
-            }.onFailure {
-                gate.completeExceptionally(it)
-                synchronized(this@VssBackupClient) { if (isSetup === gate) isSetup = CompletableDeferred() }
-                if (it is VssSetupSuperseded) {
-                    Logger.warn("Dropped a VSS client setup that a reset overtook", context = TAG)
-                } else {
-                    Logger.error("VSS client setup error", it, context = TAG)
+                    Logger.info("VSS client setup for wallet[$walletIndex] with server: '$vssUrl'", context = TAG)
                 }
             }
+        }.onFailure {
+            currentCoroutineContext().ensureActive()
+            if (it is CancellationException && it !is TimeoutCancellationException) throw it
+            Logger.error("VSS client setup error", it, context = TAG)
         }
     }
 
@@ -111,52 +108,43 @@ class VssBackupClient @Inject constructor(
         baseDelayMs: Long = 1000L,
         logger: SetupRetryLogger.() -> Unit,
     ): Result<Unit> = withContext(ioDispatcher) {
-        val log = SetupRetryLogger().apply(logger)
-        var attempt = 0
-        var lastError: Throwable = MnemonicNotAvailableException()
-        while (attempt < maxAttempts) {
-            val result = setup()
-            if (result.isSuccess) {
-                log.onSuccess(attempt + 1)
-                return@withContext Result.success(Unit)
+        coordinator.withWallet {
+            val log = SetupRetryLogger().apply(logger)
+            var attempt = 0
+            while (attempt < maxAttempts) {
+                val result = setup()
+                if (result.isSuccess) {
+                    log.onSuccess(attempt + 1)
+                    return@withWallet Result.success(Unit)
+                }
+                val exception = result.exceptionOrNull()
+                if (exception != null && exception !is MnemonicNotAvailableException) {
+                    return@withWallet result
+                }
+                attempt++
+                if (attempt < maxAttempts) {
+                    val delayMs = baseDelayMs * attempt
+                    log.onRetry(attempt, maxAttempts, delayMs)
+                    delay(delayMs)
+                }
             }
-            val exception = result.exceptionOrNull()
-            val isRetryable = exception is MnemonicNotAvailableException || exception is VssSetupSuperseded
-            if (exception != null && !isRetryable) {
-                return@withContext result
-            }
-            if (exception != null) lastError = exception
-            attempt++
-            if (attempt < maxAttempts) {
-                val delayMs = baseDelayMs * attempt
-                log.onRetry(attempt, maxAttempts, delayMs)
-                delay(delayMs)
-            }
+            log.onExhausted(maxAttempts)
+            Result.failure(MnemonicNotAvailableException())
         }
-        log.onExhausted(maxAttempts)
-        Result.failure(lastError)
-    }
-
-    fun reset() {
-        synchronized(this) {
-            isSetup.cancel()
-            isSetup = CompletableDeferred()
-        }
-        vssStoreIdProvider.clearCache()
-        Logger.debug("VSS client reset", context = TAG)
     }
 
     suspend fun putObject(
         key: String,
         data: ByteArray,
     ): Result<VssItem> = withContext(ioDispatcher) {
-        isSetup.await()
         Logger.verbose("VSS 'putObject' call for '$key'", context = TAG)
-        runCatching {
-            vssStore(
-                key = key,
-                value = data,
-            )
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                vssStore(
+                    key = key,
+                    value = data,
+                )
+            }
         }.onSuccess {
             Logger.verbose("VSS 'putObject' success for '$key' at version: '${it.version}'", context = TAG)
         }.onFailure {
@@ -178,11 +166,17 @@ class VssBackupClient @Inject constructor(
         merge: suspend (stored: ByteArray) -> Unit,
         build: suspend () -> ByteArray,
     ): Result<MergedCopy> = withContext(ioDispatcher) {
-        isSetup.await()
         runSuspendCatching {
-            withMergeHandler(key, merge, build, isWrite = true) {
-                vssPutMerged(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
-                    .let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                withMergeHandler(key, merge, build, isWrite = true) {
+                    vssPutMerged(
+                        key = key,
+                        seenVersion = seen.version,
+                        seenDigest = seen.digest?.fromHex(),
+                        handler = it,
+                    )
+                        .let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+                }
             }
         }.onSuccess {
             Logger.verbose("VSS 'putMerged' success for '$key' at version: '${it.version}'", context = TAG)
@@ -201,11 +195,17 @@ class VssBackupClient @Inject constructor(
         seen: MergedCopy,
         merge: suspend (stored: ByteArray) -> Unit,
     ): Result<MergedCopy?> = withContext(ioDispatcher) {
-        isSetup.await()
         runSuspendCatching {
-            withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
-                vssMergeStored(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
-                    ?.let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
+                    vssMergeStored(
+                        key = key,
+                        seenVersion = seen.version,
+                        seenDigest = seen.digest?.fromHex(),
+                        handler = it,
+                    )
+                        ?.let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+                }
             }
         }.onFailure {
             Logger.verbose("VSS 'mergeStored' error for '$key'", it, context = TAG)
@@ -213,10 +213,13 @@ class VssBackupClient @Inject constructor(
     }
 
     /** Records [value] as a copy of [key] this device holds, such as a restored one, so merges skip it. */
-    fun markSeen(key: String, value: ByteArray) {
-        runCatching { vssMarkSeen(key = key, value = value) }.onFailure {
+    suspend fun markSeen(key: String, value: ByteArray) = withContext(ioDispatcher) {
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) { vssMarkSeen(key = key, value = value) }
+        }.onFailure {
             Logger.warn("Failed to mark '$key' seen", it, context = TAG)
         }
+        Unit
     }
 
     private suspend fun <T> withMergeHandler(
@@ -237,12 +240,13 @@ class VssBackupClient @Inject constructor(
     }
 
     suspend fun getObject(key: String): Result<VssItem?> = withContext(ioDispatcher) {
-        isSetup.await()
         Logger.verbose("VSS 'getObject' call for '$key'", context = TAG)
-        runCatching {
-            vssGet(
-                key = key,
-            )
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                vssGet(
+                    key = key,
+                )
+            }
         }.onSuccess {
             if (it == null) {
                 Logger.verbose("VSS 'getObject' success null for '$key'", context = TAG)
@@ -255,10 +259,11 @@ class VssBackupClient @Inject constructor(
     }
 
     suspend fun listKeys(prefix: String? = null): Result<List<KeyVersion>> = withContext(ioDispatcher) {
-        isSetup.await()
         Logger.verbose("VSS 'listKeys' call with prefix: '$prefix'", context = TAG)
-        runCatching {
-            vssListKeys(prefix = prefix)
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                vssListKeys(prefix = prefix)
+            }
         }.onSuccess {
             Logger.verbose("VSS 'listKeys' success - found ${it.size} key(s)", context = TAG)
         }.onFailure {
@@ -267,10 +272,11 @@ class VssBackupClient @Inject constructor(
     }
 
     suspend fun deleteObject(key: String): Result<Boolean> = withContext(ioDispatcher) {
-        isSetup.await()
         Logger.verbose("VSS 'deleteObject' call for '$key'", context = TAG)
-        runCatching {
-            vssDelete(key = key)
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                vssDelete(key = key)
+            }
         }.onSuccess { wasDeleted ->
             if (wasDeleted) {
                 Logger.verbose("VSS 'deleteObject' success for '$key' - key was deleted", context = TAG)
@@ -283,16 +289,17 @@ class VssBackupClient @Inject constructor(
     }
 
     suspend fun deleteAllKeys(): Result<Int> = withContext(ioDispatcher) {
-        isSetup.await()
         Logger.verbose("VSS 'deleteAllKeys' call", context = TAG)
-        runCatching {
-            val keys = vssListKeys(prefix = null)
-            var deletedCount = 0
-            for (keyVersion in keys) {
-                val wasDeleted = vssDelete(key = keyVersion.key)
-                if (wasDeleted) deletedCount++
+        runSuspendCatching {
+            coordinator.withClient(VssClientCoordinator.Domain.APP) {
+                val keys = vssListKeys(prefix = null)
+                var deletedCount = 0
+                for (keyVersion in keys) {
+                    val wasDeleted = vssDelete(key = keyVersion.key)
+                    if (wasDeleted) deletedCount++
+                }
+                deletedCount
             }
-            deletedCount
         }.onSuccess {
             Logger.verbose("VSS 'deleteAllKeys' success - deleted $it key(s)", context = TAG)
         }.onFailure {

@@ -21,7 +21,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,9 +71,11 @@ import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.Txid
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
+import to.bitkit.data.ProfileRemovalStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.VssBackupClientLdk
+import to.bitkit.data.backup.VssClientCoordinator
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.requireWalletRestoreComplete
 import to.bitkit.di.BgDispatcher
@@ -143,8 +147,10 @@ class LightningRepo @Inject constructor(
     private val onchainSendAttemptStore: OnchainSendAttemptStore,
     private val connectivityRepo: ConnectivityRepo,
     private val vssBackupClientLdk: VssBackupClientLdk,
+    private val vssClients: VssClientCoordinator,
     private val urlValidator: UrlValidator,
     private val electrumProbeService: ElectrumProbeService,
+    private val profileRemovalStore: ProfileRemovalStore,
     private val sparkRepo: SparkRepo,
     private val watchOnlyAccountsWork: WatchOnlyAccountsWork,
     private val nodeStopWork: NodeStopWork,
@@ -495,212 +501,220 @@ class LightningRepo @Inject constructor(
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
         yieldsToPendingStop: Boolean = false,
-    ): Result<Unit> = withContext(bgDispatcher) {
-        if (_isRecoveryMode.value) {
-            return@withContext Result.failure(RecoveryModeError())
-        }
-
-        if (shouldCancelPendingStop) cancelPendingStop()
-        val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
-        val isConfigChange = customServerUrl != null || customRgsServerUrl != null
-
-        // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
-        if (!isWiping) scope.launch { sparkRepo.start(walletIndex) }
-
-        eventHandler?.let { _eventHandlers.add(it) }
-
-        // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
-        var shouldRetryStart = false
-        var shouldRestartForGraphReset = false
-        var initialLifecycleState: NodeLifecycleState
-
-        val result = lifecycleMutex.withLock {
-            if (isWiping) return@withLock Result.failure(WipeInProgressError())
-            // A stop that ran since the caller checked wins, including one that found the node already stopped.
-            if (isStopRequestedSince(stopRequestsSeen, yieldsToPendingStop)) {
-                Logger.info("Skipped start because a stop was requested", context = TAG)
-                return@withLock Result.failure(NodeStartYieldedToStopError(null))
+    ): Result<Unit> = vssClients.withWallet {
+        withContext(bgDispatcher) {
+            if (_isRecoveryMode.value) {
+                return@withContext Result.failure(RecoveryModeError())
             }
-            dropStoppedNode()
-            initialLifecycleState = _lightningState.value.nodeLifecycleState
-            if (initialLifecycleState.isRunningOrStarting()) {
-                return@withLock skipStartForRunningNode(
-                    lifecycleState = initialLifecycleState,
+
+            if (shouldCancelPendingStop) cancelPendingStop()
+            val stopRequestsAtStart = stopRequestsSeen ?: stopRequestCount.get()
+            val isConfigChange = customServerUrl != null || customRgsServerUrl != null
+
+            // Track retry state outside mutex to avoid deadlock (Mutex is non-reentrant)
+            var shouldRetryStart = false
+            var shouldRestartForGraphReset = false
+            var initialLifecycleState: NodeLifecycleState
+
+            // The caller's handler joins before the lock, so it sees events while another start holds it,
+            // and leaves again if this start is refused or cancelled before admission.
+            val handlerAdded = eventHandler?.let { _eventHandlers.add(it) } == true
+            var handlerAdmitted = false
+            val result = try {
+                lifecycleMutex.withLock {
+                    startRefusal(stopRequestsSeen, yieldsToPendingStop)?.let { return@withLock Result.failure(it) }
+                    handlerAdmitted = true
+                    // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
+                    // Spark does not join a wallet that a pending reset keeps out.
+                    scope.launch { sparkRepo.start(walletIndex) }
+                    dropStoppedNode()
+                    initialLifecycleState = _lightningState.value.nodeLifecycleState
+                    if (initialLifecycleState.isRunningOrStarting()) {
+                        return@withLock skipStartForRunningNode(
+                            lifecycleState = initialLifecycleState,
+                            customServerUrl = customServerUrl,
+                            customRgsServerUrl = customRgsServerUrl,
+                        )
+                    }
+
+                    // A changed config starts only a node it built itself, never a handle another start left behind.
+                    if (isConfigChange && lightningService.node != null) {
+                        releaseUnsavedConfigNode()
+                        if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
+                    }
+
+                    val chainSourceUrl = chainSourceUrl(customServerUrl)
+                    runCatching {
+                        _lightningState.update { startingState(it, chainSourceUrl) }
+
+                        // Setup if needed
+                        if (lightningService.node == null) {
+                            val setupResult =
+                                setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
+                            if (setupResult.isFailure) {
+                                _lightningState.update {
+                                    it.copy(
+                                        nodeLifecycleState = NodeLifecycleState.ErrorStarting(
+                                            setupResult.exceptionOrNull() ?: NodeSetupError()
+                                        )
+                                    )
+                                }
+                                return@withLock setupResult
+                            }
+                        }
+
+                        // A stop requested during a server change's or recovery's build wins. A foreground start can
+                        // cancel that stop before it runs, so release the built node here, or that start would reuse
+                        // it. An ordinary start, which cancels pending stops, is not held back by one.
+                        val yieldsToStop = isConfigChange || !shouldCancelPendingStop
+                        if (yieldsToStop && stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                            Logger.info("Skipped start because a stop was requested during setup", context = TAG)
+                            releaseUnsavedConfigNode()
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                            return@withLock Result.failure(NodeStartYieldedToStopError(null))
+                        }
+
+                        // The app left the screen while this start built its node, and Android blocks a backgrounded
+                        // app's network. The pending stop releases the node; a foreground that cancels that stop
+                        // starts it.
+                        yieldBuiltNodeToStop(yieldsToPendingStop, isConfigChange, initialLifecycleState)
+                            ?.let { return@withLock it }
+
+                        if (lightningService.status?.isRunning == true) {
+                            Logger.info("LDK node already running", context = TAG)
+                            return@withLock adoptRunningNode(chainSourceUrl)
+                        }
+
+                        reachedChainSourceUrl = null
+                        _lightningState.update {
+                            it.copy(isConnectingChainSource = true, hasChainSourceConnected = false)
+                        }
+                        try {
+                            lightningService.start(timeout, ::onEvent)
+                            reachedChainSourceUrl = chainSourceUrl
+                            _lightningState.update { it.copy(hasChainSourceConnected = true) }
+                        } finally {
+                            _lightningState.update { it.copy(isConnectingChainSource = false) }
+                        }
+
+                        _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
+                        // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
+                        // accounts unloaded.
+                        queueWatchOnlyAccountsLoad()
+                        listPaymentsKeepingSendHashes()
+
+                        // Initial state sync
+                        syncState()
+                        logNodeSupportSummary("node started")
+                        refreshChannelCache()
+
+                        if (shouldValidateGraph && !lightningService.aresRequiredPeersInNetworkGraph()) {
+                            Logger.warn("Network graph is stale, resetting and restarting...", context = TAG)
+
+                            lightningService.stop()
+                            clearNetworkGraph(walletIndex)
+
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
+                            shouldRestartForGraphReset = true
+                            return@withLock Result.success(Unit)
+                        }
+
+                        // Post-startup tasks (non-blocking)
+                        disconnectIdlePeers().onFailure {
+                            Logger.error("Failed to disconnect idle peers", it, context = TAG)
+                        }
+                        logNodeSupportSummary("idle peers disconnected")
+                        sync().onFailure { e ->
+                            Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
+                        }
+                        Result.success(Unit)
+                    }.getOrElse { e ->
+                        if (e is CancellationException) {
+                            withContext(NonCancellable) {
+                                if (isConfigChange) {
+                                    // The change was never saved, so neither keep nor adopt a node built with
+                                    // its server.
+                                    stopLocked()
+                                    Logger.info("Released the node of a cancelled config change", context = TAG)
+                                } else {
+                                    reconcileCancelledStart(initialLifecycleState)
+                                }
+                            }
+                            throw e
+                        }
+
+                        val currentState = _lightningState.value.nodeLifecycleState
+                        if (currentState.isRunning()) {
+                            Logger.warn("Start error but node is $currentState, skipping retry", e, context = TAG)
+                            return@withLock Result.success(Unit)
+                        }
+
+                        if (lightningService.status?.isRunning == true) {
+                            Logger.warn("Start error but LDK node is running, adopting it", e, context = TAG)
+                            return@withLock adoptRunningNode(chainSourceUrl)
+                        }
+
+                        if (shouldRetry) {
+                            Logger.warn("Start error, will retry...", e, context = TAG)
+                            _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
+                            shouldRetryStart = true
+                            Result.failure(e)
+                        } else {
+                            // A node built with a changed server must not outlive its failed start: the next start
+                            // would reuse it although the change was never saved.
+                            if (isConfigChange) releaseUnsavedConfigNode()
+                            _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.ErrorStarting(e)) }
+                            Result.failure(e)
+                        }
+                    }
+                }
+            } finally {
+                if (handlerAdded && !handlerAdmitted) _eventHandlers.remove(eventHandler)
+            }
+
+            // Retry OUTSIDE the mutex to avoid deadlock (Kotlin Mutex is non-reentrant)
+            if (shouldRetryStart) {
+                delay(START_RETRY_DELAY)
+                // A stop requested after this start began means the app left the screen, so it wins over the retry: the
+                // retry would rebuild the node without network. A foreground start cancels that stop and starts again.
+                if (pendingStopJob.get() != null) {
+                    Logger.info("Skipped start retry because a stop was requested", context = TAG)
+                    return@withContext Result.failure(NodeStartYieldedToStopError(result.exceptionOrNull()))
+                }
+                return@withContext startNode(
+                    walletIndex = walletIndex,
+                    timeout = timeout,
+                    shouldRetry = false,
                     customServerUrl = customServerUrl,
                     customRgsServerUrl = customRgsServerUrl,
+                    channelMigration = channelMigration,
+                    shouldValidateGraph = shouldValidateGraph,
+                    shouldCancelPendingStop = false,
+                    // A stop that ran during the wait wins too, also one that was not deferred.
+                    stopRequestsSeen = stopRequestsAtStart,
+                    yieldsToPendingStop = true,
                 )
             }
 
-            // A changed config starts only a node it built itself, never a handle another start left behind.
-            if (isConfigChange && lightningService.node != null) {
-                releaseUnsavedConfigNode()
-                if (lightningService.node != null) return@withLock Result.failure(NodeConfigNotAppliedError())
+            // Restart after graph reset OUTSIDE the mutex to avoid deadlock
+            if (shouldRestartForGraphReset) {
+                return@withContext startNode(
+                    walletIndex = walletIndex,
+                    timeout = timeout,
+                    shouldRetry = shouldRetry,
+                    customServerUrl = customServerUrl,
+                    customRgsServerUrl = customRgsServerUrl,
+                    eventHandler = eventHandler,
+                    channelMigration = channelMigration,
+                    shouldValidateGraph = false, // Prevent infinite loop
+                    shouldCancelPendingStop = shouldCancelPendingStop,
+                    stopRequestsSeen = stopRequestsAtStart,
+                    yieldsToPendingStop = yieldsToPendingStop,
+                )
             }
 
-            val chainSourceUrl = chainSourceUrl(customServerUrl)
-            runCatching {
-                _lightningState.update { startingState(it, chainSourceUrl) }
-
-                // Setup if needed
-                if (lightningService.node == null) {
-                    val setupResult =
-                        setup(walletIndex, customServerUrl, customRgsServerUrl, channelMigration)
-                    if (setupResult.isFailure) {
-                        _lightningState.update {
-                            it.copy(
-                                nodeLifecycleState = NodeLifecycleState.ErrorStarting(
-                                    setupResult.exceptionOrNull() ?: NodeSetupError()
-                                )
-                            )
-                        }
-                        return@withLock setupResult
-                    }
-                }
-
-                // A stop requested during a server change's or recovery's build wins. A foreground start can cancel
-                // that stop before it runs, so release the built node here, or that start would reuse it. An ordinary
-                // start, which cancels pending stops, is not held back by one.
-                val yieldsToStop = isConfigChange || !shouldCancelPendingStop
-                if (yieldsToStop && stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
-                    Logger.info("Skipped start because a stop was requested during setup", context = TAG)
-                    releaseUnsavedConfigNode()
-                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
-                    return@withLock Result.failure(NodeStartYieldedToStopError(null))
-                }
-
-                // The app left the screen while this start built its node, and Android blocks a backgrounded app's
-                // network. The pending stop releases the node; a foreground that cancels that stop starts it.
-                yieldBuiltNodeToStop(yieldsToPendingStop, isConfigChange, initialLifecycleState)
-                    ?.let { return@withLock it }
-
-                if (lightningService.status?.isRunning == true) {
-                    Logger.info("LDK node already running", context = TAG)
-                    return@withLock adoptRunningNode(chainSourceUrl)
-                }
-
-                reachedChainSourceUrl = null
-                _lightningState.update { it.copy(isConnectingChainSource = true, hasChainSourceConnected = false) }
-                try {
-                    lightningService.start(timeout, ::onEvent)
-                    reachedChainSourceUrl = chainSourceUrl
-                    _lightningState.update { it.copy(hasChainSourceConnected = true) }
-                } finally {
-                    _lightningState.update { it.copy(isConnectingChainSource = false) }
-                }
-
-                _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Running) }
-                // Queued as soon as the node runs, so no later step that fails or is cancelled leaves the
-                // accounts unloaded.
-                queueWatchOnlyAccountsLoad()
-                listPaymentsKeepingSendHashes()
-
-                // Initial state sync
-                syncState()
-                logNodeSupportSummary("node started")
-                refreshChannelCache()
-
-                if (shouldValidateGraph && !lightningService.aresRequiredPeersInNetworkGraph()) {
-                    Logger.warn("Network graph is stale, resetting and restarting...", context = TAG)
-
-                    lightningService.stop()
-                    clearNetworkGraph(walletIndex)
-
-                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.Stopped) }
-                    shouldRestartForGraphReset = true
-                    return@withLock Result.success(Unit)
-                }
-
-                // Post-startup tasks (non-blocking)
-                disconnectIdlePeers().onFailure {
-                    Logger.error("Failed to disconnect idle peers", it, context = TAG)
-                }
-                logNodeSupportSummary("idle peers disconnected")
-                sync().onFailure { e ->
-                    Logger.warn("Initial sync failed, event-driven sync will retry", e, context = TAG)
-                }
-                Result.success(Unit)
-            }.getOrElse { e ->
-                if (e is CancellationException) {
-                    withContext(NonCancellable) {
-                        if (isConfigChange) {
-                            // The change was never saved, so neither keep nor adopt a node built with its server.
-                            stopLocked()
-                            Logger.info("Released the node of a cancelled config change", context = TAG)
-                        } else {
-                            reconcileCancelledStart(initialLifecycleState)
-                        }
-                    }
-                    throw e
-                }
-
-                val currentState = _lightningState.value.nodeLifecycleState
-                if (currentState.isRunning()) {
-                    Logger.warn("Start error but node is $currentState, skipping retry", e, context = TAG)
-                    return@withLock Result.success(Unit)
-                }
-
-                if (lightningService.status?.isRunning == true) {
-                    Logger.warn("Start error but LDK node is running, adopting it", e, context = TAG)
-                    return@withLock adoptRunningNode(chainSourceUrl)
-                }
-
-                if (shouldRetry) {
-                    Logger.warn("Start error, will retry...", e, context = TAG)
-                    _lightningState.update { it.copy(nodeLifecycleState = initialLifecycleState) }
-                    shouldRetryStart = true
-                    Result.failure(e)
-                } else {
-                    // A node built with a changed server must not outlive its failed start: the next start would
-                    // reuse it although the change was never saved.
-                    if (isConfigChange) releaseUnsavedConfigNode()
-                    _lightningState.update { it.copy(nodeLifecycleState = NodeLifecycleState.ErrorStarting(e)) }
-                    Result.failure(e)
-                }
-            }
+            result
         }
-
-        // Retry OUTSIDE the mutex to avoid deadlock (Kotlin Mutex is non-reentrant)
-        if (shouldRetryStart) {
-            delay(START_RETRY_DELAY)
-            // A stop requested after this start began means the app left the screen, so it wins over the retry: the
-            // retry would rebuild the node without network. A foreground start cancels that stop and starts again.
-            if (pendingStopJob.get() != null) {
-                Logger.info("Skipped start retry because a stop was requested", context = TAG)
-                return@withContext Result.failure(NodeStartYieldedToStopError(result.exceptionOrNull()))
-            }
-            return@withContext startNode(
-                walletIndex = walletIndex,
-                timeout = timeout,
-                shouldRetry = false,
-                customServerUrl = customServerUrl,
-                customRgsServerUrl = customRgsServerUrl,
-                channelMigration = channelMigration,
-                shouldValidateGraph = shouldValidateGraph,
-                shouldCancelPendingStop = false,
-                // A stop that ran during the wait wins too, also one that was not deferred.
-                stopRequestsSeen = stopRequestsAtStart,
-                yieldsToPendingStop = true,
-            )
-        }
-
-        // Restart after graph reset OUTSIDE the mutex to avoid deadlock
-        if (shouldRestartForGraphReset) {
-            return@withContext startNode(
-                walletIndex = walletIndex,
-                timeout = timeout,
-                shouldRetry = shouldRetry,
-                customServerUrl = customServerUrl,
-                customRgsServerUrl = customRgsServerUrl,
-                eventHandler = eventHandler,
-                channelMigration = channelMigration,
-                shouldValidateGraph = false, // Prevent infinite loop
-                shouldCancelPendingStop = shouldCancelPendingStop,
-                stopRequestsSeen = stopRequestsAtStart,
-                yieldsToPendingStop = yieldsToPendingStop,
-            )
-        }
-
-        result
     }
 
     private fun isStopRequestedSince(stopRequestsSeen: Long?, yieldsToPendingStop: Boolean): Boolean {
@@ -723,6 +737,16 @@ class LightningRepo @Inject constructor(
     // A node that panicked stopped itself and refuses to start again, so drop it and build a new one.
     private suspend fun dropStoppedNode() {
         if (lightningService.hasStoppedNode) stopLocked()
+    }
+
+    private suspend fun startRefusal(stopRequestsSeen: Long?, yieldsToPendingStop: Boolean): Throwable? {
+        if (isWiping) return WipeInProgressError()
+        // A stop that ran since the caller checked wins, including one that found the node already stopped.
+        if (isStopRequestedSince(stopRequestsSeen, yieldsToPendingStop)) {
+            Logger.info("Skipped start because a stop was requested", context = TAG)
+            return NodeStartYieldedToStopError(null)
+        }
+        return runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.exceptionOrNull()
     }
 
     private suspend fun adoptRunningNode(chainSourceUrl: String? = null): Result<Unit> {
@@ -827,8 +851,16 @@ class LightningRepo @Inject constructor(
                 settledReceiveInvoice = invalidateSettledReceiveInvoice(event)
                 settledReceiveAddress = null
                 val paymentId = event.paymentId ?: event.paymentHash
-                runSuspendCatching { coreService.activity.handlePaymentEvent(paymentId) }
-                    .onFailure { Logger.error("Failed to record received payment '$paymentId'", it, context = TAG) }
+                runCatching { coreService.activity.handlePaymentEvent(paymentId) }
+                    .onFailure {
+                        if (it is CancellationException) {
+                            // Receipt admission can be revoked without cancelling the node listener.
+                            currentCoroutineContext().ensureActive()
+                            Logger.debug("Receipt admission ended for '$paymentId'", context = TAG)
+                        } else {
+                            Logger.error("Failed to record received payment '$paymentId'", it, context = TAG)
+                        }
+                    }
             }
 
             is Event.OnchainTransactionReceived -> {
@@ -1020,14 +1052,16 @@ class LightningRepo @Inject constructor(
         hasChainSourceConnected = previous.hasChainSourceConnected,
     )
 
-    suspend fun resetNetworkGraph(walletIndex: Int = 0): Result<Unit> = withContext(bgDispatcher) {
-        Logger.warn("Resetting network graph (manual)", context = TAG)
-        runCatching {
-            if (lightningService.node != null) {
-                lightningService.stop()
+    suspend fun resetNetworkGraph(walletIndex: Int = 0): Result<Unit> = vssClients.withWallet {
+        withContext(bgDispatcher) {
+            Logger.warn("Resetting network graph (manual)", context = TAG)
+            runSuspendCatching {
+                if (lightningService.node != null) {
+                    lightningService.stop()
+                }
+                // Propagate VSS failures: a manual reset that leaves the graph in VSS is ineffective.
+                clearNetworkGraph(walletIndex).getOrThrow()
             }
-            // Propagate VSS failures: a manual reset that leaves the graph in VSS is ineffective.
-            clearNetworkGraph(walletIndex).getOrThrow()
         }
     }
 
@@ -1040,8 +1074,7 @@ class LightningRepo @Inject constructor(
         }
 
         return runSuspendCatching {
-            vssBackupClientLdk.setup(walletIndex).getOrThrow()
-            vssBackupClientLdk.deleteObject("network_graph").getOrThrow()
+            vssBackupClientLdk.deleteObjects(listOf("network_graph"), walletIndex).getOrThrow()
             Logger.info("Cleared network graph from VSS", context = TAG)
         }.onFailure {
             Logger.warn("Failed to clear network graph from VSS", it, context = TAG)
@@ -3634,100 +3667,110 @@ class LightningRepo @Inject constructor(
      * so callers can require any scores sync timestamp to be strictly newer to prove a post-reset download.
      */
     @OptIn(ExperimentalTime::class)
-    suspend fun resetPathfindingScores(walletIndex: Int = 0): Result<Long> = withContext(bgDispatcher) {
-        Logger.info("Resetting pathfinding scores", context = TAG)
+    suspend fun resetPathfindingScores(walletIndex: Int = 0): Result<Long> = vssClients.withWallet {
+        withContext(bgDispatcher) {
+            Logger.info("Resetting pathfinding scores", context = TAG)
 
-        waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
-        stop().onFailure {
-            Logger.error("Failed to stop node during pathfinding scores reset", it, context = TAG)
-            return@withContext Result.failure(it)
+            waitForNodeToStop().onFailure { return@withContext Result.failure(it) }
+            stop().onFailure {
+                Logger.error("Failed to stop node during pathfinding scores reset", it, context = TAG)
+                return@withContext Result.failure(it)
+            }
+
+            runSuspendCatching {
+                val lifecycleState = _lightningState.value.nodeLifecycleState
+                check(lifecycleState == NodeLifecycleState.Stopped) {
+                    "Node lifecycle changed to '$lifecycleState' during pathfinding scores reset"
+                }
+                // Gate the destructive VSS deletes on the previous node's release, so the old node cannot
+                // re-persist scores over the delete while it is still draining.
+                lightningService.awaitNodeRelease()
+                vssBackupClientLdk.deleteObjects(
+                    listOf(VSS_KEY_SCORER, VSS_KEY_EXTERNAL_SCORES_CACHE),
+                    walletIndex,
+                ).getOrThrow()
+            }.onFailure {
+                Logger.error("Failed to delete pathfinding scores from VSS", it, context = TAG)
+                start(walletIndex = walletIndex, shouldRetry = false, shouldValidateGraph = false)
+                    .onFailure { startError ->
+                        Logger.error(
+                            "Failed to restart node after pathfinding scores reset failure",
+                            startError,
+                            context = TAG,
+                        )
+                    }
+                return@withContext Result.failure(it)
+            }
+
+            val resetAtSecs = nowMillis() / 1000
+
+            start(walletIndex = walletIndex, shouldRetry = false, shouldValidateGraph = false)
+                .map { resetAtSecs }
+                .onSuccess {
+                    Logger.info("Pathfinding scores reset at '$resetAtSecs'", context = TAG)
+                }
         }
-
-        runCatching {
-            val lifecycleState = _lightningState.value.nodeLifecycleState
-            check(lifecycleState == NodeLifecycleState.Stopped) {
-                "Node lifecycle changed to '$lifecycleState' during pathfinding scores reset"
-            }
-            // Gate the destructive VSS deletes on the previous node's release, so the old node cannot
-            // re-persist scores over the delete while it is still draining.
-            lightningService.awaitNodeRelease()
-            vssBackupClientLdk.setup(walletIndex).getOrThrow()
-            vssBackupClientLdk.deleteObject(VSS_KEY_SCORER).getOrThrow()
-            vssBackupClientLdk.deleteObject(VSS_KEY_EXTERNAL_SCORES_CACHE).getOrThrow()
-        }.onFailure {
-            Logger.error("Failed to delete pathfinding scores from VSS", it, context = TAG)
-            start(walletIndex = walletIndex, shouldRetry = false, shouldValidateGraph = false).onFailure { startError ->
-                Logger.error("Failed to restart node after pathfinding scores reset failure", startError, context = TAG)
-            }
-            return@withContext Result.failure(it)
-        }
-
-        val resetAtSecs = nowMillis() / 1000
-
-        start(walletIndex = walletIndex, shouldRetry = false, shouldValidateGraph = false)
-            .map { resetAtSecs }
-            .onSuccess {
-                Logger.info("Pathfinding scores reset at '$resetAtSecs'", context = TAG)
-            }
     }
 
-    suspend fun resetPaymentRoutingCachesAndWait(walletIndex: Int = 0): Result<Unit> = withContext(bgDispatcher) {
-        val refreshStartedAtMs = nowMillis()
-        val refreshStartedAtSecs = (refreshStartedAtMs / 1000).toULong()
-        val requiresRgsRefresh = Env.network != Network.REGTEST &&
-            !settingsStore.data.first().rgsServerUrl.isNullOrEmpty()
-        val requiresScorerRefresh = Env.ldkScorerUrl != null
-        val resetErrors = mutableListOf<Throwable>()
+    suspend fun resetPaymentRoutingCachesAndWait(walletIndex: Int = 0): Result<Unit> = vssClients.withWallet {
+        withContext(bgDispatcher) {
+            val refreshStartedAtMs = nowMillis()
+            val refreshStartedAtSecs = (refreshStartedAtMs / 1000).toULong()
+            val requiresRgsRefresh = Env.network != Network.REGTEST &&
+                !settingsStore.data.first().rgsServerUrl.isNullOrEmpty()
+            val requiresScorerRefresh = Env.ldkScorerUrl != null
+            val resetErrors = mutableListOf<Throwable>()
 
-        Logger.info(
-            "Started payment routing refresh rgs='$requiresRgsRefresh' scorer='$requiresScorerRefresh'",
-            context = TAG,
-        )
-
-        val resetResult = withContext(NonCancellable) reset@{
-            stop().onFailure {
-                start(
-                    walletIndex = walletIndex,
-                    shouldRetry = false,
-                    shouldValidateGraph = false,
-                ).onFailure { startError ->
-                    Logger.error(
-                        "Failed to restart node after payment routing refresh stop failure",
-                        startError,
-                        context = TAG,
-                    )
-                }
-                return@reset Result.failure(it)
-            }
-
-            clearNetworkGraph(walletIndex).onFailure {
-                resetErrors.add(it)
-            }
-
-            resetPathfindingScores(walletIndex).onFailure {
-                resetErrors.add(it)
-            }
-
-            resetErrors.firstOrNull()?.let {
-                Result.failure(it)
-            } ?: Result.success(Unit)
-        }
-        resetResult.onFailure {
-            return@withContext Result.failure(it)
-        }
-
-        val result = waitForPaymentRoutingDataRefresh(
-            walletIndex = walletIndex,
-            refreshStartedAtMs = refreshStartedAtMs,
-            refreshStartedAtSecs = refreshStartedAtSecs,
-            requiresRgsRefresh = requiresRgsRefresh,
-            requiresScorerRefresh = requiresScorerRefresh,
-        )
-        result.onSuccess {
             Logger.info(
-                "Finished payment routing refresh elapsedMs='${nowMillis() - refreshStartedAtMs}'",
+                "Started payment routing refresh rgs='$requiresRgsRefresh' scorer='$requiresScorerRefresh'",
                 context = TAG,
             )
+
+            val resetResult = withContext(NonCancellable) reset@{
+                stop().onFailure {
+                    start(
+                        walletIndex = walletIndex,
+                        shouldRetry = false,
+                        shouldValidateGraph = false,
+                    ).onFailure { startError ->
+                        Logger.error(
+                            "Failed to restart node after payment routing refresh stop failure",
+                            startError,
+                            context = TAG,
+                        )
+                    }
+                    return@reset Result.failure(it)
+                }
+
+                clearNetworkGraph(walletIndex).onFailure {
+                    resetErrors.add(it)
+                }
+
+                resetPathfindingScores(walletIndex).onFailure {
+                    resetErrors.add(it)
+                }
+
+                resetErrors.firstOrNull()?.let {
+                    Result.failure(it)
+                } ?: Result.success(Unit)
+            }
+            resetResult.onFailure {
+                return@withContext Result.failure(it)
+            }
+
+            val result = waitForPaymentRoutingDataRefresh(
+                walletIndex = walletIndex,
+                refreshStartedAtMs = refreshStartedAtMs,
+                refreshStartedAtSecs = refreshStartedAtSecs,
+                requiresRgsRefresh = requiresRgsRefresh,
+                requiresScorerRefresh = requiresScorerRefresh,
+            )
+            result.onSuccess {
+                Logger.info(
+                    "Finished payment routing refresh elapsedMs='${nowMillis() - refreshStartedAtMs}'",
+                    context = TAG,
+                )
+            }
         }
     }
 
@@ -3788,53 +3831,58 @@ class LightningRepo @Inject constructor(
      * The caller still awaits the [Result], so a live caller keeps reporting the outcome; a cancelled
      * one only loses the reporting, never the restart.
      */
-    suspend fun restartNodeDetached(): Result<Unit> = scope.async { restartNode() }.await()
+    suspend fun restartNodeDetached(): Result<Unit> {
+        val owner = vssClients.captureOwner()
+        return scope.async { vssClients.withWallet(owner) { restartNode() } }.await()
+    }
 
     suspend fun restartNode(
         channelMigration: ChannelDataMigration? = null,
         walletIndex: Int = 0,
         shouldCancelPendingStop: Boolean = true,
         stopRequestsSeen: Long? = null,
-    ): Result<Unit> = withContext(bgDispatcher) {
-        whileStartPending {
-            Logger.info("Restarting node", context = TAG)
-            var stopRequests: Long? = null
-            val stopResult = if (shouldCancelPendingStop) {
-                stop()
-            } else {
-                // Outside a server change, so none can begin between this reading and the stop it counts.
-                configChangeMutex.withLock {
-                    // A stop since the caller's reading wins before this restart stops anything: the node may be
-                    // one a server change started since.
-                    if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
-                        Logger.info("Skipped restart because a stop was requested", context = TAG)
-                        return@withContext Result.failure(NodeStartYieldedToStopError(null))
-                    }
-                    // One more than the reading is this restart's own stop; any other count means another was
-                    // requested. The caller's reading is kept, so a stop right after the check above is seen too.
-                    stopRequests = (stopRequestsSeen ?: stopRequestCount.get()) + 1
+    ): Result<Unit> = vssClients.withWallet {
+        withContext(bgDispatcher) {
+            whileStartPending {
+                Logger.info("Restarting node", context = TAG)
+                var stopRequests: Long? = null
+                val stopResult = if (shouldCancelPendingStop) {
                     stop()
-                }
-            }
-            stopResult.onFailure {
-                Logger.error("Failed to stop node during restart", it, context = TAG)
-                return@withContext Result.failure(it)
-            }
-            startNode(
-                walletIndex = walletIndex,
-                channelMigration = channelMigration,
-                shouldCancelPendingStop = shouldCancelPendingStop,
-                stopRequestsSeen = stopRequests,
-                yieldsToPendingStop = !shouldCancelPendingStop,
-            ).onFailure {
-                if (it is NodeStartYieldedToStopError) {
-                    Logger.info("Deferred node restart to a requested stop", context = TAG)
                 } else {
-                    Logger.error("Failed to start node during restart", it, context = TAG)
+                    // Outside a server change, so none can begin between this reading and the stop it counts.
+                    configChangeMutex.withLock {
+                        // A stop since the caller's reading wins before this restart stops anything: the node may be
+                        // one a server change started since.
+                        if (stopRequestsSeen != null && stopRequestCount.get() != stopRequestsSeen) {
+                            Logger.info("Skipped restart because a stop was requested", context = TAG)
+                            return@withContext Result.failure(NodeStartYieldedToStopError(null))
+                        }
+                        // One more than the reading is this restart's own stop; any other count means another was
+                        // requested. The caller's reading is kept, so a stop right after the check above is seen too.
+                        stopRequests = (stopRequestsSeen ?: stopRequestCount.get()) + 1
+                        stop()
+                    }
                 }
-                return@withContext Result.failure(it)
-            }.onSuccess {
-                Logger.info("Node restarted successfully", context = TAG)
+                stopResult.onFailure {
+                    Logger.error("Failed to stop node during restart", it, context = TAG)
+                    return@withContext Result.failure(it)
+                }
+                startNode(
+                    walletIndex = walletIndex,
+                    channelMigration = channelMigration,
+                    shouldCancelPendingStop = shouldCancelPendingStop,
+                    stopRequestsSeen = stopRequests,
+                    yieldsToPendingStop = !shouldCancelPendingStop,
+                ).onFailure {
+                    if (it is NodeStartYieldedToStopError) {
+                        Logger.info("Deferred node restart to a requested stop", context = TAG)
+                    } else {
+                        Logger.error("Failed to start node during restart", it, context = TAG)
+                    }
+                    return@withContext Result.failure(it)
+                }.onSuccess {
+                    Logger.info("Node restarted successfully", context = TAG)
+                }
             }
         }
     }

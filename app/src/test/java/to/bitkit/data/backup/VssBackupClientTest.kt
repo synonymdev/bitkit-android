@@ -5,6 +5,7 @@ import com.synonym.vssclient.VssMergeException
 import com.synonym.vssclient.VssMergeHandler
 import com.synonym.vssclient.VssMergeHandlerException
 import com.synonym.vssclient.VssMerged
+import com.synonym.vssclient.vssDeriveStoreId
 import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
@@ -17,31 +18,27 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
-import org.mockito.kotlin.never
-import org.mockito.kotlin.times
-import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
+import to.bitkit.env.Env
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertIs
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 class VssBackupClientTest : BaseUnitTest() {
 
     private lateinit var sut: VssBackupClient
 
-    private val vssStoreIdProvider = mock<VssStoreIdProvider>()
     private val keychain = mock<Keychain>()
 
     @Before
     fun setUp() = runBlocking {
         sut = VssBackupClient(
             ioDispatcher = testDispatcher,
-            vssStoreIdProvider = vssStoreIdProvider,
+            coordinator = VssClientCoordinator(),
             keychain = keychain,
         )
     }
@@ -57,23 +54,31 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `setup does not call vssStoreIdProvider when mnemonic is not available`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(null)
-
-        sut.setup()
-
-        verify(vssStoreIdProvider, never()).getVssStoreId(any(), any(), anyOrNull())
-    }
-
-    @Test
-    fun `setup checks mnemonic before proceeding with vss initialization`() = test {
+    fun `setup derives store id from the same captured credentials as the signer`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
-
-        // Setup will fail on native VSS calls, but we verify we passed the mnemonic check
-        runCatching { sut.setup() }
-
-        verify(vssStoreIdProvider).getVssStoreId(any(), eq(TEST_MNEMONIC), anyOrNull())
+        whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn("test-passphrase")
+        var setupArguments: List<Any?>? = null
+        var deriveArguments: List<Any?>? = null
+        mockStatic(Class.forName(VSS_FFI_CLASS)) { invocation ->
+            when (invocation.method.name) {
+                "vssDeriveStoreId" -> {
+                    deriveArguments = invocation.arguments.toList()
+                    "captured-store"
+                }
+                "vssNewClientWithLnurlAuth" -> {
+                    setupArguments = invocation.arguments.take(5)
+                    null
+                }
+                else -> null
+            }
+        }.use {
+            assertSetup()
+            assertEquals(listOf(Env.vssStoreIdPrefix, TEST_MNEMONIC, "test-passphrase"), deriveArguments)
+            assertEquals(
+                listOf(Env.vssServerUrl, "captured-store", TEST_MNEMONIC, "test-passphrase", Env.lnurlAuthServerUrl),
+                setupArguments,
+            )
+        }
     }
 
     @Test
@@ -92,10 +97,11 @@ class VssBackupClientTest : BaseUnitTest() {
         assertIs<MnemonicNotAvailableException>(sut.setup().exceptionOrNull())
 
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
 
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            whenever(vssDeriveStoreId(Env.vssStoreIdPrefix, TEST_MNEMONIC, null))
+                .thenReturn("captured-store")
+            assertSetup()
 
             val result = sut.getObject("METADATA")
 
@@ -105,70 +111,14 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
-    fun `setup that a reset overtakes fails and the next setup builds the client again`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenAnswer {
-            sut.reset()
-            "wiped-store-id"
-        }
-
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertIs<VssSetupSuperseded>(sut.setup().exceptionOrNull())
-
-            whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
-            assertTrue(sut.setup().isSuccess)
-            assertTrue(sut.setup().isSuccess)
-        }
-        verify(vssStoreIdProvider, times(2)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
-    }
-
-    @Test
-    fun `setupWithRetry retries a setup that a reset overtook`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull()))
-            .thenAnswer {
-                sut.reset()
-                "wiped-store-id"
-            }
-            .thenReturn("test-store-id")
-
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setupWithRetry(baseDelayMs = 0L) {}.isSuccess)
-        }
-        verify(vssStoreIdProvider, times(2)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
-    }
-
-    @Test
-    fun `reset clears the store id cache`() {
-        sut.reset()
-
-        verify(vssStoreIdProvider).clearCache()
-    }
-
-    @Test
-    fun `setupWithRetry returns the last error when every setup is overtaken by a reset`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenAnswer {
-            sut.reset()
-            "wiped-store-id"
-        }
-
-        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            val result = sut.setupWithRetry(maxAttempts = 3, baseDelayMs = 0L) {}
-
-            assertIs<VssSetupSuperseded>(result.exceptionOrNull())
-        }
-        verify(vssStoreIdProvider, times(3)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
-    }
-
-    @Test
     fun `setupWithRetry succeeding after a failure leaves the client usable`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name))
             .thenReturn(null)
             .thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
 
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            whenever(vssDeriveStoreId(Env.vssStoreIdPrefix, TEST_MNEMONIC, null))
+                .thenReturn("captured-store")
             assertTrue(sut.setupWithRetry(baseDelayMs = 0L) {}.isSuccess)
 
             val item = VssItem("METADATA", byteArrayOf(), 1L)
@@ -182,7 +132,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged reports a copy merge cannot decode as undecodable`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(3)
                 assertFailsWith<VssMergeHandlerException.Undecodable> { handler.merge("old".toByteArray()) }
@@ -206,7 +156,7 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         val error = IllegalStateException("activity upload failed")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.merge("old".toByteArray()) }
@@ -219,7 +169,10 @@ class VssBackupClientTest : BaseUnitTest() {
                 merge = { throw error }
             ) { "new".toByteArray() }
 
-            assertSame(error, result.exceptionOrNull())
+            // Admission copies the exception for stack-trace recovery, so its type and message identify it.
+            val failure = result.exceptionOrNull()
+            assertEquals(error::class, failure?.let { it::class })
+            assertEquals(error.message, failure?.message)
         }
     }
 
@@ -227,7 +180,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged writes the value build returns and returns its version`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             var written: String? = null
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 written = String(call.getArgument<VssMergeHandler>(3).build())
@@ -245,7 +198,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged passes the saved version and digest to the client`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             var passed: Pair<Long, List<Byte>?>? = null
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 passed = call.getArgument<Long>(1) to call.getArgument<ByteArray?>(2)?.toList()
@@ -270,7 +223,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged fails with VssMergeConflict when another device keeps writing`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenThrow(VssMergeException.Conflict())
 
             val result = sut.putMerged("ACTIVITY", seen = MergedCopy(1), merge = {}) { "own".toByteArray() }
@@ -284,7 +237,7 @@ class VssBackupClientTest : BaseUnitTest() {
         setUpClient()
         val error = SerializationException("x")
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssMergeStored(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Undecodable> {
@@ -295,7 +248,10 @@ class VssBackupClientTest : BaseUnitTest() {
 
             val result = sut.mergeStored("ACTIVITY", seen = MergedCopy(1)) { throw error }
 
-            assertSame(error, result.exceptionOrNull())
+            // Admission copies the exception for stack-trace recovery, so its type and message identify it.
+            val failure = result.exceptionOrNull()
+            assertEquals(error::class, failure?.let { it::class })
+            assertEquals(error.message, failure?.message)
         }
     }
 
@@ -303,7 +259,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `mergeStored returns the version the client merged, or null with no stored copy`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(
                 vssMergeStored(eq("METADATA"), any(), anyOrNull(), any())
             ).thenReturn(VssMerged(4L, byteArrayOf(0xab.toByte())))
@@ -318,7 +274,7 @@ class VssBackupClientTest : BaseUnitTest() {
     fun `putMerged reports a build that throws IllegalArgumentException as failed, not undecodable`() = test {
         setUpClient()
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
-            assertTrue(sut.setup().isSuccess)
+            assertSetup()
             whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
                 val handler = call.getArgument<VssMergeHandler>(3)
                 val failure = assertFailsWith<VssMergeHandlerException.Failed> { handler.build() }
@@ -335,7 +291,11 @@ class VssBackupClientTest : BaseUnitTest() {
 
     private suspend fun setUpClient() {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
+    }
+
+    private suspend fun assertSetup() {
+        whenever(vssDeriveStoreId(Env.vssStoreIdPrefix, TEST_MNEMONIC, null)).thenReturn("test-store-id")
+        assertTrue(sut.setup().isSuccess)
     }
 
     companion object {
