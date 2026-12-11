@@ -1875,7 +1875,6 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.start().isSuccess)
 
         val inOrder = inOrder(vssBackupClientLdk, lightningService)
-        inOrder.verify(lightningService).awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS.milliseconds)
         inOrder.verify(vssBackupClientLdk).setup(0)
         inOrder.verify(vssBackupClientLdk).getObject(eq("vss_schema_version"), any())
         inOrder.verify(vssBackupClientLdk).deleteObject(eq("network_graph"), any())
@@ -1948,14 +1947,15 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `start skips the legacy routing data cleanup when the previous node is not released`() = test {
+    fun `start skips the legacy routing data cleanup without waiting while a node release is pending`() = test {
         stubLegacyRoutingDataCleanup()
-        whenever { lightningService.awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS.milliseconds) }
-            .doSuspendableAnswer { throw AppError("release timed out") }
+        whenever(lightningService.isNodeReleasePending).thenReturn(true)
 
         sut.start()
 
+        assertEquals(0L, currentTime)
         verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
         verifyLegacyRoutingDataKept()
     }
 

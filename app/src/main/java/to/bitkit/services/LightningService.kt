@@ -723,6 +723,9 @@ class LightningService internal constructor(
             ?: Logger.warn("Node handle release still pending after $NODE_RELEASE_TIMEOUT", context = TAG)
     }
 
+    /** Whether the previous node's release has not returned yet. */
+    val isNodeReleasePending: Boolean get() = releaseJob?.isActive == true
+
     /**
      * Blocks until the previous node's release ([releaseHandle] / `free_node`) has returned. It does
      * not wait for the old node's detached work, which can still run after a timed-out stop. The wait

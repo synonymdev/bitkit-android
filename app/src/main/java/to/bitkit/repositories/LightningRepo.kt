@@ -1069,7 +1069,10 @@ class LightningRepo @Inject constructor(
                     Logger.debug("Skipped clearing legacy routing data while offline", context = TAG)
                     return@runSuspendCatching
                 }
-                lightningService.awaitNodeRelease(LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT)
+                if (lightningService.isNodeReleasePending) {
+                    Logger.debug("Skipped clearing legacy routing data while a node release is pending", context = TAG)
+                    return@runSuspendCatching
+                }
                 val job = scope.async { deleteLegacyRoutingDataFromVss(walletIndex, isSameWallet) }
                 vssJob = job
                 legacyRoutingDataVssJob = job
