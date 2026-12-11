@@ -21,6 +21,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -1071,9 +1072,10 @@ class LightningRepo @Inject constructor(
                     null -> {
                         val elapsedMs = nowMillis() - startedAtMs
                         Logger.warn("Timed out clearing legacy routing data after '${elapsedMs}ms'", context = TAG)
+                        noteFailedLegacyRoutingDataAttempt(walletIndex)
                     }
 
-                    LegacyRoutingDataVssResult.Failed -> Unit
+                    LegacyRoutingDataVssResult.Failed -> noteFailedLegacyRoutingDataAttempt(walletIndex)
 
                     LegacyRoutingDataVssResult.UnsupportedSchema -> {
                         check(isSameWallet()) { "Wallet is being wiped" }
@@ -1098,6 +1100,13 @@ class LightningRepo @Inject constructor(
         return hasDeletedGraph
     }
 
+    private fun noteFailedLegacyRoutingDataAttempt(walletIndex: Int) {
+        val attempts = lightningService.recordLegacyRoutingDataAttempt(walletIndex)
+        if (attempts < LEGACY_ROUTING_DATA_CLEANUP_MAX_ATTEMPTS) return
+        lightningService.markLegacyRoutingDataCleared(walletIndex)
+        Logger.warn("Gave up clearing legacy routing data after '$attempts' attempts", context = TAG)
+    }
+
     private suspend fun isOfflineForLegacyRoutingDataCleanup(): Boolean {
         withTimeoutOrNull(LEGACY_ROUTING_DATA_CONNECTIVITY_WAIT) {
             connectivityRepo.isOnline.first { it == ConnectivityState.CONNECTED }
@@ -1111,17 +1120,28 @@ class LightningRepo @Inject constructor(
     ): LegacyRoutingDataVssResult {
         return runCatching {
             check(isSameWallet()) { "Wallet is being wiped" }
+            val startedAtMs = nowMillis()
             vssBackupClientLdk.setup(walletIndex).getOrThrow()
+            val setupMs = nowMillis() - startedAtMs
             check(isSameWallet()) { "Wallet is being wiped" }
             val schemaVersion = vssBackupClientLdk.getObject(VSS_KEY_SCHEMA_VERSION).getOrThrow()
             if (schemaVersion?.value?.firstOrNull() != VSS_SCHEMA_VERSION_V1) {
                 return@runCatching LegacyRoutingDataVssResult.UnsupportedSchema
             }
-            for (key in listOf(VSS_KEY_NETWORK_GRAPH, VSS_KEY_SCORER)) {
-                currentCoroutineContext().ensureActive()
-                check(isSameWallet()) { "Wallet is being wiped" }
-                vssBackupClientLdk.deleteObject(key).getOrThrow()
+            val schemaReadMs = nowMillis() - startedAtMs - setupMs
+            currentCoroutineContext().ensureActive()
+            check(isSameWallet()) { "Wallet is being wiped" }
+            coroutineScope {
+                listOf(VSS_KEY_NETWORK_GRAPH, VSS_KEY_SCORER)
+                    .map { key -> async { vssBackupClientLdk.deleteObject(key).getOrThrow() } }
+                    .awaitAll()
             }
+            val deletesMs = nowMillis() - startedAtMs - setupMs - schemaReadMs
+            Logger.debug(
+                "Deleted legacy routing data from VSS setup='${setupMs}ms' schema='${schemaReadMs}ms' " +
+                    "deletes='${deletesMs}ms'",
+                context = TAG,
+            )
             LegacyRoutingDataVssResult.Deleted
         }.getOrElse {
             currentCoroutineContext().ensureActive()
@@ -3978,6 +3998,7 @@ class LightningRepo @Inject constructor(
         /** The most a start waits for the one-time deletion of the routing data earlier versions stored. */
         private val LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT = 5.seconds
         private val LEGACY_ROUTING_DATA_CONNECTIVITY_WAIT = 1.seconds
+        private const val LEGACY_ROUTING_DATA_CLEANUP_MAX_ATTEMPTS = 3
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds

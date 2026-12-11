@@ -779,6 +779,15 @@ class LightningService internal constructor(
         marker.createNewFile()
     }
 
+    /** Counts a cleanup attempt that failed or timed out and returns the count. A wipe removes it with the storage. */
+    fun recordLegacyRoutingDataAttempt(walletIndex: Int): Int {
+        val file = Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_attempts")
+        val attempts = (runCatching { file.readText().trim().toInt() }.getOrDefault(0)) + 1
+        file.parentFile?.mkdirs()
+        file.writeText(attempts.toString())
+        return attempts
+    }
+
     private fun legacyRoutingDataClearedMarker(walletIndex: Int): File {
         return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_cleared")
     }

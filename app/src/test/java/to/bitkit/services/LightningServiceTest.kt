@@ -548,6 +548,21 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `legacy routing data attempts are counted per wallet storage and reset by a wipe`() = test {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        sut.node = null
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(2, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(1))
+        assertEquals(3, sut.recordLegacyRoutingDataAttempt(0))
+
+        sut.wipeStorage(0)
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
+    }
+
+    @Test
     fun `canReceive returns true when channel is usable`() {
         val usableChannel = createChannelDetails().copy(
             isChannelReady = true,
