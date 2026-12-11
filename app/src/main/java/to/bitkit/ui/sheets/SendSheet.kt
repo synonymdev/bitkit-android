@@ -30,6 +30,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -38,6 +39,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
@@ -205,6 +207,14 @@ private val recipientRoutes = setOf(
 internal fun isRecipientStep(route: SendRoute): Boolean = route::class in recipientRoutes
 
 internal fun NavDestination.isRecipientStep(): Boolean = recipientRoutes.any { hasRoute(it) }
+
+/** Suspends until [entry] leaves the back stack, the moment a pop commits. */
+internal suspend fun NavController.awaitPopped(entry: NavBackStackEntry) {
+    val route = checkNotNull(entry.destination.route)
+    currentBackStackEntryFlow.first {
+        runCatching { getBackStackEntry(route) }.getOrNull()?.id != entry.id
+    }
+}
 
 /**
  * A Max quote from an Amount screen already left (still composed while it animates out) must not reprice the amount
@@ -599,7 +609,12 @@ fun SendSheet(
                         },
                     )
                 }
-                composableWithDefaultTransitions<SendRoute.Amount> {
+                composableWithDefaultTransitions<SendRoute.Amount> { entry ->
+                    // Any Back pops Amount, a predictive gesture included, and keeps the navigation preview.
+                    LaunchedEffect(entry.id) {
+                        navController.awaitPopped(entry)
+                        appViewModel.onAmountLeft()
+                    }
                     val uiState by appViewModel.sendUiState.collectAsStateWithLifecycle()
                     val lightningState by walletViewModel.lightningState.collectAsStateWithLifecycle()
                     // Spark takes an amountless invoice's or a withdrawal's amount without the node, as a hardware
