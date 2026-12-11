@@ -705,6 +705,7 @@ class WalletRepo @Inject constructor(
                 }
             }
             setWalletExistsState()
+            lightningRepo.markLegacyRoutingDataCleared()
         }.onFailure {
             Logger.error("createWallet error", it, context = TAG)
         }

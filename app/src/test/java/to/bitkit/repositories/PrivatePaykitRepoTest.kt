@@ -4724,6 +4724,23 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `bound request opens a routable invoice without route hints whatever its amount`() = test {
+        PublicPaykitRepo.lightningRouteHintsValidator = { false }
+        whenever {
+            paykitSdkService.prepareAndResolvePrivatePaymentRequest(CONTACT_KEY, "request-id", null)
+        }.thenReturn(resolution(resolvedEndpoint(MethodId.Bolt11, PRIVATE_BOLT11), version = 7uL))
+        val invoice = lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)
+        whenever(coreService.decode(PRIVATE_BOLT11))
+            .thenReturn(Scanner.Lightning(invoice.copy(amountSatoshis = 50_000uL)))
+        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(true)
+
+        val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
+
+        assertEquals(PRIVATE_BOLT11, assertIs<PublicPaykitPaymentResult.Opened>(result).paymentRequest)
+        verify(lightningRepo, never()).canSend(any())
+    }
+
+    @Test
     fun `bound request ignores an invoice without route hints when the payee has no public channels`() = test {
         PublicPaykitRepo.lightningRouteHintsValidator = { false }
         whenever {

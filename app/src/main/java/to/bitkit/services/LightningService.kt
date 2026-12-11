@@ -731,6 +731,9 @@ class LightningService internal constructor(
             ?: Logger.warn("Node handle release still pending after $NODE_RELEASE_TIMEOUT", context = TAG)
     }
 
+    /** Whether the previous node's release has not returned yet. */
+    val isNodeReleasePending: Boolean get() = releaseJob?.isActive == true
+
     /**
      * Blocks until the previous node's release ([releaseHandle] / `free_node`) has returned. It does
      * not wait for the old node's detached work, which can still run after a timed-out stop. The wait
@@ -777,8 +780,33 @@ class LightningService internal constructor(
         return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("network_graph_cache")
     }
 
+    /** Whether the routing data earlier versions stored was already deleted for the wallet in this storage. */
+    fun isLegacyRoutingDataCleared(walletIndex: Int): Boolean = legacyRoutingDataClearedMarker(walletIndex).exists()
+
+    /** Holds no data: without it the deletion is simply repeated. Wiping the storage removes it with the wallet. */
+    fun markLegacyRoutingDataCleared(walletIndex: Int) {
+        val marker = legacyRoutingDataClearedMarker(walletIndex)
+        marker.parentFile?.mkdirs()
+        marker.createNewFile()
+    }
+
+    /** Counts a cleanup attempt that failed or timed out and returns the count. A wipe removes it with the storage. */
+    fun recordLegacyRoutingDataAttempt(walletIndex: Int): Int {
+        val file = Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_attempts")
+        val attempts = (runCatching { file.readText().trim().toInt() }.getOrDefault(0)) + 1
+        file.parentFile?.mkdirs()
+        file.writeText(attempts.toString())
+        return attempts
+    }
+
+    private fun legacyRoutingDataClearedMarker(walletIndex: Int): File {
+        return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_cleared")
+    }
+
     fun aresRequiredPeersInNetworkGraph(): Boolean {
         val node = this.node ?: return true
+        // Without a channel the node routes nothing, and an empty graph is expected.
+        if (node.listChannels().isEmpty()) return true
         val graph = node.networkGraph()
 
         val nodes = graph.listNodes().toSet()
