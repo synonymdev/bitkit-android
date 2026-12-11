@@ -15,6 +15,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppDb
@@ -176,6 +177,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
+        inOrder.verify(backupRepo).reset()
         inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
@@ -260,6 +262,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
 
         assertIs<WipeIncomplete>(result.exceptionOrNull())
+        verify(backupRepo, times(2)).reset()
         verify(lightningRepo).wipeStorage(0)
         verify(db).clearAllTables()
         verify(settingsStore).reset()

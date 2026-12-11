@@ -58,19 +58,23 @@ class VssBackupClientLdk @Inject constructor(
                     val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
                     vssNewLdkClientWithLnurlAuth(
                         baseUrl = Env.vssServerUrl,
-                        storeId = vssStoreIdProvider.getVssStoreId(walletIndex),
+                        storeId = vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase),
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = Env.lnurlAuthServerUrl,
                         keyDomain = Env.lnurlAuthKeyDomain,
                     )
-                    gate.complete(Unit)
+                    if (!gate.complete(Unit)) throw VssSetupSuperseded()
                     Logger.info("VSS LDK client setup", context = TAG)
                 }
             }.onFailure {
                 gate.completeExceptionally(it)
-                if (isSetup === gate) isSetup = CompletableDeferred()
-                Logger.error("VSS LDK client setup error", it, context = TAG)
+                synchronized(this@VssBackupClientLdk) { if (isSetup === gate) isSetup = CompletableDeferred() }
+                if (it is VssSetupSuperseded) {
+                    Logger.warn("Dropped a VSS LDK client setup that a reset overtook", context = TAG)
+                } else {
+                    Logger.error("VSS LDK client setup error", it, context = TAG)
+                }
             }
         }
     }

@@ -16,12 +16,18 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doNothing
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.data.backup.VssBackupClient
+import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.backup.VssStoreIdProvider
 import to.bitkit.data.entities.ConfigEntity
 import to.bitkit.data.keychain.Keychain
@@ -45,6 +51,8 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     private val keychain = mock<Keychain>()
     private val db = mock<AppDb>()
     private val binding = mock<VssStoreIdProvider>()
+    private val vssBackupClient = mock<VssBackupClient>()
+    private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val config = MutableStateFlow(listOf(ConfigEntity()))
     private var record: String? = null
     private var pending = false
@@ -82,7 +90,8 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
     @After
     fun tearDown() = runBlocking { settings.reset() }
 
-    private fun instance(store: SettingsStore = settings) = WalletConnectionRecovery(keychain, db, binding, store)
+    private fun instance(store: SettingsStore = settings) =
+        WalletConnectionRecovery(keychain, db, binding, store, vssBackupClient, vssBackupClientLdk)
 
     @Test
     fun `queued wallet generation is revoked during same seed replacement`() = test {
@@ -225,6 +234,38 @@ class WalletConnectionRecoveryTest : BaseUnitTest() {
         val owner = sut.captureOwner()
         config.value = listOf(ConfigEntity(1))
         assertFailsWith<ConnectionRecoveryOwnerChanged> { sut.withOperation(owner) { it.replay() } }
+    }
+
+    @Test
+    fun `identity change resets the backup clients after its block`() = test {
+        sut.withIdentityChange {
+            verify(vssBackupClient, never()).reset()
+            verify(vssBackupClientLdk, never()).reset()
+        }
+
+        verify(vssBackupClient).reset()
+        verify(vssBackupClientLdk).reset()
+    }
+
+    @Test
+    fun `identity change resets the backup clients when its block fails`() = test {
+        assertFailsWith<AppError> { sut.withIdentityChange { throw AppError("keychain write failed") } }
+
+        verify(vssBackupClient).reset()
+        verify(vssBackupClientLdk).reset()
+    }
+
+    @Test
+    fun `identity change resets the LDK client and ends the wipe when the first reset throws`() = test {
+        doThrow(AppError("reset failed")).doNothing().whenever(vssBackupClient).reset()
+
+        val error = assertFailsWith<AppError> { sut.withIdentityChange { } }
+
+        assertEquals("reset failed", error.message)
+        verify(vssBackupClientLdk).reset()
+        var hasRun = false
+        sut.withIdentityChange { hasRun = true }
+        assertTrue(hasRun)
     }
 
     @Test
