@@ -4402,29 +4402,29 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `canPayAmount is false when neither the channels nor Spark can send the amount`() = test {
+    fun `canSend is false when neither the channels nor Spark can send the amount`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(5_000uL)).thenReturn(false)
 
-        assertFalse(sut.canPayAmount(5_000uL))
+        assertFalse(sut.canSend(5_000uL))
     }
 
     @Test
-    fun `canPayAmount is true when Spark can send the amount`() = test {
+    fun `canSend is true when Spark can send the amount`() = test {
         startNodeForTesting()
         whenever(sparkRepo.canSend(5_000uL)).thenReturn(true)
 
-        assertTrue(sut.canPayAmount(5_000uL))
+        assertTrue(sut.canSend(5_000uL))
     }
 
     @Test
-    fun `canPayAmount is true when a channel can send the amount`() = test {
+    fun `canSend is true when a channel can send the amount`() = test {
         val channel = createChannelDetails().copy(isUsable = true, nextOutboundHtlcLimitMsat = 6_000_000uL)
         whenever(lightningService.channels).thenReturn(listOf(channel))
         startNodeForTesting()
         whenever(sparkRepo.canSend(any())).thenReturn(false)
 
-        assertTrue(sut.canPayAmount(5_000uL))
+        assertTrue(sut.canSend(5_000uL))
     }
 
     @Test

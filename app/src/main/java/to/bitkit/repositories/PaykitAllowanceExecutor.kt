@@ -70,7 +70,7 @@ class PaykitAllowancePayer @Inject constructor(
     ): Result<PrivatePaykitAllowancePayment?> = privatePaykitRepo.resolveAllowancePayment(request, eligibleIdentifiers)
 
     /** Whether the channels or Spark can send [amountSats] now. */
-    fun canPay(amountSats: ULong): Boolean = lightningRepo.canPayAmount(amountSats)
+    fun canPay(amountSats: ULong): Boolean = lightningRepo.canSend(amountSats)
 
     suspend fun consumePaymentList(
         publicKey: String,

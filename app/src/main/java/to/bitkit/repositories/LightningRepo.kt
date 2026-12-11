@@ -1904,9 +1904,6 @@ class LightningRepo @Inject constructor(
         return !canChannelsSend(amountSats) && sparkRepo.canSend(amountSats)
     }
 
-    /** Whether the channels or Spark can send [amountSats] now, before fees. */
-    fun canPayAmount(amountSats: ULong): Boolean = canChannelsSend(amountSats) || sparkRepo.canSend(amountSats)
-
     private fun canChannelsSend(amountSats: ULong): Boolean {
         val state = _lightningState.value
         return state.nodeLifecycleState.canRun() && state.channels.totalNextOutboundHtlcLimitSats() >= amountSats
@@ -3430,6 +3427,7 @@ class LightningRepo @Inject constructor(
     /** Whether Spark's whole balance covers a withdrawal debiting [debitSats], its fees included. */
     fun canWithdrawWithSpark(debitSats: ULong): Boolean = sparkRepo.canWithdraw(debitSats)
 
+    /** Whether the channels or Spark can send [amountSats] now, before fees. */
     fun canSend(amountSats: ULong): Boolean {
         val state = _lightningState.value
         if (sparkRepo.canSend(amountSats)) return true
@@ -3658,7 +3656,7 @@ class LightningRepo @Inject constructor(
      * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
      * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
      * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
-     * Says nothing about funds: [canPayAmount] does.
+     * Says nothing about funds: [canSend] does.
      */
     suspend fun canRouteWithoutHints(nodeId: String): Boolean {
         val state = _lightningState.value

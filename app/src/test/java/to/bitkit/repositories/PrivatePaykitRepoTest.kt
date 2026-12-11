@@ -4737,7 +4737,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
         assertEquals(PRIVATE_BOLT11, assertIs<PublicPaykitPaymentResult.Opened>(result).paymentRequest)
-        verify(lightningRepo, never()).canPayAmount(any())
+        verify(lightningRepo, never()).canSend(any())
     }
 
     @Test
