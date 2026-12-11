@@ -268,15 +268,18 @@ private fun LightningDetails(
             ),
         )
     }
-    Section(
-        title = stringResource(R.string.wallet__activity_payment_hash),
-        value = paymentHash,
-        modifier = Modifier.clickableAlpha(
-            onClick = copyToClipboard(paymentHash) {
-                onCopy(it)
-            }
-        ),
-    )
+    // A payment to a USDT address has no payment hash: its id is Spark's deposit id.
+    if (!invoice.startsWith("ethereum:", ignoreCase = true)) {
+        Section(
+            title = stringResource(R.string.wallet__activity_payment_hash),
+            value = paymentHash,
+            modifier = Modifier.clickableAlpha(
+                onClick = copyToClipboard(paymentHash) {
+                    onCopy(it)
+                }
+            ),
+        )
+    }
     Section(
         title = stringResource(R.string.wallet__activity_invoice),
         value = invoice,

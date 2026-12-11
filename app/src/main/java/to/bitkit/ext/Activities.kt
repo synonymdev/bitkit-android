@@ -1,6 +1,7 @@
 package to.bitkit.ext
 
 import com.synonym.bitkitcore.Activity
+import com.synonym.bitkitcore.CrossChainTransfer
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
@@ -119,6 +120,7 @@ fun LightningActivity.Companion.create(
     createdAt: ULong? = timestamp,
     updatedAt: ULong? = createdAt,
     seenAt: ULong? = null,
+    crossChain: CrossChainTransfer? = null,
 ) = LightningActivity(
     walletId = walletId,
     id = id,
@@ -134,6 +136,7 @@ fun LightningActivity.Companion.create(
     createdAt = createdAt,
     updatedAt = updatedAt,
     seenAt = seenAt,
+    crossChain = crossChain,
 )
 
 fun OnchainActivity.Companion.create(

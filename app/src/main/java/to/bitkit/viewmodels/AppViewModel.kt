@@ -11617,7 +11617,8 @@ sealed interface SendFundingSource {
 data class SendFundingOption(
     val source: SendFundingSource,
     val name: String? = null,
-    val balance: ULong = 0uL,
+    /** The balance to show, where it isn't the wallet's own send maximum. */
+    val balance: ULong? = null,
     val enabled: Boolean,
     val transportType: TransportType? = null,
     val isConnected: Boolean = false,

@@ -725,6 +725,20 @@ class UsdtRepoTest : BaseUnitTest() {
         verify(wallet, never()).syncHistory()
     }
 
+    @Test
+    fun `a pending usdt send to the recipient is found in the history`() {
+        fun sent(status: UsdtTransferStatus, recipient: String = "0xabc") =
+            incoming("t").copy(isIncoming = false, status = status, recipient = recipient)
+
+        assertTrue(listOf(sent(UsdtTransferStatus.PENDING)).hasPendingSend("0xABC"))
+        assertTrue(listOf(sent(UsdtTransferStatus.BRIDGING)).hasPendingSend("0xabc"))
+        assertTrue(listOf(sent(UsdtTransferStatus.BRIDGE_NEEDS_ATTENTION)).hasPendingSend("0xabc"))
+        assertFalse(listOf(sent(UsdtTransferStatus.CONFIRMED), sent(UsdtTransferStatus.FAILED)).hasPendingSend("0xabc"))
+        val received = incoming("t").copy(status = UsdtTransferStatus.PENDING, recipient = "0xabc")
+        assertFalse(listOf(received).hasPendingSend("0xabc"))
+        assertFalse(listOf(sent(UsdtTransferStatus.PENDING, recipient = "0xdef")).hasPendingSend("0xabc"))
+    }
+
     private fun incoming(id: String) = UsdtTransfer(
         sender = null,
         id = id, txHash = id, userOperationHash = null, bridgeGuid = null, orchestra = null, recipient = "recipient",
