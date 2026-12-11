@@ -234,6 +234,10 @@ class LightningRepo @Inject constructor(
     @Volatile
     private var legacyRoutingDataVssJob: Deferred<LegacyRoutingDataVssResult>? = null
 
+    /** The [wipeCount] at which this process counted a failed cleanup attempt: one outage counts once per process. */
+    @Volatile
+    private var legacyRoutingDataAttemptCountedAtWipe = NO_WIPE_COUNT
+
     /**
      * Serializes a whole server-change transaction (stop, start, persist) against the background
      * recovery a failed change launches. [lifecycleMutex] is taken separately by `stop()` and
@@ -1053,6 +1057,7 @@ class LightningRepo @Inject constructor(
             runSuspendCatching {
                 if (lightningService.isLegacyRoutingDataCleared(walletIndex)) return@runSuspendCatching
                 if (!vssBackupClientLdk.isAuthConfigured) return@runSuspendCatching
+                if (legacyRoutingDataAttemptCountedAtWipe == wipesBefore) return@runSuspendCatching
                 if (legacyRoutingDataVssJob?.isCompleted == false) {
                     Logger.warn(
                         "Skipped clearing legacy routing data while an earlier attempt still runs",
@@ -1072,10 +1077,10 @@ class LightningRepo @Inject constructor(
                     null -> {
                         val elapsedMs = nowMillis() - startedAtMs
                         Logger.warn("Timed out clearing legacy routing data after '${elapsedMs}ms'", context = TAG)
-                        noteFailedLegacyRoutingDataAttempt(walletIndex)
+                        noteFailedLegacyRoutingDataAttempt(walletIndex, wipesBefore)
                     }
 
-                    LegacyRoutingDataVssResult.Failed -> noteFailedLegacyRoutingDataAttempt(walletIndex)
+                    LegacyRoutingDataVssResult.Failed -> noteFailedLegacyRoutingDataAttempt(walletIndex, wipesBefore)
 
                     LegacyRoutingDataVssResult.UnsupportedSchema -> {
                         check(isSameWallet()) { "Wallet is being wiped" }
@@ -1100,7 +1105,9 @@ class LightningRepo @Inject constructor(
         return hasDeletedGraph
     }
 
-    private fun noteFailedLegacyRoutingDataAttempt(walletIndex: Int) {
+    private fun noteFailedLegacyRoutingDataAttempt(walletIndex: Int, wipesBefore: Long) {
+        if (isWiping || wipeCount.get() != wipesBefore) return
+        legacyRoutingDataAttemptCountedAtWipe = wipesBefore
         val attempts = lightningService.recordLegacyRoutingDataAttempt(walletIndex)
         if (attempts < LEGACY_ROUTING_DATA_CLEANUP_MAX_ATTEMPTS) return
         lightningService.markLegacyRoutingDataCleared(walletIndex)
@@ -3999,6 +4006,7 @@ class LightningRepo @Inject constructor(
         private val LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT = 5.seconds
         private val LEGACY_ROUTING_DATA_CONNECTIVITY_WAIT = 1.seconds
         private const val LEGACY_ROUTING_DATA_CLEANUP_MAX_ATTEMPTS = 3
+        private const val NO_WIPE_COUNT = -1L
         private val CHANNELS_USABLE_TIMEOUT = 15.seconds
         private val CHANNELS_USABLE_POLL_DELAY = 1.seconds
         private val ABANDON_SYNC_TIMEOUT = 30.seconds
