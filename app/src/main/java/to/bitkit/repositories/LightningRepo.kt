@@ -1901,10 +1901,15 @@ class LightningRepo @Inject constructor(
     /** Pays with Spark when no channel has the outbound capacity for the invoice amount. */
     private fun shouldPayWithSpark(bolt11: String, sats: ULong?): Boolean {
         val amountSats = invoiceAmountSats(bolt11, sats) ?: return false
+        return !canChannelsSend(amountSats) && sparkRepo.canSend(amountSats)
+    }
+
+    /** Whether the channels or Spark can send [amountSats] now, before fees. */
+    fun canPayAmount(amountSats: ULong): Boolean = canChannelsSend(amountSats) || sparkRepo.canSend(amountSats)
+
+    private fun canChannelsSend(amountSats: ULong): Boolean {
         val state = _lightningState.value
-        val ldkCanSend = state.nodeLifecycleState.canRun() &&
-            state.channels.totalNextOutboundHtlcLimitSats() >= amountSats
-        return !ldkCanSend && sparkRepo.canSend(amountSats)
+        return state.nodeLifecycleState.canRun() && state.channels.totalNextOutboundHtlcLimitSats() >= amountSats
     }
 
     private fun invoiceAmountSats(bolt11: String, sats: ULong?): ULong? =
@@ -3650,17 +3655,15 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment of [amountSats] can reach [nodeId] without route hints. While the node isn't running or has no
-     * ready channel, Spark pays when it can send the amount, and it routes with its own graph; otherwise only a channel
-     * of [nodeId] in the synced network graph lets the node route to it. A node without a channel syncs no graph, so
-     * its graph says nothing about the payee. For an invoice without an amount, a usable Spark is enough.
+     * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
+     * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
+     * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
+     * Says nothing about funds: [canPayAmount] does.
      */
-    suspend fun canRouteWithoutHints(nodeId: String, amountSats: ULong?): Boolean {
+    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
         val state = _lightningState.value
         val canNodeSend = state.nodeLifecycleState.isRunning() && state.channels.any { it.isChannelReady }
-        val spark = sparkRepo.state.value
-        val canSparkPay = spark.isUsable && (amountSats == null || spark.canSend(amountSats))
-        if (!canNodeSend && canSparkPay) return true
+        if (!canNodeSend && sparkRepo.state.value.isUsable) return true
         return hasPublicChannels(nodeId).getOrDefault(false)
     }
 

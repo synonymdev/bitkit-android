@@ -2480,7 +2480,7 @@ class PrivatePaykitRepo @Inject constructor(
     private suspend fun canRouteToPayee(bolt11: String, invoice: LightningInvoice): Boolean {
         if (PublicPaykitRepo.hasLightningRouteHints(bolt11)) return true
         val payeeNodeId = invoice.payeeNodeId?.toHex() ?: return false
-        return lightningRepo.canRouteWithoutHints(payeeNodeId, invoice.amountSatoshis.takeIf { it != 0uL })
+        return lightningRepo.canRouteWithoutHints(payeeNodeId)
     }
 
     /** Null while the node or Spark can't list its payments, so a payment either may have made isn't read as none. */
