@@ -58,11 +58,16 @@ import kotlinx.coroutines.delay
 import to.bitkit.R
 import to.bitkit.env.Env
 import to.bitkit.ext.getClipboardText
+import to.bitkit.models.BITCOIN_SYMBOL
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NewTransactionSheetDirection
 import to.bitkit.models.NewTransactionSheetType
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.formatMoney
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.UsdtSpendingQuote
 import to.bitkit.repositories.UsdtWalletState
+import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
@@ -130,6 +135,7 @@ internal fun UsdtPaymentContent(
     onDestinationChange: ((UsdtDestination) -> Unit)? = null,
     destinations: ImmutableList<UsdtDestination> = Env.usdtDestinations.toImmutableList(),
     fundingSource: (@Composable () -> Unit)? = null,
+    onSpendingOutcomeShown: () -> Unit = {},
 ) {
     if (page == UsdtPage.WALLET) return
 
@@ -149,32 +155,51 @@ internal fun UsdtPaymentContent(
     }
     val onNetworkClick: (() -> Unit)? = onDestinationChange?.let { { showNetworks = true } }
     val quote = state.quote
+    val spendingQuote = state.spendingQuote
+    val spendingPayment = state.spendingPayment
+    val spendingStatus = spendingPayment?.transfer?.status
+    val paymentId = quote?.id ?: spendingPayment?.id ?: spendingQuote?.id
+    val hasReview = quote != null || spendingQuote != null
     val status = wallet.transfers.firstOrNull { it.id == quote?.id }?.status
-    val completed = state.submitted && !state.busy && status == UsdtTransferStatus.CONFIRMED
+    val completed = state.submitted && !state.busy &&
+        (status == UsdtTransferStatus.CONFIRMED || spendingStatus == CrossChainTransferRecordStatus.COMPLETED)
     val pending = state.submitted && !state.busy && !completed
-    var hasShownSubmitted by rememberSaveable(quote?.id) { mutableStateOf(state.submitted && !state.busy) }
-    var showSuccess by rememberSaveable(quote?.id) { mutableStateOf(false) }
-    LaunchedEffect(quote?.id, pending) {
+    var hasShownSubmitted by rememberSaveable(paymentId) { mutableStateOf(state.submitted && !state.busy) }
+    var showSuccess by rememberSaveable(paymentId) { mutableStateOf(false) }
+    LaunchedEffect(paymentId, pending) {
         if (pending) hasShownSubmitted = true
     }
-    LaunchedEffect(quote?.id, completed) {
+    LaunchedEffect(paymentId, completed) {
         if (completed) {
             delay(1.seconds)
             showSuccess = true
         }
     }
     val showSubmitted = pending || (completed && hasShownSubmitted)
+    // The outcome is on screen now, so the journal can close or mark it seen; a kill before this keeps the retry hold.
+    LaunchedEffect(spendingPayment?.id, showSubmitted) {
+        if (showSubmitted && spendingPayment != null) onSpendingOutcomeShown()
+    }
     // A fixed amount (a payment request, or a scanned or linked one) waits for its quote on a confirm screen.
-    val preparingConfirmation = quote == null && page == UsdtPage.AMOUNT && !amountEditable &&
+    val preparingConfirmation = !hasReview && page == UsdtPage.AMOUNT && !amountEditable &&
         (isPaymentRequest || isScannedAmount)
-    if (showSuccess && completed && quote != null) {
+    if (showSuccess && completed && paymentId != null) {
         NewTransactionSheetView(
-            details = NewTransactionSheetDetails(
-                type = NewTransactionSheetType.ONCHAIN,
-                direction = NewTransactionSheetDirection.SENT,
-                activityId = quote.id,
-                usdtAmount = quote.amount,
-            ),
+            details = if (spendingPayment != null) {
+                NewTransactionSheetDetails(
+                    type = NewTransactionSheetType.LIGHTNING,
+                    direction = NewTransactionSheetDirection.SENT,
+                    activityId = spendingPayment.id,
+                    sats = spendingQuote?.debitSats?.toLong() ?: 0L,
+                )
+            } else {
+                NewTransactionSheetDetails(
+                    type = NewTransactionSheetType.ONCHAIN,
+                    direction = NewTransactionSheetDirection.SENT,
+                    activityId = paymentId,
+                    usdtAmount = quote?.amount,
+                )
+            },
             onCloseClick = onDone,
             onDetailClick = onDetails,
             hideBalance = hideBalance,
@@ -183,19 +208,22 @@ internal fun UsdtPaymentContent(
         return
     }
     val bridgeNeedsAttention = status == UsdtTransferStatus.BRIDGE_NEEDS_ATTENTION ||
-        status == UsdtTransferStatus.BRIDGE_FAILED
-    val failed = status == UsdtTransferStatus.FAILED || status == UsdtTransferStatus.REPLACED
+        status == UsdtTransferStatus.BRIDGE_FAILED || spendingStatus == CrossChainTransferRecordStatus.REFUND_NEEDED
+    val failed = status == UsdtTransferStatus.FAILED || status == UsdtTransferStatus.REPLACED ||
+        spendingPayment?.isFailed == true || spendingStatus == CrossChainTransferRecordStatus.FAILED
+    val refunded = status == UsdtTransferStatus.BRIDGE_REFUNDED ||
+        spendingStatus == CrossChainTransferRecordStatus.REFUNDED
     val submissionError = state.submissionError(status)
     val title = when {
-        showSubmitted && status == UsdtTransferStatus.BRIDGE_REFUNDED -> R.string.usdt__deposit_refunded
+        showSubmitted && refunded -> R.string.usdt__deposit_refunded
         showSubmitted && bridgeNeedsAttention -> R.string.usdt__bridge_attention
         showSubmitted && submissionError == R.string.wallet__payment_request_expired ->
             R.string.wallet__payment_request_expired
         showSubmitted && failed -> R.string.wallet__send_error_tx_failed
         showSubmitted && submissionError != null -> R.string.common__error
         showSubmitted -> R.string.usdt__submitted
-        (quote != null || preparingConfirmation) && isPaymentRequest -> R.string.wallet__payment_request
-        quote != null || preparingConfirmation -> R.string.wallet__send_review
+        (hasReview || preparingConfirmation) && isPaymentRequest -> R.string.wallet__payment_request
+        hasReview || preparingConfirmation -> R.string.wallet__send_review
         page == UsdtPage.AMOUNT -> R.string.usdt__amount
         else -> R.string.usdt__send_title
     }
@@ -203,33 +231,49 @@ internal fun UsdtPaymentContent(
         SheetTopBar(stringResource(title), onBack = onBack.takeUnless { state.submitted || state.busy }, action = {
             if (contact != null && !showSubmitted) { PubkyContactAvatar(profile = contact, size = 32.dp) }
         })
-        VerticalSpacer(if (quote != null || page == UsdtPage.AMOUNT) 8.dp else 16.dp)
+        VerticalSpacer(if (hasReview || page == UsdtPage.AMOUNT) 8.dp else 16.dp)
         when {
             showSubmitted -> UsdtSubmittedContent(
-                quote,
-                failed,
-                bridgeNeedsAttention,
-                status == UsdtTransferStatus.BRIDGE_REFUNDED,
-                submissionError,
-                onDetails,
-                onDone,
+                amount = quote?.amount ?: spendingQuote?.usdtAmount,
+                isDirect = quote?.destination == UsdtDestination.ARBITRUM,
+                isFromSpending = spendingPayment != null,
+                failed = failed,
+                needsAttention = bridgeNeedsAttention,
+                refunded = refunded,
+                error = submissionError,
+                onDetails = onDetails,
+                onDone = onDone,
                 onRetryRecovery = onRetryRecovery.takeIf {
                     state.canRetryRecovery && submissionError != null && status == UsdtTransferStatus.PENDING
                 },
                 retryingRecovery = state.retryingRecovery,
             )
             quote != null -> UsdtConfirmation(
-                quote,
-                state,
-                isPaymentRequest,
-                paymentRequestNote,
-                isMerchantRequest,
-                contact,
-                onConfirm,
-                completed,
+                reviewId = quote.id,
+                amount = quote.amount,
+                state = state,
+                isPaymentRequest = isPaymentRequest,
+                paymentRequestNote = paymentRequestNote,
+                contact = contact,
+                onConfirm = onConfirm,
+                completed = completed,
                 onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
                 fundingSource = fundingSource,
-            )
+                showFeeNote = true,
+            ) { UsdtQuoteDetails(quote, contact, isMerchantRequest, fundingSource) }
+            spendingQuote != null -> UsdtConfirmation(
+                reviewId = spendingQuote.id,
+                amount = spendingQuote.usdtAmount,
+                state = state,
+                isPaymentRequest = isPaymentRequest,
+                paymentRequestNote = paymentRequestNote,
+                contact = contact,
+                onConfirm = onConfirm,
+                completed = completed,
+                onEditAmount = { if (amountEditable) onPageChange(UsdtPage.AMOUNT) },
+                fundingSource = fundingSource,
+                showFeeNote = false,
+            ) { UsdtSpendingQuoteDetails(spendingQuote, contact, isMerchantRequest, fundingSource) }
             preparingConfirmation -> UsdtConfirmationLoading(
                 amount,
                 contact,
@@ -275,7 +319,9 @@ internal fun UsdtPaymentContent(
 
 @Composable
 private fun ColumnScope.UsdtSubmittedContent(
-    quote: UsdtQuote?,
+    amount: ULong?,
+    isDirect: Boolean,
+    isFromSpending: Boolean,
     failed: Boolean,
     needsAttention: Boolean,
     refunded: Boolean,
@@ -285,15 +331,16 @@ private fun ColumnScope.UsdtSubmittedContent(
     onRetryRecovery: (() -> Unit)? = null,
     retryingRecovery: Boolean = false,
 ) {
-    quote?.let { UsdtAmountHeader(usdtFormatAmount(it.amount), displayAmount = usdtOverviewAmount(it.amount)) }
+    amount?.let { UsdtAmountHeader(usdtFormatAmount(it), displayAmount = usdtOverviewAmount(it)) }
     VerticalSpacer(32.dp)
     BodyM(
         stringResource(
             error ?: when {
+                refunded && isFromSpending -> R.string.usdt__bridge_refunded_description_spending
                 refunded -> R.string.usdt__bridge_refunded_description
                 needsAttention -> R.string.usdt__bridge_attention
                 failed -> R.string.usdt__send_failed_description
-                quote?.destination == UsdtDestination.ARBITRUM -> R.string.usdt__submitted_description
+                isDirect -> R.string.usdt__submitted_description
                 else -> R.string.usdt__bridge_submitted_description
             }
         ),
@@ -568,18 +615,20 @@ private fun UsdtAmountContent(
 
 @Composable
 private fun UsdtConfirmation(
-    quote: UsdtQuote,
+    reviewId: String,
+    amount: ULong,
     state: UsdtSendState,
     isPaymentRequest: Boolean,
     paymentRequestNote: String?,
-    isMerchantRequest: Boolean,
     contact: PubkyProfile?,
     onConfirm: () -> Unit,
     completed: Boolean,
     onEditAmount: () -> Unit,
     fundingSource: (@Composable () -> Unit)?,
+    showFeeNote: Boolean,
+    details: @Composable () -> Unit,
 ) {
-    var showDetails by rememberSaveable(quote.id) { mutableStateOf(false) }
+    var showDetails by rememberSaveable(reviewId) { mutableStateOf(false) }
     val swipeProgress = remember { mutableFloatStateOf(0f) }
     val note = paymentRequestNote?.trim()?.takeIf { it.isNotEmpty() }
     val scrollState = rememberScrollState()
@@ -591,13 +640,13 @@ private fun UsdtConfirmation(
                 modifier = Modifier.verticalScroll(scrollState).heightIn(min = maxHeight)
             ) {
                 UsdtReviewHeader(
-                    quote,
-                    contact,
-                    note,
-                    isPaymentRequest,
-                    isMerchantRequest,
-                    showDetails,
+                    amount = amount,
+                    contact = contact,
+                    note = note,
+                    isPaymentRequest = isPaymentRequest,
+                    showDetails = showDetails,
                     fundingSource = fundingSource,
+                    details = details,
                 ) {
                     if (!state.busy && !completed) onEditAmount()
                 }
@@ -619,7 +668,7 @@ private fun UsdtConfirmation(
                     }
                     UsdtReviewDetailsButton(showDetails) { showDetails = !showDetails }
                 }
-                if (showDetails) {
+                if (showDetails && showFeeNote) {
                     FillHeight()
                     UsdtFeeNote()
                 }
@@ -737,20 +786,20 @@ private fun UsdtFeeNote() {
 
 @Composable
 private fun UsdtReviewHeader(
-    quote: UsdtQuote,
+    amount: ULong,
     contact: PubkyProfile?,
     note: String?,
     isPaymentRequest: Boolean,
-    isMerchantRequest: Boolean,
     showDetails: Boolean,
+    details: @Composable () -> Unit,
     modifier: Modifier = Modifier,
     fundingSource: (@Composable () -> Unit)? = null,
     onEditAmount: () -> Unit,
 ) {
     Column(modifier = modifier) {
         UsdtAmountHeader(
-            usdtFormatAmount(quote.amount),
-            displayAmount = usdtOverviewAmount(quote.amount),
+            usdtFormatAmount(amount),
+            displayAmount = usdtOverviewAmount(amount),
             onClick = onEditAmount
         )
         if (!showDetails && fundingSource != null) {
@@ -759,7 +808,7 @@ private fun UsdtReviewHeader(
         }
         VerticalSpacer(24.dp)
         if (showDetails) {
-            UsdtQuoteDetails(quote, contact, isMerchantRequest, fundingSource)
+            details()
             note?.let {
                 VerticalSpacer(16.dp)
                 PaymentRequestInvoiceNote(it)
@@ -830,21 +879,7 @@ private fun UsdtQuoteDetails(
         VerticalSpacer(16.dp)
     }
     if (contact != null) {
-        SendCell(
-            caption = stringResource(
-                if (isMerchantRequest) {
-                    R.string.wallet__send_to
-                } else {
-                    R.string.wallet__payment_request_contact
-                }
-            )
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                PubkyContactAvatar(profile = contact, size = 20.dp)
-                HorizontalSpacer(4.dp)
-                BodySSB(contact.name, maxLines = 1)
-            }
-        }
+        UsdtContactCell(contact, isMerchantRequest)
         VerticalSpacer(16.dp)
     }
     Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.height(IntrinsicSize.Min)) {
@@ -873,6 +908,98 @@ private fun UsdtQuoteDetails(
                 alignDividerToBottom = true,
                 modifier = Modifier.weight(1f).fillMaxHeight()
             )
+        }
+    }
+}
+
+@Composable
+private fun UsdtSpendingQuoteDetails(
+    quote: UsdtSpendingQuote,
+    contact: PubkyProfile?,
+    isMerchantRequest: Boolean,
+    fundingSource: (@Composable () -> Unit)?,
+) {
+    val displayUnit = LocalCurrencies.current.displayUnit
+    var showFullAddress by rememberSaveable(quote.recipient) { mutableStateOf(false) }
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        UsdtDetailField(caption = stringResource(R.string.usdt__pay_from), modifier = Modifier.weight(1f)) {
+            fundingSource?.invoke()
+        }
+        UsdtDetailCell(
+            stringResource(R.string.usdt__network),
+            quote.destination.label,
+            R.drawable.usdt_network,
+            minValueHeight = 28.dp,
+            modifier = Modifier.weight(1f)
+        )
+    }
+    VerticalSpacer(16.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        UsdtDetailCell(
+            stringResource(R.string.wallet__activity_payment),
+            usdtOverviewAmount(quote.usdtAmount),
+            R.drawable.ic_user,
+            modifier = Modifier.weight(1f)
+        )
+        val transferFee = quote.transferFeeSats.takeIf { it > 0uL }
+            ?.let { " + $BITCOIN_SYMBOL " + it.formatMoney(displayUnit) }.orEmpty()
+        UsdtDetailCell(
+            stringResource(R.string.wallet__activity_fee),
+            usdtOverviewAmount(quote.fee) + transferFee,
+            R.drawable.ic_speed_normal,
+            modifier = Modifier.weight(1f).testTag("UsdtSpendingFee")
+        )
+    }
+    VerticalSpacer(16.dp)
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        UsdtDetailCell(
+            stringResource(R.string.usdt__recipient_gets),
+            "±" + usdtOverviewAmount(quote.recipientGets),
+            R.drawable.ic_arrow_down_right,
+            modifier = Modifier.weight(1f).testTag("UsdtRecipientAmount")
+        )
+        UsdtDetailCell(
+            stringResource(R.string.usdt__spending_debit),
+            "$BITCOIN_SYMBOL " + quote.debitSats.formatMoney(displayUnit),
+            R.drawable.ic_arrow_up_right,
+            modifier = Modifier.weight(1f).testTag("UsdtSpendingDebit")
+        )
+    }
+    VerticalSpacer(16.dp)
+    if (contact != null) {
+        UsdtContactCell(contact, isMerchantRequest)
+        VerticalSpacer(16.dp)
+    }
+    UsdtDetailField(caption = stringResource(R.string.wallet__activity_address)) {
+        SelectionContainer {
+            BodySSB(
+                quote.recipient,
+                maxLines = if (showFullAddress) Int.MAX_VALUE else 1,
+                overflow = if (showFullAddress) TextOverflow.Clip else TextOverflow.MiddleEllipsis,
+                style = UsdtDetailStyles.Value.copy(letterSpacing = 0.sp),
+                modifier = Modifier
+                    .clickable { showFullAddress = !showFullAddress }
+                    .testTag("UsdtReviewAddress")
+            )
+        }
+    }
+}
+
+@Composable
+private fun UsdtContactCell(contact: PubkyProfile, isMerchantRequest: Boolean) {
+    SendCell(
+        caption = stringResource(
+            if (isMerchantRequest) {
+                R.string.wallet__send_to
+            } else {
+                R.string.wallet__payment_request_contact
+            }
+        )
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PubkyContactAvatar(profile = contact, size = 20.dp)
+            HorizontalSpacer(4.dp)
+            BodySSB(contact.name, maxLines = 1)
         }
     }
 }

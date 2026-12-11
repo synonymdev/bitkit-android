@@ -3441,6 +3441,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 2000uL
             )
         whenever(hwWalletRepo.needsPassphrase(walletId)).thenReturn(false)
+        whenever(hwWalletRepo.isQrWallet(walletId)).thenReturn(false)
         whenever(hwWalletRepo.reconnectTimeout(walletId)).thenReturn(30.seconds)
         whenever(hwWalletRepo.ensureConnected(walletId)).thenReturn(Result.success(connected))
         whenever(hwWalletRepo.composeFundingTransaction(walletId, ONCHAIN_ADDRESS, request.amount.atomic, 2uL))

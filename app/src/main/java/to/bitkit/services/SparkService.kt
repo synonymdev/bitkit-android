@@ -9,6 +9,10 @@ import breez_sdk_spark.ClaimDepositOutcome
 import breez_sdk_spark.ClaimDepositRequest
 import breez_sdk_spark.Config
 import breez_sdk_spark.CpfpSigner
+import breez_sdk_spark.CrossChainAddressDetails
+import breez_sdk_spark.CrossChainConfig
+import breez_sdk_spark.CrossChainRouteFilter
+import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.DepositInfo
 import breez_sdk_spark.EventListener
 import breez_sdk_spark.FeePolicy
@@ -17,6 +21,7 @@ import breez_sdk_spark.FetchClaimDepositQuoteResponse
 import breez_sdk_spark.FetchLightningSendStatusRequest
 import breez_sdk_spark.GetInfoRequest
 import breez_sdk_spark.GetInfoResponse
+import breez_sdk_spark.GetPaymentRequest
 import breez_sdk_spark.ImportUnilateralExitStateRequest
 import breez_sdk_spark.ImportUnilateralExitStateResponse
 import breez_sdk_spark.InputType
@@ -102,6 +107,9 @@ class SparkService @Inject constructor(
                 proportionalPpm = null,
             )
             leafOptimizationConfig = leafOptimizationConfig.copy(autoEnabled = !isExiting)
+            // Registers Flashnet Orchestra as a cross-chain provider, which pays USDT addresses from Spending. Its
+            // service runs only on mainnet; the SDK fetches its API key on first use and idles while no order is open.
+            crossChainConfig = if (network == SparkNetwork.MAINNET) CrossChainConfig() else null
         }
 
         /** Applies the pinned operator settings and selects the fixture's mempool.space REST API. */
@@ -201,6 +209,9 @@ class SparkService @Inject constructor(
         }
 
     val isConnected: Boolean get() = sdk != null
+
+    /** Cross-chain sends run where [configure] registers their provider: on mainnet. */
+    val isCrossChainEnabled: Boolean get() = sparkNetwork() == SparkNetwork.MAINNET
 
     /** Set for the whole wallet wipe, so a start that races it cannot connect and recreate the deleted storage. */
     @Volatile
@@ -332,6 +343,37 @@ class SparkService @Inject constructor(
         }
         return requireSdk().sendPayment(SendPaymentRequest(prepared, options, idempotencyKey)).payment
     }
+
+    /** What the SDK's parser reads [input] as. */
+    suspend fun parse(input: String): InputType = requireSdk().parse(input)
+
+    /** The cross-chain routes that can pay the address in [details]. */
+    suspend fun crossChainRoutes(details: CrossChainAddressDetails): List<CrossChainRoutePair> =
+        requireSdk().getCrossChainRoutes(CrossChainRouteFilter.Send(details, deliveryMethod = null))
+
+    /** Quotes paying [amountSats] to [address] on another chain over [route]. */
+    suspend fun prepareCrossChain(
+        address: String,
+        route: CrossChainRoutePair,
+        amountSats: ULong,
+        feePolicy: FeePolicy? = null,
+    ): PrepareSendPaymentResponse =
+        requireSdk().prepareSendPayment(
+            PrepareSendPaymentRequest(
+                paymentRequest = PaymentRequest.CrossChain(
+                    address = address,
+                    route = route,
+                    maxSlippageBps = null,
+                    targetOverpayBps = null,
+                ),
+                amount = BigInteger.valueOf(amountSats.toLong()),
+                tokenIdentifier = null,
+                conversionOptions = null,
+                feePolicy = feePolicy,
+            ),
+        )
+
+    suspend fun getPayment(id: String): Payment = requireSdk().getPayment(GetPaymentRequest(id)).payment
 
     /** The fastest recommended fee rate, in sat/vB, from the SDK's own fee source. */
     suspend fun fastestFeeRate(): ULong = requireSdk().recommendedFees().fastestFee

@@ -741,7 +741,7 @@ class PrivatePaykitRepo @Inject constructor(
 
             val eligible = eligibleIdentifiers.toSet() intersect request.acceptedPaymentEndpointIdentifiers.toSet()
             val candidates = prepared.resolution.payableEndpoints
-                .mapNotNull { PublicPaykitRepo.parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+                .mapNotNull { PublicPaykitRepo.parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
                 .filter {
                     it.methodId.rawValue in eligible && (it.methodId == MethodId.Bolt11 || it.methodId.isOnchain)
                 }
@@ -1150,7 +1150,7 @@ class PrivatePaykitRepo @Inject constructor(
         paymentRequest: PaykitPaymentRequest?,
     ): PublicPaykitPaymentResult {
         val privateEndpoints = resolution.payableEndpoints
-            .mapNotNull { PublicPaykitRepo.parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+            .mapNotNull { PublicPaykitRepo.parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
         if (resolution.privatePaymentListVersion != null) {
             cacheResolvedPrivateEndpoints(publicKey, privateEndpoints)
         }

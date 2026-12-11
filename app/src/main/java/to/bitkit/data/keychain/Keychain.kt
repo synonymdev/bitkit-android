@@ -244,11 +244,12 @@ class Keychain @Inject constructor(
         Logger.info("Reset keychain encryption key and deleted all '$count' entries", context = TAG)
     }
 
+    /** The wallet index the entries read and written without one belong to. */
+    fun currentWalletIndex(): Int =
+        (runBlocking { db.configDao().getAll().first() }.firstOrNull()?.walletIndex ?: 0L).toInt()
+
     private val String.indexed: Preferences.Key<String>
-        get() {
-            val walletIndex = runBlocking { db.configDao().getAll().first() }.firstOrNull()?.walletIndex ?: 0
-            return "${this}_$walletIndex".let(::stringPreferencesKey)
-        }
+        get() = "${this}_${currentWalletIndex()}".let(::stringPreferencesKey)
 
     private val blockingSnapshot: Preferences
         get() = runBlocking { keychain.data.first() }

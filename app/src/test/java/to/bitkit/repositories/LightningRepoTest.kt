@@ -7333,8 +7333,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(info.onchain).thenReturn(onchain)
         val error = AppError(
             BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed with status 502 Bad Gateway: gateway unavailable"
+                "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: gateway unavailable"
             )
         )
         doThrow(error).whenever(blocktank).info(true)

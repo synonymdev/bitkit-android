@@ -1,7 +1,9 @@
 package to.bitkit.repositories
 
 import androidx.annotation.VisibleForTesting
+import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.Scanner
+import com.synonym.bitkitcore.paykitRouteFilterEndpoints
 import com.synonym.bitkitcore.validateBitcoinAddress
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -22,7 +24,10 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.models.PaykitUsdt
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toLdkNetwork
+import to.bitkit.nfc.isAddresslessRequest
+import to.bitkit.nfc.reachesLnurlFallback
 import to.bitkit.services.CoreService
 import to.bitkit.services.PaykitSdkOperationLock.Priority
 import to.bitkit.services.PaykitSdkService
@@ -173,6 +178,37 @@ class PublicPaykitRepo @Inject constructor(
                 max = payload.max,
                 rawPayload = endpointData,
             )
+        }
+
+        /**
+         * Parses an endpoint a contact published. One the app can't pay is logged with the reason bitkit-core's
+         * shared endpoint filter gives, so an unknown identifier is never dropped silently.
+         */
+        fun parseContactEndpoint(
+            methodId: String,
+            endpointData: String,
+            network: Network = Env.network,
+        ): Endpoint? {
+            parseEndpoint(methodId, endpointData, network)?.let { endpoint ->
+                // Endpoints carry a bare invoice, LNURL or address. bitkit-core decodes a `bitcoin:` URI without an
+                // address as the request inside it, which the send and allowance paths do not pay, so such a value is
+                // skipped and the contact's other endpoints stay reachable, as is one it reads only through its LNURL
+                // fallback.
+                val skipReason = when {
+                    isAddresslessRequest(endpoint.value) -> "AddresslessUri"
+                    reachesLnurlFallback(endpoint.value) -> "LnurlFallback"
+                    else -> return endpoint
+                }
+                Logger.info("Skipped contact endpoint '$methodId': '$skipReason'", context = "PublicPaykitRepo")
+                return null
+            }
+            val reason = runCatching {
+                val endpoint = PaykitEndpoint(methodId, PaykitIssuerInterop.endpointValue(endpointData))
+                paykitRouteFilterEndpoints(listOf(endpoint), network.toCoreNetwork())
+                    .skipped.firstOrNull()?.reason?.name
+            }.getOrNull() ?: "UnreadablePayload"
+            Logger.info("Skipped contact endpoint '$methodId': '$reason'", context = "PublicPaykitRepo")
+            return null
         }
 
         fun serializePayload(value: String): String {
@@ -414,7 +450,7 @@ class PublicPaykitRepo @Inject constructor(
             paykitSdkService.resolvePublicContactPayment(
                 counterparty = normalizedKey,
             ).payableEndpoints
-                .mapNotNull { parseEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
+                .mapNotNull { parseContactEndpoint(it.identifier, it.payload)?.copy(appId = it.appId) }
                 .sortedBy { endpoint -> payablePreferenceOrder.indexOf(endpoint.methodId) }
         }
     }

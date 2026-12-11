@@ -1,10 +1,9 @@
 package to.bitkit.ui.settings.lightning
 
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -27,9 +26,6 @@ import to.bitkit.ui.components.FillHeight
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
-import to.bitkit.ui.scaffold.AppTopBar
-import to.bitkit.ui.scaffold.DrawerNavIcon
-import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.ui.utils.withAccentBoldBright
@@ -40,66 +36,63 @@ fun SparkExitIntroScreen(
     onBack: () -> Unit,
     onContinue: () -> Unit,
 ) {
-    ScreenColumn {
-        AppTopBar(
-            titleText = stringResource(R.string.lightning__spark_exit__nav_title),
-            onBackClick = onBack,
-            actions = { DrawerNavIcon() },
-        )
-        BoxWithConstraints(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
+    SparkExitScreen(
+        title = stringResource(R.string.lightning__spark_exit__nav_title),
+        onBackClick = onBack,
+        content = { topPadding ->
+            BoxWithConstraints(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .heightIn(min = maxHeight)
-                    .padding(horizontal = 16.dp)
+                    .fillMaxSize()
             ) {
-                FillHeight()
-                Image(
-                    painter = painterResource(R.drawable.exclamation_mark),
-                    contentDescription = null,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(256.dp)
-                )
-                FillHeight()
-                Display(
-                    text = stringResource(R.string.lightning__spark_exit__intro_title).withExitAccent(),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                BodyM(
-                    text = stringResource(R.string.lightning__spark_exit__intro_text).withAccentBoldBright(),
-                    color = Colors.White64,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                VerticalSpacer(32.dp)
-            }
-        }
-        Column(modifier = Modifier.padding(horizontal = 16.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                SecondaryButton(
-                    text = stringResource(R.string.common__cancel),
-                    onClick = onBack,
-                    modifier = Modifier.weight(1f)
-                )
-                PrimaryButton(
-                    text = stringResource(R.string.common__continue),
-                    onClick = onContinue,
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("SparkExitIntroContinue")
-                )
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .heightIn(min = maxHeight)
+                        .padding(horizontal = 16.dp)
+                ) {
+                    VerticalSpacer(topPadding)
+                    FillHeight()
+                    Image(
+                        painter = painterResource(R.drawable.exclamation_mark),
+                        contentDescription = null,
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.size(256.dp)
+                    )
+                    FillHeight()
+                    Display(
+                        text = stringResource(R.string.lightning__spark_exit__intro_title).withExitAccent(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    BodyM(
+                        text = stringResource(R.string.lightning__spark_exit__intro_text).withAccentBoldBright(),
+                        color = Colors.White64,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    VerticalSpacer(32.dp)
+                }
             }
-            VerticalSpacer(16.dp)
-        }
-    }
+        },
+        footer = {
+            Column(modifier = Modifier.padding(horizontal = 16.dp)) {
+                val cancelText = stringResource(R.string.common__cancel)
+                val continueText = stringResource(R.string.common__continue)
+                SparkExitButtonPair(secondaryLabel = cancelText, primaryLabel = continueText) {
+                    SecondaryButton(
+                        text = cancelText,
+                        onClick = onBack,
+                    )
+                    PrimaryButton(
+                        text = continueText,
+                        onClick = onContinue,
+                        modifier = Modifier.testTag("SparkExitIntroContinue")
+                    )
+                }
+                VerticalSpacer(16.dp)
+            }
+        },
+    )
 }
 
 @Preview(showSystemUi = true)

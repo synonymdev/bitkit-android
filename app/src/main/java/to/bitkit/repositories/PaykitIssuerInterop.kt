@@ -34,6 +34,10 @@ internal object PaykitIssuerInterop {
         return payload.copy(value = value)
     }
 
+    fun endpointValue(endpointData: String): String = runCatching {
+        payloadJson.decodeFromString<PaykitEndpointPayload>(endpointData).value
+    }.getOrDefault(endpointData)
+
     fun serializeEndpointPayload(value: String): String? {
         val trimmedValue = value.trim()
         if (trimmedValue.isEmpty()) return null

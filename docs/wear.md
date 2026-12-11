@@ -838,7 +838,7 @@ from VSS and never writes there.
   build when the interface gains a call, when another file names the library, or when any source names one of the
   library's store, delete, put, list or LDK calls. The sign-in itself asks the LNURL-auth server for a token and
   changes nothing on VSS; in the library's source the client's constructor and its get make no put or delete
-  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.27-rc1).
+  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.27).
 - **No client kept.** The library keeps one client for the process, with keys derived from the seed. Each import
   builds it, reads and shuts it down, so nothing of the wallet stays in it once the read is over. The library runs
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was

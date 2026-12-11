@@ -424,7 +424,7 @@ private fun HwConnectionBadge(
         modifier = modifier
             .size(32.dp)
             .clip(CircleShape)
-            .background(if (isConnected) Colors.Green16 else Colors.White16)
+            .background(if (isConnected || transportType == TransportType.QR) Colors.Green16 else Colors.White16)
     ) {
         HwWalletConnectionIcon(
             transportType = transportType,

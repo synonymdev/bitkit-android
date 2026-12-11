@@ -18,26 +18,41 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.Mockito
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.stub
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.ext.nowMillis
 import to.bitkit.ext.nowTimestamp
+import to.bitkit.models.FxRate
+import to.bitkit.repositories.CrossChainTransferRecordStatus
+import to.bitkit.repositories.CurrencyRepo
+import to.bitkit.repositories.CurrencyState
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.UsdtSelfSendError
+import to.bitkit.repositories.UsdtSpendingError
+import to.bitkit.repositories.UsdtSpendingPayment
 import to.bitkit.repositories.UsdtWalletState
 import to.bitkit.repositories.parseUsdtPaymentRequest
+import to.bitkit.repositories.toCrossChainTransfer
+import to.bitkit.repositories.toUsdtSpendingQuote
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.UsdtSpendingFixtures
 import to.bitkit.viewmodels.AppViewModel
 import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendUiState
@@ -829,6 +844,295 @@ class UsdtViewModelTest : BaseUnitTest() {
         whenever(repo.send(eq(quote), anyOrNull(), any())).thenReturn(Result.success(mock<UsdtTransfer>()))
         whenever(repo.refresh(false)).thenReturn(Result.success(Unit))
         whenever(repo.waitForTransfer(quote.id)).thenReturn(Result.success(Unit))
-        return UsdtViewModel(repo, settingsStore)
+        whenever(sparkRepo.state).thenReturn(sparkState)
+        whenever(sparkRepo.usdtSpendingPayments).thenReturn(spendingPayments)
+        sparkRepo.stub { onBlocking { hasOpenUsdtSend(any()) } doReturn false }
+        whenever(currencyRepo.currencyState).thenReturn(currencyState)
+        return UsdtViewModel(repo, settingsStore, sparkRepo, currencyRepo)
+    }
+
+    private val sparkRepo: SparkRepo = mock()
+    private val currencyRepo: CurrencyRepo = mock()
+    private val sparkState = MutableStateFlow(SparkState(isReady = true, balanceSats = 100_000uL))
+    private val spendingPayments = MutableSharedFlow<UsdtSpendingPayment>()
+    private val currencyState = MutableStateFlow(
+        CurrencyState(
+            rates = persistentListOf(
+                FxRate("BTCUSD", "100000", "BTC", "Bitcoin", "USD", "US Dollar", "$", "", nowMillis()),
+            ),
+        ),
+    )
+    private val spendingRoute = UsdtSpendingFixtures.route()
+    private val spendingQuote = UsdtSpendingFixtures.prepared()
+        .toUsdtSpendingQuote(quote.recipient, UsdtDestination.ARBITRUM, 1_000_000uL, isMaximum = false)
+
+    private suspend fun offerSpending() {
+        whenever(sparkRepo.canPayUsdt()).thenReturn(true)
+        whenever(sparkRepo.usdtRoute(any(), any())).thenReturn(Result.success(spendingRoute))
+        whenever(
+            sparkRepo.quoteUsdt(any(), any(), any(), any(), any(), any())
+        ).thenReturn(Result.success(spendingQuote))
+        whenever(repo.hasPendingSend(any())).thenReturn(Result.success(false))
+    }
+
+    private fun spendingPayment(status: CrossChainTransferRecordStatus, isFailed: Boolean = false) =
+        UsdtSpendingPayment(
+            id = UsdtSpendingFixtures.PAYMENT_ID,
+            isFailed = isFailed,
+            transfer = UsdtSpendingFixtures.orchestra().toCrossChainTransfer(null).copy(status = status),
+        )
+
+    @Test
+    fun `spending is offered only where spark can pay and a route matches`() = test {
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        assertFalse(viewModel.state.value.canPayFromSpending)
+
+        offerSpending()
+        viewModel.edit()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        assertTrue(viewModel.state.value.canPayFromSpending)
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+
+        whenever(sparkRepo.usdtRoute(any(), any())).thenReturn(Result.success(null))
+        viewModel.edit()
+        viewModel.quote(quote.recipient, "1", UsdtDestination.POLYGON).join()
+        assertFalse(viewModel.state.value.canPayFromSpending)
+    }
+
+    @Test
+    fun `paykit payments never offer spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.sendPayment = {}
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        verify(sparkRepo, never()).usdtRoute(any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `paying from spending quotes the typed usdt in sats rounded up and drops the usdt quote`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1.234567", quote.destination).join()
+        assertNotNull(viewModel.state.value.quote)
+
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1.234567", quote.destination)
+        advanceUntilIdle()
+
+        assertNull(viewModel.state.value.quote)
+        assertEquals(spendingQuote, viewModel.state.value.spendingQuote)
+        verify(sparkRepo).quoteUsdt(
+            eq(quote.recipient),
+            eq(UsdtDestination.ARBITRUM),
+            eq(spendingRoute),
+            eq(1_234_567uL),
+            eq(1_235uL),
+            eq(false),
+        )
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `spending route limits show their usd bound`() = test {
+        offerSpending()
+        whenever(sparkRepo.quoteUsdt(any(), any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(UsdtSpendingError.AmountOutOfRange(isTooSmall = true, boundUsdCents = 80uL)))
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "0.1", quote.destination).join()
+
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "0.1", quote.destination)
+        advanceUntilIdle()
+
+        assertEquals(R.string.usdt__deposit_minimum, viewModel.state.value.error)
+        assertEquals("$0.80", viewModel.state.value.errorAmount)
+        assertNull(viewModel.state.value.spendingQuote)
+        // The amount page has no picker, so a failed quote from Spending pays from USDT again.
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `leaving the review pays from usdt again`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+        assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+
+        viewModel.edit()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a pending usdt payment to the recipient keeps spending from paying it`() = test {
+        offerSpending()
+        whenever(repo.hasPendingSend(quote.recipient)).thenReturn(Result.success(true))
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        viewModel.confirm().join()
+        viewModel.authenticationVerified()
+        advanceUntilIdle()
+
+        verify(sparkRepo, never()).sendUsdt(any())
+        assertEquals(R.string.usdt__error_pending, viewModel.state.value.error)
+        assertFalse(viewModel.state.value.submitted)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a spending payment goes out once per quote and follows orchestra to delivery`() = test {
+        offerSpending()
+        whenever(sparkRepo.sendUsdt(any()))
+            .thenReturn(Result.success(spendingPayment(CrossChainTransferRecordStatus.PENDING)))
+        whenever(sparkRepo.usdtSpendingPayment(any()))
+            .thenReturn(Result.success(spendingPayment(CrossChainTransferRecordStatus.COMPLETED)))
+        val viewModel = createViewModel()
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        viewModel.confirm().join()
+        assertTrue(viewModel.state.value.authenticationRequired)
+        viewModel.authenticationVerified()
+        viewModel.authenticationVerified()
+        viewModel.confirm().join()
+        runCurrent()
+
+        verify(sparkRepo, times(1)).sendUsdt(spendingQuote)
+        assertTrue(viewModel.state.value.submitted)
+        verify(sparkRepo, never()).finishUsdtSend(any(), any())
+        viewModel.spendingOutcomeShown()
+        viewModel.spendingOutcomeShown()
+        runCurrent()
+        verify(sparkRepo, times(1)).finishUsdtSend(any(), eq(spendingQuote.recipient))
+        spendingPayments.emit(spendingPayment(CrossChainTransferRecordStatus.COMPLETED))
+        runCurrent()
+        assertEquals(
+            CrossChainTransferRecordStatus.COMPLETED,
+            viewModel.state.value.spendingPayment?.transfer?.status,
+        )
+        advanceUntilIdle()
+        verify(repo, never()).send(any(), anyOrNull(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `too little usdt quotes the payment from spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+        assertEquals(spendingQuote, viewModel.state.value.spendingQuote)
+        assertNull(viewModel.state.value.error)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a request with a fixed amount never offers spending`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+
+        viewModel.quote(quote.recipient, "1", quote.destination, isAmountFixed = true).join()
+        advanceUntilIdle()
+        viewModel.selectSource(UsdtPaySource.SPENDING, quote.recipient, "1", quote.destination, isAmountFixed = true)
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertFalse(viewModel.state.value.canPayFromSpending)
+        assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+        verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `picking usdt with too little usdt keeps usdt and shows its error`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+        advanceUntilIdle()
+
+        viewModel.selectSource(UsdtPaySource.USDT, quote.recipient, "1", quote.destination)
+        advanceUntilIdle()
+
+        assertEquals(UsdtPaySource.USDT, viewModel.state.value.source)
+        assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a usdt payment waits while a spending payment's outcome is unknown`() = test {
+        val viewModel = createViewModel(settingsFlow = MutableStateFlow(SettingsData()))
+        whenever(sparkRepo.heldUsdtSend(any())).thenReturn(UsdtSpendingError.Pending())
+        viewModel.quote(quote.recipient, "1", quote.destination).join()
+
+        viewModel.confirm().join()
+        advanceUntilIdle()
+
+        verify(repo, never()).send(any(), anyOrNull(), any())
+        assertEquals(R.string.usdt__error_pending, viewModel.state.value.error)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `max goes on from spending when usdt can't quote it`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            // Max names what the recipient gets, after the fees.
+            core.`when`<String> { usdtFormatAmount(spendingQuote.recipientGets) }.thenReturn("1")
+            var amount: String? = null
+
+            viewModel.quoteMaximum(quote.recipient, quote.destination) { amount = it }.join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            assertEquals("1", amount)
+        }
+    }
+
+    @Test
+    fun `spending warnings follow the regular spending send`() {
+        val base = spendingQuote.copy(
+            usdtAmount = 10_000_000uL,
+            amountInSats = 1_000uL,
+            transferFeeSats = 0uL,
+            fee = 0uL
+        )
+
+        assertEquals(emptyList(), base.warnings(sendableSats = 10_000uL, warnOver100 = true, transferFee = 0uL))
+        assertEquals(
+            listOf(SanityWarning.OVER_HALF_BALANCE),
+            base.warnings(sendableSats = 1_999uL, warnOver100 = true, transferFee = 0uL),
+        )
+        assertEquals(
+            listOf(SanityWarning.VALUE_OVER_100_USD),
+            base.copy(usdtAmount = 100_000_001uL).warnings(10_000uL, warnOver100 = true, transferFee = 0uL),
+        )
+        assertEquals(emptyList(), base.copy(usdtAmount = 100_000_001uL).warnings(10_000uL, false, 0uL))
+        assertEquals(
+            listOf(SanityWarning.FEE_OVER_HALF_VALUE),
+            base.copy(fee = 4_000_000uL).warnings(10_000uL, warnOver100 = true, transferFee = 1_000_001uL),
+        )
+        assertEquals(
+            listOf(SanityWarning.FEE_OVER_10_USD),
+            base.copy(usdtAmount = 50_000_000uL, fee = 10_000_001uL).warnings(10_000uL, true, 0uL),
+        )
     }
 }

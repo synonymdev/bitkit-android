@@ -13,7 +13,8 @@
 
     Precondition: dev build with Spark connected on its regtest (no key needed), a Spark balance, funded at the
     deposit address the Spark connection screen shows (testTag "SparkDepositAddress") from Lightspark's regtest
-    faucet, and savings that can pay the emergency fees. Start on the wallet home screen.
+    faucet, and savings that can pay the emergency fees. Start on the wallet home screen. If a step fails after the
+    font scale and window change, still restore them as the last action says.
   </description>
   <actions>
     <action>Tap the menu icon (testTag "HeaderMenu")</action>
@@ -22,11 +23,16 @@
     <action>Tap Lightning Connections (testTag "Channels")</action>
     <action>Tap the Spark connection (testTag "SparkConnection")</action>
     <action>Scroll down and verify "Transfer To Savings" (testTag "SparkTransferToSavings") is enabled and "Force Transfer To Savings" (testTag "SparkEmergencyExit") shows under it</action>
+    <action>Note what `adb shell settings get system font_scale`, `adb shell wm size` and `adb shell wm density` report, to restore them at the end</action>
+    <action>Run `adb shell wm size 1080x1920`, `adb shell wm density 420` and `adb shell settings put system font_scale 2.0`, so the next screens show large text in a 411 by 731 dp window</action>
     <action>Tap "Force Transfer To Savings" and verify the "Force Transfer" intro says your funds may be unavailable for up to 4 weeks</action>
+    <action>Verify "Cancel" and "Continue" each show their label whole on one line, side by side or stacked full width</action>
     <action>Tap "Continue" (testTag "SparkExitIntroContinue") and verify the "Transfer overview" screen shows "Getting the costs…" and then "Amount to transfer", "Network fees" and "You receive (estimate)"</action>
     <action>Verify no reason shows in red (testTag "SparkExitQuoteBlocked") and "Continue" (testTag "SparkExitQuoteContinue") is enabled</action>
     <action>Tap "Continue" and verify the "Emergency fees" screen shows one amount, "Deducted from your Savings balance*" (testTag "SparkExitFeesSavings"), and the note that unused fees return to savings</action>
     <action>Tap "Continue" (testTag "SparkExitFundingContinue") and verify "Please confirm" lists the overview and the emergency fees, with a yellow swipe</action>
+    <action>Verify the "Please confirm" heading starts below the header's bottom edge, then scroll up and verify the heading passes under the header, blurred, while the swipe stays pinned at the bottom</action>
     <action>Go back to the Spark connection screen and verify "Transfer To Savings" is still enabled: nothing started</action>
+    <action>Restore the font scale, size and density noted at the start with `adb shell settings put system font_scale`, `adb shell wm size` and `adb shell wm density` (`reset` for a size or density that had no override)</action>
   </actions>
 </journey>

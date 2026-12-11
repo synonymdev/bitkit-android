@@ -4,8 +4,12 @@ import breez_sdk_spark.AutoOptimizationEvent
 import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.ClaimDeferredReason
 import breez_sdk_spark.ClaimDepositOutcome
+import breez_sdk_spark.ConversionInfo
+import breez_sdk_spark.ConversionStatus
+import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.FeePolicy
 import breez_sdk_spark.FetchClaimDepositQuoteResponse
+import breez_sdk_spark.InputType
 import breez_sdk_spark.Payment
 import breez_sdk_spark.PaymentDetails
 import breez_sdk_spark.PaymentMethod
@@ -22,6 +26,7 @@ import com.synonym.bitkitcore.PaykitEndpoint
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.ServiceRouteLeg
+import com.synonym.bitkitcore.UsdtDestination
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -29,7 +34,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -59,6 +66,7 @@ import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.create
 import to.bitkit.ext.nowMillis
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
@@ -190,6 +198,9 @@ class SparkRepo @Inject constructor(
 
     private val refreshMutex = Mutex()
 
+    /** Held while a USDT send's row is read and written, so a pending view never lands over a settled one. */
+    private val usdtRowMutex = Mutex()
+
     /** The invoice of each send still inside Spark's send call, by lowercase payment hash. */
     private val sendsInFlight = ConcurrentHashMap<String, String>()
 
@@ -230,6 +241,14 @@ class SparkRepo @Inject constructor(
 
     /** A withdrawal to a contact holds the one journal slot, from before it prepares until its send call returns. */
     private val isClaimingWithdrawal = AtomicBoolean(false)
+
+    /** A payment from Spending to a USDT address is sending, so a second one waits for it. */
+    private val isSendingUsdt = AtomicBoolean(false)
+
+    private val _usdtSpendingPayments = MutableSharedFlow<UsdtSpendingPayment>(extraBufferCapacity = 16)
+
+    /** Updates of payments from Spending to USDT addresses, as Spark reports them. */
+    val usdtSpendingPayments: SharedFlow<UsdtSpendingPayment> = _usdtSpendingPayments.asSharedFlow()
 
     /** The remote exit data backup was merged in, or there was none, so an upload cannot drop what it held. */
     @Volatile
@@ -1412,8 +1431,8 @@ class SparkRepo @Inject constructor(
                 ServiceRouteLeg(
                     service = ROUTE_SERVICE,
                     endpoint = endpoint,
-                    deliveredSat = amountSats,
-                    debitSat = debitSats,
+                    delivered = paykitSats(amountSats),
+                    debit = paykitSats(debitSats),
                     atomicity = ROUTE_ATOMICITY,
                     validUntilUnix = quote.expiresAt,
                 )
@@ -1600,6 +1619,334 @@ class SparkRepo @Inject constructor(
                 Logger.error("Failed to withdraw to a Paykit contact with Spark", it, context = TAG)
             }
         }
+
+    /** Whether Spending can pay USDT addresses now: cross-chain sends are on, and Spark is usable and can send. */
+    fun canPayUsdt(): Boolean =
+        sparkService.isCrossChainEnabled && _state.value.isUsable && _state.value.sendableSats > 0uL
+
+    /** Orchestra's route that pays [recipient] on [destination] from Spending, or null when none does. */
+    suspend fun usdtRoute(recipient: String, destination: UsdtDestination): Result<CrossChainRoutePair?> =
+        withContext(bgDispatcher) {
+            runSuspendCatching {
+                if (!sparkService.isCrossChainEnabled) return@runSuspendCatching null
+                val details = (sparkService.parse(recipient) as? InputType.CrossChainAddress)?.v1
+                    ?: return@runSuspendCatching null
+                sparkService.crossChainRoutes(details).usdtRoute(destination)
+            }
+        }
+
+    /**
+     * Quotes paying [amountSats] from Spending to [recipient] over [route], for [usdtAmount] typed in USDT. The fees
+     * are taken from [amountSats], so the payment never spends more than it: left to the SDK, a typed amount would
+     * raise the deposit by Orchestra's fee.
+     */
+    suspend fun quoteUsdt(
+        recipient: String,
+        destination: UsdtDestination,
+        route: CrossChainRoutePair,
+        usdtAmount: ULong,
+        amountSats: ULong,
+        isMaximum: Boolean = false,
+    ): Result<UsdtSpendingQuote> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            ensureNotExiting()
+            val prepared = runSuspendCatching {
+                sparkService.prepareCrossChain(recipient, route, amountSats, FeePolicy.FEES_INCLUDED)
+            }
+                .getOrElse { throw it.toUsdtSpendingError() }
+            prepared.toUsdtSpendingQuote(recipient, destination, usdtAmount, isMaximum).also {
+                // A quote that takes more than asked, fees included, isn't what the user reviewed.
+                if (it.debitSats > amountSats) throw UsdtSpendingError.RouteUnavailable()
+            }
+        }
+    }
+
+    /**
+     * Pays [quote] once. A journal entry written before the send lets a later sync or send find a payment the app was
+     * killed during, and refuses another send until then. The journal's id is the deposit's Spark id, so when the send
+     * call fails, Spark's list is read first: a listed payment counts as submitted. Once the journal is written, the
+     * send runs to its end even when the caller leaves, since a cancelled SDK call can stop between the deposit and
+     * Orchestra's details.
+     */
+    suspend fun sendUsdt(quote: UsdtSpendingQuote): Result<UsdtSpendingPayment> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            ensureNotExiting()
+            val nowSecs = clock.now().epochSeconds.toULong()
+            quote.expiresAt?.let { if (it <= nowSecs) throw UsdtSpendingError.QuoteExpired() }
+            if (!isSendingUsdt.compareAndSet(false, true)) throw UsdtSpendingError.Pending()
+            try {
+                usdtSendHold(quote.recipient)?.let { throw it }
+                // A caller that left before the journal is written sends nothing.
+                currentCoroutineContext().ensureActive()
+                withContext(NonCancellable) { sendJournaledUsdt(quote) }
+            } finally {
+                isSendingUsdt.set(false)
+            }
+        }.onFailure {
+            Logger.error("Failed to send USDT from Spending", it, context = TAG)
+        }
+    }
+
+    private suspend fun sendJournaledUsdt(quote: UsdtSpendingQuote): UsdtSpendingPayment {
+        val journal = PendingUsdtSpendingSend(
+            quoteId = quote.id,
+            recipient = quote.recipient,
+            debitSats = quote.debitSats,
+            startedAt = clock.now().epochSeconds,
+            transferId = UUID.randomUUID().toString(),
+            invoice = usdtPaymentUri(quote.recipient, quote.destination),
+        )
+        cacheStore.update { it.copy(pendingUsdtSpendingSend = journal) }
+        val sent = spending {
+            runSuspendCatching {
+                ensureNotExiting()
+                sparkService.send(quote.prepared, idempotencyKey = journal.transferId)
+            }
+        }
+        val payment = sent.getOrElse { error ->
+            if (error.isRefusedBeforeSend()) {
+                clearUsdtSendJournal(journal)
+                throw error.toUsdtSpendingError()
+            }
+            // Unlisted, it may still have gone out: its journal stays, and no payment to this recipient,
+            // from Spending or USDT, goes out until it settles.
+            val listed = findUsdtSend(journal)
+            listed.getOrNull()?.also {
+                Logger.warn("Found USDT send '${it.id}' after its send call failed", error, context = TAG)
+            } ?: run {
+                // Spark checks the quote's expiry before the deposit, with this device's clock.
+                if (listed.isSuccess && error.isExpiredQuote(quote)) {
+                    clearUsdtSendJournal(journal)
+                    throw UsdtSpendingError.QuoteExpired()
+                }
+                throw UsdtSpendingError.Pending(error)
+            }
+        }
+        Logger.info("Sent USDT from Spending as '${payment.id}' with status '${payment.status}'", context = TAG)
+        // The journal stays until the screen shows the outcome (finishUsdtSend), so a kill before that settles it later
+        // with the retry hold.
+        recordJournaledUsdtSend(payment, journal)
+        runSuspendCatching { refresh() }.onFailure {
+            Logger.warn("Failed to refresh Spark after USDT send '${payment.id}'", it, context = TAG)
+        }
+        return payment.toUsdtSpendingPayment()
+    }
+
+    private fun Throwable.isExpiredQuote(quote: UsdtSpendingQuote): Boolean = this is SdkException.InvalidInput &&
+        quote.expiresAt?.let { clock.now().epochSeconds.toULong() >= it } == true
+
+    /**
+     * Whether a payment from Spending to a USDT address is sending, or sent with an outcome still unknown, settling its
+     * journal first. Any other USDT payment waits for it, so an unknown outcome is never paid twice.
+     */
+    suspend fun hasOpenUsdtSend(recipient: String): Boolean = heldUsdtSend(recipient) != null
+
+    /** Why a payment to [recipient] waits, as in [hasOpenUsdtSend], or null when it can go. */
+    suspend fun heldUsdtSend(recipient: String): UsdtSpendingError? = withContext(bgDispatcher) {
+        if (!isSendingUsdt.compareAndSet(false, true)) return@withContext UsdtSpendingError.Pending()
+        try {
+            usdtSendHold(recipient)
+        } finally {
+            isSendingUsdt.set(false)
+        }
+    }
+
+    /**
+     * Whether a payment to [recipient] waits: the journaled send's outcome is unknown, or it turned out sent to
+     * [recipient] since the last payment, which then waits once so the user sees it before paying again.
+     */
+    private suspend fun usdtSendHold(recipient: String): UsdtSpendingError? {
+        if (settleUsdtSendJournal()) return UsdtSpendingError.Pending()
+        val key = recipient.lowercase()
+        if (key !in cacheStore.data.first().heldUsdtSends) return null
+        var isHeld = false
+        cacheStore.update {
+            isHeld = key in it.heldUsdtSends
+            if (isHeld) it.copy(heldUsdtSends = it.heldUsdtSends - key) else it
+        }
+        return if (isHeld) UsdtSpendingError.SentEarlier() else null
+    }
+
+    /**
+     * Called once the screen shows the outcome of the send [paymentId] to [recipient]: closes its journal when its row
+     * is saved and final, else marks the outcome seen, so its later settle holds nothing. A settle that closed the
+     * journal meanwhile held the recipient for this send, which this releases; a later send's hold on it stays.
+     */
+    suspend fun finishUsdtSend(paymentId: String, recipient: String) = withContext(bgDispatcher + NonCancellable) {
+        runSuspendCatching {
+            val journal = cacheStore.data.first().pendingUsdtSpendingSend
+            if (journal != null && journal.transferId == paymentId) {
+                val payment = runSuspendCatching { sparkService.getPayment(paymentId) }.getOrNull()
+                val isFinal = payment != null && recordJournaledUsdtSend(payment, journal) && payment.isRecordedFinal()
+                // Checked in the write: a settle meanwhile may have closed the journal, holding the recipient.
+                var isOpen = false
+                cacheStore.update {
+                    isOpen = it.pendingUsdtSpendingSend == journal
+                    when {
+                        !isOpen -> it
+                        isFinal -> it.copy(pendingUsdtSpendingSend = null)
+                        else -> it.copy(pendingUsdtSpendingSend = journal.copy(isOutcomeSeen = true))
+                    }
+                }
+                if (isOpen) return@runSuspendCatching
+            }
+            // Only the hold this send set: a later send to the same recipient may hold it since.
+            val key = recipient.lowercase()
+            cacheStore.update {
+                if (it.heldUsdtSends[key] == paymentId) it.copy(heldUsdtSends = it.heldUsdtSends - key) else it
+            }
+        }.onFailure { Logger.warn("Failed to finish the USDT send '$paymentId'", it, context = TAG) }
+        Unit
+    }
+
+    /** Spark's payment [id] to a USDT address, read again, as when one of its events was missed. */
+    suspend fun usdtSpendingPayment(id: String): Result<UsdtSpendingPayment> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            val payment = sparkService.getPayment(id)
+            recordActivity(payment)
+            payment.toUsdtSpendingPayment()
+        }
+    }
+
+    /** The cross-chain record of Spark's payment [id], or null when it paid no USDT address. */
+    suspend fun crossChainTransfer(id: String): Result<CrossChainTransferRecord?> = withContext(bgDispatcher) {
+        runSuspendCatching {
+            sparkService.getPayment(id).orchestraInfo()?.toCrossChainTransfer(sparkIdentity())
+        }
+    }
+
+    /**
+     * Settles the open USDT send journal: a send Spark lists is recorded, and one it doesn't list, in a list read after
+     * a sync that started once [UNLISTED_WITHDRAWAL_GRACE] had passed since the send started, never went out. Returns
+     * whether a journal is still open.
+     */
+    private suspend fun settleUsdtSendJournal(): Boolean {
+        val journal = cacheStore.data.first().pendingUsdtSpendingSend ?: return false
+        // The sync is checked before the list is read, so a sync ending between the two never drops a listed send, and
+        // only a sync started after the grace, when the send call has ended, counts.
+        val graceEnd = journal.startedAt + UNLISTED_WITHDRAWAL_GRACE.inWholeSeconds
+        val isSynced = clock.now().epochSeconds >= graceEnd && hasSyncedSince(graceEnd.toULong())
+        val payment = findUsdtSend(journal).getOrElse { return true }
+        if (payment != null) {
+            if (!recordJournaledUsdtSend(payment, journal) || !payment.isRecordedFinal()) return true
+            // Held in the same write that clears the journal, so a payment checking in between or a relaunch is held
+            // either way. A send that failed or was refunded paid no one, so it holds nothing.
+            val paid = payment.status != PaymentStatus.FAILED && payment.orchestraInfo()?.status !in setOf(
+                ConversionStatus.FAILED,
+                ConversionStatus.REFUNDED,
+            )
+            // A failed write leaves the journal open, which holds every payment until the next settle.
+            return !clearUsdtSendJournal(journal, holdRecipient = paid && !journal.isOutcomeSeen)
+        }
+        if (!isSynced) return true
+        Logger.warn("Dropped USDT send '${journal.quoteId}' that Spark never listed", context = TAG)
+        clearUsdtSendJournal(journal)
+        return false
+    }
+
+    /** The send of [journal] in Spark's list, null when unlisted, or a failure when the list can't be read. */
+    private suspend fun findUsdtSend(journal: PendingUsdtSpendingSend): Result<Payment?> =
+        runSuspendCatching { listPayments() }
+            .onFailure {
+                Logger.warn("Failed to list Spark payments for USDT send '${journal.quoteId}'", it, context = TAG)
+            }
+            .map { payments -> payments.firstOrNull { journal.matches(it) } }
+
+    /** Closes [journal], holding the next payment to its recipient once with [holdRecipient]; false when it failed. */
+    private suspend fun clearUsdtSendJournal(
+        journal: PendingUsdtSpendingSend,
+        holdRecipient: Boolean = false,
+    ): Boolean =
+        runSuspendCatching {
+            cacheStore.update {
+                val current = it.pendingUsdtSpendingSend
+                when {
+                    current == journal && holdRecipient -> it.copy(
+                        pendingUsdtSpendingSend = null,
+                        // A journal with no transfer id is never finished by id, so its hold ends only on a refusal.
+                        heldUsdtSends = it.heldUsdtSends +
+                            (journal.recipient.lowercase() to journal.transferId.orEmpty()),
+                    )
+                    // The screen showed the outcome meanwhile (finishUsdtSend), so it closes without a hold.
+                    current == journal || current == journal.copy(isOutcomeSeen = true) ->
+                        it.copy(pendingUsdtSpendingSend = null)
+                    else -> it
+                }
+            }
+        }.onFailure { Logger.warn("Failed to close the USDT send journal", it, context = TAG) }.isSuccess
+
+    /** This wallet's Spark identity key, which a cross-chain record keeps; null when Spark can't read it. */
+    private suspend fun sparkIdentity(): String? = runSuspendCatching { sparkService.getInfo().identityPubkey }
+        .onFailure { Logger.warn("Failed to read the Spark identity", it, context = TAG) }
+        .getOrNull()
+
+    private suspend fun Payment.toUsdtSpendingPayment() = UsdtSpendingPayment(
+        id = id,
+        isFailed = status == PaymentStatus.FAILED,
+        transfer = orchestraInfo()?.toCrossChainTransfer(sparkIdentity()),
+    )
+
+    /**
+     * Records the send of [journal] as its activity: from Orchestra's details when Spark has them, else from the
+     * journal, as when the app was killed before Spark stored them.
+     */
+    private suspend fun recordJournaledUsdtSend(payment: Payment, journal: PendingUsdtSpendingSend): Boolean {
+        if (payment.orchestraInfo() != null) return recordActivity(payment)
+        // Spark has no Orchestra details for it, as when the app stopped between the deposit and their write, and
+        // nothing else keeps its quote, so the log does, to trace its order.
+        Logger.warn(
+            "Found no Orchestra order for USDT send '${payment.id}', quote '${journal.quoteId}'",
+            context = TAG,
+        )
+        return usdtRowMutex.withLock {
+            val stored = activityRepo.get().getActivity(payment.id).getOrElse { return false }
+            val existing = (stored as? Activity.Lightning)?.v1
+            // A row Orchestra's details already settled never changes back to this older view.
+            if (existing != null && existing.status != PaymentState.PENDING) return true
+            val activity = usdtSpendingActivity(
+                payment,
+                transfer = null,
+                existing = existing,
+                invoice = journal.invoice ?: "ethereum:${journal.recipient}",
+            )
+            activityRepo.get().upsertActivity(Activity.Lightning(activity))
+                .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
+        }
+    }
+
+    /**
+     * Whether this payment's row needs no journal to stay current: Orchestra's details keep it current, while a row
+     * from the journal is never written again once the journal closes, so it waits for Spark's transfer to settle and
+     * then stays pending, as nothing tells its delivery.
+     */
+    private fun Payment.isRecordedFinal(): Boolean = orchestraInfo() != null || status != PaymentStatus.PENDING
+
+    /** Records [payment] to a USDT address as a sent Lightning activity in Spending, and reports its update. */
+    private suspend fun recordUsdtSend(payment: Payment, info: ConversionInfo.Orchestra): Boolean {
+        val transfer = info.toCrossChainTransfer(sparkIdentity())
+        // Under the lock both USDT row writers share, so a read-then-write never lands over a settled row.
+        val saved = usdtRowMutex.withLock {
+            // A failed read would drop the stored contact and seen time, so the write waits for the next refresh.
+            val stored = activityRepo.get().getActivity(payment.id).getOrElse {
+                unsavedPayments.add(payment.id)
+                return false
+            }
+            val existing = (stored as? Activity.Lightning)?.v1
+            val activity = usdtSpendingActivity(payment, transfer, existing)
+            // An older pending view never writes a settled row back to pending.
+            val isSettled = existing != null && existing.status != PaymentState.PENDING
+            if (isSettled && activity.status == PaymentState.PENDING) {
+                unsavedPayments.remove(payment.id)
+                return true
+            }
+            val saved = activityRepo.get().upsertActivity(Activity.Lightning(activity))
+                .let { it.isSuccess || it.exceptionOrNull() is ActivityDeletedError }
+            if (saved) unsavedPayments.remove(payment.id) else unsavedPayments.add(payment.id)
+            saved
+        }
+        _usdtSpendingPayments.emit(UsdtSpendingPayment(payment.id, payment.status == PaymentStatus.FAILED, transfer))
+        return saved
+    }
 
     /**
      * Lists a deposit the app just broadcast as pending right away, then syncs so Spark sees it sooner than its
@@ -2466,10 +2813,22 @@ class SparkRepo @Inject constructor(
                     cacheStore.data.first().pendingSparkWithdrawal?.let {
                         syncActivities(settleJournal = hasSyncedSince(it.startedAt.toULong()))
                     }
+                    // Under the send lock, so a send going out now is never settled from under it.
+                    val hasUsdtJournal = cacheStore.data.first().pendingUsdtSpendingSend != null
+                    if (hasUsdtJournal && isSendingUsdt.compareAndSet(false, true)) {
+                        try {
+                            settleUsdtSendJournal()
+                        } finally {
+                            isSendingUsdt.set(false)
+                        }
+                    }
                 }
                 is SdkEvent.PaymentSucceeded -> onPayment(event.payment)
                 is SdkEvent.PaymentFailed -> onPayment(event.payment)
                 is SdkEvent.PaymentPending -> recordActivity(event.payment, settlesJournal = false)
+                // Orchestra's delivered amount and transaction land on its payment after Spark's own transfer.
+                is SdkEvent.PaymentMetadataUpdated if event.payment.orchestraInfo() != null ->
+                    recordActivity(event.payment)
                 is SdkEvent.UnclaimedDeposits -> Logger.warn(
                     "Found '${event.unclaimedDeposits.size}' unclaimed Spark deposits",
                     context = TAG,
@@ -2481,7 +2840,8 @@ class SparkRepo @Inject constructor(
                 else -> Unit
             }
         }.onFailure {
-            Logger.error("Failed to handle Spark event '$event'", it, context = TAG)
+            // An event's payment can carry an Orchestra read token, so only its type is logged.
+            Logger.error("Failed to handle Spark event '${event::class.simpleName}'", it, context = TAG)
         }
     }
 
@@ -2540,6 +2900,7 @@ class SparkRepo @Inject constructor(
         isOwnAttempt: Boolean = false,
     ): Boolean {
         (payment.details as? PaymentDetails.Withdraw)?.let { return recordWithdrawal(payment, it, settlesJournal) }
+        payment.orchestraInfo()?.let { return recordUsdtSend(payment, it) }
         val lightning = payment.details as? PaymentDetails.Lightning ?: return true
         if (payment.status == PaymentStatus.PENDING && payment.paymentType == SparkPaymentType.RECEIVE) {
             return true

@@ -1,0 +1,41 @@
+<journey name="Jade QR Mode">
+  <description>
+    Adds a Jade by its xpub QR code, checks a receive address on it and signs a send by QR codes, with
+    no Bluetooth or USB link. Requires the interactive Jade emulator (`JADE_MODE=interactive
+    ./scripts/jade-emulator start` in `bitkit-docker`), whose web display on port 30122 shows its
+    screen and takes camera frames, a regtest E2E debug build (it shows "Enter QRCode String") with the Jade emulator link off (no
+    `JADE_EMULATOR`; a linked emulator is found before "Use QR Code" shows) and no Jade paired. On the Jade, set Options, Device, Settings, Network to Testnet and
+    turn its screen brightness up so its QR codes read. A QR code the Jade shows is entered in the app
+    through "Enter QRCode String" (testTag "ScanPrompt"), all frames of an animated code in one entry
+    separated by spaces; a QR code the app shows is shown to the Jade's camera from the web display.
+  </description>
+  <actions>
+    <action>
+      Launch the Bitkit app and go to the wallet home screen
+    </action>
+    <action>
+      Open the menu (testTag "HeaderMenu"), tap Settings (testTag "DrawerSettings"), tap "Hardware Wallets" (testTag "HardwareWalletsSettings") and tap "Add Hardware Wallet" (testTag "AddHardwareWallet")
+    </action>
+    <action>
+      Tap "Continue" (testTag "HardwareWalletIntroContinue"), deny the nearby devices permission and tap "No, Cancel" (testTag "DialogCancel"), then tap "Use QR Code" (testTag "HardwareWalletSearchingQr"), allow the camera permission and verify the QR step (testTag "HardwareWalletQrScreen") asks to scan the Jade's xpub QR code
+    </action>
+    <action>
+      On the Jade choose QR Mode, then QR PIN Unlock, enter its PIN and enter the unlock QR code it shows in the app. Verify the app shows a QR code (testTag "HwQrCode") to scan with the Jade, show it to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HardwareWalletQrUnlockDone")
+    </action>
+    <action>
+      On the Jade open Options, Wallet, Export Xpub and enter its QR code in the app. Verify the "Device Connected" step (testTag "HardwareWalletPairedScreen") lists the Jade with its balance, then tap "Finish" (testTag "HardwareWalletPairedFinish")
+    </action>
+    <action>
+      Open Receive (testTag "Receive"), choose the Jade tab (testTag "Tab-hardware"), tap "Show Details" (testTag "ShowDetails") and tap "Verify on Device" (testTag "HardwareVerifyAddress"). Verify a full-screen QR code (testTag "HwQrOverlay") of the shown address appears; scan it with the Jade's Scan QR and verify the Jade shows the same address, confirm it there, then tap "Continue" (testTag "HwQrAddressDone")
+    </action>
+    <action>
+      Restart the Jade emulator so the Jade locks again, as after a power cycle
+    </action>
+    <action>
+      If the Jade has less than 60 000 sats, send it 100 000 sats from the regtest node to the address shown on Receive and mine a block. Send 50 000 sats from the Jade to a regtest address, swipe to pay and tap "Sign With Jade". Verify an animated QR code (testTag "HwQrCode") appears. On the Jade choose QR Mode, then QR PIN Unlock, and enter its PIN; tap "Unlock Jade" (testTag "HwQrUnlock"), enter the unlock QR code the Jade shows, show the app's QR code to the Jade's camera, verify the Jade unlocks, then tap "Continue" (testTag "HwQrUnlockDone") and verify the transaction QR code shows again. Scan it with the Jade's Scan QR, check the amount and fee on the Jade and confirm
+    </action>
+    <action>
+      Tap "Scan Signed Transaction" (testTag "HwQrScanSigned"), tap "Back" (testTag "HwQrSignBack") and verify the same animated QR code shows again, tap "Scan Signed Transaction" again, enter the signed QR code the Jade shows and verify the send completes and appears in the activity list
+    </action>
+  </actions>
+</journey>

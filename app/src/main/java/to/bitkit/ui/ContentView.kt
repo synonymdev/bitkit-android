@@ -242,6 +242,7 @@ import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.hardware.HwQrOverlay
 import to.bitkit.ui.sheets.watch.WatchInstallSheet
 import to.bitkit.ui.sheets.watch.WatchPairSheet
 import to.bitkit.ui.sheets.watch.WatchSheet
@@ -617,6 +618,7 @@ fun ContentView(
         Box(
             modifier = modifier.fillMaxSize()
         ) {
+            HwQrOverlay()
             SheetHost(
                 shouldExpand = currentSheet != null,
                 onDismiss = { appViewModel.hideSheet() },
@@ -1397,12 +1399,17 @@ private fun NavGraphBuilder.home(
         UsdtDepositsScreen(onBack = { navController.popBackStack() })
     }
     composableWithDefaultTransitions<Routes.UsdtActivity> { entry ->
-        UsdtWalletScreen(onBack = {
-            navController.popBackStack()
-        }, initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId)
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     deepLinkableComposable<Routes.UsdtWallet> {
-        UsdtWalletScreen(onBack = { navController.popBackStack() })
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     composableWithDefaultTransitions<Routes.UsdtPayment> { entry ->
         val payment = entry.toRoute<Routes.UsdtPayment>()
@@ -1410,6 +1417,7 @@ private fun NavGraphBuilder.home(
             onBack = { navController.popBackStack() },
             initialRecipient = payment.recipient,
             initialAmount = payment.amount,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
         )
     }
     deepLinkableComposable<Routes.Savings> {

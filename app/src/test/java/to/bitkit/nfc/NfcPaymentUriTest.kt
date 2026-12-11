@@ -1,7 +1,9 @@
 package to.bitkit.nfc
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NfcPaymentUriTest {
@@ -162,5 +164,28 @@ class NfcPaymentUriTest {
         for (empty in listOf("bitcoin:?lightning=$invoice&req-foo=", "bitcoin:?lightning=$invoice&req-foo")) {
             assertEquals(empty, scannedPaymentRequest(empty))
         }
+    }
+
+    @Test
+    fun `refuses an address-less request it cannot rewrite`() {
+        val invoice = PosNfcFixtures.SQUARE_INVOICE
+        listOf(
+            "bitcoin:?amount=0.000799&lightning=$invoice",
+            "bitcoin:?amount=0.0000799BTC&lightning=$invoice",
+            "bitcoin:?lightning=$invoice&lightning=$invoice",
+            "lightning:bitcoin:?amount=0.000799&lightning=$invoice",
+        ).forEach { assertTrue(it, isRefusedScan(it)) }
+        listOf(
+            "bitcoin:?amount=0.0000799&lightning=$invoice",
+            "bitcoin:?lightning=$invoice",
+            "lightning:$invoice",
+        ).forEach { assertFalse(it, isRefusedScan(it)) }
+    }
+
+    @Test
+    fun `refuses a request the decoder reads only through its lnurl fallback`() {
+        val request = "bitcoin:bcrt1qr289x0fhg62672e8urudfnxnsr8tcax64xk2vk?lightning=lnurl1example&req-pop=callback"
+        listOf("lightning: $request", "bitkit://lightning: $request").forEach { assertTrue(it, isRefusedScan(it)) }
+        listOf(" $request", "lightning:$request").forEach { assertFalse(it, reachesLnurlFallback(it)) }
     }
 }

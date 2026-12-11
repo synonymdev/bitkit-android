@@ -113,6 +113,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 
@@ -408,16 +409,9 @@ class LightningService internal constructor(
                     context = "Migration"
                 )
             }
-
-            val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
-                ?: throw ServiceError.MnemonicNotFound()
-            setEntropyBip39Mnemonic(
-                mnemonic = mnemonic,
-                passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
-            )
         }
+        val vssStoreId = applyWalletSecrets(builder, walletIndex)
         try {
-            val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
             val vssUrl = Env.vssServerUrl
             val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
             val lnurlAuthKeyDomain = Env.lnurlAuthKeyDomain
@@ -445,6 +439,20 @@ class LightningService internal constructor(
         } finally {
             // TODO: cleanup sensitive data after implementing a `SecureString` value holder for Keychain return values
         }
+    }
+
+    /**
+     * Reads the wallet secrets once and gives them to both the node and its VSS store id, so the store always
+     * belongs to the wallet the node is built with.
+     */
+    internal fun applyWalletSecrets(builder: Builder, walletIndex: Int): String {
+        val start = TimeSource.Monotonic.markNow()
+        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
+            ?: throw ServiceError.MnemonicNotFound()
+        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+        Logger.debug("Read wallet secrets in '${start.elapsedNow().inWholeMilliseconds}ms'", context = TAG)
+        builder.setEntropyBip39Mnemonic(mnemonic = mnemonic, passphrase = passphrase)
+        return vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
     }
 
     private suspend fun Builder.configureGossipSource(customRgsServerUrl: String?) {

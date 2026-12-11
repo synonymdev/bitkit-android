@@ -299,7 +299,7 @@ class HwWalletRepoTest : BaseUnitTest() {
         walletId = walletId,
     )
 
-    private fun createRepo() = HwWalletRepo(
+    private fun createRepo(hwQrSigner: HwQrSigner = HwQrSigner()) = HwWalletRepo(
         trezorRepo = trezorRepo,
         jadeRepo = jadeRepo,
         activityRepo = activityRepo,
@@ -307,6 +307,7 @@ class HwWalletRepoTest : BaseUnitTest() {
         hwWalletStore = hwWalletStore,
         settingsStore = settingsStore,
         hwRetainedSendRepo = hwRetainedSendRepo,
+        hwQrSigner = hwQrSigner,
         ioDispatcher = testDispatcher,
     )
 
@@ -321,6 +322,29 @@ class HwWalletRepoTest : BaseUnitTest() {
         assertEquals(0uL, wallet.balanceSats)
         assertEquals(true, sut.walletsLoaded.value)
         assertEquals(0uL, sut.totalSats.value)
+    }
+
+    @Test
+    fun `a jade added by qr code and over bluetooth lists as one wallet`() = test {
+        val bluetooth = jadeDevice.copy(xpubs = mapOf("nativeSegwit" to "zpubJade", "taproot" to "xpubJadeTr"))
+        val qr = jadeDevice.copy(
+            id = "jade:qr:e3ebcc79",
+            path = "jade:qr:e3ebcc79",
+            transportType = TransportType.QR,
+            label = null,
+            model = null,
+            lastConnectedAt = 1L,
+            masterFingerprint = "e3ebcc79",
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(bluetooth, qr))
+
+        val sut = createRepo()
+
+        val wallet = sut.wallets.value.single()
+        assertEquals(JADE_WALLET_ID, wallet.id)
+        assertEquals(setOf("jade1", "jade:qr:e3ebcc79"), wallet.deviceIds)
+        assertEquals(TransportType.BLUETOOTH, wallet.transportType)
+        assertEquals(false, sut.isQrWallet(JADE_WALLET_ID))
     }
 
     @Test
@@ -1510,6 +1534,50 @@ class HwWalletRepoTest : BaseUnitTest() {
         assertEquals("rawtx", result.getOrThrow().serializedTx)
         verify(jadeRepo).signPsbt("psbt")
     }
+
+    @Test
+    fun `signFunding checks a qr jade's scanned psbt against the composed one`() = test {
+        val qrSigner = mock<HwQrSigner>()
+        whenever { qrSigner.signPsbt("psbt") }.thenReturn("signedPsbt")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(qrJadeDevice))
+        whenever { jadeRepo.finalizePsbt(originalPsbt = "psbt", signedPsbt = "signedPsbt") }
+            .thenReturn(Result.success(CompletedTransaction(serializedTx = "rawtx", txid = "txid")))
+        val sut = createRepo(hwQrSigner = qrSigner)
+
+        val result = sut.signFunding(JADE_WALLET_ID, qrFunding)
+
+        assertEquals("rawtx", result.getOrThrow().serializedTx)
+        verify(jadeRepo, never()).signPsbt(any())
+    }
+
+    @Test
+    fun `signFunding returns nothing to broadcast when a qr jade's scan is for another transaction`() = test {
+        val qrSigner = mock<HwQrSigner>()
+        whenever { qrSigner.signPsbt("psbt") }.thenReturn("otherSignedPsbt")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(qrJadeDevice))
+        whenever { jadeRepo.finalizePsbt(originalPsbt = "psbt", signedPsbt = "otherSignedPsbt") }
+            .thenReturn(Result.failure(IllegalArgumentException("different transaction")))
+        val sut = createRepo(hwQrSigner = qrSigner)
+
+        val result = sut.signFunding(JADE_WALLET_ID, qrFunding)
+
+        assertTrue(result.exceptionOrNull() is HwQrSignError)
+    }
+
+    private val qrJadeDevice = jadeDevice.copy(
+        id = "jade:qr:deadbeef",
+        path = "jade:qr:deadbeef",
+        transportType = TransportType.QR,
+        masterFingerprint = "deadbeef",
+    )
+
+    private val qrFunding = HwFundingTransaction(
+        psbt = "psbt",
+        miningFeeSats = 1_250uL,
+        feeRate = 2.0f,
+        totalSpent = 26_250uL,
+        satsPerVByte = 2uL,
+    )
 
     @Test
     fun `activity finishing releases the jade connections`() = test {
