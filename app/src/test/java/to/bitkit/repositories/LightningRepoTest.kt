@@ -1907,6 +1907,7 @@ class LightningRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
         verifyLegacyRoutingDataKept()
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
         verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
     }
 
@@ -2017,6 +2018,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(sut.start().isSuccess)
 
         verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
         verifyLegacyRoutingDataKept()
     }
 
@@ -2031,16 +2033,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         sut.start()
         wipe?.join()
-
-        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
-    }
-
-    @Test
-    fun `start does not count a skipped legacy routing data cleanup as an attempt`() = test {
-        stubLegacyRoutingDataCleanup()
-        isOnline.value = ConnectivityState.DISCONNECTED
-
-        sut.start()
 
         verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
     }
@@ -2203,17 +2195,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
         verifyLegacyRoutingDataKept(isNoted = true)
-    }
-
-    @Test
-    fun `start leaves the cleanup to the next launch when the VSS schema version can't be read`() = test {
-        stubLegacyRoutingDataCleanup()
-        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
-
-        assertTrue(sut.start().isSuccess)
-
-        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
-        verifyLegacyRoutingDataKept()
     }
 
     @Test
