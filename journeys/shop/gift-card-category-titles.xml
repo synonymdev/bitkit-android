@@ -21,7 +21,8 @@
   </description>
   <actions>
     <action>Run `adb shell am start -W -a android.intent.action.VIEW -d "bitkit://screen/shop-discover" to.bitkit.dev`</action>
-    <action>Verify that the Shop Discover screen is visible with the "Tab-shop" and "Tab-map" tabs and a "GIFT CARD CATEGORIES" header</action>
+    <action>Verify that the Shop Discover screen is visible with the "Tab-overview", "Tab-giftcards", "Tab-market" and "Tab-map" tabs</action>
+    <action>Tap the Gift Cards tab (testTag "Tab-giftcards")</action>
     <action>Scroll the category list to the end and verify these 22 rows appear in order: "Apparel", "Automobiles", "Cruises", "Ecommerce", "Electronics", "Entertainment", "Experiences", "Flights", "Food", "Food Delivery", "Games", "Gifts", "Groceries", "Health &amp; Beauty", "Home", "Multi-Brand", "Pets", "Restaurants", "Retail", "Streaming", "Travel", "VoIP"</action>
     <action>Tap "Food Delivery"</action>
     <action>Verify that the top bar title reads "Shop Food Delivery"</action>
@@ -29,6 +30,7 @@
     <action>Press the device back button</action>
     <action>Run `adb shell cmd locale set-app-locales to.bitkit.dev --locales de`, then `adb shell am force-stop to.bitkit.dev` and relaunch the app</action>
     <action>Run `adb shell am start -W -a android.intent.action.VIEW -d "bitkit://screen/shop-discover" to.bitkit.dev`</action>
+    <action>Tap the Gift Cards tab (testTag "Tab-giftcards")</action>
     <action>Verify that the app did not crash, the Map tab reads "Karte", and all 22 category rows are still listed in the same order; until the German strings land they all read their English titles, which is the expected state and not a failure</action>
     <action>Run `adb shell cmd locale set-app-locales to.bitkit.dev --locales ''`, then `adb shell am force-stop to.bitkit.dev` and relaunch the app</action>
     <action>Verify that the wallet overview is visible in English</action>

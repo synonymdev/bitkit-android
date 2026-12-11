@@ -1,0 +1,38 @@
+<journey name="pubky market">
+  <description>
+    Proves the Shop lists Pubky Market on its Overview and Market tabs and opens the Market from both
+    in an in-app browser tab: a Custom Tab on Android, Safari View Controller on iOS. Precondition:
+    onboarded debug build, PIN off, device locale English, network access to the Pubky App.
+
+    A regtest (dev) build opens the staging Pubky App, `https://staging.pubky.app/shop`, which sits
+    behind HTTP Basic auth: the browser asks for the staging username and password the first time and
+    remembers them for the session. Other networks open `https://pubky.app/shop` and need no
+    credentials.
+
+    The browser tab is not part of the app's UI tree, so the steps that check its page use a
+    screenshot. A category row opens `/shop?category=&lt;id&gt;`; the Market applies that filter from
+    pubky/pubky-marketplace#601 on, and an older deployment opens the Market unfiltered.
+
+    Platform difference: on Android the Custom Tab is a separate activity, so Bitkit goes to the
+    background while it is open. With a PIN set, closing the tab shows the PIN screen, which is why
+    this journey needs PIN off; a Bitkit link tapped in the Market (sign-in, payment) also closes the
+    tab. On iOS the Safari view stays inside Bitkit, does not lock it, and closes when the Market hands
+    Bitkit a link so its sheet can show.
+  </description>
+  <actions>
+    <action>Open the drawer menu and tap Shop; if the Shop intro shows, tap its continue button</action>
+    <action>Verify that the Shop screen is visible with the "Tab-overview", "Tab-giftcards", "Tab-market" and "Tab-map" tabs</action>
+    <action>Verify that the Overview tab shows six cards: "GIFT CARDS", "ESIMS", "PHONE REFILL", "TRAVEL", "SERVICES" and "MARKET"</action>
+    <action>Tap the MARKET card (testTag "ShopMarketCard")</action>
+    <action>Verify that a browser tab opens over Bitkit on the Pubky Market address; on regtest, enter the staging username and password when the browser asks for them</action>
+    <action>Wait for the page to load, then take a screenshot and verify the Pubky Market page is visible, not a 401 Authorization Required page</action>
+    <action>Close the browser tab (its close button, or Done on iOS)</action>
+    <action>Verify that the Shop screen is visible again on the Overview tab</action>
+    <action>Tap the Market tab (testTag "Tab-market")</action>
+    <action>Verify that these 13 rows appear in order: "All categories", "Fashion", "Electronics", "Home &amp; Garden", "Art", "Collectibles", "Books &amp; Media", "Music &amp; Instruments", "Sports &amp; Outdoors", "Beauty", "Toys &amp; Games", "Jewelry &amp; Watches", "Everything else"</action>
+    <action>Tap "Electronics" (testTag "MarketCategory-electronics")</action>
+    <action>Wait for the page to load, then take a screenshot and verify the browser tab shows the Pubky Market with its category filter set to Electronics (unfiltered on a deployment without pubky/pubky-marketplace#601)</action>
+    <action>Close the browser tab (its close button, or Done on iOS)</action>
+    <action>Verify that the Shop screen is visible again on the Market tab</action>
+  </actions>
+</journey>

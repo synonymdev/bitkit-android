@@ -267,6 +267,16 @@ internal object Env {
     const val BITREFILL_APP = "Bitkit"
     const val BITREFILL_REF = "AL6dyZYt"
 
+    /** Pubky Market, served by the Pubky App at `/shop`. */
+    const val PUBKY_MARKET_URL = "https://pubky.app/shop"
+
+    /** Pubky Market on the staging Pubky App, behind HTTP Basic auth that the browser asks for. */
+    const val PUBKY_MARKET_STAGING_URL = "https://staging.pubky.app/shop"
+
+    /** Regtest builds open the staging Market; every other network opens production. */
+    val pubkyMarketUrl: String
+        get() = if (network == Network.REGTEST) PUBKY_MARKET_STAGING_URL else PUBKY_MARKET_URL
+
     val homegateUrl: String
         get() {
             // An explicit E2E_HOMEGATE_URL wins on every backend, as on iOS: demos run their own homegate.

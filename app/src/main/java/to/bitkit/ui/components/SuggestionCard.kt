@@ -73,6 +73,7 @@ fun SuggestionCard(
     onClose: (() -> Unit)? = null,
     disableGlow: Boolean = false,
     captionColor: Color = Colors.White64,
+    aspectRatio: Float = 1f,
     onClick: () -> Unit,
 ) {
     val isDismissible = onClose != null
@@ -92,7 +93,7 @@ fun SuggestionCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .aspectRatio(1f)
+            .aspectRatio(aspectRatio)
             .clip(ShapeDefaults.Large)
             .then(
                 if (isDismissible || disableGlow) {
