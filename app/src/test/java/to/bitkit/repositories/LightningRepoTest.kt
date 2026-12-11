@@ -4382,7 +4382,7 @@ class LightningRepoTest : BaseUnitTest() {
         sut.setInitNodeLifecycleState()
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
 
-        assertTrue(sut.canRouteWithoutHints("payee"))
+        assertTrue(sut.canRouteWithoutHints("payee", null))
 
         assertEquals(0L, currentTime)
         verify(lightningService, never()).hasPublicChannels(any())
@@ -4394,7 +4394,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
-        assertTrue(sut.canRouteWithoutHints("payee"))
+        assertTrue(sut.canRouteWithoutHints("payee", null))
 
         verify(lightningService, never()).hasPublicChannels(any())
     }
@@ -4406,7 +4406,37 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
-        assertTrue(sut.canRouteWithoutHints("payee"))
+        assertTrue(sut.canRouteWithoutHints("payee", null))
+    }
+
+    @Test
+    fun `a hint-less payee is not routable through Spark below the invoice amount while no channel is ready`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertFalse(sut.canRouteWithoutHints("payee", 5_000uL))
+
+        verify(lightningService).hasPublicChannels("payee")
+    }
+
+    @Test
+    fun `a hint-less payee is not routable through Spark below the invoice amount while the node starts`() = test {
+        sut.setInitNodeLifecycleState()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 1_000uL)))
+
+        assertFalse(sut.canRouteWithoutHints("payee", 5_000uL))
+    }
+
+    @Test
+    fun `a hint-less payee is routable through Spark when Spark can send the invoice amount`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 100_000uL)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee", 5_000uL))
+
+        verify(lightningService, never()).hasPublicChannels(any())
     }
 
     @Test
@@ -4416,7 +4446,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
-        assertFalse(sut.canRouteWithoutHints("payee"))
+        assertFalse(sut.canRouteWithoutHints("payee", null))
 
         verify(lightningService).hasPublicChannels("payee")
     }
@@ -4427,7 +4457,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
-        assertFalse(sut.canRouteWithoutHints("payee"))
+        assertFalse(sut.canRouteWithoutHints("payee", null))
     }
 
     @Test

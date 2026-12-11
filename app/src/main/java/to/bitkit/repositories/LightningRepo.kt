@@ -3647,14 +3647,17 @@ class LightningRepo @Inject constructor(
     }
 
     /**
-     * Whether a payment can reach [nodeId] without route hints. While the node isn't running or has no ready channel,
-     * Spark pays, and it routes with its own graph; otherwise only a channel of [nodeId] in the synced network graph
-     * lets the node route to it. A node without a channel syncs no graph, so its graph says nothing about the payee.
+     * Whether a payment of [amountSats] can reach [nodeId] without route hints. While the node isn't running or has no
+     * ready channel, Spark pays when it can send the amount, and it routes with its own graph; otherwise only a channel
+     * of [nodeId] in the synced network graph lets the node route to it. A node without a channel syncs no graph, so
+     * its graph says nothing about the payee. For an invoice without an amount, a usable Spark is enough.
      */
-    suspend fun canRouteWithoutHints(nodeId: String): Boolean {
+    suspend fun canRouteWithoutHints(nodeId: String, amountSats: ULong?): Boolean {
         val state = _lightningState.value
         val canNodeSend = state.nodeLifecycleState.isRunning() && state.channels.any { it.isChannelReady }
-        if (!canNodeSend && sparkRepo.state.value.isUsable) return true
+        val spark = sparkRepo.state.value
+        val canSparkPay = spark.isUsable && (amountSats == null || spark.canSend(amountSats))
+        if (!canNodeSend && canSparkPay) return true
         return hasPublicChannels(nodeId).getOrDefault(false)
     }
 

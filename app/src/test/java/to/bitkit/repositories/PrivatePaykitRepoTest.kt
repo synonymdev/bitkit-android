@@ -4702,7 +4702,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
             Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
         )
-        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(true)
+        whenever(lightningRepo.canRouteWithoutHints(eq(PAYEE_NODE_ID_HEX), anyOrNull())).thenReturn(true)
 
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
@@ -4732,12 +4732,12 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(coreService.decode(PRIVATE_BOLT11)).thenReturn(
             Scanner.Lightning(lightningInvoice(PRIVATE_BOLT11, byteArrayOf(9, 9, 9), PAYEE_NODE_ID)),
         )
-        whenever(lightningRepo.canRouteWithoutHints(PAYEE_NODE_ID_HEX)).thenReturn(false)
+        whenever(lightningRepo.canRouteWithoutHints(eq(PAYEE_NODE_ID_HEX), anyOrNull())).thenReturn(false)
 
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
         assertEquals(PublicPaykitPaymentResult.NotOpened, result)
-        verifyBlocking(lightningRepo) { canRouteWithoutHints(PAYEE_NODE_ID_HEX) }
+        verifyBlocking(lightningRepo) { canRouteWithoutHints(eq(PAYEE_NODE_ID_HEX), anyOrNull()) }
         verifyBlocking(publicPaykitRepo, never()) { beginPayment(any()) }
     }
 
@@ -4753,7 +4753,7 @@ class PrivatePaykitRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         val result = sut.beginPaymentRequest(paymentRequest()).getOrThrow()
 
         assertEquals(PRIVATE_BOLT11, assertIs<PublicPaykitPaymentResult.Opened>(result).paymentRequest)
-        verifyBlocking(lightningRepo, never()) { canRouteWithoutHints(any()) }
+        verifyBlocking(lightningRepo, never()) { canRouteWithoutHints(any(), anyOrNull()) }
     }
 
     @Test
