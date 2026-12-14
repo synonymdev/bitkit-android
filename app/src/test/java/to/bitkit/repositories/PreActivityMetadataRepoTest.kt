@@ -679,9 +679,10 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
         )
         val written = stubMerge(emptyList())
 
-        sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
+        val result = sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
 
         assertEquals(listOf(first.copy(tags = listOf("a", "b"))), written.single())
+        assertEquals(mapOf("wallet0/hw-2" to "wallet0/hw-1"), result.getOrThrow().folded)
     }
 
     @Test
@@ -722,6 +723,46 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
 
         assertEquals(false, result.getOrThrow().rowsChanged)
         assertEquals(listOf(emptyList()), written)
+    }
+
+    @Test
+    fun `mergeStored drops blank tags from a stored row kept for a payment still to come`() = test {
+        val pending = testMetadata.copy(paymentId = "their-invoice", tags = listOf("rent", " ", ""))
+        val written = stubMerge(emptyList())
+
+        sut.mergeStored(listOf(pending))
+
+        assertEquals(listOf(pending.copy(tags = listOf("rent"))), written.single())
+    }
+
+    @Test
+    fun `mergeStored drops blank tags before putting a row onto its activity`() = test {
+        val applied = mutableListOf<PreActivityMetadata>()
+        val paid = testMetadata.copy(paymentId = "paid", tags = listOf("", "rent"))
+        stubMerge(emptyList(), applyToActivity = {
+            applied += it
+            true
+        })
+
+        sut.mergeStored(listOf(paid))
+
+        assertEquals(listOf(paid.copy(tags = listOf("rent"))), applied)
+    }
+
+    @Test
+    fun `mergeStored names the local row a stored row for the same receive address went into`() = test {
+        val own = testMetadata.copy(
+            walletId = "wallet0",
+            paymentId = "my-invoice",
+            address = "bcrt1qsame",
+            isReceive = true,
+            tags = listOf("food"),
+        )
+        stubMerge(listOf(own))
+
+        val result = sut.mergeStored(listOf(own.copy(paymentId = "their-invoice", tags = listOf("rent"))))
+
+        assertEquals(mapOf("wallet0/their-invoice" to "wallet0/my-invoice"), result.getOrThrow().folded)
     }
 
     private suspend fun stubMerge(
