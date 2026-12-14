@@ -1,0 +1,4 @@
+{
+  "name": "manual-channel",
+  "description": "Open, fund and close a Lightning channel on regtest between a Bitkit dev build and bitkit-docker's LND, through Manual Setup."
+}

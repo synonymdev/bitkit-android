@@ -51,7 +51,7 @@ instead of UI interactions.
 3. For a physical phone, reverse the Bridge port and install with Bridge enabled:
    ```sh
    ../bitkit-docker/scripts/trezor-emulator adb
-   TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 ./gradlew installDevDebug
+   TREZOR_BRIDGE=true TREZOR_BRIDGE_URL=http://127.0.0.1:21325 ./gradlew :app:installDevDebug
    ```
    For an Android emulator use `TREZOR_BRIDGE_URL=http://10.0.2.2:21325`.
 4. A wallet must exist in the app (onboarding completed) on regtest (dev flavor).
@@ -89,6 +89,7 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `jade-sign-on-device.xml` | Interactive Jade: decline on the device keeps the payment unsent, approve sends it |
 | `jade-wallet-mismatch.xml` | Paired Jade reseeded: Verify on Device shows the different-wallet message |
 | `jade-passphrase.xml` | Interactive Jade asking for a passphrase: pairing adds the passphrase wallet next to the Jade's own |
+| `jade-qr-mode.xml` | Interactive Jade in QR mode: QR PIN unlock, add by xpub QR code, receive address checked on the Jade, send signed by QR codes |
 | `receive-onchain.xml` | Trezor Receive tab: current address and QR display plus exact on-device address verification |
 | `passphrase-pairing.xml` | Passphrase button on Paired → Enter Passphrase → Passphrase Funds Found; second home tile, own label, no passphrase in logs |
 | `passphrase-duplicate.xml` | Re-entering a watched passphrase reports "already added" and adds no tile |

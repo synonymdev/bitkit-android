@@ -44,6 +44,8 @@ class FcmService : FirebaseMessagingService() {
         applicationContext.pushNotification(title, body, extras)
     }
 
+    // firebase-messaging 26 deprecates token callbacks in favor of FID registration; wake still relies on this one.
+    @Suppress("OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) {
         Logger.debug("Received new FCM token", context = TAG)
         if (Env.wakeGatewayUrl == null) return

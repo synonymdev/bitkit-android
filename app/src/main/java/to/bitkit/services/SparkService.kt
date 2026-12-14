@@ -1,5 +1,6 @@
 package to.bitkit.services
 
+import breez_sdk_spark.Bolt11InvoiceDetails
 import breez_sdk_spark.BreezSdk
 import breez_sdk_spark.ChainApiType
 import breez_sdk_spark.CheckRecoverFundsRequest
@@ -8,6 +9,10 @@ import breez_sdk_spark.ClaimDepositOutcome
 import breez_sdk_spark.ClaimDepositRequest
 import breez_sdk_spark.Config
 import breez_sdk_spark.CpfpSigner
+import breez_sdk_spark.CrossChainAddressDetails
+import breez_sdk_spark.CrossChainConfig
+import breez_sdk_spark.CrossChainRouteFilter
+import breez_sdk_spark.CrossChainRoutePair
 import breez_sdk_spark.DepositInfo
 import breez_sdk_spark.EventListener
 import breez_sdk_spark.FeePolicy
@@ -16,6 +21,7 @@ import breez_sdk_spark.FetchClaimDepositQuoteResponse
 import breez_sdk_spark.FetchLightningSendStatusRequest
 import breez_sdk_spark.GetInfoRequest
 import breez_sdk_spark.GetInfoResponse
+import breez_sdk_spark.GetPaymentRequest
 import breez_sdk_spark.ImportUnilateralExitStateRequest
 import breez_sdk_spark.ImportUnilateralExitStateResponse
 import breez_sdk_spark.InputType
@@ -99,6 +105,9 @@ class SparkService @Inject constructor(
                 proportionalPpm = null,
             )
             leafOptimizationConfig = leafOptimizationConfig.copy(autoEnabled = !isExiting)
+            // Registers Flashnet Orchestra as a cross-chain provider, which pays USDT addresses from Spending. Its
+            // service runs only on mainnet; the SDK fetches its API key on first use and idles while no order is open.
+            crossChainConfig = if (network == SparkNetwork.MAINNET) CrossChainConfig() else null
         }
 
         /** Applies the pinned operator settings and selects the fixture's mempool.space REST API. */
@@ -151,6 +160,29 @@ class SparkService @Inject constructor(
         /** Whether [shortChannelIds], an invoice's route hint hops, carry a Spark address. */
         internal fun hasSparkAddressHint(shortChannelIds: List<ULong>): Boolean =
             SPARK_ADDRESS_HINT_SCID in shortChannelIds
+
+        private const val SCID_BLOCK_SHIFT = 40
+        private const val SCID_TX_SHIFT = 16
+        private const val SCID_TX_MASK = 0xFFFFFFuL
+        private const val SCID_OUTPUT_MASK = 0xFFFFuL
+
+        /** [SPARK_ADDRESS_HINT_SCID] as the SDK's parser prints a hop's: block x transaction x output. */
+        internal val sparkAddressHintScid: String = SPARK_ADDRESS_HINT_SCID.let {
+            "${it shr SCID_BLOCK_SHIFT}x${(it shr SCID_TX_SHIFT) and SCID_TX_MASK}x${it and SCID_OUTPUT_MASK}"
+        }
+
+        /**
+         * Whether [invoice] carries the Spark address of the wallet with [identityPubkey], its Spark identity in hex:
+         * the node of the Spark address hint is the identity of the wallet that asked for the invoice. Bitkit's own
+         * invoices carry no such hint, so this only recognises invoices made with the SDK's
+         * `preferSparkOverLightning` on.
+         */
+        internal fun namesSparkIdentity(invoice: Bolt11InvoiceDetails, identityPubkey: String): Boolean =
+            invoice.routingHints.any { hint ->
+                hint.hops.any {
+                    it.shortChannelId == sparkAddressHintScid && it.srcNodeId.equals(identityPubkey, ignoreCase = true)
+                }
+            }
     }
 
     private val mutex = Mutex()
@@ -175,6 +207,9 @@ class SparkService @Inject constructor(
         }
 
     val isConnected: Boolean get() = sdk != null
+
+    /** Cross-chain sends run where [configure] registers their provider: on mainnet. */
+    val isCrossChainEnabled: Boolean get() = sparkNetwork() == SparkNetwork.MAINNET
 
     /** Set for the whole wallet wipe, so a start that races it cannot connect and recreate the deleted storage. */
     @Volatile
@@ -305,6 +340,37 @@ class SparkService @Inject constructor(
         return requireSdk().sendPayment(SendPaymentRequest(prepared, options, idempotencyKey)).payment
     }
 
+    /** What the SDK's parser reads [input] as. */
+    suspend fun parse(input: String): InputType = requireSdk().parse(input)
+
+    /** The cross-chain routes that can pay the address in [details]. */
+    suspend fun crossChainRoutes(details: CrossChainAddressDetails): List<CrossChainRoutePair> =
+        requireSdk().getCrossChainRoutes(CrossChainRouteFilter.Send(details, deliveryMethod = null))
+
+    /** Quotes paying [amountSats] to [address] on another chain over [route]. */
+    suspend fun prepareCrossChain(
+        address: String,
+        route: CrossChainRoutePair,
+        amountSats: ULong,
+        feePolicy: FeePolicy? = null,
+    ): PrepareSendPaymentResponse =
+        requireSdk().prepareSendPayment(
+            PrepareSendPaymentRequest(
+                paymentRequest = PaymentRequest.CrossChain(
+                    address = address,
+                    route = route,
+                    maxSlippageBps = null,
+                    targetOverpayBps = null,
+                ),
+                amount = BigInteger.valueOf(amountSats.toLong()),
+                tokenIdentifier = null,
+                conversionOptions = null,
+                feePolicy = feePolicy,
+            ),
+        )
+
+    suspend fun getPayment(id: String): Payment = requireSdk().getPayment(GetPaymentRequest(id)).payment
+
     /** The fastest recommended fee rate, in sat/vB, from the SDK's own fee source. */
     suspend fun fastestFeeRate(): ULong = requireSdk().recommendedFees().fastestFee
 
@@ -336,7 +402,15 @@ class SparkService @Inject constructor(
 
     /** When [bolt11] expires, in epoch seconds, read by the SDK's own parser; null when it isn't a BOLT11 invoice. */
     suspend fun invoiceExpiresAt(bolt11: String): ULong? =
-        (requireSdk().parse(bolt11) as? InputType.Bolt11Invoice)?.v1?.let { invoiceExpiresAt(it.timestamp, it.expiry) }
+        invoiceDetails(bolt11)?.let { invoiceExpiresAt(it.timestamp, it.expiry) }
+
+    /** [bolt11] as the SDK's own parser reads it; null when it isn't a BOLT11 invoice. */
+    suspend fun invoiceDetails(bolt11: String): Bolt11InvoiceDetails? =
+        (requireSdk().parse(bolt11) as? InputType.Bolt11Invoice)?.v1
+
+    /** Whether [bolt11] carries this wallet's own Spark address, see [namesSparkIdentity]. */
+    suspend fun carriesOwnSparkAddress(bolt11: String): Boolean =
+        invoiceDetails(bolt11)?.let { namesSparkIdentity(it, getInfo().identityPubkey) } == true
 
     /**
      * This wallet's Lightning send of [bolt11] as the Spark operators record it, without the local history: null when
@@ -392,6 +466,9 @@ sealed class SparkError(message: String, cause: Throwable? = null) : AppError(me
     class NotConnected : SparkError("Spark wallet is not connected")
     class WipeInProgress : SparkError("Spark wallet cannot connect while the wallet is wiped")
     class WipeFailed(path: String) : SparkError("Failed to delete Spark storage at '$path'")
+
+    /** An invoice Spark created that its own parser cannot read, so it cannot be remembered as the wallet's own. */
+    class InvoiceUnreadable : SparkError("Spark invoice cannot be read")
 
     /** Stored exit data Spark can never import: an exit state version it doesn't support, or one it can't read. */
     class ExitStateUnimportable(cause: Throwable? = null) : SparkError("Spark can't import the exit data", cause)

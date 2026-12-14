@@ -19,6 +19,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PendingSparkWithdrawal
+import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.utils.Logger
@@ -33,6 +34,12 @@ import kotlin.time.Clock
  * first only past this many hashes. A send that may be pending always stays.
  */
 internal const val MAX_SPARK_SEND_HASHES = 100
+
+/**
+ * How many unexpired invoices of the wallet's own are remembered; the ones that expire last are kept. Far above what
+ * a day of receive, contact and transfer invoices makes, as a dropped one could be paid by its own wallet.
+ */
+internal const val MAX_SPARK_OWN_INVOICES = 2_000
 
 /**
  * How long past its invoice's expiry a send no listing shows may still be pending: no send starts after the expiry,
@@ -51,6 +58,10 @@ class CacheStore internal constructor(
     private val store: DataStore<AppCacheData>,
     private val clock: Clock = Clock.System,
 ) {
+    companion object {
+        private const val TAG = "CacheStore"
+    }
+
     @Inject
     constructor(@ApplicationContext context: Context) : this(context.appCacheDataStore)
 
@@ -166,6 +177,27 @@ class CacheStore internal constructor(
             )
         }
     }
+
+    /**
+     * Remembers the Spark invoice with [paymentHash] as one this wallet created, until [expiresAt] in epoch seconds,
+     * so the wallet refuses to pay it. Invoices expired at [now] are dropped, as nobody can pay them. A paired
+     * watch's invoices are not kept here but in [WatchLinkStore], so they never push the phone's own out.
+     */
+    suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) {
+        var dropped = 0
+        store.updateData { data ->
+            val unexpired = (data.sparkOwnInvoices + (paymentHash.lowercase() to expiresAt)).entries
+                .filter { it.value > now }
+            dropped = (unexpired.size - MAX_SPARK_OWN_INVOICES).coerceAtLeast(0)
+            val invoices = unexpired.sortedByDescending { it.value }.take(MAX_SPARK_OWN_INVOICES)
+            data.copy(sparkOwnInvoices = invoices.associate { it.key to it.value })
+        }
+        if (dropped > 0) Logger.warn("Dropped '$dropped' unexpired own Spark invoices", context = TAG)
+    }
+
+    /** Whether [paymentHash] is a Spark invoice of this wallet that has not expired at [now], in epoch seconds. */
+    suspend fun hasSparkOwnInvoice(paymentHash: String, now: Long): Boolean =
+        store.data.first().sparkOwnInvoices[paymentHash.lowercase()]?.let { it > now } == true
 
     suspend fun removeSparkSendHash(paymentHash: String) {
         val hash = paymentHash.lowercase()
@@ -422,6 +454,13 @@ data class AppCacheData(
     val sparkExitFundingRecoveryPending: Set<String> = emptySet(),
     /** A Spark withdrawal to a Paykit contact that started, kept until Spark's payment list settles it. */
     val pendingSparkWithdrawal: PendingSparkWithdrawal? = null,
+    /** A payment from Spending to a USDT address that started, kept until Spark lists it. */
+    val pendingUsdtSpendingSend: PendingUsdtSpendingSend? = null,
+    /**
+     * USDT sends from Spending found sent after the user was told the outcome was unknown, as the transfer id of the
+     * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
+     */
+    val heldUsdtSends: Map<String, String> = emptyMap(),
     /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */
@@ -434,6 +473,11 @@ data class AppCacheData(
     val sparkSendHashes: List<String> = listOf(),
     /** Invoice expiry in epoch seconds of the [sparkSendHashes] that know it. */
     val sparkSendExpiries: Map<String, Long> = mapOf(),
+    /**
+     * Payment hashes of the unexpired Spark invoices this wallet created, with their expiry in epoch seconds, which
+     * the wallet refuses to pay: such an invoice names only Spark's provider, so nothing in it tells whose it is.
+     */
+    val sparkOwnInvoices: Map<String, Long> = mapOf(),
     /**
      * Spark's sends whose outcome it didn't report, by hash, with when they started in epoch seconds, kept across a
      * restart until Spark settles them.
@@ -483,6 +527,27 @@ data class AppCacheData(
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
+
+    /**
+     * The cache without what only means something on this phone, which the backup leaves out and whose changes
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
+     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
+     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     */
+    fun withoutDeviceOnlyFields() = copy(
+        cachedRates = listOf(),
+        bolt11 = "",
+        bolt11PaymentHash = "",
+        bip21 = "",
+        balance = null,
+        usdtDisplayBalance = null,
+        backupStatuses = mapOf(),
+        backgroundReceive = null,
+        sparkSentDeposits = mapOf(),
+        sparkHistoryUnseededSince = null,
+        ldkHistoryUnseededSince = null,
+        sparkRestoredAt = null,
+    )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")
 

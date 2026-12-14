@@ -8,9 +8,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityTags
-import com.synonym.bitkitcore.BtOrderState2
 import com.synonym.bitkitcore.ClosedChannelDetails
-import com.synonym.bitkitcore.IBtOrder
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentState
@@ -40,7 +38,6 @@ import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
-import to.bitkit.data.dao.TransferDao
 import to.bitkit.data.dto.price.GraphPeriod
 import to.bitkit.data.dto.price.TradingPair
 import to.bitkit.data.keychain.Keychain
@@ -56,7 +53,6 @@ import to.bitkit.models.NATIVE_WITNESS_TYPES
 import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.Suggestion
 import to.bitkit.models.TransactionSpeed
-import to.bitkit.models.TransferType
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WidgetType
 import to.bitkit.models.WidgetWithPosition
@@ -105,7 +101,6 @@ class MigrationService internal constructor(
     private val coreService: CoreService,
     private val rnBackupClient: RNBackupClient,
     private val bip39Service: Bip39Service,
-    private val transferDao: TransferDao,
     private val rnMigrationStore: DataStore<Preferences>,
 ) {
     companion object {
@@ -121,16 +116,12 @@ class MigrationService internal constructor(
         private const val RN_PENDING_BOOSTS_KEY = "rnPendingBoosts"
         private const val RN_CHANNEL_RECOVERY_CHECKED_KEY = "rnChannelRecoveryChecked"
         private const val RN_DID_ATTEMPT_PEER_RECOVERY_KEY = "rnDidAttemptMigrationPeerRecovery"
-        private const val RN_DID_CLEANUP_INVALID_TRANSFERS_KEY = "didCleanupInvalidMigrationTransfers"
         private const val OPENING_CURLY_BRACE = "{"
         private const val MMKV_ROOT = "persist:root"
         private const val RN_WALLET_NAME = "wallet0"
         private const val MS_PER_SEC = 1000
         private const val GCM_IV_LENGTH = 12
         private const val GCM_TAG_LENGTH = 128
-
-        /** Max Blocktank order IDs fetched per request. */
-        internal const val BLOCKTANK_ORDER_IDS_CHUNK = 20
     }
 
     private val channelMigrationMutex = Mutex()
@@ -150,7 +141,6 @@ class MigrationService internal constructor(
         coreService: CoreService,
         rnBackupClient: RNBackupClient,
         bip39Service: Bip39Service,
-        transferDao: TransferDao,
     ) : this(
         context,
         keychain,
@@ -161,7 +151,6 @@ class MigrationService internal constructor(
         coreService,
         rnBackupClient,
         bip39Service,
-        transferDao,
         context.rnMigrationDataStore,
     )
 
@@ -204,9 +193,6 @@ class MigrationService internal constructor(
     @Volatile
     private var pendingRemoteMetadata: RNMetadata? = null
 
-    @Volatile
-    private var pendingBlocktankOrderIds: List<String>? = null
-
     suspend fun needsPostMigrationSync(): Boolean {
         val key = stringPreferencesKey(RN_NEEDS_POST_MIGRATION_SYNC_KEY)
         return rnMigrationStore.data.first()[key] == "true"
@@ -225,24 +211,6 @@ class MigrationService internal constructor(
 
     private suspend fun loadPersistedMigrationData() {
         val prefs = rnMigrationStore.data.first()
-
-        prefs[stringPreferencesKey(RN_PENDING_BLOCKTANK_ORDER_IDS_KEY)]?.let { data ->
-            runCatching {
-                pendingBlocktankOrderIds = json.decodeFromString<List<String>>(data)
-                Logger.debug("Loaded ${pendingBlocktankOrderIds?.size} pending Blocktank order IDs", context = TAG)
-            }.onFailure {
-                Logger.warn("Failed to load pending Blocktank order IDs", it, context = TAG)
-            }
-        }
-
-        prefs[stringPreferencesKey(RN_PENDING_PAID_ORDERS_KEY)]?.let { data ->
-            runCatching {
-                val paidOrderIds = json.decodeFromString<Map<String, String>>(data).keys
-                pendingBlocktankOrderIds = (pendingBlocktankOrderIds.orEmpty() + paidOrderIds).distinct()
-            }.onFailure {
-                Logger.warn("Failed to load pending paid order IDs", it, context = TAG)
-            }
-        }
 
         prefs[stringPreferencesKey(RN_PENDING_METADATA_KEY)]?.let { data ->
             runCatching {
@@ -272,15 +240,6 @@ class MigrationService internal constructor(
         }
     }
 
-    private suspend fun persistBlocktankOrderIds(orderIds: List<String>) {
-        val key = stringPreferencesKey(RN_PENDING_BLOCKTANK_ORDER_IDS_KEY)
-        rnMigrationStore.edit {
-            it[key] = json.encodeToString(orderIds)
-        }
-        pendingBlocktankOrderIds = orderIds
-        Logger.info("Persisted ${orderIds.size} Blocktank order IDs for retry", context = TAG)
-    }
-
     private suspend fun persistMetadata(metadata: RNMetadata) {
         val key = stringPreferencesKey(RN_PENDING_METADATA_KEY)
         rnMigrationStore.edit {
@@ -306,15 +265,6 @@ class MigrationService internal constructor(
         }
         pendingRemoteBoosts = boosts
         Logger.debug("Persisted ${boosts.size} boosts for retry", context = TAG)
-    }
-
-    private suspend fun clearPersistedBlocktankData() {
-        rnMigrationStore.edit {
-            it.remove(stringPreferencesKey(RN_PENDING_BLOCKTANK_ORDER_IDS_KEY))
-            it.remove(stringPreferencesKey(RN_PENDING_PAID_ORDERS_KEY))
-        }
-        pendingBlocktankOrderIds = null
-        Logger.debug("Cleared persisted Blocktank data", context = TAG)
     }
 
     private suspend fun clearPersistedTransfers() {
@@ -350,7 +300,6 @@ class MigrationService internal constructor(
             it.remove(stringPreferencesKey(RN_PENDING_TRANSFERS_KEY))
             it.remove(stringPreferencesKey(RN_PENDING_BOOSTS_KEY))
         }
-        pendingBlocktankOrderIds = null
         pendingRemoteMetadata = null
         pendingRemoteTransfers = null
         pendingRemoteBoosts = null
@@ -391,10 +340,6 @@ class MigrationService internal constructor(
 
     val canCleanupAfterMigration: Boolean
         get() {
-            if (pendingBlocktankOrderIds != null) {
-                Logger.debug("Cannot cleanup: pending Blocktank data exists", context = TAG)
-                return false
-            }
             if (pendingRemoteMetadata != null || pendingRemoteTransfers != null || pendingRemoteBoosts != null) {
                 Logger.debug("Cannot cleanup: pending metadata/transfers/boosts exists", context = TAG)
                 return false
@@ -899,40 +844,6 @@ class MigrationService internal constructor(
         }
     }
 
-    private fun extractRNBlocktank(mmkvData: Map<String, String>): List<String>? {
-        val rootJson = mmkvData[MMKV_ROOT] ?: return null
-
-        return runCatching {
-            val jsonStart = rootJson.indexOf(OPENING_CURLY_BRACE)
-            val jsonString = if (jsonStart >= 0) rootJson.substring(jsonStart) else rootJson
-
-            val root = json.parseToJsonElement(jsonString).jsonObject
-            val blocktankJsonString = root["blocktank"]?.jsonPrimitive?.content ?: return@runCatching null
-
-            val blocktankData = json.parseToJsonElement(blocktankJsonString).jsonObject
-            val orderIds = mutableListOf<String>()
-
-            blocktankData["orders"]?.jsonArray?.forEach { orderElement ->
-                orderElement.jsonObject["id"]?.jsonPrimitive?.content?.let { id ->
-                    orderIds.add(id)
-                }
-            }
-
-            blocktankData["paidOrders"]?.jsonObject?.keys?.forEach { orderId ->
-                if (orderId !in orderIds) {
-                    orderIds.add(orderId)
-                }
-            }
-
-            if (orderIds.isEmpty()) return@runCatching null
-
-            Logger.info("Extracted ${orderIds.size} order IDs from local blocktank", context = TAG)
-            orderIds
-        }.onFailure {
-            Logger.error("Failed to decode RN blocktank: $it", it, context = TAG)
-        }.getOrNull()
-    }
-
     private fun extractRNClosedChannels(mmkvData: Map<String, String>): List<RNChannel>? {
         val rootJson = mmkvData[MMKV_ROOT] ?: return null
 
@@ -1320,23 +1231,6 @@ class MigrationService internal constructor(
         extractRNTodos(mmkvData)?.let { todos ->
             applyRNTodos(todos)
         }
-
-        extractRNBlocktank(mmkvData)?.let { orderIds ->
-            applyRNBlocktank(orderIds)
-        }
-    }
-
-    private suspend fun applyRNBlocktank(orderIds: List<String>) {
-        if (orderIds.isEmpty()) return
-
-        runCatching {
-            val fetchedOrders = fetchOrdersChunked(orderIds)
-            if (fetchedOrders.isNotEmpty()) coreService.blocktank.upsertOrderList(fetchedOrders)
-        }.onFailure { e ->
-            Logger.warn("Failed to fetch and upsert local Blocktank orders", e, context = TAG)
-            persistBlocktankOrderIds(orderIds)
-            Logger.info("Stored ${orderIds.size} Blocktank order IDs for retry", context = TAG)
-        }
     }
 
     suspend fun getRNRemoteBackupTimestamp(): ULong? = runCatching {
@@ -1372,14 +1266,12 @@ class MigrationService internal constructor(
         val activityData = async { retrieve("bitkit_lightning_activity") }
         val metadataData = async { retrieve("bitkit_metadata") }
         val walletData = async { retrieve("bitkit_wallet") }
-        val blocktankData = async { retrieve("bitkit_blocktank_orders") }
 
         settingsData.await()?.let { applyRNRemoteSettings(it) }
         widgetsData.await()?.let { applyRNRemoteWidgets(it) }
         activityData.await()?.let { applyRNRemoteActivity(it) }
         metadataData.await()?.let { applyRNRemoteMetadata(it) }
         walletData.await()?.let { applyRNRemoteWallet(it) }
-        blocktankData.await()?.let { applyRNRemoteBlocktank(it) }
     }
 
     private suspend fun markMigrationCompleted() {
@@ -1425,53 +1317,6 @@ class MigrationService internal constructor(
             Logger.warn("Migration peer recovery failed (will not retry)", it, context = TAG)
         }.getOrDefault(emptyList())
     }
-
-    suspend fun cleanupInvalidMigrationTransfers() {
-        val key = stringPreferencesKey(RN_DID_CLEANUP_INVALID_TRANSFERS_KEY)
-        if (rnMigrationStore.data.first()[key] == "true") return
-        if (!isRnMigrationCompleted()) return
-
-        val transfers = transferDao.getActiveTransfers().first()
-            .filter { it.type == TransferType.TO_SPENDING && it.lspOrderId != null }
-
-        if (transfers.isEmpty()) {
-            rnMigrationStore.edit { it[key] = "true" }
-            return
-        }
-
-        val orderIds = transfers.mapNotNull { it.lspOrderId }
-        val orders = runCatching {
-            fetchOrdersChunked(orderIds)
-        }.onFailure {
-            Logger.warn("Cannot cleanup migration transfers: Blocktank unreachable", it, context = TAG)
-        }.getOrNull() ?: return
-
-        val now = System.currentTimeMillis() / MS_PER_SEC
-        for (transfer in transfers) {
-            val order = orders.find { it.id == transfer.lspOrderId } ?: continue
-            if (order.state2 != BtOrderState2.PAID) {
-                transferDao.markSettled(transfer.id, now)
-                Logger.info(
-                    "Cleanup: settled invalid migration transfer ${transfer.id} " +
-                        "for order ${transfer.lspOrderId} (state: ${order.state2})",
-                    context = TAG,
-                )
-            }
-        }
-
-        rnMigrationStore.edit { it[key] = "true" }
-        Logger.info("Migration transfer cleanup completed", context = TAG)
-    }
-
-    private suspend fun fetchOrdersChunked(orderIds: List<String>): List<IBtOrder> =
-        fetchOrdersInChunks(orderIds) { chunk, refreshActive ->
-            coreService.blocktank.orders(
-                orderIds = chunk,
-                filter = null,
-                refresh = true,
-                refreshActive = refreshActive,
-            )
-        }
 
     suspend fun cleanupAfterMigration() {
         clearPersistedMigrationData()
@@ -1658,19 +1503,6 @@ class MigrationService internal constructor(
         }
     }
 
-    private suspend fun applyRNRemoteBlocktank(data: ByteArray) {
-        runCatching {
-            val backup = decodeBackupData<RNRemoteBlocktankBackup>(data)
-
-            val paidOrderIds = backup.paidOrders?.keys.orEmpty()
-            if (paidOrderIds.isNotEmpty()) {
-                persistBlocktankOrderIds((pendingBlocktankOrderIds.orEmpty() + paidOrderIds).distinct())
-            }
-        }.onFailure { e ->
-            Logger.warn("Failed to decode RN remote blocktank backup: $e", context = TAG)
-        }
-    }
-
     suspend fun reapplyMetadataAfterSync() {
         loadPersistedMigrationData()
 
@@ -1722,23 +1554,6 @@ class MigrationService internal constructor(
                 clearPersistedMetadata()
             } else {
                 persistMetadata(remaining)
-            }
-        }
-
-        pendingBlocktankOrderIds?.let { orderIds ->
-            if (orderIds.isNotEmpty()) {
-                Logger.info("Retrying ${orderIds.size} pending Blocktank orders", context = TAG)
-                runCatching {
-                    val fetchedOrders = fetchOrdersChunked(orderIds)
-                    if (fetchedOrders.isNotEmpty()) {
-                        coreService.blocktank.upsertOrderList(fetchedOrders)
-                        Logger.info("Upserted ${fetchedOrders.size} Blocktank orders after retry", context = TAG)
-                    }
-                    pendingBlocktankOrderIds = null
-                    clearPersistedBlocktankData()
-                }.onFailure { e ->
-                    Logger.warn("Still unable to fetch Blocktank orders", e, context = TAG)
-                }
             }
         }
 
@@ -2153,15 +1968,6 @@ data class RNSettings(
     val addressTypesToMonitor: List<String>? = null,
 )
 
-internal suspend fun fetchOrdersInChunks(
-    orderIds: List<String>,
-    fetch: suspend (chunk: List<String>, refreshActive: Boolean) -> List<IBtOrder>,
-): List<IBtOrder> = buildList {
-    orderIds.chunked(MigrationService.BLOCKTANK_ORDER_IDS_CHUNK).forEachIndexed { index, chunk ->
-        addAll(fetch(chunk, index == 0))
-    }
-}
-
 private fun String.normalizeRNAddressType(): String = when (this) {
     "p2tr" -> "taproot"
     "p2wpkh" -> "nativeSegwit"
@@ -2348,20 +2154,4 @@ private data class RNRemoteBoostedTx(
     val oldTxId: String? = null,
     val newTxId: String? = null,
     val childTransaction: String? = null,
-)
-
-@Serializable
-private data class RNRemoteBlocktankBackup(
-    val orders: List<RNRemoteBlocktankOrder>? = null,
-    val paidOrders: Map<String, String>? = null,
-)
-
-@Serializable
-private data class RNRemoteBlocktankOrder(
-    val id: String,
-    val state: String? = null,
-    val lspBalanceSat: ULong? = null,
-    val clientBalanceSat: ULong? = null,
-    val channelExpiryWeeks: Int? = null,
-    val createdAt: String? = null,
 )

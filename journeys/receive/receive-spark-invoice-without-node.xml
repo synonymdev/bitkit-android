@@ -1,0 +1,19 @@
+<journey name="receive spark invoice without node">
+  <description>
+    Verifies that Receive shows a Lightning invoice Spark made while the Lightning node is not running,
+    and that editing the amount makes a new one without waiting for the node. Requires the capability
+    "The Lightning node held down while Spark connects" from the journeys README, which needs a wallet
+    that already has a cached receive address. Confirm the node is down from the app log (its start
+    fails to connect to Electrum) or App Status, while Spark is connected. Decode the invoices from Copy
+    to check their amounts.
+  </description>
+  <actions>
+    <action>Launch Bitkit, wait for the wallet home screen, and confirm the Lightning node failed to start while Spark connected</action>
+    <action>Open Receive from the wallet home screen and select the Spending tab</action>
+    <action>Verify a Lightning invoice QR code shows within a few seconds, with no loading placeholder left on screen</action>
+    <action>Select Auto and verify its QR URI contains both the Bitcoin address and a nonempty lightning parameter</action>
+    <action>Open Edit, enter 1000 sats, and return to the QR code</action>
+    <action>Verify a new QR code shows within a few seconds, and that its Lightning invoice decodes to 1000 sats</action>
+    <action>Verify the Lightning node is still not running</action>
+  </actions>
+</journey>

@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -29,6 +30,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PaykitPaymentRequestRepo
 import to.bitkit.repositories.PaykitPaymentRequestTarget
 import to.bitkit.repositories.PaykitPaymentRequestTargetCheck
@@ -37,6 +39,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.PublicPaykitPaymentResult
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -90,13 +93,16 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `failed contact deletion restores loading state`() = test {
+    fun `failed contact deletion restores loading state and shows an error`() = test {
         whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY))
             .thenReturn(Result.failure(ContactDetailTestError("delete failed")))
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
         sut.effects.test {
             sut.showDeleteConfirmation()
@@ -108,6 +114,9 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             assertFalse(sut.uiState.value.isLoading)
             expectNoEvents()
         }
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to delete contact", toasts.single().title)
+        collectJob.cancel()
     }
 
     @Test

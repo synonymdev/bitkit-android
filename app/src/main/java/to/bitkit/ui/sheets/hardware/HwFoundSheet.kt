@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -30,6 +31,7 @@ import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.foundHeaderRes
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
@@ -82,7 +84,7 @@ private fun Content(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             Display(stringResource(vendor.foundHeaderRes()).withAccent(accentColor = Colors.Blue))
             VerticalSpacer(8.dp)
@@ -117,14 +119,16 @@ private fun Content(
             Image(
                 painter = painterResource(vendor.illustrationRes()),
                 contentDescription = null,
-                modifier = Modifier.size(256.dp)
+                modifier = Modifier
+                    .size(256.dp)
+                    .rotate(vendor.illustrationRotation())
             )
         }
         Row(
             horizontalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             SecondaryButton(
                 text = stringResource(R.string.common__cancel),

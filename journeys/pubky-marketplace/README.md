@@ -16,6 +16,7 @@ The companion journey is shared with iOS; only platform build instructions diffe
 
 - `paykit-only-approval.xml` checks Paykit-only consent and cancellation without account creation.
 - `paykit-reconnect.xml` checks Paykit-only reconnect consent and cancellation without changing the existing service account.
+- `reapprove-server-account.xml` checks that re-approving a server offers its existing account with "New account" selected, keeps one account when the existing one is picked and adds one when "New account" is kept. Every server's request has the same default account name, so no account is preselected.
 - `approval-while-node-restarts.xml` checks that a Bitcoin watch-only setup approved while the node is stopped or rebuilding completes on the first Authorize and is tracked once the node starts.
 
 These visible consent and cancel checks require valid auth URL fixtures but do not authorize a
@@ -74,6 +75,11 @@ The [bitkit-docker](https://github.com/synonymdev/bitkit-docker) `marketplace` p
 ([`docs/pubky-marketplace.md`](https://github.com/synonymdev/bitkit-docker/blob/main/docs/pubky-marketplace.md)):
 
 - `./pubky-marketplace setup-url` prints the `/setup` auth URL; `setup-wait <flow>` waits for the setup to complete.
+- The fixture has no reconnect command. For a creator whose setup completed (`setup-wait`), fetch Paykit Server's
+  `/setup/reconnect?return_to=http%3A%2F%2Flocalhost%3A8080&state=<new state>&creator=<wallet pubky>` page
+  (`http://127.0.0.1:23101`, or the `MARKETPLACE_PAYKIT_PORT` override; URL quoted) and take the auth URL from its "Continue with Bitkit" link HTML-decoded (`&amp;` becomes `&`, or Bitkit rejects the request), and the flow id from its
+  `flowId`; `setup-wait <flow>` then waits for that flow too. Without an `asset` parameter it requests the same claims as
+  `/setup`, the watch-only account included (`reapprove-server-account.xml`), not the Paykit-only claim.
 - `./pubky-marketplace seller-auth` prints the marketplace grant request as its first JSON line and waits for the
   approval. Run its printed `android` command, `adb shell "am start -a android.intent.action.VIEW -d '<auth_url>'"`,
   with the double quotes kept, or the device shell cuts the URL at the first `&`. The request goes through the

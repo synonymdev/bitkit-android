@@ -118,6 +118,19 @@ ContactsIntroScreen → (if authenticated) ContactsScreen → ContactDetailScree
 2. **ContactsScreen** — displays a searchable, alphabetically grouped list of followed Pubky users
 3. **ContactDetailScreen** — shows a contact's profile details (name, bio, links) with copy and share actions
 
+## Paying Contacts
+
+`PaykitRouteRepo` asks bitkit-core's Paykit router how to pay a contact, from the source the user selected
+(`AppViewModel.routePaykitPayment`). From Savings, the router sees only the contact's on-chain endpoints and the
+on-chain balance, and pays directly or not at all. From Spending, it sees every endpoint (less an LNURL whose limits
+refuse the amount) and the Lightning balance only, so it pays a Lightning endpoint directly, BOLT 11 before LNURL, and
+no on-chain endpoint directly. Spark's balance counts as Lightning balance, so a Lightning endpoint is paid from Spark or
+channels by the usual rule ([spark.md](spark.md#paying)). When Spending pays nothing directly and the contact published
+an on-chain endpoint, the app quotes a Spark withdrawal route (the amount plus Spark's fee plus the on-chain broadcast
+fee) and routes again, even when Savings could have paid that endpoint directly; paying it withdraws from Spark to the contact's address. Only one contact withdrawal can be pending at a time. Swap routes
+through Pubky Swaps are limited to regtest debug builds with `PUBKY_SWAPS_ROUTES=true`
+(`Env.isPubkySwapsRouteEnabled`).
+
 ## PubkyImage Component
 
 Composable for loading and displaying images from `pubky://` URIs, backed by Coil 3.
@@ -147,7 +160,7 @@ Disk cache rules:
 
 Failed fetches are remembered by URI in `PubkyImageFailureCache`, owned by the fetcher factory, so an avatar that cannot load is not fetched again each time a row recomposes or reappears:
 
-- A missing file or blob (`PubkyFileNotFoundError`, `PaykitException.NotFound`) and an invalid response, such as a file over the 1 MiB limit (`PaykitException.Protocol`), are remembered until the image cache is next cleared
+- A missing file or blob (`PubkyFileNotFoundError`, `PaykitException.NotFound`) and an invalid response, such as a file over the 5 MiB limit (`PaykitException.Protocol`), are remembered until the image cache is next cleared
 - Any other failure, such as a transport error, is remembered for 60 seconds (`PUBKY_IMAGE_TRANSIENT_FAILURE_TTL`). The SDK reports a key it cannot resolve the same way as a network failure, so such a key is retried every minute
 - A descriptor whose blob fetch failed counts as a failure of the descriptor URI, with the blob's failure deciding how long it is kept
 - While a failure is remembered, the fetcher fails at once with `PubkyImageRecentlyFailedError` and the image shows its error state. A disk cache hit still wins
@@ -158,7 +171,7 @@ Failed fetches are remembered by URI in `PubkyImageFailureCache`, owned by the f
 1. Coil checks memory cache → return if hit
 2. `PubkyImageFetcher.fetch()` checks the disk cache → return if hit, without waiting for Paykit setup or using the network
 3. A URI whose fetch failed recently fails at once, without using the network
-4. Otherwise the fetcher limits the successful response body to 1 MiB
+4. Otherwise the fetcher limits the successful response body to 5 MiB, Pubky App's image upload limit
 5. If the response is a JSON file descriptor with a Pubky `src`, follow the indirection with the same limit
 6. The fetcher writes a fully successful result to the disk cache unless the directory was cleared during the fetch, then Coil decodes it and caches it in memory
 

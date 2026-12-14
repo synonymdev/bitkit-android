@@ -6,6 +6,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.IBtOrder
+import com.synonym.bitkitcore.PaymentType
 import com.synonym.bitkitcore.TransactionDetails
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -16,10 +17,16 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,10 +39,13 @@ import to.bitkit.ext.walletId
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BlocktankRepo
+import to.bitkit.repositories.CrossChainTransferRecord
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.RbfBoostRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.TransferRepo
+import to.bitkit.repositories.isEnded
+import to.bitkit.repositories.toRecord
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -278,6 +288,36 @@ class ActivityDetailViewModel @Inject constructor(
 
     suspend fun isSparkWithdrawal(txId: String, isSent: Boolean): Boolean = sparkRepo.isWithdrawal(txId, isSent)
 
+    /**
+     * The USDT delivery of a payment from Spending to a USDT address, from Spark or else as stored on the activity,
+     * then each update Spark reports for it, as its
+     * delivered amount and transaction land after the payment itself; nothing for any other activity.
+     */
+    fun crossChainTransfers(activity: Activity): Flow<CrossChainTransferRecord> = flow {
+        val lightning = (activity as? Activity.Lightning)?.v1 ?: return@flow
+        if (lightning.txType != PaymentType.SENT || !lightning.invoice.startsWith("ethereum:")) return@flow
+        coroutineScope {
+            val updates = sparkRepo.usdtSpendingPayments
+                .filter { it.id == lightning.id }
+                .mapNotNull { it.transfer }
+                .produceIn(this)
+            val stored = lightning.crossChain?.toRecord()
+            val read = sparkRepo.crossChainTransfer(lightning.id)
+                .onFailure { Logger.warn("Failed to read the USDT delivery of '${lightning.id}'", it, context = TAG) }
+                .getOrNull()
+            // Spark offline, without Orchestra's details or behind an ended delivery: the record stored on the
+            // activity.
+            var latest = if (read == null || (stored?.isEnded == true && !read.isEnded)) stored else read
+            latest?.let { emit(it) }
+            for (update in updates) {
+                // An update older than an ended delivery never takes it back to pending.
+                if (latest?.isEnded == true && !update.isEnded) continue
+                latest = update
+                emit(update)
+            }
+        }
+    }
+
     suspend fun isCpfpChildTransaction(txId: String): Boolean {
         return activityRepo.isCpfpChildTransaction(txId, currentWalletId)
     }
@@ -301,7 +341,7 @@ class ActivityDetailViewModel @Inject constructor(
                 val orderId = transferRepo.findLspOrderIdByFundingTxId(txId).getOrNull()
                 if (orderId != null) {
                     orders.find { it.id == orderId }?.let { return@withContext it }
-                    blocktankRepo.getOrder(orderId, refresh = false).getOrNull()?.let {
+                    blocktankRepo.getOrder(orderId).getOrNull()?.let {
                         return@withContext it
                     }
                 }

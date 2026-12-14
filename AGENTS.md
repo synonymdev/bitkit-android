@@ -223,7 +223,7 @@ just test android
 just e2e
 
 # Build for E2E tests using network Electrum (not local; staging/mainnet based on flavor)
-just e2e network assembleTnetRelease
+just e2e network :app:assembleTnetRelease
 
 # Lint using detekt and Android Lint
 just lint
@@ -357,7 +357,7 @@ investigate, not a bug report on its own.
 - **Architecture**: MVVM with Hilt dependency injection
 - **Database**: Room
 - **Networking**: Ktor
-- **Bitcoin/Lightning**: LDK Node, bitkitcore library
+- **Bitcoin/Lightning**: LDK Node, bitkitcore library, Breez Spark SDK (the Spending balance; see `docs/spark.md`)
 - **State Management**: StateFlow, SharedFlow
 - **Navigation**: Compose Navigation with strongly typed routes
 - **Push Notifications**: Firebase
@@ -427,6 +427,8 @@ suspend fun getData() = withContext(Dispatchers.IO) { }
 - **Main Activity**: `app/src/main/java/to/bitkit/ui/MainActivity.kt`
 - **Navigation**: `app/src/main/java/to/bitkit/ui/ContentView.kt`
 - **Lightning Service**: `app/src/main/java/to/bitkit/services/LightningService.kt`
+- **Spark Service**: `app/src/main/java/to/bitkit/services/SparkService.kt`
+- **Spark Repo**: `app/src/main/java/to/bitkit/repositories/SparkRepo.kt`
 - **App ViewModel**: `app/src/main/java/to/bitkit/viewmodels/AppViewModel.kt`
 - **Wallet ViewModel**: `app/src/main/java/to/bitkit/viewmodels/WalletViewModel.kt`
 
@@ -502,7 +504,7 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - ALWAYS use the Result API instead of try-catch
 - NEVER wrap methods returning `Result<T>` in try-catch
 - ALWAYS use `runSuspendCatching` (from `ext/Coroutines.kt`) instead of `runCatching` when the block calls suspend functions or runs in a coroutine — it re-throws `CancellationException` so structured-concurrency cancellation is preserved; plain `runCatching` catches `Throwable` and swallows it. NEVER log a `CancellationException` as an error
-- EXCEPTION: when a `TimeoutCancellationException` from `withTimeout` must be treated as a retriable failure, use `runCatching` with an explicit `if (it is CancellationException && it !is TimeoutCancellationException) throw it` guard (e.g. `BlocktankRepo.refreshCjitEntries`)
+- EXCEPTION: when a `TimeoutCancellationException` from `withTimeout` must be treated as a retriable failure, use `runCatching` with an explicit `if (it is CancellationException && it !is TimeoutCancellationException) throw it` guard (e.g. a retried fetch with a per-attempt timeout)
 - PREFER to use `it` instead of explicit named parameters in lambdas e.g. `fn().onSuccess { log(it) }.onFailure { log(it) }`
 - NEVER inject ViewModels as dependencies - Only android activities and composable functions can use viewmodels
 - ALWAYS co-locate screen-specific ViewModels in the same package as their screen; only place ViewModels in `viewmodels/` when shared across multiple screens
@@ -601,6 +603,9 @@ suspend fun getData(): Result<Data> = withContext(Dispatchers.IO) {
 - Use `LightningNodeService` to manage background notifications while the node is running
 - Use `LightningService` to wrap node's RUST APIs and manage the inner lifecycle of the node
 - Use `LightningRepo` to defining the business logic for the node operations, usually delegating to `LightningService`
+- Use `SparkService` to wrap the Breez Spark SDK and `SparkRepo` for Spark's state and business logic; `LightningRepo` decides per payment whether Spark or the node pays or receives (`docs/spark.md`)
+- Use `SparkExitRepo` to run the Spark emergency exit, with `SparkExitDriver` as its state machine and `SparkExitStore` for its record (`docs/spark-exit.md`)
 - Use `WakeRepo` to register with the wake gateway, and `WakeWorker` with `WakeInbox` to handle the wakes received via cloud messages; add a topic's handler to `WakeHandlers`
 - Use `*Services` to wrap rust library code exposed via bindings
 - Use CQRS pattern of Command + Handler like it's done in the `NotifyPaymentReceived` + `NotifyPaymentReceivedHandler` setup
+- Run background work that uses the network and must not stop when the user closes the app (loading the Paykit Server accounts after node start, a Spark exit) in a WorkManager `CoroutineWorker` (`@HiltWorker`), queued as unique work with a network constraint, never in a coroutine on a ViewModel, repository or app scope; see `WatchOnlyAccountsWorker` and `SparkExitWorker`

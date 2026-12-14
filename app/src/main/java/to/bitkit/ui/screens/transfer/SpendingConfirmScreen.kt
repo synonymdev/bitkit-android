@@ -262,7 +262,7 @@ internal fun SpendingFeeGrid(
                     text = address,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AppTextStyles.BodySSB.copy(fontFeatureSettings = NO_CONTEXTUAL_ALTERNATES),
+                    style = AppTextStyles.BodySSB.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
                 )
                 VerticalSpacer(16.dp)
                 HorizontalDivider()
@@ -392,6 +392,3 @@ private fun PreviewSmall() {
         Content(state = UiState(amountSats = 50_000, quote = previewQuote))
     }
 }
-
-/** Keeps the font from drawing an "x" between digits as "×", so an address reads exactly as the device shows it. */
-private const val NO_CONTEXTUAL_ALTERNATES = "calt 0"

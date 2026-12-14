@@ -42,6 +42,8 @@ import to.bitkit.data.CacheStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.paykitBalances
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -130,10 +132,9 @@ class PubkySwapsRouteRepo @Inject constructor(
         Logger.debug("Routing Paykit payment via '${candidates.map(PubkyPublicKeyFormat::redacted)}'", context = TAG)
         pubkySwapsRoutePaykitPayment(
             request = PaykitRouteRequest(
-                amountSat = amountSats,
+                amount = paykitSats(amountSats),
                 contactEndpoints = endpoints,
-                lightningSpendableSat = lightningSpendableSats,
-                onchainSpendableSat = onchainSpendableSats,
+                balances = paykitBalances(lightningSpendableSats, onchainSpendableSats, Env.network),
                 providers = candidates,
                 feeRateSatVb = CLAIM_FEE_RATE_SAT_VB,
                 serviceLegs = serviceLegs,

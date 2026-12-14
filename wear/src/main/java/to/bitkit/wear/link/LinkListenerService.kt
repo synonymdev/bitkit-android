@@ -1,0 +1,42 @@
+package to.bitkit.wear.link
+
+import com.google.android.gms.wearable.DataEvent
+import com.google.android.gms.wearable.DataEventBuffer
+import com.google.android.gms.wearable.MessageEvent
+import com.google.android.gms.wearable.WearableListenerService
+import dagger.hilt.android.AndroidEntryPoint
+import kotlinx.coroutines.runBlocking
+import to.bitkit.wear.repositories.PhoneLinkRepo
+import to.bitkit.wearlink.LinkPacket
+import javax.inject.Inject
+
+/**
+ * Receives what the phone sends over the Data Layer, also while the app is closed and the watch is locked, which is
+ * how an erase command reaches a lost watch. Play services binds it, so it is exported; what it receives is trusted
+ * only as far as the link authenticates it. Each callback runs on the service's own background thread and is handled
+ * to its end before it returns, since the process may be stopped right after.
+ */
+@AndroidEntryPoint
+class LinkListenerService : WearableListenerService() {
+    /** Injected so the link is attached to the transport before anything is delivered. */
+    @Inject
+    lateinit var phoneLinkRepo: PhoneLinkRepo
+
+    @Inject
+    lateinit var transport: DataLayerTransport
+
+    override fun onMessageReceived(event: MessageEvent) {
+        deliver(LinkPacket(event.sourceNodeId, event.path, event.data))
+    }
+
+    override fun onDataChanged(events: DataEventBuffer) {
+        val packets = events.filter { it.type == DataEvent.TYPE_CHANGED }.mapNotNull { event ->
+            val item = event.dataItem
+            val data = item.data ?: return@mapNotNull null
+            LinkPacket(item.uri.host.orEmpty(), item.uri.path.orEmpty(), data)
+        }
+        packets.forEach(::deliver)
+    }
+
+    private fun deliver(packet: LinkPacket) = runBlocking { transport.deliver(packet) }
+}

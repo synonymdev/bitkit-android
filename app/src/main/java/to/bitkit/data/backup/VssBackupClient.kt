@@ -2,14 +2,25 @@ package to.bitkit.data.backup
 
 import com.synonym.vssclient.KeyVersion
 import com.synonym.vssclient.VssItem
+import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandler
+import com.synonym.vssclient.VssMergeHandlerException
 import com.synonym.vssclient.vssDelete
 import com.synonym.vssclient.vssGet
 import com.synonym.vssclient.vssListKeys
+import com.synonym.vssclient.vssMarkSeen
+import com.synonym.vssclient.vssMergeStored
 import com.synonym.vssclient.vssNewClientWithLnurlAuth
+import com.synonym.vssclient.vssPutMerged
 import com.synonym.vssclient.vssStore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -17,13 +28,23 @@ import kotlinx.coroutines.withTimeout
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
+import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
+import java.security.MessageDigest
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Duration.Companion.seconds
 
 class MnemonicNotAvailableException : Exception("Mnemonic not available")
+
+/** A reset overtook the setup, so the client it built may belong to a wallet that is gone. */
+class VssSetupSuperseded : AppError("VSS client was reset during setup")
+
+class VssMergeConflict(key: String) : AppError("VSS '$key' kept changing while merging")
 
 @Singleton
 class VssBackupClient @Inject constructor(
@@ -48,13 +69,13 @@ class VssBackupClient @Inject constructor(
                     Logger.debug("VSS client setting up…", context = TAG)
                     val vssUrl = Env.vssServerUrl
                     val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
-                    val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
+                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+                    val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
                     Logger.verbose("Building VSS client with vssUrl: '$vssUrl'", context = TAG)
                     Logger.verbose("Building VSS client with lnurlAuthServerUrl: '$lnurlAuthServerUrl'", context = TAG)
                     if (lnurlAuthServerUrl.isBlank()) {
                         throw ServiceError.VssAuthRequired()
                     }
-                    val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
 
                     vssNewClientWithLnurlAuth(
                         baseUrl = vssUrl,
@@ -64,13 +85,17 @@ class VssBackupClient @Inject constructor(
                         lnurlAuthServerUrl = lnurlAuthServerUrl,
                         keyDomain = Env.lnurlAuthKeyDomain,
                     )
-                    gate.complete(Unit)
+                    if (!gate.complete(Unit)) throw VssSetupSuperseded()
                     Logger.info("VSS client setup with server: '$vssUrl'", context = TAG)
                 }
             }.onFailure {
                 gate.completeExceptionally(it)
-                if (isSetup === gate) isSetup = CompletableDeferred()
-                Logger.error("VSS client setup error", it, context = TAG)
+                synchronized(this@VssBackupClient) { if (isSetup === gate) isSetup = CompletableDeferred() }
+                if (it is VssSetupSuperseded) {
+                    Logger.warn("Dropped a VSS client setup that a reset overtook", context = TAG)
+                } else {
+                    Logger.error("VSS client setup error", it, context = TAG)
+                }
             }
         }
     }
@@ -88,6 +113,7 @@ class VssBackupClient @Inject constructor(
     ): Result<Unit> = withContext(ioDispatcher) {
         val log = SetupRetryLogger().apply(logger)
         var attempt = 0
+        var lastError: Throwable = MnemonicNotAvailableException()
         while (attempt < maxAttempts) {
             val result = setup()
             if (result.isSuccess) {
@@ -95,9 +121,11 @@ class VssBackupClient @Inject constructor(
                 return@withContext Result.success(Unit)
             }
             val exception = result.exceptionOrNull()
-            if (exception != null && exception !is MnemonicNotAvailableException) {
+            val isRetryable = exception is MnemonicNotAvailableException || exception is VssSetupSuperseded
+            if (exception != null && !isRetryable) {
                 return@withContext result
             }
+            if (exception != null) lastError = exception
             attempt++
             if (attempt < maxAttempts) {
                 val delayMs = baseDelayMs * attempt
@@ -106,7 +134,7 @@ class VssBackupClient @Inject constructor(
             }
         }
         log.onExhausted(maxAttempts)
-        Result.failure(MnemonicNotAvailableException())
+        Result.failure(lastError)
     }
 
     fun reset() {
@@ -133,6 +161,78 @@ class VssBackupClient @Inject constructor(
             Logger.verbose("VSS 'putObject' success for '$key' at version: '${it.version}'", context = TAG)
         }.onFailure {
             Logger.verbose("VSS 'putObject' error for '$key'", it, context = TAG)
+        }
+    }
+
+    /**
+     * Uploads [key] only over the stored copy it has just read, so a copy another device on the same wallet stored in
+     * the meantime is never replaced unseen. The client hands a stored copy this device does not hold to [merge] to
+     * fold into local state first, then stores what [build] returns over that copy's version, retrying when another
+     * device writes in between. [seen] is the copy this device last wrote or merged: its digest tells this device's
+     * own copy from another device's at the same version. A copy this build cannot read or decode is written over,
+     * so it never blocks the upload. Returns the copy stored, to save as the next [seen].
+     */
+    suspend fun putMerged(
+        key: String,
+        seen: MergedCopy,
+        merge: suspend (stored: ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+    ): Result<MergedCopy> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            withMergeHandler(key, merge, build, isWrite = true) {
+                vssPutMerged(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
+                    .let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+            }
+        }.onSuccess {
+            Logger.verbose("VSS 'putMerged' success for '$key' at version: '${it.version}'", context = TAG)
+        }.onFailure {
+            Logger.verbose("VSS 'putMerged' error for '$key'", it, context = TAG)
+        }
+    }
+
+    /**
+     * Hands [merge] the stored copy of [key] when this device does not hold it, without writing. [seen] is the copy
+     * this device last wrote or merged. Returns the stored copy to save as the next [seen], or null when nothing new
+     * is stored.
+     */
+    suspend fun mergeStored(
+        key: String,
+        seen: MergedCopy,
+        merge: suspend (stored: ByteArray) -> Unit,
+    ): Result<MergedCopy?> = withContext(ioDispatcher) {
+        isSetup.await()
+        runSuspendCatching {
+            withMergeHandler(key, merge, build = { error("Merging '$key' builds no value") }, isWrite = false) {
+                vssMergeStored(key = key, seenVersion = seen.version, seenDigest = seen.digest?.fromHex(), handler = it)
+                    ?.let { stored -> MergedCopy(stored.version, stored.digest.toHex()) }
+            }
+        }.onFailure {
+            Logger.verbose("VSS 'mergeStored' error for '$key'", it, context = TAG)
+        }
+    }
+
+    /** Records [value] as a copy of [key] this device holds, such as a restored one, so merges skip it. */
+    fun markSeen(key: String, value: ByteArray) {
+        runCatching { vssMarkSeen(key = key, value = value) }.onFailure {
+            Logger.warn("Failed to mark '$key' seen", it, context = TAG)
+        }
+    }
+
+    private suspend fun <T> withMergeHandler(
+        key: String,
+        merge: suspend (ByteArray) -> Unit,
+        build: suspend () -> ByteArray,
+        isWrite: Boolean,
+        call: (VssMergeHandler) -> T,
+    ): T {
+        val handler = MergeHandler(key, isWrite, currentCoroutineContext().job, merge, build)
+        return runCatching { call(handler) }.getOrElse {
+            throw when (it) {
+                is VssMergeException.Handler -> handler.failure ?: it
+                is VssMergeException.Conflict -> VssMergeConflict(key)
+                else -> it
+            }
         }
     }
 
@@ -202,5 +302,47 @@ class VssBackupClient @Inject constructor(
 
     companion object {
         private const val TAG = "VssBackupClient"
+    }
+
+    private class MergeHandler(
+        private val key: String,
+        private val isWrite: Boolean,
+        private val parent: Job,
+        private val onMerge: suspend (ByteArray) -> Unit,
+        private val onBuild: suspend () -> ByteArray,
+    ) : VssMergeHandler {
+        @Volatile
+        var failure: Throwable? = null
+
+        override fun merge(stored: ByteArray) = bridge(isMerge = true) { onMerge(stored) }
+
+        override fun build(): ByteArray = bridge(isMerge = false) { onBuild() }
+
+        private fun <T> bridge(isMerge: Boolean, block: suspend () -> T): T {
+            val job = SupervisorJob(parent)
+            return runCatching { runBlocking(job) { block() } }
+                .also { job.complete() }
+                .getOrElse {
+                    failure = it
+                    if (isMerge && it is IllegalArgumentException) {
+                        if (isWrite) {
+                            Logger.warn("Replacing stored '$key' that this build cannot decode", it, context = TAG)
+                        }
+                        throw VssMergeHandlerException.Undecodable(it.toString())
+                    }
+                    throw VssMergeHandlerException.Failed(it.toString())
+                }
+        }
+    }
+}
+
+/**
+ * A stored copy of a key this device holds: its VSS [version] and the SHA-256 [digest] of its bytes in hex, null when
+ * unknown, as before the first write that saves it.
+ */
+data class MergedCopy(val version: Long, val digest: String? = null) {
+    companion object {
+        fun of(value: ByteArray, version: Long) =
+            MergedCopy(version, MessageDigest.getInstance("SHA-256").digest(value).toHex())
     }
 }

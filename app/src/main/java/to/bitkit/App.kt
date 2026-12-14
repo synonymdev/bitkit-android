@@ -19,6 +19,7 @@ import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.env.Env
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.services.BluetoothInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
 import to.bitkit.utils.Crypto
@@ -51,6 +52,10 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var hwWalletRepo: Lazy<HwWalletRepo>
 
+    /** Resolved at startup when pairing is on, so a settings change reaches the paired watch whoever made it. */
+    @Inject
+    lateinit var watchLinkRepo: Lazy<WatchLinkRepo>
+
     override val workManagerConfiguration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -71,6 +76,7 @@ internal open class App : Application(), Configuration.Provider {
         pubkyAuthHandlerRegistrar.start()
         subscriptionClockOffsetSync.start()
         observeAppForeground()
+        if (Env.isWatchLinkEnabled) watchLinkRepo.get()
     }
 
     private fun observeAppForeground() {

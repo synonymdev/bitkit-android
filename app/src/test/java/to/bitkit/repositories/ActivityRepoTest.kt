@@ -4,7 +4,6 @@ import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.ActivityTags
 import com.synonym.bitkitcore.ClosedChannelDetails
-import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
@@ -39,8 +38,6 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.dto.PendingBoostActivity
 import to.bitkit.ext.create
-import to.bitkit.ext.createChannelDetails
-import to.bitkit.ext.mock
 import to.bitkit.models.ActivityBackupV1
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.WalletScope
@@ -1136,43 +1133,6 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `insertActivityFromCjit returns true when newly inserted`() = test {
-        val channel = createChannelDetails()
-        val id = channel.fundingTxo?.txid.orEmpty()
-        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(null)
-        whenever { coreService.activity.insert(any()) }.thenReturn(Unit)
-
-        val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
-
-        assertTrue(result.isSuccess)
-        assertTrue(result.getOrThrow())
-        verify(coreService.activity).insert(any())
-    }
-
-    @Test
-    fun `insertActivityFromCjit returns false when activity already exists`() = test {
-        val channel = createChannelDetails()
-        val id = channel.fundingTxo?.txid.orEmpty()
-        whenever { coreService.activity.getActivity(id, WalletScope.default) }.thenReturn(testActivity)
-
-        val result = sut.insertActivityFromCjit(cjitEntry = IcJitEntry.mock(), channel = channel)
-
-        assertTrue(result.isSuccess)
-        assertFalse(result.getOrThrow())
-        verify(coreService.activity, never()).insert(any())
-    }
-
-    @Test
-    fun `insertActivityFromCjit fails when cjitEntry is null`() = test {
-        val channel = createChannelDetails()
-
-        val result = sut.insertActivityFromCjit(cjitEntry = null, channel = channel)
-
-        assertTrue(result.isFailure)
-        verify(coreService.activity, never()).insert(any())
-    }
-
-    @Test
     fun `addTagsToActivity adds new tags successfully`() = test {
         val activityId = "activity123"
         val existingTags = listOf("tag1", "tag2")
@@ -1400,6 +1360,104 @@ class ActivityRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeStoredBackup adds the other device's activities and tags without replacing local ones`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        val missing = createOnchainActivity(id = "missing", txId = "missing-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags())
+            .thenReturn(listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))))
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val storedTags = ActivityTags(own.v1.walletId, "own", listOf("food", "rent"))
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own, missing),
+            activityTags = listOf(storedTags),
+            closedChannels = emptyList(),
+        )
+
+        val result = sut.mergeStoredBackup(stored)
+
+        assertTrue(result.getOrThrow())
+        verify(coreService.activity).insertMissing(listOf(missing))
+        verify(coreService.activity).upsertTags(listOf(storedTags))
+    }
+
+    @Test
+    fun `mergeStoredBackup changes nothing when the stored backup holds nothing new`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags())
+            .thenReturn(listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))))
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "own", listOf("food"))),
+            closedChannels = emptyList(),
+        )
+
+        assertEquals(false, sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity, never()).upsertList(any())
+    }
+
+    @Test
+    fun `mergeStoredBackup skips tags of activities this device does not hold`() = test {
+        val own = createOnchainActivity(id = "own", txId = "own-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(own),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "deleted-here", listOf("rent"))),
+            closedChannels = emptyList(),
+        )
+
+        assertEquals(false, sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity, never()).upsertTags(any())
+    }
+
+    @Test
+    fun `mergeStoredBackup moves tags of a transaction held here under another id onto it`() = test {
+        val own = createOnchainActivity(id = "payment-id", txId = "shared-tx")
+        stubActivities(listOf(own))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(createOnchainActivity(id = "shared-tx", txId = "shared-tx")),
+            activityTags = listOf(ActivityTags(own.v1.walletId, "shared-tx", listOf("rent"))),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).insertMissing(emptyList())
+        verify(coreService.activity).upsertTags(listOf(ActivityTags(own.v1.walletId, "payment-id", listOf("rent"))))
+    }
+
+    @Test
+    fun `mergeStoredBackup hands the other device's note to the core queue`() = test {
+        val storedV1 = mock<LightningActivity> {
+            on { id } doReturn "activity1"
+            on { walletId } doReturn "wallet0"
+            on { message } doReturn "lunch"
+        }
+        stubActivities(listOf(testActivity))
+        whenever(coreService.activity.getAllActivitiesTags()).thenReturn(emptyList())
+        whenever(coreService.activity.closedChannels(any())).thenReturn(emptyList())
+        whenever(coreService.activity.setStoredNoteIfEmpty("activity1", "wallet0", "lunch")).thenReturn(true)
+        val stored = ActivityBackupV1(
+            createdAt = 1L,
+            activities = listOf(mock<Activity.Lightning> { on { v1 } doReturn storedV1 }),
+            activityTags = emptyList(),
+            closedChannels = emptyList(),
+        )
+
+        assertTrue(sut.mergeStoredBackup(stored).getOrThrow())
+        verify(coreService.activity).setStoredNoteIfEmpty("activity1", "wallet0", "lunch")
+    }
+
+    @Test
     fun `restoreFromBackup applies every slice and signals tag changes`() = test {
         val tagsBefore = sut.activityTagsChanged.value
 
@@ -1581,6 +1639,22 @@ class ActivityRepoTest : BaseUnitTest() {
         activityTags = listOf(backupTags),
         closedChannels = listOf(backupClosedChannel),
     )
+
+    private suspend fun stubActivities(activities: List<Activity>) {
+        whenever {
+            coreService.activity.get(
+                walletId = anyOrNull(),
+                filter = anyOrNull(),
+                txType = anyOrNull(),
+                tags = anyOrNull(),
+                search = anyOrNull(),
+                minDate = anyOrNull(),
+                maxDate = anyOrNull(),
+                limit = anyOrNull(),
+                sortDirection = anyOrNull(),
+            )
+        }.thenReturn(activities)
+    }
 
     private suspend fun stubHardwareTagLookup(activity: Activity.Onchain) {
         whenever { coreService.activity.getAllActivitiesTags() }

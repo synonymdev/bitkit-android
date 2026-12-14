@@ -30,6 +30,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.async.appScope
 import to.bitkit.data.HwWalletStore
 import to.bitkit.data.PendingNameUpdate
@@ -47,10 +48,10 @@ import to.bitkit.models.HwNearbyDevice
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.TransportType
-import to.bitkit.models.deriveHardwareWalletId
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isBlePath
 import to.bitkit.models.isReplacedBy
+import to.bitkit.models.legacyJadeWalletIds
 import to.bitkit.models.matches
 import to.bitkit.models.toJadeNetwork
 import to.bitkit.models.walletKey
@@ -61,6 +62,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.HwErrorPresenter
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
@@ -83,6 +85,8 @@ class JadeRepo @Inject constructor(
     private val jadeService: JadeService,
     private val jadeTransport: JadeTransport,
     private val hwWalletStore: HwWalletStore,
+    private val preActivityMetadataRepo: PreActivityMetadataRepo,
+    private val activityRepo: Provider<ActivityRepo>,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -124,6 +128,9 @@ class JadeRepo @Inject constructor(
      * never delays one.
      */
     private val disconnectNoticeMutex = Mutex()
+
+    /** Orders the reads and saves of the stored Jade list, so one writer never saves over another's change. */
+    private val knownDevicesMutex = Mutex()
 
     @Volatile
     private var transportReconnectJob: Job? = null
@@ -318,7 +325,9 @@ class JadeRepo @Inject constructor(
             if (isConnectInProgress()) {
                 return@withContext Result.failure(AppError("Connect already in progress"))
             }
+            // A wallet added by QR code has no link to reconnect.
             val knownDevices = _state.value.knownDevices.ifEmpty { loadKnownDevices() }
+                .filterNot { it.transportType == TransportType.QR }
             if (knownDevices.isEmpty()) {
                 return@withContext Result.failure(AppError("No known devices"))
             }
@@ -377,6 +386,89 @@ class JadeRepo @Inject constructor(
             _state.update { s -> s.copy(error = errorMessage(it)) }
         }
     }
+
+    /**
+     * Adds the account a Jade showed as its xpub QR code. The wallet never connects: it is watched from the
+     * key, and signs by QR codes. Sharing the key with a Jade paired over Bluetooth or USB makes it that
+     * wallet, so the same Jade is never listed twice.
+     */
+    suspend fun addQrDevice(cbor: ByteArray): Result<KnownDevice> = withContext(ioDispatcher) {
+        runSuspendCatching {
+            val export = jadeService.parseAccountExport(cbor)
+            // Sending composes for the first account only, so the Jade could not sign for another one.
+            require(export.accountIndex == 0u) { "Not the first Jade account" }
+            val xpubs = export.accounts.associate {
+                HwFundingAddressType.fromJadeVariant(it.variant).settingsKey to it.xpub
+            }
+            require(xpubs.containsKey(HwFundingAddressType.DEFAULT.settingsKey)) { "Not a native segwit account" }
+            val expectedPrefix = if (Env.network == Network.BITCOIN) "xpub" else "tpub"
+            if (!xpubs.values.all { it.startsWith(expectedPrefix) }) {
+                throw JadeException.NetworkMismatch("The QR export is for another network")
+            }
+            // One writer at a time: a reconnect saving a list it read before this save would drop the new wallet.
+            knownDevicesMutex.withLock {
+                // Read here and not through loadKnownDevices, which turns a failed read into no entries: the
+                // save below writes the whole list, and would drop the stored ones.
+                val stored = runSuspendCatching {
+                    hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM).withHardwareWalletIds()
+                }.getOrElse { throw HwWalletSaveException(it) }
+                val storedEntries = stored.map { it.id to it.walletKey }.toSet()
+                val knownDevices = stored +
+                    _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+                val id = "jade:qr:${export.masterFingerprint}"
+                val walletId = knownDevices.findHardwareWalletId(
+                    xpubs,
+                    fallback = id,
+                    vendor = HwWalletVendor.BLOCKSTREAM,
+                    keptWalletIds = keptWalletIds(),
+                    derive = jadeService::deriveWalletId,
+                )
+                val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
+                val pendingName = pendingNameFor(walletId)
+                val known = KnownDevice(
+                    id = id,
+                    name = null,
+                    path = id,
+                    transportType = TransportType.QR,
+                    label = null,
+                    model = null,
+                    lastConnectedAt = clock.nowMs(),
+                    xpubs = xpubs,
+                    customLabel = previous?.customLabel
+                        ?: knownDevices.firstNotNullOfOrNull { device ->
+                            device.customLabel.takeIf { device.walletId == walletId }
+                        }
+                        ?: pendingName,
+                    walletId = walletId,
+                    vendor = HwWalletVendor.BLOCKSTREAM,
+                    masterFingerprint = export.masterFingerprint,
+                )
+                val updated = knownDevices.filterNot { it.id == id && it.walletKey == known.walletKey } + known
+                // Saved here and not through saveKnownDevices, which only logs a failure: an unsaved wallet
+                // must not reach Paired, where Finish would leave nothing behind.
+                runSuspendCatching {
+                    hwWalletStore.saveKnownDevices(
+                        updated,
+                        pendingName?.let { PendingNameUpdate(walletId, name = null) },
+                        vendor = HwWalletVendor.BLOCKSTREAM,
+                    )
+                }.getOrElse { throw HwWalletSaveException(it) }
+                _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+                known
+            }
+        }.onFailure { Logger.error("Adding a Jade by QR code failed", it, context = TAG) }
+    }
+
+    /** Answers a Jade's QR unlock request; returns the QR frames for the Jade to scan. */
+    suspend fun qrPinReply(request: ByteArray): Result<ImmutableList<String>> = withContext(ioDispatcher) {
+        runSuspendCatching { jadeService.qrPinReply(request).toImmutableList() }
+    }
+
+    /** Completes a PSBT the device signed out of band, such as by QR codes, against the one it was shown. */
+    suspend fun finalizePsbt(originalPsbt: String, signedPsbt: String): Result<CompletedTransaction> =
+        withContext(ioDispatcher) {
+            runSuspendCatching { jadeService.finalizePsbt(originalPsbt = originalPsbt, signedPsbt = signedPsbt) }
+        }
 
     suspend fun getMasterFingerprint(): Result<String> = withContext(ioDispatcher) {
         runSuspendCatching { jadeService.getMasterFingerprint(Env.network.toJadeNetwork()) }
@@ -455,23 +547,27 @@ class JadeRepo @Inject constructor(
         pendingName: PendingNameUpdate? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
-            val stored = loadKnownDevices()
-            val storedEntries = stored.map { it.id to it.walletKey }.toSet()
-            val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
-            val isForgotten: (KnownDevice) -> Boolean = when (walletKey) {
-                null -> { entry -> entry.id == deviceId }
-                else -> { entry -> entry.walletKey == walletKey }
+            // Saved under the lock and disconnected after it, so the device I/O never holds up another writer.
+            val forgetsSession = knownDevicesMutex.withLock {
+                val stored = loadKnownDevices()
+                val storedEntries = stored.map { it.id to it.walletKey }.toSet()
+                val knownDevices = stored +
+                    _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+                val isForgotten: (KnownDevice) -> Boolean = when (walletKey) {
+                    null -> { entry -> entry.id == deviceId }
+                    else -> { entry -> entry.walletKey == walletKey }
+                }
+                val updated = knownDevices.filterNot(isForgotten)
+                val connected = _state.value.connected
+                saveKnownDevices(updated, pendingName)
+                _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+                connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
             }
-            val updated = knownDevices.filterNot(isForgotten)
-            val connected = _state.value.connected
-            val forgetsSession = connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
             val disconnectResult = if (forgetsSession) {
                 disconnect()
             } else {
                 Result.success(Unit)
             }
-            saveKnownDevices(updated, pendingName)
-            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
             disconnectResult.onFailure {
                 Logger.warn("Ignored disconnect failure while forgetting Jade '$deviceId'", it, context = TAG)
             }
@@ -507,7 +603,7 @@ class JadeRepo @Inject constructor(
     }
 
     fun deriveWalletId(xpubs: Map<String, String>): String? =
-        deriveHardwareWalletId(xpubs, HwWalletVendor.BLOCKSTREAM)?.takeIf { it.isNotBlank() }
+        jadeService.deriveWalletId(xpubs)?.takeIf { it.isNotBlank() }
 
     fun onTransportRestored(transportType: TransportType) = launchTransportReconnect(transportType)
 
@@ -767,7 +863,7 @@ class JadeRepo @Inject constructor(
         device: JadeDeviceInfo,
         version: JadeVersionInfo,
         fetchedXpubs: Map<String, String>,
-    ): KnownDevice {
+    ): KnownDevice = knownDevicesMutex.withLock {
         val stored = loadKnownDevices()
         val storedEntries = stored.map { it.id to it.walletKey }.toSet()
         val knownDevices = stored + _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
@@ -781,8 +877,24 @@ class JadeRepo @Inject constructor(
         val identityKey = walletKey(xpubs, id)
         val named = previous ?: knownDevices.firstOrNull { it.walletKey == identityKey }
         val resolvedWalletId = previous?.walletId?.takeIf { it.isNotBlank() }
-            ?: knownDevices.findHardwareWalletId(xpubs, fallback = id, vendor = HwWalletVendor.BLOCKSTREAM)
-        val pendingName = pendingNameFor(resolvedWalletId)
+            ?: knownDevices.findHardwareWalletId(
+                xpubs,
+                fallback = id,
+                vendor = HwWalletVendor.BLOCKSTREAM,
+                keptWalletIds = keptWalletIds(),
+                derive = jadeService::deriveWalletId,
+            )
+        // Checked on every wired connect, so a move that failed runs again. Only names are read here, so a reconnect
+        // never waits on Core for tag rows; a first add reads them above, to find a derived id's kept tags.
+        val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
+        val legacyNameIds = legacyJadeWalletIds(
+            xpubs,
+            walletId = resolvedWalletId,
+            keptWalletIds = pendingNames.keys,
+            derive = jadeService::deriveWalletId,
+        )
+        val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
+            ?: legacyNameIds.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
         val known = KnownDevice(
             id = id,
             name = device.name,
@@ -792,7 +904,12 @@ class JadeRepo @Inject constructor(
             model = version.boardType.toJadeModel(),
             lastConnectedAt = clock.nowMs(),
             xpubs = xpubs,
-            customLabel = named?.customLabel ?: pendingName,
+            // A name given to the same wallet added by QR code carries over.
+            customLabel = named?.customLabel
+                ?: knownDevices.firstNotNullOfOrNull { device ->
+                    device.customLabel.takeIf { device.walletId == resolvedWalletId }
+                }
+                ?: pendingName,
             walletId = resolvedWalletId,
             vendor = HwWalletVendor.BLOCKSTREAM,
             jadeDeviceId = version.efuseMac,
@@ -800,20 +917,54 @@ class JadeRepo @Inject constructor(
         // Another seed on the same Jade is kept: an on-device passphrase looks exactly like a wipe, and its
         // wallet is still signable. A stale one is removed from Settings, where its data can be kept.
         val updated = knownDevices.filterNot { it.isReplacedBy(known, refreshed = previous) } + known
-        saveKnownDevices(
+        val saved = saveKnownDevices(
             updated,
             pendingName = pendingName?.let { PendingNameUpdate(resolvedWalletId, name = null) },
         )
         _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-        return known
+        // Only once the entry carrying the adopted name is stored: until then the kept copy is the only one.
+        if (saved) {
+            legacyNameIds.forEach { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) } }
+            // Off the connect path, which must not wait on Core or outlive a disconnect.
+            scope.launch { moveLegacyTags(xpubs, toWalletId = resolvedWalletId) }
+        }
+        known
     }
 
-    private suspend fun refreshKnownDevice(entry: KnownDevice, device: JadeDeviceInfo): KnownDevice {
-        val refreshed = entry.copy(path = device.path, lastConnectedAt = clock.nowMs())
-        val updated = knownDevices().map { if (it.id == entry.id && it.walletKey == entry.walletKey) refreshed else it }
-        saveKnownDevices(updated)
-        _state.update { it.copy(knownDevices = updated.toImmutableList()) }
-        return refreshed
+    private suspend fun refreshKnownDevice(entry: KnownDevice, device: JadeDeviceInfo): KnownDevice =
+        knownDevicesMutex.withLock {
+            val refreshed = entry.copy(path = device.path, lastConnectedAt = clock.nowMs())
+            val updated = knownDevices().map {
+                if (it.id == entry.id && it.walletKey == entry.walletKey) refreshed else it
+            }
+            saveKnownDevices(updated)
+            _state.update { it.copy(knownDevices = updated.toImmutableList()) }
+            refreshed
+        }
+
+    private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String) {
+        val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
+            .map { it.walletId }
+            .toSet()
+        val legacyIds = legacyJadeWalletIds(
+            xpubs,
+            walletId = toWalletId,
+            keptWalletIds = tagged,
+            derive = jadeService::deriveWalletId,
+        )
+        val tagsApplied = legacyIds.map {
+            preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = toWalletId).getOrDefault(false)
+        }.any { it }
+        if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
+    }
+
+    /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
+    private suspend fun keptWalletIds(): Set<String> {
+        val names = runSuspendCatching { hwWalletStore.loadPendingNames().keys }.getOrDefault(emptySet())
+        val tags = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
+            .map { it.walletId }
+            .filter { it.isNotBlank() }
+        return names + tags
     }
 
     private suspend fun pendingNameFor(walletId: String): String? = walletId
@@ -920,11 +1071,11 @@ class JadeRepo @Inject constructor(
         Logger.error("Failed to load known Jade devices", it, context = TAG)
     }.getOrDefault(emptyList())
 
-    private suspend fun saveKnownDevices(devices: List<KnownDevice>, pendingName: PendingNameUpdate? = null) {
+    /** Returns whether the list was saved. */
+    private suspend fun saveKnownDevices(devices: List<KnownDevice>, pendingName: PendingNameUpdate? = null): Boolean =
         runSuspendCatching {
             hwWalletStore.saveKnownDevices(devices, pendingName, vendor = HwWalletVendor.BLOCKSTREAM)
-        }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }
-    }
+        }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }.isSuccess
 
     private fun errorMessage(error: Throwable): String? = when {
         error.isJadeUserCancellation() -> null
@@ -946,6 +1097,9 @@ class JadeRepo @Inject constructor(
 }
 
 private class JadeIdentityMismatchError : AppError("A different Jade is connected")
+
+/** A paired hardware wallet whose store could not be read or written, so it was not added. */
+class HwWalletSaveException(cause: Throwable) : AppError("Could not save the hardware wallet", cause)
 
 @Stable
 data class JadeRepoState(
@@ -1028,4 +1182,5 @@ fun JadeTransportKind.toTransportType(): TransportType = when (this) {
 fun TransportType.toJadeTransportKind(): JadeTransportKind = when (this) {
     TransportType.BLUETOOTH -> JadeTransportKind.BLUETOOTH
     TransportType.USB -> JadeTransportKind.SERIAL
+    TransportType.QR -> throw AppError("A Jade added by QR code has no link to connect over")
 }

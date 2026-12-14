@@ -32,11 +32,13 @@ import to.bitkit.ui.components.HardwareTransferIllustration
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.components.illustrationRes
+import to.bitkit.ui.components.illustrationRotation
 import to.bitkit.ui.components.sendOpenConnectRes
 import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.transfer.hardware.HwPassphrasePromptSheet
 import to.bitkit.ui.shared.modifiers.sheetHeight
 import to.bitkit.ui.shared.util.gradientBackground
+import to.bitkit.ui.theme.AppTextStyles
 import to.bitkit.ui.theme.AppThemeSurface
 import to.bitkit.ui.theme.Colors
 import to.bitkit.viewmodels.SendUiState
@@ -146,6 +148,7 @@ private fun HwSendSignContent(
         HardwareTransferIllustration(
             drawableRes = vendor.illustrationRes(),
             topRatio = SEND_SIGN_VISUAL_TOP_RATIO,
+            rotation = vendor.illustrationRotation(),
         )
 
         Column(modifier = Modifier.fillMaxSize()) {
@@ -173,6 +176,7 @@ private fun HwSendSignContent(
                 VerticalSpacer(8.dp)
                 BodySSB(
                     text = address,
+                    style = AppTextStyles.BodySSB.copy(fontFeatureSettings = AppTextStyles.NO_CONTEXTUAL_ALTERNATES),
                     modifier = Modifier.testTag("HardwareSendAddress")
                 )
                 VerticalSpacer(24.dp)

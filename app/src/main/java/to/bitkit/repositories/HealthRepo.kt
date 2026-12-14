@@ -95,6 +95,9 @@ class HealthRepo @Inject constructor(
             isSyncing -> HealthState.PENDING
             hasSyncError && nodeLifecycleState.isRunning() -> HealthState.ERROR
             nodeLifecycleState.isRunning() -> HealthState.READY
+            lightningState.isConnectingChainSource -> HealthState.PENDING
+            // A node being built has not contacted Electrum yet, so its last start speaks for it.
+            nodeLifecycleState.canRun() && lightningState.hasChainSourceConnected -> HealthState.READY
             nodeLifecycleState.canRun() -> HealthState.PENDING
             else -> HealthState.ERROR
         }
@@ -151,7 +154,7 @@ class HealthRepo @Inject constructor(
                     synced >= required || (now - required) < 5.minutes.inWholeMilliseconds
 
                 val isBackupSyncOk = BackupCategory.entries
-                    .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+                    .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
                     .all { category ->
                         val status: BackupItemStatus? = backupStatuses[category]
                         if (status != null) {

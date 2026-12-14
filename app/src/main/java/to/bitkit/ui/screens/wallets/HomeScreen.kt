@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -636,7 +637,7 @@ private fun UsdtHomeRefreshEffect() {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WalletPage(
+internal fun WalletPage(
     isRefreshing: Boolean,
     homeUiState: HomeUiState,
     latestActivities: ImmutableList<Activity>?,
@@ -682,89 +683,98 @@ private fun WalletPage(
         },
         modifier = Modifier.fillMaxSize()
     ) {
-        Column(
-            modifier = Modifier
-                .padding(horizontal = 16.dp)
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .testTag("HomeScrollView")
-        ) {
-            StatusBarSpacer()
-            TopBarSpacer()
-            VerticalSpacer(16.dp)
-
-            BalanceHeaderView(
-                sats = headlineSats,
-                isUnavailable = usdtSats == null,
-                showEyeIcon = true,
-                isLoading = balanceUpdating,
-                testTag = "TotalBalance",
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            Column(
+                verticalArrangement = if (homeUiState.showEmptyState) Arrangement.SpaceBetween else Arrangement.Top,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("TotalBalance")
-            )
-            VerticalSpacer(32.dp)
-            BalancesSection(
-                balances = balances,
-                hardwareWallets = homeUiState.hardwareWallets,
-                onNavigateToSavings = onNavigateToSavings,
-                onNavigateToSpending = onNavigateToSpending,
-                onClickHardwareWallet = onClickHardwareWallet,
-                onClickUsdt = onClickUsdt,
-            )
-            VerticalSpacer(32.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .then(
+                        if (homeUiState.showEmptyState) Modifier.heightIn(min = maxHeight) else Modifier
+                    )
+                    .testTag("HomeScrollView")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                ) {
+                    StatusBarSpacer()
+                    TopBarSpacer()
+                    VerticalSpacer(16.dp)
 
-            if (!homeUiState.showEmptyState) {
-                if (hasActivity) {
-                    AnimatedVisibility(homeUiState.banners.isNotEmpty()) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 16.dp)
-                        ) {
-                            homeUiState.banners.forEach { banner ->
-                                val isSpending = banner.type == ActivityBannerType.SPENDING
-                                ActivityBanner(
-                                    gradientColor = banner.type.color,
-                                    title = banner.title,
-                                    icon = banner.type.icon,
-                                    onClick = if (isSpending) onSpendingBannerClick else onSavingsBannerClick,
+                    BalanceHeaderView(
+                        sats = headlineSats,
+                        isUnavailable = usdtSats == null,
+                        showEyeIcon = true,
+                        isLoading = balanceUpdating,
+                        testTag = "TotalBalance",
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("TotalBalance")
+                    )
+                    VerticalSpacer(32.dp)
+                    BalancesSection(
+                        balances = balances,
+                        hardwareWallets = homeUiState.hardwareWallets,
+                        onNavigateToSavings = onNavigateToSavings,
+                        onNavigateToSpending = onNavigateToSpending,
+                        onClickHardwareWallet = onClickHardwareWallet,
+                        onClickUsdt = onClickUsdt,
+                    )
+                    VerticalSpacer(32.dp)
+
+                    if (!homeUiState.showEmptyState) {
+                        if (hasActivity) {
+                            AnimatedVisibility(homeUiState.banners.isNotEmpty()) {
+                                Column(
+                                    verticalArrangement = Arrangement.spacedBy(16.dp),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag(if (isSpending) "ActivityBanner" else "ActivityBannerSavings")
-                                )
+                                        .padding(bottom = 16.dp)
+                                ) {
+                                    homeUiState.banners.forEach { banner ->
+                                        val isSpending = banner.type == ActivityBannerType.SPENDING
+                                        ActivityBanner(
+                                            gradientColor = banner.type.color,
+                                            title = banner.title,
+                                            icon = banner.type.icon,
+                                            onClick = if (isSpending) onSpendingBannerClick else onSavingsBannerClick,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag(if (isSpending) "ActivityBanner" else "ActivityBannerSavings")
+                                        )
+                                    }
+                                }
+                            }
+
+                            ActivityListSimple(
+                                items = latestActivities,
+                                maxItems = (slotCapacity - countNonItemSlots(homeUiState)).coerceAtLeast(0),
+                                usdtItems = usdt.transfers,
+                                onAllActivityClick = onNavigateToAllActivity,
+                                onActivityItemClick = onNavigateToActivityItem,
+                                hardwareIds = hardwareIds,
+                            )
+
+                            FillHeight()
+
+                            if (homeUiState.showWidgetsOnboardingHint) {
+                                WidgetsOnboardingHint()
                             }
                         }
-                    }
 
-                    ActivityListSimple(
-                        items = latestActivities,
-                        maxItems = (slotCapacity - countNonItemSlots(homeUiState)).coerceAtLeast(0),
-                        usdtItems = usdt.transfers,
-                        onAllActivityClick = onNavigateToAllActivity,
-                        onActivityItemClick = onNavigateToActivityItem,
-                        hardwareIds = hardwareIds,
-                    )
-
-                    FillHeight()
-
-                    if (homeUiState.showWidgetsOnboardingHint) {
-                        WidgetsOnboardingHint()
+                        VerticalSpacer(BOTTOM_SPACER_HEIGHT + Insets.Bottom)
                     }
                 }
 
-                VerticalSpacer(BOTTOM_SPACER_HEIGHT + Insets.Bottom)
+                if (homeUiState.showEmptyState) {
+                    EmptyStateView(
+                        text = stringResource(R.string.onboarding__empty_wallet).withAccent(),
+                        isSmallScreen = isSmallScreen,
+                    )
+                }
             }
-        }
-
-        if (homeUiState.showEmptyState) {
-            EmptyStateView(
-                text = stringResource(R.string.onboarding__empty_wallet).withAccent(),
-                isSmallScreen = isSmallScreen,
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-            )
         }
     }
 }

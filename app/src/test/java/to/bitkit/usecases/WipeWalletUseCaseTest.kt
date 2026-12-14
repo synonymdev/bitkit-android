@@ -15,6 +15,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppDb
@@ -36,6 +37,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -74,6 +76,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val wakeRepo = mock<WakeRepo>()
     private val paykitSdkService = PaykitSdkService(mock(), keychain, mock(), settingsStore = mock()) { mock() }
     private val privatePaykitRepoProvider = Provider { privatePaykitRepo }
+    private val watchLinkRepo = mock<WatchLinkRepo>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -122,6 +125,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             paykitSdkService = paykitSdkService,
             connectionRecovery = connectionRecoveryFixture(settingsStore),
             wakeRepo = wakeRepo,
+            watchLinkRepo = Provider { watchLinkRepo },
         )
     }
 
@@ -154,6 +158,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             privatePaykitAddressReservationRepo,
             migrationService,
             wakeRepo,
+            watchLinkRepo,
         )
         inOrder.verify(backupRepo).setWiping(true)
         inOrder.verify(lightningRepo).setWiping(true)
@@ -163,6 +168,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).removeBitkitPaymentEndpoints()
         inOrder.verify(privatePaykitRepo).closeAndClear()
         inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
@@ -171,6 +177,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
+        inOrder.verify(backupRepo).reset()
         inOrder.verify(paykitUsdtPaymentRepo).resetForWipe()
         inOrder.verify(coreService).wipeData()
         inOrder.verify(db).clearAllTables()
@@ -178,6 +185,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(cacheStore).reset()
         inOrder.verify(watchOnlyAccountRepo).clear()
         inOrder.verify(widgetsStore).reset()
+        inOrder.verify(watchLinkRepo).clearPairPrompts()
         inOrder.verify(blocktankRepo).resetState()
         inOrder.verify(activityRepo).resetState()
         inOrder.verify(hwWalletRepo).resetState()
@@ -254,6 +262,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         )
 
         assertIs<WipeIncomplete>(result.exceptionOrNull())
+        verify(backupRepo, times(2)).reset()
         verify(lightningRepo).wipeStorage(0)
         verify(db).clearAllTables()
         verify(settingsStore).reset()

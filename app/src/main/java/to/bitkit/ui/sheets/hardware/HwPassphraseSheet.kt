@@ -87,7 +87,7 @@ private fun Content(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 32.dp)
+                .padding(horizontal = 16.dp)
         ) {
             Display(stringResource(R.string.hardware__passphrase_header).withAccent(accentColor = Colors.Blue))
             VerticalSpacer(8.dp)
@@ -126,7 +126,7 @@ private fun Content(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 32.dp, vertical = 16.dp)
+                    .padding(horizontal = 16.dp, vertical = 16.dp)
             ) {
                 SecondaryButton(
                     text = stringResource(R.string.common__back),

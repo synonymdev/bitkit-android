@@ -24,8 +24,6 @@ import to.bitkit.appwidget.AppWidgetRefreshScheduler
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.di.UiDispatcher
-import to.bitkit.domain.commands.NotifyChannelReady
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.domain.commands.NotifyPendingPaymentResolved
@@ -34,6 +32,7 @@ import to.bitkit.ext.activityManager
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
@@ -65,9 +64,6 @@ class LightningNodeService : Service() {
     lateinit var notifyPaymentReceivedHandler: NotifyPaymentReceivedHandler
 
     @Inject
-    lateinit var notifyChannelReadyHandler: NotifyChannelReadyHandler
-
-    @Inject
     lateinit var notifyPendingPaymentResolvedHandler: NotifyPendingPaymentResolvedHandler
 
     @Inject
@@ -79,12 +75,12 @@ class LightningNodeService : Service() {
     @Inject
     lateinit var nodeServiceFgState: NodeServiceFgState
 
+    @Volatile
     private var hasStartedNode = false
 
     private val nodeEventHandler: NodeEventHandler = { event ->
         Logger.debug("LDK-node event received in $TAG: ${jsonLogOf(event)}", context = TAG)
         handlePaymentReceived(event)
-        if (event is Event.ChannelReady) handleChannelReady(event)
         handlePendingPaymentResolved(event)
     }
 
@@ -99,6 +95,9 @@ class LightningNodeService : Service() {
                 walletRepo.setWalletExistsState()
                 walletRepo.refreshBip21()
                 walletRepo.syncBalances()
+            }.onFailure {
+                // The start gave way to a stop, so the next start command starts the node again.
+                if (it is NodeStartYieldedToStopError) hasStartedNode = false
             }
         }
     }
@@ -117,21 +116,6 @@ class LightningNodeService : Service() {
                     showPaymentNotification(result.sheet, result.notification)
                 }
             }
-        }
-    }
-
-    private suspend fun handleChannelReady(event: Event.ChannelReady) {
-        // When the app is in the foreground, AppViewModel handles this event and shows the receive
-        // sheet. Running here would consume the CJIT dedup gate (insertActivityFromCjit) and then
-        // skip the notification (foreground), leaving the in-app handler to see Duplicate and show
-        // nothing — so defer entirely.
-        if (App.currentActivity?.value != null) return
-
-        val command = NotifyChannelReady.Command(event = event, includeNotification = true)
-        notifyChannelReadyHandler(command).onSuccess {
-            Logger.debug("Channel ready notification result: $it", context = TAG)
-            if (it !is NotifyChannelReady.Result.ShowNotification) return
-            showPaymentNotification(it.sheet, it.notification)
         }
     }
 
@@ -196,6 +180,10 @@ class LightningNodeService : Service() {
                 appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
                 stopForegroundService(startId) { Logger.debug("Received stop service action", context = TAG) }
                 activityManager.appTasks.forEach { it.finishAndRemoveTask() }
+                // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
+                nodeServiceFgState.setForegroundServiceRunning(false)
+                // A later start command on this instance starts the node again.
+                hasStartedNode = false
                 serviceScope.launch { lightningRepo.stop() }
             }
 
@@ -253,6 +241,10 @@ class LightningNodeService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         Logger.warn("Reached foreground service timeout for type '$fgsType'", context = TAG)
         stopForegroundService(startId)
+        // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
+        nodeServiceFgState.setForegroundServiceRunning(false)
+        // A later start command on this instance starts the node again.
+        hasStartedNode = false
         stopNodeIfBackgrounded()
         super.onTimeout(startId, fgsType)
     }

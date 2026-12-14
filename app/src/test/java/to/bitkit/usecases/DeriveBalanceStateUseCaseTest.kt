@@ -9,8 +9,14 @@ import org.junit.Test
 import org.lightningdevkit.ldknode.BalanceDetails
 import org.lightningdevkit.ldknode.BalanceSource
 import org.lightningdevkit.ldknode.ChannelDetails
+import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.OutPoint
+import org.lightningdevkit.ldknode.PaymentDetails
+import org.lightningdevkit.ldknode.PaymentDirection
+import org.lightningdevkit.ldknode.PaymentKind
+import org.lightningdevkit.ldknode.PaymentStatus
+import org.lightningdevkit.ldknode.PendingSweepBalance
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
@@ -485,6 +491,104 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     }
 
     @Test
+    fun `should keep a force close's sweep in transfer until the wallet holds its transaction`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = emptyList())
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(19_056uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should not count a force close's sweep in transfer once the wallet holds its transaction`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("SWEEP-TXID"))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should count the sweep of a close with no transfer before it is broadcast`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 18_774u)
+        givenSweeps(listOf(sweep), walletTxids = null, isTracked = false)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(18_774uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should not count a dust sweep in transfer`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
+        givenSweeps(listOf(sweep), walletTxids = emptyList())
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should read balances again after the payments so a sweep synced in between counts once`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val beforeSync = newBalanceDetails().copy(pendingBalancesFromChannelClosures = listOf(newSweep()))
+        val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(beforeSync), Result.success(afterSync))
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(118_945uL, balanceState.totalOnchainSats)
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should read balances again when a wallet sync lands between the reads`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val beforeSync = newBalanceDetails().copy(pendingBalancesFromChannelClosures = listOf(newSweep()))
+        val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
+        whenever(lightningRepo.getBalancesAsync())
+            .thenReturn(Result.success(beforeSync), Result.success(beforeSync), Result.success(afterSync))
+        val synced = lightningRepo.listPaymentsOrNull()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, synced)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(118_945uL, balanceState.totalOnchainSats)
+        assertEquals(0uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should fail when the wallet's payments change on every read`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
+        val synced = lightningRepo.listPaymentsOrNull()
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, emptyList(), synced)
+
+        val result = sut()
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
+    fun `should count a dust sweep while a new address type is staged`() = test {
+        val sweep = PendingSweepBalance.PendingBroadcast(channelId = "force-closed", amountSatoshis = 300u)
+        givenSweeps(listOf(sweep), walletTxids = emptyList())
+        whenever(lightningRepo.isChangingAddressType()).thenReturn(true)
+
+        val balanceState = sut().getOrThrow()
+
+        assertEquals(300uL, balanceState.balanceInTransferToSavings)
+    }
+
+    @Test
+    fun `should fail when the wallet's payments cannot be read for a broadcast sweep`() = test {
+        givenSweeps(listOf(newSweep()), walletTxids = null)
+
+        val result = sut()
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
     fun `should subtract lingering coop close claimable from lightning while keeping new channel balance`() = test {
         val closedChannelId = "closed-channel-id"
         val newChannelId = "new-channel-id"
@@ -687,6 +791,37 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     ).also {
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(it))
     }
+
+    private suspend fun givenSweeps(
+        sweeps: List<PendingSweepBalance>,
+        walletTxids: List<String>?,
+        isTracked: Boolean = true,
+    ) {
+        val balance = newBalanceDetails().copy(pendingBalancesFromChannelClosures = sweeps)
+        whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balance))
+        whenever(lightningRepo.getChannels()).thenReturn(emptyList())
+        val transfer = newTransferEntity(TransferType.FORCE_CLOSE, amountSats = 19_056L, channelId = "force-closed")
+        whenever(transferRepo.activeTransfers).thenReturn(flowOf(if (isTracked) listOf(transfer) else emptyList()))
+        val payments = walletTxids?.map { txid ->
+            PaymentDetails(
+                id = txid,
+                kind = PaymentKind.Onchain(txid = txid, status = ConfirmationStatus.Unconfirmed),
+                amountMsat = 18_945_000uL,
+                feePaidMsat = null,
+                direction = PaymentDirection.INBOUND,
+                status = PaymentStatus.PENDING,
+                latestUpdateTimestamp = 0uL,
+            )
+        }
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(payments)
+    }
+
+    private fun newSweep() = PendingSweepBalance.BroadcastAwaitingConfirmation(
+        channelId = "force-closed",
+        latestBroadcastHeight = 800_000u,
+        latestSpendingTxid = "sweep-txid",
+        amountSatoshis = 19_056u,
+    )
 
     private fun newChannelBalance(id: String, sats: ULong = 30000u) = LightningBalance.ClaimableOnChannelClose(
         channelId = id,

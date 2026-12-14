@@ -22,6 +22,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
@@ -58,6 +59,7 @@ class WipeWalletUseCase @Inject constructor(
     private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
+    private val watchLinkRepo: Provider<WatchLinkRepo>,
 ) {
     private val wipeMutex = Mutex()
 
@@ -103,6 +105,9 @@ class WipeWalletUseCase @Inject constructor(
         step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
         step("unregister wake device") { wakeRepo.unregister() }
+        // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
+        // because the phone's wallet went.
+        step("unpair watch") { watchLinkRepo.get().forget() }
     }
 
     private suspend fun wipeLocal(walletIndex: Int, resetWalletState: () -> Unit): Result<Unit> {
@@ -113,6 +118,7 @@ class WipeWalletUseCase @Inject constructor(
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
+        backupRepo.reset()
         if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
         step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         step("delete FCM token") { firebaseMessaging.deleteToken() }
@@ -122,6 +128,7 @@ class WipeWalletUseCase @Inject constructor(
         step("reset cache") { cacheStore.reset() }
         step("clear watch-only accounts") { watchOnlyAccountRepo.clear() }
         step("reset widgets") { widgetsStore.reset() }
+        step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }
         blocktankRepo.resetState()
         activityRepo.resetState()
         hwWalletRepo.resetState()

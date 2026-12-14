@@ -1,0 +1,19 @@
+<journey name="wear pair prompt later">
+  <description>
+    Later closes the phone's prompt to pair a watch, and the prompt does not come back for that watch, also after the
+    app restarts. Nothing opens on the watch. Settings › General › Watch still pairs it. Two emulators over the
+    debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket and its Pair prompt note: the
+    phone's link store has never offered the watch. Phone: a dev build with a wallet, not paired, the app not
+    started yet. Watch: holds a wallet or none, on the Balance page or onboarding, not paired.
+  </description>
+  <actions>
+    <action>Start the phone app (unlock it if it has a PIN)</action>
+    <action>Wait up to 15 s on Home until the phone lists "PairedWatchPrompt"</action>
+    <action>Tap Later (tag "PairedWatchPromptLater") and verify "PairedWatchPrompt" is no longer listed</action>
+    <action>Verify the watch does not list "WatchPairScreen"</action>
+    <action>Restart the phone app (`adb -s $PHONE shell am force-stop to.bitkit.dev`, then start it), unlock it if needed, and verify Home does not list "PairedWatchPrompt" within 10 s</action>
+    <action>Open Settings, tap Watch (tag "PairedWatchSettings") and verify "PairedWatchPair" is enabled, with "PairedWatchStatus" naming the watch as ready to pair</action>
+  </actions>
+</journey>

@@ -138,6 +138,27 @@ class HealthRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `backup status excludes BLOCKTANK category`() = test {
+        val now = fixedTime.toEpochMilliseconds()
+        val backupStatuses = mapOf(
+            BackupCategory.WALLET to BackupItemStatus(synced = now, required = now - 1000),
+            BackupCategory.BLOCKTANK to BackupItemStatus(
+                synced = now - 10.minutes.inWholeMilliseconds,
+                required = now - 6.minutes.inWholeMilliseconds,
+            )
+        )
+        whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.READY, state.backups)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
     fun `backup status handles missing backup status as ready`() = test {
         val backupStatuses = emptyMap<BackupCategory, BackupItemStatus>()
         whenever(cacheStore.backupStatuses).thenReturn(flowOf(backupStatuses))
@@ -536,6 +557,76 @@ class HealthRepoTest : BaseUnitTest() {
             val state = awaitItem()
             assertEquals(HealthState.PENDING, state.node)
             assertEquals(HealthState.PENDING, state.electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum stays ready while a node whose last start reached it is built again`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Starting,
+            hasChainSourceConnected = true,
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.PENDING, state.node)
+            assertEquals(HealthState.READY, state.electrum)
+            assertEquals(HealthState.PENDING, state.app)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum is pending while a node is built before any start reached it`() = test {
+        for (lifecycle in listOf(NodeLifecycleState.Initializing, NodeLifecycleState.Starting)) {
+            whenever(lightningRepo.lightningState)
+                .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = lifecycle)))
+
+            sut = createSut()
+
+            sut.healthState.test {
+                assertEquals(HealthState.PENDING, awaitItem().electrum)
+                cancelAndIgnoreRemainingEvents()
+            }
+        }
+    }
+
+    @Test
+    fun `electrum is pending while the built node connects to it`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.Starting,
+            isConnectingChainSource = true,
+            hasChainSourceConnected = true,
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.PENDING, state.node)
+            assertEquals(HealthState.PENDING, state.electrum)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `electrum is error when the node failed to start`() = test {
+        val lightningState = LightningState(
+            nodeLifecycleState = NodeLifecycleState.ErrorStarting(RuntimeException("Connection failed")),
+        )
+        whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(lightningState))
+
+        sut = createSut()
+
+        sut.healthState.test {
+            val state = awaitItem()
+            assertEquals(HealthState.ERROR, state.node)
+            assertEquals(HealthState.ERROR, state.electrum)
             cancelAndIgnoreRemainingEvents()
         }
     }

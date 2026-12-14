@@ -5,20 +5,16 @@ import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.BoxWithConstraintsScope
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import to.bitkit.R
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.TransportType
@@ -31,20 +27,17 @@ import to.bitkit.ui.theme.Colors
 /** Illustration width as a fraction of the sheet width — the 256-wide Visual in the 375-wide Figma frame. */
 internal const val HW_ILLUSTRATION_SIZE_RATIO = 256f / 375f
 
-/** Trezor illustration left bleed past the frame, as a fraction of the sheet width; keeps its screen text in view. */
-private const val HW_DEVICE_TREZOR_BLEED_RATIO = 71f / 375f
-
-/** Ledger illustration right bleed past the frame, as a fraction of the sheet width (Figma device frames). */
-private const val HW_DEVICE_LEDGER_BLEED_RATIO = 53f / 375f
-
-/** Vertical stagger between the two device illustrations, as a fraction of the sheet width. */
-private const val HW_DEVICE_STAGGER_RATIO = 12f / 375f
-
 /** The device illustration shown for a vendor across the hardware wallet flow. */
 @DrawableRes
 fun HwWalletVendor.illustrationRes(): Int = when (this) {
-    HwWalletVendor.TREZOR -> R.drawable.trezor
+    HwWalletVendor.TREZOR -> R.drawable.trezor_angled
     HwWalletVendor.BLOCKSTREAM -> R.drawable.jade
+}
+
+/** Tilt of the device illustration; Figma's Jade illustration lies at -45° on every screen. */
+fun HwWalletVendor.illustrationRotation(): Float = when (this) {
+    HwWalletVendor.TREZOR -> 0f
+    HwWalletVendor.BLOCKSTREAM -> -45f
 }
 
 @StringRes
@@ -72,20 +65,6 @@ fun HwWalletVendor.sendOpenConnectRes(): Int = when (this) {
 }
 
 @Composable
-fun HwDeviceIllustrations(modifier: Modifier = Modifier) {
-    BoxWithConstraints(modifier) {
-        val imageSize = maxWidth * HW_ILLUSTRATION_SIZE_RATIO
-        val staggerY = maxWidth * HW_DEVICE_STAGGER_RATIO
-        TrezorImage(imageSize = imageSize, staggerY = staggerY)
-        LedgerImage(
-            imageSize = imageSize,
-            staggerY = staggerY,
-            modifier = Modifier.blur(16.dp, BlurredEdgeTreatment.Unbounded)
-        )
-    }
-}
-
-@Composable
 fun HwWalletConnectionIcon(
     transportType: TransportType,
     isConnected: Boolean,
@@ -103,6 +82,7 @@ fun HwWalletConnectionIcon(
             } else {
                 R.string.hardware__connection_badge_disconnected_usb
             }
+            TransportType.QR -> R.string.hardware__connection_badge_qr
         }
     )
 
@@ -111,10 +91,12 @@ fun HwWalletConnectionIcon(
             id = when (transportType) {
                 TransportType.BLUETOOTH -> R.drawable.ic_bluetooth_connected
                 TransportType.USB -> R.drawable.ic_usb_connected
+                TransportType.QR -> R.drawable.ic_scan
             }
         ),
         contentDescription = contentDescription,
-        tint = if (isConnected) Colors.Green else Colors.Gray1,
+        // A QR wallet has no link to show; it is always ready to sign by QR codes.
+        tint = if (isConnected || transportType == TransportType.QR) Colors.Green else Colors.Gray1,
         modifier = modifier
     )
 }
@@ -124,6 +106,7 @@ internal fun BoxScope.HardwareTransferIllustration(
     modifier: Modifier = Modifier,
     @DrawableRes drawableRes: Int,
     topRatio: Float,
+    rotation: Float = 0f,
 ) {
     BoxWithConstraints(modifier = Modifier.matchParentSize()) {
         val visualSize = maxWidth * HW_ILLUSTRATION_SIZE_RATIO
@@ -137,39 +120,8 @@ internal fun BoxScope.HardwareTransferIllustration(
                 .align(Alignment.TopCenter)
                 .offset(y = topOffset)
                 .size(visualSize)
+                .rotate(rotation)
                 .then(modifier)
         )
     }
-}
-
-@Composable
-private fun BoxWithConstraintsScope.TrezorImage(
-    imageSize: Dp,
-    staggerY: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Image(
-        painter = painterResource(R.drawable.trezor),
-        contentDescription = null,
-        modifier = modifier
-            .size(imageSize)
-            .align(Alignment.CenterStart)
-            .offset(x = -maxWidth * HW_DEVICE_TREZOR_BLEED_RATIO, y = staggerY)
-    )
-}
-
-@Composable
-private fun BoxWithConstraintsScope.LedgerImage(
-    imageSize: Dp,
-    staggerY: Dp,
-    modifier: Modifier = Modifier,
-) {
-    Image(
-        painter = painterResource(R.drawable.ledger),
-        contentDescription = null,
-        modifier = modifier
-            .size(imageSize)
-            .align(Alignment.CenterEnd)
-            .offset(x = maxWidth * HW_DEVICE_LEDGER_BLEED_RATIO, y = -staggerY)
-    )
 }

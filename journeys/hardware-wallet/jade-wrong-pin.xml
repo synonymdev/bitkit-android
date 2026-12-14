@@ -16,10 +16,10 @@
       Tap "Continue" (testTag "HardwareWalletIntroContinue") and verify the "Found Device" step (testTag "HardwareWalletFoundScreen") headed "Found Jade" appears within 15 seconds
     </action>
     <action>
-      Tap "Connect" (testTag "HardwareWalletFoundConnect") and verify the hint "Enter your PIN on your Jade to unlock it." (testTag "HwFoundUnlockHint") shows
+      Tap "Connect" (testTag "HardwareWalletFoundConnect") and verify the hint "Enter your PIN on your Jade to unlock it." (testTag "HwFoundUnlockHint") shows, with a spinner beside "Cancel" in place of "Connect"
     </action>
     <action>
-      Run `./scripts/jade-emulator pin 999999` in `bitkit-docker` and verify that within 30 seconds the Found step shows "Wrong PIN. Try again on your Jade." (testTag "HwFoundError")
+      Run `./scripts/jade-emulator pin 999999` in `bitkit-docker` and verify that within 30 seconds the Found step shows "Wrong PIN. Try again on your Jade." (testTag "HwFoundError") and "Connect" is back beside "Cancel"
     </action>
     <action>
       Tap "Connect" again, run `./scripts/jade-emulator pin 012345` (it first presses Continue on the device's "Incorrect PIN!" screen), and verify the "Device Connected" step (testTag "HardwareWalletPairedScreen") headed "Paired Jade" appears within 30 seconds

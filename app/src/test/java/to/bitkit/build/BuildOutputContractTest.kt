@@ -25,7 +25,6 @@ class BuildOutputContractTest {
             ".github/workflows/e2e-staging.yml",
             ".github/workflows/release.yml",
             ".github/workflows/release-internal.yml",
-            ".agents/commands/release.md",
         )
     }
 
@@ -77,6 +76,7 @@ class BuildOutputContractTest {
     @Test
     fun `generated BuildConfig fields are declared per variant`() {
         val buildFile = repoRoot.resolve("app/build.gradle.kts").readText()
+        val sharedFile = repoRoot.resolve("gradle/bitkit-env.gradle.kts").readText()
         val fields = listOf(
             "E2E",
             "E2E_BACKEND",
@@ -93,9 +93,15 @@ class BuildOutputContractTest {
             buildFile.contains("buildConfigField("),
             "BuildConfig fields must come from androidComponents.onVariants, not the legacy DSL.",
         )
+        assertTrue(
+            Regex("""sparkBuildConfig\(variant\.flavorName\)[\s\S]*buildConfigFields\.put\(""")
+                .containsMatchIn(buildFile),
+            "The shared Spark BuildConfig fields must be put on the variant API.",
+        )
         fields.forEach { field ->
             assertTrue(
-                Regex("""buildConfigFields\.put\(\s*"$field"""").containsMatchIn(buildFile),
+                Regex("""buildConfigFields\.put\(\s*"$field"""").containsMatchIn(buildFile) ||
+                    Regex("""^\s*"$field" to \(""", RegexOption.MULTILINE).containsMatchIn(sharedFile),
                 "BuildConfig field '$field' must be preserved on the variant API.",
             )
         }
@@ -112,6 +118,15 @@ class BuildOutputContractTest {
                 "'$property' must be declared exactly once.",
             )
         }
+    }
+
+    @Test
+    fun `release command consumes the signed workflow artifact`() {
+        val command = repoRoot.resolve(".agents/commands/release.md").readText()
+
+        assertTrue(command.contains("bitkit-release-{newVersionCode}-<run-number>"))
+        assertTrue(command.contains("SHA256SUMS.txt"))
+        assertFalse(command.contains("app/build/outputs/"))
     }
 
     @Test

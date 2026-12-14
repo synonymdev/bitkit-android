@@ -1,0 +1,28 @@
+<journey name="wear send hold animations off">
+  <description>
+    With the watch's animations turned off, a tap or a short hold on the pay button still pays nothing, and a full
+    hold still pays once: the hold is timed apart from the ring, which then jumps instead of filling. Emulator and
+    physical watch.
+
+    Precondition: Restored wallet on the local ./spark stack with at least 2 000 sats, see
+    journeys/wear/README.md › Local ./spark stack, with the app open on the Balance page and the loading ring stopped.
+    README › Holding to pay has the gestures.
+  </description>
+  <actions>
+    <action>Run `adb shell settings put global animator_duration_scale 0`</action>
+    <action>Note the text of "WatchHomeBalance" as &lt;balance&gt;</action>
+    <action>Run `../bitkit-docker/spark invoice 1000` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
+    <action>Wait up to 10 s until "WatchSendHold" is listed</action>
+    <action>Tap "WatchSendHold" once</action>
+    <action>Wait 3 s</action>
+    <action>Verify the review stays: "WatchSendHold" is still listed</action>
+    <action>Hold "WatchSendHold" for 0.5 s and release, as in README › Holding to pay</action>
+    <action>Wait 3 s</action>
+    <action>Verify the review stays: "WatchSendHold" is still listed</action>
+    <action>Hold "WatchSendHold" for 2 s and release</action>
+    <action>Wait up to 30 s until "WatchSendSent" is listed</action>
+    <action>Run `adb shell settings put global animator_duration_scale 1`</action>
+    <action>Verify "WatchHomeBalance" reads &lt;balance&gt; less 1 000 sats and the fee, once Sent closes</action>
+  </actions>
+</journey>
