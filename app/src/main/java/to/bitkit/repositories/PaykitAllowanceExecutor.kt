@@ -69,6 +69,9 @@ class PaykitAllowancePayer @Inject constructor(
         eligibleIdentifiers: List<String>,
     ): Result<PrivatePaykitAllowancePayment?> = privatePaykitRepo.resolveAllowancePayment(request, eligibleIdentifiers)
 
+    /** Whether the channels or Spark can send [amountSats] now. */
+    fun canPay(amountSats: ULong): Boolean = lightningRepo.canSend(amountSats)
+
     suspend fun consumePaymentList(
         publicKey: String,
         context: PrivatePaykitPaymentContext,
@@ -822,6 +825,11 @@ class PaykitAllowanceExecutor @Inject constructor(
         }.isSuccess
         if (!proofFits) {
             Logger.info("Kept an incoming request manual: its payment proof would not fit one message", context = TAG)
+            return PaykitAllowanceAutoPayResult.MANUAL
+        }
+        // Checked before the acceptance, so a request the wallet can't fund is never accepted on the payee's side.
+        if (!payer.canPay(amountSats)) {
+            Logger.info("Kept an incoming request manual: no balance covers its amount", context = TAG)
             return PaykitAllowanceAutoPayResult.MANUAL
         }
 
