@@ -36,7 +36,8 @@ data class PubkyProfile(
     val status: String?,
 ) {
     companion object {
-        private const val TRUNCATED_PK_LENGTH = 11
+        private const val LEGACY_TRUNCATED_PK_LENGTH = 11
+        private const val PUBKY_PREFIX = "pubky"
 
         fun fromPubkyProfile(publicKey: String, sdkProfile: SdkPubkyProfile): PubkyProfile {
             return PubkyProfile(
@@ -55,7 +56,7 @@ data class PubkyProfile(
 
         fun placeholder(publicKey: String) = PubkyProfile(
             publicKey = publicKey,
-            name = publicKey.ellipsisMiddle(TRUNCATED_PK_LENGTH),
+            name = PubkyPublicKeyFormat.display(publicKey),
             bio = "",
             imageUrl = null,
             links = emptyList(),
@@ -69,21 +70,36 @@ data class PubkyProfile(
             imageUrl: String?,
         ) = PubkyProfile(
             publicKey = publicKey,
-            name = name ?: publicKey.ellipsisMiddle(TRUNCATED_PK_LENGTH),
+            name = resolveDisplayName(publicKey, name),
             bio = "",
             imageUrl = imageUrl,
             links = emptyList(),
             tags = emptyList(),
             status = null,
         )
+
+        fun resolveDisplayName(publicKey: String, name: String?): String =
+            name?.takeUnless { it.isBlank() || isLegacyPlaceholderName(publicKey, it) }
+                ?: PubkyPublicKeyFormat.display(publicKey)
+
+        private fun isLegacyPlaceholderName(publicKey: String, name: String): Boolean {
+            val prefixedKey = PubkyPublicKeyFormat.bounded(publicKey).let {
+                if (it.startsWith(PUBKY_PREFIX)) it else "$PUBKY_PREFIX$it"
+            }
+            return prefixedKey.length > LEGACY_TRUNCATED_PK_LENGTH &&
+                name == prefixedKey.ellipsisMiddle(LEGACY_TRUNCATED_PK_LENGTH)
+        }
     }
 
     val truncatedPublicKey: String
         get() = PubkyPublicKeyFormat.display(publicKey)
 
-    fun withNameFallback(fallbackName: String?): PubkyProfile {
-        return if (name.isBlank() && !fallbackName.isNullOrBlank()) copy(name = fallbackName) else this
-    }
+    fun withNameFallback(fallbackName: String? = null): PubkyProfile =
+        if (name.isBlank() || isLegacyPlaceholderName(publicKey, name)) {
+            copy(name = resolveDisplayName(publicKey, fallbackName))
+        } else {
+            this
+        }
 
     fun toProfileData() = PubkyProfileData(
         name = name,
