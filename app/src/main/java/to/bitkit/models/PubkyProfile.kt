@@ -78,7 +78,7 @@ data class PubkyProfile(
             status = null,
         )
 
-        private fun resolveDisplayName(publicKey: String, name: String?): String =
+        fun resolveDisplayName(publicKey: String, name: String?): String =
             name?.takeUnless { it.isBlank() || isLegacyPlaceholderName(publicKey, it) }
                 ?: PubkyPublicKeyFormat.display(publicKey)
 
@@ -94,8 +94,12 @@ data class PubkyProfile(
     val truncatedPublicKey: String
         get() = PubkyPublicKeyFormat.display(publicKey)
 
-    fun withNameFallback(fallbackName: String?): PubkyProfile =
-        if (name.isBlank()) copy(name = resolveDisplayName(publicKey, fallbackName)) else this
+    fun withNameFallback(fallbackName: String? = null): PubkyProfile =
+        if (name.isBlank() || isLegacyPlaceholderName(publicKey, name)) {
+            copy(name = resolveDisplayName(publicKey, fallbackName))
+        } else {
+            this
+        }
 
     fun toProfileData() = PubkyProfileData(
         name = name,

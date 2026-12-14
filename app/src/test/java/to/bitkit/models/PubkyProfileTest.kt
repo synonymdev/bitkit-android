@@ -69,4 +69,39 @@ class PubkyProfileTest {
         assertEquals("pubky…1abcd", blankProfile.withNameFallback("pubky…1abcd").name)
         assertEquals("Alice", namedProfile.withNameFallback("pubky…yw5xg").name)
     }
+
+    @Test
+    fun `withNameFallback replaces legacy placeholder profile name while preserving tags`() {
+        val publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val legacyOverride = PubkyProfile(
+            publicKey = publicKey,
+            name = "pubky…yw5xg",
+            bio = "Bio",
+            imageUrl = null,
+            links = emptyList(),
+            tags = listOf("vip"),
+            status = null,
+        )
+        val otherKeyOverride = legacyOverride.copy(name = "pubky…1abcd")
+
+        val replaced = legacyOverride.withNameFallback("pubky…yw5xg")
+
+        assertEquals("3rsd...w5xg", replaced.name)
+        assertEquals(listOf("vip"), replaced.tags)
+        assertEquals("Bio", replaced.bio)
+        assertEquals("3rsd...w5xg", legacyOverride.withNameFallback(null).name)
+        assertEquals("Bob", legacyOverride.withNameFallback("Bob").name)
+        assertEquals("pubky…1abcd", otherKeyOverride.withNameFallback("pubky…yw5xg").name)
+    }
+
+    @Test
+    fun `resolveDisplayName replaces legacy placeholder and blank values while keeping custom names`() {
+        val publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        assertEquals("3rsd...w5xg", PubkyProfile.resolveDisplayName(publicKey, "pubky…yw5xg"))
+        assertEquals("3rsd...w5xg", PubkyProfile.resolveDisplayName(publicKey, null))
+        assertEquals("3rsd...w5xg", PubkyProfile.resolveDisplayName(publicKey, "   "))
+        assertEquals("Alice", PubkyProfile.resolveDisplayName(publicKey, "Alice"))
+        assertEquals("pubky…1abcd", PubkyProfile.resolveDisplayName(publicKey, "pubky…1abcd"))
+    }
 }
