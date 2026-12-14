@@ -59,7 +59,7 @@ class BackupNavSheetViewModel @Inject constructor(
                     HealthState.ERROR -> null
                     else -> {
                         BackupCategory.entries
-                            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS }
+                            .filter { it != BackupCategory.LIGHTNING_CONNECTIONS && it.isUploaded }
                             .maxOfOrNull { category -> backupStatuses[category]?.synced ?: 0L }
                             .takeIf { it != 0L }
                     }

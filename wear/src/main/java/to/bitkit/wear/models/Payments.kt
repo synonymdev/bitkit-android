@@ -86,7 +86,10 @@ class PreparedSend internal constructor(
 
 enum class PaymentState { Completed, Pending, Failed }
 
-/** A payment of this wallet as the activity list shows it. [timestampSecs] is in epoch seconds. */
+/**
+ * A payment of this wallet as the activity list shows it. [timestampSecs] is in epoch seconds. [message] is its
+ * note, as the phone's activity shows it, or null when it has none.
+ */
 data class WatchPayment(
     val id: String,
     val isSent: Boolean,
@@ -94,6 +97,7 @@ data class WatchPayment(
     val feeSats: ULong,
     val timestampSecs: ULong,
     val state: PaymentState,
+    val message: String? = null,
 )
 
 /**

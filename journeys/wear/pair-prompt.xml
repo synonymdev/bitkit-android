@@ -1,0 +1,32 @@
+<journey name="wear pair prompt">
+  <description>
+    A phone with a wallet offers by itself to pair a connected watch that has Bitkit: a sheet on Home whose Pair
+    opens the Watch sheet on a pairing, and the phone opens the watch's Pair screen above onboarding. The watch has
+    no button of its own that starts a pairing. The code shows on both screens and the PIN is asked before the
+    wallet is sent, as for pair-receive-wallet.xml. Once closed, the prompt does not come back for that watch. Two
+    emulators over the debug socket.
+
+    Precondition: journeys/wear/README.md › Phone and watch over the debug socket and its Pair prompt note: the
+    phone's link store has never offered the watch. Phone: a dev build with a wallet and the PIN 1111 set
+    (Settings › Security › PIN Code), biometrics off, not paired, the app not started yet. Watch: Fresh app, on
+    onboarding. PHONE and WATCH are the two serials.
+
+    Timing: a pairing lasts at most 90 s from the prompt's Pair tap; read each screen once and move on.
+  </description>
+  <actions>
+    <action>Verify the watch lists "WatchOnboardingLogo" and "WatchOnboardingRestore", and no "WatchOnboardingFromPhone" or "WatchOnboardingStartOnPhone"</action>
+    <action>Start the phone app and unlock it with the PIN: tap "N1" four times</action>
+    <action>Wait up to 15 s on Home until the phone lists "PairedWatchPrompt" with "PairedWatchPromptPair" and "PairedWatchPromptLater"</action>
+    <action>Verify from a screenshot that the prompt shows a large orange watch icon centred above its title, not the 3D phone illustration</action>
+    <action>Tap Pair (tag "PairedWatchPromptPair")</action>
+    <action>Wait up to 10 s until the watch lists "WatchPairScreen": the phone opened the Pair screen above onboarding</action>
+    <action>Wait up to 15 s until the phone lists "PairedWatchCode" and note its six digits</action>
+    <action>Verify the watch lists "WatchPairCode" with the same six digits, and the phone "PairedWatchSendsWallet"</action>
+    <action>On the watch, tap Match (tag "WatchPairConfirm")</action>
+    <action>On the phone, tap Pair (tag "PairedWatchCodeConfirm") and verify the PIN pad is listed (tag "N1")</action>
+    <action>Enter the PIN: tap "N1" four times</action>
+    <action>Wait up to 20 s until the phone lists "PairedWatchPairDone", and up to 15 s until the watch lists "WatchHomePager"</action>
+    <action>On the phone, tap OK (tag "PairedWatchPairClose"), close the sheet with the system Back, unpair the watch as in pair-unpair-from-phone.xml, and return to Home</action>
+    <action>Restart the phone app (`adb -s $PHONE shell am force-stop to.bitkit.dev`, then start it), unlock it, and verify Home does not list "PairedWatchPrompt" within 10 s: a watch once paired is not offered again</action>
+  </actions>
+</journey>

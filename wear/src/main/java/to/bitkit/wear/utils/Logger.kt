@@ -2,7 +2,9 @@ package to.bitkit.wear.utils
 
 import android.util.Log
 import java.io.File
+import java.time.Instant
 import java.time.LocalDateTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -62,8 +64,8 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private val directory by lazyDirectory
-    private val fileName = "bitkit_${LocalDateTime.now().format(FILE_TIME)}.log"
-    private val file by lazy { File(directory, fileName) }
+    private val start = Instant.now()
+    private val file by lazy { File(directory, "bitkit_${localTime(start).format(FILE_TIME)}.log") }
 
     init {
         executor.execute {
@@ -76,7 +78,9 @@ private class LogFileSaver(lazyDirectory: Lazy<File>) {
     }
 
     fun save(level: String, line: String) {
-        val text = "${LocalDateTime.now().format(LINE_TIME)} $level $line\n"
-        executor.execute { runCatching { file.appendText(text) } }
+        val at = Instant.now()
+        executor.execute { runCatching { file.appendText("${localTime(at).format(LINE_TIME)} $level $line\n") } }
     }
+
+    private fun localTime(instant: Instant): LocalDateTime = LocalDateTime.ofInstant(instant, ZoneId.systemDefault())
 }

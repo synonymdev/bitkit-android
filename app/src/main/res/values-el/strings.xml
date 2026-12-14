@@ -874,11 +874,7 @@
     <string name="settings__support__title_unsuccess">Αποτυχία αποστολής</string>
     <string name="settings__support__copyright">Το Bitkit δημιουργήθηκε από τη Synonym Software, S.A. DE C.V. ©2025. Με επιφύλαξη παντός δικαιώματος.</string>
     <string name="settings__support_title">Υποστήριξη</string>
-    <string name="settings__watch__erase">Αποσύζευξη και διαγραφή ρολογιού</string>
-    <string name="settings__watch__erase_confirm">Διαγραφή</string>
     <string name="settings__watch__erase_pending">Αναμονή για τη διαγραφή του πορτοφολιού από το ρολόι. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά το διατηρεί.</string>
-    <string name="settings__watch__erase_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο και θα διαγράψει το πορτοφόλι του την επόμενη φορά που θα συνδεθεί. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά διατηρεί το πορτοφόλι, γι\' αυτό μετάφερε τα χρήματά σου σε νέο πορτοφόλι αν το ρολόι χαθεί.</string>
-    <string name="settings__watch__erase_title">Διαγραφή ρολογιού;</string>
     <string name="settings__watch__error_cancelled">Η σύζευξη ακυρώθηκε.</string>
     <string name="settings__watch__error_cancelled_watch">Η σύζευξη ακυρώθηκε στο ρολόι.</string>
     <string name="settings__watch__error_different_wallet">Το ρολόι περιέχει διαφορετικό πορτοφόλι.</string>
@@ -893,6 +889,11 @@
     <string name="settings__watch__error_unverified">Το ασφαλές υλικό αυτού του ρολογιού δεν μπόρεσε να επαληθευτεί, οπότε το πορτοφόλι σου δεν στάλθηκε.</string>
     <string name="settings__watch__error_update">Ενημέρωσε το Bitkit στο τηλέφωνο και στο ρολόι σου.</string>
     <string name="settings__watch__full_wallet">Αυτό το ρολόι περιέχει ολόκληρο το πορτοφόλι σου και μπορεί να ξοδέψει από αυτό.</string>
+    <string name="settings__watch__install_button">Εγκατάσταση</string>
+    <string name="settings__watch__install_on_watch">Εγκατάσταση στο ρολόι</string>
+    <string name="settings__watch__install_opened">Συνεχίστε στο ρολόι σας.</string>
+    <string name="settings__watch__install_text">Το {name} δεν έχει ακόμη Bitkit. Εγκαταστήστε το για να πληρώνετε από τον καρπό σας.</string>
+    <string name="settings__watch__install_title">Το Bitkit στο ρολόι σας</string>
     <string name="settings__watch__key_strongbox">Τα κλειδιά του ρολογιού επαληθεύτηκαν στο StrongBox.</string>
     <string name="settings__watch__key_tee">Τα κλειδιά του ρολογιού επαληθεύτηκαν σε ασφαλές υλικό.</string>
     <string name="settings__watch__key_unverified">Το ασφαλές υλικό του ρολογιού δεν επαληθεύτηκε.</string>
@@ -906,6 +907,8 @@
     <string name="settings__watch__pair_confirm">Σύζευξη</string>
     <string name="settings__watch__pair_connecting">Άνοιξε το Bitkit στο ρολόι σου.</string>
     <string name="settings__watch__pair_done">Το ρολόι σου έχει συζευχθεί.</string>
+    <string name="settings__watch__pair_prompt_text">Το Bitkit είναι στο ρολόι σας. Κάντε σύζευξη με αυτό το τηλέφωνο για να χρησιμοποιείτε εκεί το πορτοφόλι σας και να συγχρονίζονται οι ρυθμίσεις του.</string>
+    <string name="settings__watch__pair_prompt_title">Σύζευξη του ρολογιού σας</string>
     <string name="settings__watch__pair_sending">Αποστολή του πορτοφολιού σου στο ρολόι…</string>
     <string name="settings__watch__pair_sends_wallet">Αυτό το ρολόι δεν έχει πορτοφόλι. Η σύζευξη του στέλνει τη φράση ανάκτησής σου, οπότε θα περιέχει ολόκληρο το πορτοφόλι σου.</string>
     <string name="settings__watch__pair_title">Σύζευξη ρολογιού</string>
@@ -915,8 +918,7 @@
     <string name="settings__watch__settings_synced">Οι ρυθμίσεις του ρολογιού είναι ενημερωμένες.</string>
     <string name="settings__watch__stop_waiting">Διακοπή αναμονής</string>
     <string name="settings__watch__unpair">Αποσύζευξη</string>
-    <string name="settings__watch__unpair_pending">Αναμονή για την αποσύζευξη του ρολογιού.</string>
-    <string name="settings__watch__unpair_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο. Το πορτοφόλι παραμένει στο ρολόι.</string>
+    <string name="settings__watch__unpair_text">Το ρολόι θα ξεχάσει αυτό το τηλέφωνο και θα διαγράψει το πορτοφόλι του την επόμενη φορά που θα συνδεθεί. Ένα ρολόι που δεν συνδεθεί ποτέ ξανά διατηρεί το πορτοφόλι, γι\' αυτό μετάφερε τα χρήματά σου σε νέο πορτοφόλι αν το ρολόι χαθεί.</string>
     <string name="settings__watch__unpair_title">Αποσύζευξη ρολογιού;</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>
@@ -1435,6 +1437,7 @@
     <string name="hardware__paired_label">Ετικέτα κεφαλαίων</string>
     <string name="hardware__paired_text">Το Bitkit βρήκε κεφάλαια στη συσκευή σου και τα πρόσθεσε στο υπόλοιπό σου.</string>
     <string name="hardware__paired_text_empty">Η συσκευή σου έχει συζευχθεί. Τα κεφάλαια που λαμβάνεις σε αυτήν θα εμφανίζονται στο υπόλοιπό σου.</string>
+    <string name="hardware__paired_text_loading">Το Bitkit ελέγχει αν υπάρχουν κεφάλαια σε αυτό το πορτοφόλι.</string>
     <string name="hardware__paired_title">Η συσκευή συνδέθηκε</string>
     <string name="hardware__pairing_text">Εισήγαγε τον 6ψήφιο κωδικό που εμφανίζεται στη συσκευή υλικού σου.</string>
     <string name="hardware__pairing_title">Σύζευξη συσκευής</string>
@@ -1447,6 +1450,7 @@
     <string name="hardware__passphrase_paired_header_empty">Συζεύχθηκε &lt;accent&gt;πορτοφόλι κωδικής φράσης&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">Το Bitkit βρήκε κεφάλαια πίσω από μια κωδική φράση και τα πρόσθεσε στο υπόλοιπο του πορτοφολιού σου.</string>
     <string name="hardware__passphrase_paired_text_empty">Δεν βρέθηκαν ακόμη κεφάλαια πίσω από αυτήν την κωδική φράση. Τα κεφάλαια που λαμβάνεις σε αυτήν θα εμφανίζονται στο υπόλοιπο του πορτοφολιού σου.</string>
+    <string name="hardware__passphrase_paired_text_loading">Το Bitkit ελέγχει αν υπάρχουν κεφάλαια πίσω από αυτή την κωδική φράση.</string>
     <string name="hardware__passphrase_sign_text">Εισήγαγε την κωδική φράση αυτού του πορτοφολιού, ώστε η συσκευή υλικού σου να υπογράψει τη συναλλαγή.</string>
     <string name="hardware__passphrase_text">Αν έχεις κεφάλαια που προστατεύονται από κωδική φράση, εισήγαγέ την παρακάτω για να προστεθούν κι αυτά στο υπόλοιπο του πορτοφολιού σου.</string>
     <string name="hardware__passphrase_verify_address_text">Εισήγαγε την κωδική φράση αυτού του πορτοφολιού, ώστε η συσκευή υλικού σου να εμφανίσει τη διεύθυνση λήψης για επαλήθευση.</string>

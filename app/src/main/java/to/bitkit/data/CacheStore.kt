@@ -19,6 +19,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PendingSparkWithdrawal
+import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.utils.Logger
@@ -180,7 +181,7 @@ class CacheStore internal constructor(
     /**
      * Remembers the Spark invoice with [paymentHash] as one this wallet created, until [expiresAt] in epoch seconds,
      * so the wallet refuses to pay it. Invoices expired at [now] are dropped, as nobody can pay them. A paired
-     * device's invoices are added the same way.
+     * watch's invoices are not kept here but in [WatchLinkStore], so they never push the phone's own out.
      */
     suspend fun addSparkOwnInvoice(paymentHash: String, expiresAt: Long, now: Long) {
         var dropped = 0
@@ -453,6 +454,13 @@ data class AppCacheData(
     val sparkExitFundingRecoveryPending: Set<String> = emptySet(),
     /** A Spark withdrawal to a Paykit contact that started, kept until Spark's payment list settles it. */
     val pendingSparkWithdrawal: PendingSparkWithdrawal? = null,
+    /** A payment from Spending to a USDT address that started, kept until Spark lists it. */
+    val pendingUsdtSpendingSend: PendingUsdtSpendingSend? = null,
+    /**
+     * USDT sends from Spending found sent after the user was told the outcome was unknown, as the transfer id of the
+     * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
+     */
+    val heldUsdtSends: Map<String, String> = emptyMap(),
     /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */
@@ -519,6 +527,27 @@ data class AppCacheData(
     fun isActivityDeleted(activityId: String, walletId: String): Boolean =
         scopedActivityId(walletId, activityId) in deletedActivities ||
             walletId == WalletScope.default && activityId in deletedActivities
+
+    /**
+     * The cache without what only means something on this phone, which the backup leaves out and whose changes
+     * schedule no upload: rates, balances, the receive invoice and its sheet, backup statuses, restore markers and the
+     * deposits this install sent. The receive address stays, since a restore keeps it out of reuse, and so does the
+     * Spark withdrawal in flight, which a restored install needs to record and settle it.
+     */
+    fun withoutDeviceOnlyFields() = copy(
+        cachedRates = listOf(),
+        bolt11 = "",
+        bolt11PaymentHash = "",
+        bip21 = "",
+        balance = null,
+        usdtDisplayBalance = null,
+        backupStatuses = mapOf(),
+        backgroundReceive = null,
+        sparkSentDeposits = mapOf(),
+        sparkHistoryUnseededSince = null,
+        ldkHistoryUnseededSince = null,
+        sparkRestoredAt = null,
+    )
 
     fun resetBip21() = copy(bip21 = "", bolt11 = "", bolt11PaymentHash = "", onchainAddress = "")
 

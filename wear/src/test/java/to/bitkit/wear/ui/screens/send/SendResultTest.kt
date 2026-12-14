@@ -1,15 +1,20 @@
 package to.bitkit.wear.ui.screens.send
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import org.junit.Rule
@@ -17,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import to.bitkit.wear.ui.components.RecordingHapticFeedback
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import kotlin.test.assertEquals
@@ -27,10 +33,18 @@ import kotlin.test.assertEquals
 class SendResultTest {
     private companion object {
         val AMOUNT = DisplayAmount(symbol = "₿", text = "1 000")
+
+        /** A few frames, enough for a change of state to show, well within the confetti's 2 s. */
+        const val FRAMES_MS = 100L
     }
 
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
+
+    private fun advanceFrames() {
+        Snapshot.sendApplyNotifications()
+        composeRule.mainClock.advanceTimeBy(FRAMES_MS)
+    }
 
     @Test
     fun `a pending result shows its amount`() {
@@ -75,6 +89,88 @@ class SendResultTest {
     }
 
     @Test
+    fun `a sent result pops its check in under confetti that falls once and is gone within 2 s`() {
+        composeRule.mainClock.autoAdvance = false
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = false)
+        composeRule.mainClock.advanceTimeByFrame()
+
+        composeRule.onNodeWithTag("WatchSendSent").assertIsDisplayed()
+        composeRule.onNodeWithTag("WatchConfetti").assertExists()
+
+        composeRule.mainClock.advanceTimeBy(2_100)
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+        composeRule.onNodeWithTag("WatchSendSent").assertIsDisplayed()
+    }
+
+    @Test
+    fun `a sent result celebrates once, and waking from ambient mode does not play it again`() {
+        composeRule.mainClock.autoAdvance = false
+        var isAmbient by mutableStateOf(false)
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = { isAmbient })
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchConfetti").assertExists()
+
+        isAmbient = true
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendHidden").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+
+        isAmbient = false
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a payment sent while in ambient mode has no confetti on waking`() {
+        composeRule.mainClock.autoAdvance = false
+        var isAmbient by mutableStateOf(true)
+        setResult(SendStep.Done(SendResult.Sent, AMOUNT), isAmbient = { isAmbient })
+        advanceFrames()
+
+        isAmbient = false
+        advanceFrames()
+        composeRule.onNodeWithTag("WatchSendSent").assertExists()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `a sent result plays its haptic once, and not again when the screen is made again`() {
+        val haptic = RecordingHapticFeedback()
+        val restoration = StateRestorationTester(composeRule)
+        restoration.setContent {
+            WearPreview {
+                CompositionLocalProvider(LocalHapticFeedback provides haptic) {
+                    Content(
+                        uiState = SendUiState(step = SendStep.Done(SendResult.Sent, AMOUNT)),
+                        isAmbient = false,
+                        onAmountChange = {},
+                        onAmountConfirm = {},
+                        onHoldComplete = {},
+                        onCloseClick = {},
+                    )
+                }
+            }
+        }
+        composeRule.waitForIdle()
+        assertEquals(listOf(HapticFeedbackType.Confirm), haptic.played)
+
+        restoration.emulateSavedInstanceStateRestore()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(HapticFeedbackType.Confirm), haptic.played)
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
+    fun `only a sent result has confetti`() {
+        setResult(SendStep.Done(SendResult.Pending, AMOUNT), isAmbient = false)
+
+        composeRule.onNodeWithTag("WatchSendPending").assertIsDisplayed()
+        composeRule.onNodeWithTag("WatchConfetti").assertDoesNotExist()
+    }
+
+    @Test
     fun `a pending result that turns sent or failed changes the one live line, which a screen reader is told of`() {
         val isLive = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
         var step by mutableStateOf<SendStep>(SendStep.Done(SendResult.Pending, AMOUNT))
@@ -116,12 +212,14 @@ class SendResultTest {
         composeRule.onNodeWithTag("WatchSendWaiting").assertDoesNotExist()
     }
 
-    private fun setResult(step: SendStep, isAmbient: Boolean) {
+    private fun setResult(step: SendStep, isAmbient: Boolean) = setResult(step, isAmbient = { isAmbient })
+
+    private fun setResult(step: SendStep, isAmbient: () -> Boolean) {
         composeRule.setContent {
             WearPreview {
                 Content(
                     uiState = SendUiState(step = step),
-                    isAmbient = isAmbient,
+                    isAmbient = isAmbient(),
                     onAmountChange = {},
                     onAmountConfirm = {},
                     onHoldComplete = {},

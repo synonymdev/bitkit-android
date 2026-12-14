@@ -17,7 +17,6 @@ import to.bitkit.ext.createChannelDetails
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.AppHealthState
-import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
@@ -36,7 +35,6 @@ class LightningConnectionsViewModelTest : BaseUnitTest() {
 
     private val context = mock<Context>()
     private val lightningRepo = mock<LightningRepo>()
-    private val blocktankRepo = mock<BlocktankRepo>()
     private val logsRepo = mock<LogsRepo>()
     private val activityRepo = mock<ActivityRepo>()
     private val sparkRepo = mock<SparkRepo>()
@@ -80,7 +78,6 @@ class LightningConnectionsViewModelTest : BaseUnitTest() {
         context = context,
         bgDispatcher = testDispatcher,
         lightningRepo = lightningRepo,
-        blocktankRepo = blocktankRepo,
         logsRepo = logsRepo,
         activityRepo = activityRepo,
         sparkRepo = sparkRepo,

@@ -1,0 +1,4 @@
+{
+  "name": "spark-exit",
+  "description": "Inspect a Spark emergency exit on a device: its record, step states, broadcast results, background work and logs."
+}

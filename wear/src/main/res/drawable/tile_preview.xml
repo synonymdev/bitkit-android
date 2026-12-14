@@ -12,7 +12,7 @@
         android:fillColor="#FFFFFFFF"
         android:pathData="M56,82h80a7,7 0,0 1,0 14h-80a7,7 0,0 1,0 -14z" />
     <path
-        android:fillColor="#FFFF4400"
+        android:fillColor="#FFB95CE8"
         android:pathData="M66,150h60a16,16 0,0 1,16 16a46,22 0,0 1,-46 22a46,22 0,0 1,-46 -22a16,16 0,0 1,16 -16z" />
     <group
         android:translateX="86"

@@ -1,5 +1,8 @@
 package to.bitkit.wearlink
 
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+
 /**
  * How bytes travel between the phone and the watch. The link treats it as an untrusted carrier: everything it
  * carries after the first handshake messages is authenticated by the link itself.
@@ -12,6 +15,9 @@ package to.bitkit.wearlink
 interface LinkTransport {
     /** The devices connected to this one. */
     suspend fun nodes(): List<LinkNode>
+
+    /** Emits whenever the devices connected to this one, or which of them have Bitkit, may have changed. */
+    val nodeChanges: Flow<Unit> get() = emptyFlow()
 
     /** Sends [payload] once; fails with [LinkError.Unreachable] when [nodeId] cannot be reached now. */
     suspend fun send(nodeId: String, path: String, payload: ByteArray)
@@ -75,6 +81,9 @@ object LinkPaths {
     const val CONTROL = "p2w/control"
     const val SETTINGS = "p2w/settings"
     const val STATUS = "w2p/status"
+
+    /** The name of the guard document of [kind] (see [LinkGuards]) that [writer] writes. */
+    fun guard(writer: LinkRole, kind: String): String = (if (writer == LinkRole.Phone) "p2w" else "w2p") + "/$kind"
 
     fun isPairing(path: String): Boolean = path.startsWith("$PAIR/")
 

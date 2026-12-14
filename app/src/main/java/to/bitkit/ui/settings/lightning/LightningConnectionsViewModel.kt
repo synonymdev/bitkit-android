@@ -37,7 +37,6 @@ import to.bitkit.models.HealthState
 import to.bitkit.models.Toast
 import to.bitkit.models.safe
 import to.bitkit.repositories.ActivityRepo
-import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HealthRepo
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
@@ -59,7 +58,6 @@ class LightningConnectionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val lightningRepo: LightningRepo,
-    private val blocktankRepo: BlocktankRepo,
     private val logsRepo: LogsRepo,
     private val activityRepo: ActivityRepo,
     private val sparkRepo: SparkRepo,
@@ -173,7 +171,6 @@ class LightningConnectionsViewModel @Inject constructor(
     suspend fun refreshObservedState() {
         sparkRepo.refreshState()
         lightningRepo.sync()
-        blocktankRepo.refreshOrders()
         loadClosedChannels()
     }
 

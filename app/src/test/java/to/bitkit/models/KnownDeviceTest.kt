@@ -109,4 +109,181 @@ class KnownDeviceTest {
         walletId = walletId,
         vendor = vendor,
     )
+
+    @Test
+    fun `a qr export sharing a key with a paired jade joins its wallet`() {
+        val paired = jade(
+            id = "jade:serial:aabbcc",
+            transportType = TransportType.USB,
+            xpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr"),
+            walletId = "jade:abc",
+        )
+
+        val walletId = listOf(paired).findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+        )
+
+        assertEquals("jade:abc", walletId)
+    }
+
+    @Test
+    fun `a qr export of another seed gets its own wallet`() {
+        val paired = jade(id = "jade:serial:aabbcc", transportType = TransportType.USB, walletId = "jade:abc")
+
+        val walletId = listOf(paired).findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpubOther"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+        )
+
+        assertTrue(walletId != "jade:abc")
+    }
+
+    @Test
+    fun `a jade derives one wallet id from its native segwit account however it was added`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+
+        val wired = emptyList<KnownDevice>().findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr"),
+            fallback = "jade:serial:aabbcc",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            derive = derive,
+        )
+        val qr = emptyList<KnownDevice>().findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            derive = derive,
+        )
+
+        assertEquals("jade:zpub", wired)
+        assertEquals(wired, qr)
+    }
+
+    @Test
+    fun `a jade re-added takes the id its kept name and tags were saved under`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+
+        val walletId = emptyList<KnownDevice>().findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr"),
+            fallback = "jade:serial:aabbcc",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            keptWalletIds = setOf("jade:xpubTr+zpub"),
+            derive = derive,
+        )
+
+        assertEquals("jade:xpubTr+zpub", walletId)
+    }
+
+    @Test
+    fun `a wired connect after a qr add finds data kept under the older all-accounts id`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val wiredXpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr")
+        val kept = setOf("jade:xpubTr+zpub")
+        val qrAdded = listOf(jade(id = "jade:qr:e3ebcc79", transportType = TransportType.QR, walletId = "jade:zpub"))
+
+        val walletId = qrAdded.findHardwareWalletId(
+            xpubs = wiredXpubs,
+            fallback = "jade:serial:aabbcc",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            keptWalletIds = kept,
+            derive = derive,
+        )
+        val legacy = legacyJadeWalletIds(wiredXpubs, walletId = walletId, keptWalletIds = kept, derive = derive)
+        val noneKept = legacyJadeWalletIds(wiredXpubs, walletId = walletId, keptWalletIds = emptySet(), derive = derive)
+
+        assertEquals("jade:zpub", walletId)
+        assertEquals(listOf("jade:xpubTr+zpub"), legacy)
+        assertTrue(noneKept.isEmpty())
+    }
+
+    @Test
+    fun `a jade paired before taproot finds data kept under both of its older ids`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val wiredXpubs = mapOf("nativeSegwit" to "zpub", "nestedSegwit" to "ypub", "taproot" to "xpubTr")
+
+        val legacy = legacyJadeWalletIds(
+            wiredXpubs,
+            walletId = "jade:zpub",
+            keptWalletIds = setOf("jade:xpubTr+ypub+zpub", "jade:ypub+zpub"),
+            derive = derive,
+        )
+
+        assertEquals(listOf("jade:xpubTr+ypub+zpub", "jade:ypub+zpub"), legacy)
+    }
+
+    @Test
+    fun `a removed jade's kept data is found again by a qr re-add`() {
+        val derive = { xpubs: Map<String, String> -> "jade:" + xpubs.values.sorted().joinToString("+") }
+        val paired = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr")
+        val keptUnder = jadeFundingWalletId(paired, HwWalletVendor.BLOCKSTREAM, derive)
+
+        val walletId = emptyList<KnownDevice>().findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpub"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            keptWalletIds = setOfNotNull(keptUnder),
+            derive = derive,
+        )
+
+        assertEquals("jade:zpub", keptUnder)
+        assertEquals(keptUnder, walletId)
+    }
+
+    @Test
+    fun `only a jade keeps its data under its native segwit account`() {
+        val xpubs = mapOf("nativeSegwit" to "zpub")
+
+        assertNull(jadeFundingWalletId(xpubs, HwWalletVendor.TREZOR) { "trezor:x" })
+    }
+
+    @Test
+    fun `a qr export sharing only a secondary key with a paired jade gets its own wallet`() {
+        val paired = jade(
+            id = "jade:serial:aabbcc",
+            transportType = TransportType.USB,
+            xpubs = mapOf("nativeSegwit" to "zpub", "taproot" to "xpubTr"),
+            walletId = "jade:abc",
+        )
+
+        val walletId = listOf(paired).findHardwareWalletId(
+            xpubs = mapOf("nativeSegwit" to "zpubOther", "taproot" to "xpubTr"),
+            fallback = "jade:qr:e3ebcc79",
+            vendor = HwWalletVendor.BLOCKSTREAM,
+            derive = { "jade:other" },
+        )
+
+        assertEquals("jade:other", walletId)
+    }
+
+    @Test
+    fun `a qr entry round trips its transport and fingerprint`() {
+        val device = jade(id = "jade:qr:e3ebcc79", transportType = TransportType.QR, walletId = "jade:abc")
+            .copy(masterFingerprint = "e3ebcc79")
+
+        val decoded = json.decodeFromString<KnownDevice>(json.encodeToString(device))
+
+        assertEquals(TransportType.QR, decoded.transportType)
+        assertEquals("e3ebcc79", decoded.masterFingerprint)
+    }
+
+    private fun jade(
+        id: String,
+        transportType: TransportType,
+        walletId: String,
+        xpubs: Map<String, String> = mapOf("nativeSegwit" to "zpub"),
+    ) = KnownDevice(
+        id = id,
+        name = null,
+        path = id,
+        transportType = transportType,
+        label = null,
+        model = null,
+        lastConnectedAt = 0L,
+        xpubs = xpubs,
+        walletId = walletId,
+        vendor = HwWalletVendor.BLOCKSTREAM,
+    )
 }

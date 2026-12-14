@@ -24,7 +24,11 @@ import javax.inject.Singleton
 class WatchLinkStore @Inject constructor(
     private val dataStore: DataStore<Preferences>,
 ) : LinkRecordStore {
-    private val recordKey = stringPreferencesKey("phone_link")
+    companion object {
+        /** The settings key of the pairing record; what the phone said for the guards is read only while it is set. */
+        val RECORD_KEY = stringPreferencesKey("phone_link")
+    }
+
     private val installIdKey = stringPreferencesKey("link_install_id")
 
     override val record: Flow<LinkRecord?> = dataStore.data.map { it.record() }.distinctUntilChanged()
@@ -34,7 +38,7 @@ class WatchLinkStore @Inject constructor(
     override suspend fun update(transform: (LinkRecord?) -> LinkRecord?): LinkRecord? =
         dataStore.edit { prefs ->
             val updated = transform(prefs.record())
-            if (updated == null) prefs.remove(recordKey) else prefs[recordKey] = updated.encode()
+            if (updated == null) prefs.remove(RECORD_KEY) else prefs[RECORD_KEY] = updated.encode()
         }.record()
 
     /** This install's id for pairings, made at first use. */
@@ -45,5 +49,5 @@ class WatchLinkStore @Inject constructor(
         }
     }[installIdKey].orEmpty().hexToByteArray()
 
-    private fun Preferences.record(): LinkRecord? = this[recordKey]?.let(LinkRecord::decode)
+    private fun Preferences.record(): LinkRecord? = this[RECORD_KEY]?.let(LinkRecord::decode)
 }

@@ -93,7 +93,7 @@ private fun Content(
         modifier = modifier.testTag("WatchPairScreen")
     ) {
         when (step) {
-            PairStep.Waiting -> Message(R.drawable.ic_phone, R.string.pair__waiting, "WatchPairWaiting")
+            PairStep.Waiting -> Message(R.drawable.ic_phone, R.string.pair__connecting, "WatchPairWaiting")
             PairStep.Working -> Message(R.drawable.ic_phone, null, "WatchPairWorking")
             is PairStep.Done -> Message(R.drawable.ic_check, R.string.pair__done, "WatchPairDone")
             is PairStep.Failed -> if (step.failure != PairFailure.Dismissed) {

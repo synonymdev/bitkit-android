@@ -26,6 +26,7 @@ import org.lightningdevkit.ldknode.AddressInfo
 import org.lightningdevkit.ldknode.AddressType
 import org.lightningdevkit.ldknode.AnchorChannelsConfig
 import org.lightningdevkit.ldknode.BalanceSource
+import org.lightningdevkit.ldknode.Builder
 import org.lightningdevkit.ldknode.Config
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.Event
@@ -79,6 +80,7 @@ import to.bitkit.models.WATCH_ONLY_ACCOUNT_HIGHEST_PRE_REVEALED_ADDRESS_INDEX
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedSender
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendAttemptStore
@@ -138,10 +140,35 @@ class LightningServiceTest : BaseUnitTest() {
     private lateinit var sut: LightningService
     private var isAppInBackground = false
     private var exitCount = 0
+    private var stopWorkCancelCount = 0
 
     @Before
     fun setUp() {
         sut = createService()
+    }
+
+    @Test
+    fun `the node and its VSS store id get the same secrets from one keychain read`() {
+        val builder = mock<Builder>()
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("mnemonic", "other mnemonic")
+        whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn("passphrase", "other passphrase")
+        whenever(vssStoreIdProvider.getVssStoreId(0, "mnemonic", "passphrase")).thenReturn("store-id")
+
+        val storeId = sut.applyWalletSecrets(builder, walletIndex = 0)
+
+        assertEquals("store-id", storeId)
+        verify(builder).setEntropyBip39Mnemonic("mnemonic", "passphrase")
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_MNEMONIC.name)
+        verify(keychain, times(1)).loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+    }
+
+    @Test
+    fun `the node build fails before deriving a store id when the mnemonic is missing`() {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(null)
+
+        assertFailsWith<ServiceError.MnemonicNotFound> { sut.applyWalletSecrets(mock(), walletIndex = 0) }
+
+        verify(vssStoreIdProvider, never()).getVssStoreId(any(), any(), anyOrNull())
     }
 
     private fun createService(
@@ -161,6 +188,7 @@ class LightningServiceTest : BaseUnitTest() {
             onchainFeeRateFactory = { sendFeeRate },
             isAppInBackground = isAppInBackground,
             exitProcess = { exitCount++ },
+            cancelNodeStopWork = { stopWorkCancelCount++ },
         ).also { it.node = node }
 
     @OptIn(ExperimentalCoroutinesApi::class)
@@ -677,6 +705,7 @@ class LightningServiceTest : BaseUnitTest() {
         verify(node).stop()
         verify(node, never()).destroy()
         assertEquals(1, exitCount)
+        assertEquals(1, stopWorkCancelCount)
         assertNull(sut.node)
     }
 
@@ -974,6 +1003,7 @@ class LightningServiceTest : BaseUnitTest() {
             watchOnlyAccountStore,
             loggerLdk,
             watchOnlyAccountLifecycleCoordinator,
+            mock<NodeStopWork>(),
         )
         gated.node = node
         val destroyGate = CountDownLatch(1)
@@ -1177,25 +1207,6 @@ class LightningServiceTest : BaseUnitTest() {
         val idle = idlePeerIds(listOf(peer("idle")), emptyList(), emptyList(), sweeps)
 
         assertTrue(idle.isEmpty())
-    }
-
-    @Test
-    fun `a channel peer listed at another address has moved`() {
-        val channel = createChannelDetails().copy(counterpartyNodeId = "moved")
-        val listed = peer("moved").copy(address = "10.0.0.2:9735")
-
-        val moved = movedPeers(listOf(peer("moved")), listOf(channel), listOf(listed))
-
-        assertEquals(listOf(listed), moved)
-    }
-
-    @Test
-    fun `peers without a channel, unlisted or at the listed address have not moved`() {
-        val channels = listOf("same", "unlisted").map { createChannelDetails().copy(counterpartyNodeId = it) }
-        val peers = listOf(peer("same"), peer("unlisted"), peer("noChannel"))
-        val lspPeers = listOf(peer("same"), peer("noChannel").copy(address = "10.0.0.2:9735"))
-
-        assertTrue(movedPeers(peers, channels, lspPeers).isEmpty())
     }
 
     private fun peer(nodeId: String, isPersisted: Boolean = true) =

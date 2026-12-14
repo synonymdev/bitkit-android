@@ -2357,7 +2357,7 @@ class PaykitSdkPaymentAdapter : SdkPaymentAdapter {
 
     override fun selectPublicPaymentEndpointIds(request: PublicPaymentEndpointSelectionRequest): List<String> {
         val parsed = request.candidates.mapNotNull { candidate ->
-            PublicPaykitRepo.parseEndpoint(
+            PublicPaykitRepo.parseContactEndpoint(
                 methodId = candidate.identifier,
                 endpointData = candidate.payload.exportText(),
             )?.let { candidate.candidateId to it }
@@ -2372,7 +2372,7 @@ class PaykitSdkPaymentAdapter : SdkPaymentAdapter {
 
     override fun selectPrivatePaymentEndpointIds(request: PrivatePaymentEndpointSelectionRequest): List<String> {
         val parsed = request.candidates.mapNotNull { candidate ->
-            PublicPaykitRepo.parseEndpoint(
+            PublicPaykitRepo.parseContactEndpoint(
                 methodId = candidate.identifier,
                 endpointData = candidate.payload.exportText(),
             )?.let { candidate.candidateId to it }

@@ -100,6 +100,7 @@ internal fun KnownDeviceCard(
                 when (device.transportType) {
                     TransportType.BLUETOOTH -> R.drawable.ic_broadcast
                     TransportType.USB -> R.drawable.ic_git_branch
+                    TransportType.QR -> R.drawable.ic_scan
                 }
             ),
             contentDescription = null,
@@ -122,6 +123,7 @@ internal fun KnownDeviceCard(
                     text = when (device.transportType) {
                         TransportType.BLUETOOTH -> "Bluetooth"
                         TransportType.USB -> "USB"
+                        TransportType.QR -> "QR"
                     },
                     color = Colors.White50,
                 )

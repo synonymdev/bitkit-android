@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.RemoveCircleOutline
-import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -31,7 +29,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
-import com.synonym.bitkitcore.ILspNode
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import org.lightningdevkit.ldknode.BalanceDetails
@@ -51,8 +48,6 @@ import to.bitkit.ext.formatToString
 import to.bitkit.ext.of
 import to.bitkit.ext.uri
 import to.bitkit.models.NodeLifecycleState
-import to.bitkit.models.NodePeer
-import to.bitkit.models.alias
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.models.msatFloorOf
 import to.bitkit.repositories.LightningState
@@ -111,7 +106,7 @@ private fun Content(
     lightningState: LightningState,
     lightningBalances: ImmutableList<LightningBalance> = persistentListOf(),
     isRefreshing: Boolean = false,
-    peers: ImmutableList<NodePeer> = persistentListOf(),
+    peers: ImmutableList<PeerDetails> = persistentListOf(),
     onBack: () -> Unit = {},
     onRefresh: () -> Unit = {},
     onDisconnectPeer: (PeerDetails) -> Unit = {},
@@ -391,7 +386,7 @@ private fun ChannelsSection(
 
 @Composable
 private fun PeersSection(
-    peers: ImmutableList<NodePeer>,
+    peers: ImmutableList<PeerDetails>,
     onDisconnectPeer: (PeerDetails) -> Unit = {},
     onCopy: (String) -> Unit = {},
 ) {
@@ -411,11 +406,11 @@ private fun PeersSection(
 
 @Composable
 private fun PeerCard(
-    peer: NodePeer,
+    peer: PeerDetails,
     onCopy: (String) -> Unit,
     onDisconnectPeer: (PeerDetails) -> Unit,
 ) {
-    val uri = peer.peerDetails.uri
+    val uri = peer.uri
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
@@ -425,28 +420,14 @@ private fun PeerCard(
             .padding(16.dp)
     ) {
         Column(modifier = Modifier.weight(1f)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                BodyMSB(text = peer.alias())
-                if (peer.lspNode != null) {
-                    Icon(
-                        imageVector = Icons.Filled.VerifiedUser,
-                        contentDescription = null,
-                        tint = Colors.White32,
-                        modifier = Modifier.size(16.dp),
-                    )
-                }
-            }
+            BodyMSB(text = peer.nodeId.ellipsisMiddle(16))
             CaptionB(
-                text = peer.peerDetails.nodeId.ellipsisMiddle(24),
+                text = peer.nodeId.ellipsisMiddle(24),
                 color = Colors.White64,
                 maxLines = 1,
             )
         }
-        IconButton(onClick = rememberDebouncedClick { onDisconnectPeer(peer.peerDetails) }) {
+        IconButton(onClick = rememberDebouncedClick { onDisconnectPeer(peer) }) {
             Icon(
                 imageVector = Icons.Default.RemoveCircleOutline,
                 contentDescription = stringResource(R.string.common__close),
@@ -475,23 +456,12 @@ private fun ChannelDetailRow(
 }
 
 private fun previewPeers() = persistentListOf(
-    NodePeer(
-        peerDetails = previewPeer,
-        lspNode = ILspNode(
-            alias = "Blocktank-LND1",
-            pubkey = previewPeer.nodeId,
-            connectionStrings = listOf(),
-            readonly = null,
-        ),
-    ),
-    NodePeer(
-        peerDetails = PeerDetails(
-            nodeId = "0448a2b7c2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
-            address = "192.168.1.1:9735",
-            isConnected = true,
-            isPersisted = false,
-        ),
-        lspNode = null,
+    previewPeer,
+    PeerDetails(
+        nodeId = "0448a2b7c2d3f4e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9",
+        address = "192.168.1.1:9735",
+        isConnected = true,
+        isPersisted = false,
     ),
 )
 

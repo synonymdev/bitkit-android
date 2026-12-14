@@ -25,7 +25,13 @@ fun HwPassphrasePairedSheet(
     HwPairedContent(
         uiState = uiState,
         header = stringResource(passphrasePairedHeaderRes(uiState.balanceSats)).withAccent(accentColor = Colors.Blue),
-        text = stringResource(pairedTextRes(isPassphraseWallet = true, balanceSats = uiState.balanceSats)),
+        text = stringResource(
+            pairedTextRes(
+                isPassphraseWallet = true,
+                balanceSats = uiState.balanceSats,
+                isBalanceLoaded = uiState.isBalanceLoaded,
+            )
+        ),
         screenTag = "HardwareWalletPassphrasePairedScreen",
         onLabelChange = onLabelChange,
         onPassphrase = onPassphrase,

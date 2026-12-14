@@ -11,9 +11,15 @@ import to.bitkit.models.QuickPayRecordPhase
 import java.util.UUID
 import kotlin.time.Clock
 
+/**
+ * The phone's QuickPay count of the day. [peerCents] is what a paired watch said it spent under QuickPay on a day,
+ * which counts against the same daily limit (`docs/wear.md`, Pairing › Shared guards); it is never written into the
+ * phone's own count, which is what the phone publishes.
+ */
 internal class QuickPaySpendStore(
     private val cacheStore: CacheStore,
     private val clock: Clock,
+    private val peerCents: suspend (String) -> Long = { 0 },
 ) {
     companion object {
         const val LEDGER_VERSION = 1
@@ -25,7 +31,7 @@ internal class QuickPaySpendStore(
         val dayKey = currentDayKey()
         if (!supported) return SpendSnapshot(0L, supported = false, ledger = ledger)
         val spend = spendFor(ledger, dayKey)
-        return SpendSnapshot(spend.spentCents, supported = true, ledger = ledger)
+        return SpendSnapshot(spend.spentCents + peerCents(spend.dayKey), supported = true, ledger = ledger)
     }
 
     suspend fun matching(hash: String): QuickPayLedgerRecord? {
@@ -41,12 +47,17 @@ internal class QuickPaySpendStore(
         keepHashes: Set<String> = emptySet(),
     ): QuickPayLedgerRecord? {
         var reserved: QuickPayLedgerRecord? = null
-        val wrote = writeLedger { ledger, dayKey ->
+        val dayKey = currentDayKey()
+        val peerDay = spendFor(cacheStore.data.first().resolvedLedger().first, dayKey).dayKey
+        val peer = peerCents(peerDay)
+        val wrote = writeLedger { ledger, today ->
             if (ledger.recordMatching(paymentHash) != null) return@writeLedger ledger
-            val spend = spendFor(ledger, dayKey)
-            if (spend.spentCents > Long.MAX_VALUE - amountCents) return@writeLedger ledger
+            val spend = spendFor(ledger, today)
+            // The day turned between reading the watch's count and counting: nothing is counted, the user swipes.
+            if (spend.dayKey != peerDay) return@writeLedger ledger
+            if (spend.spentCents > Long.MAX_VALUE - amountCents - peer) return@writeLedger ledger
             val total = spend.spentCents + amountCents
-            if (total > capCents) return@writeLedger ledger
+            if (total + peer > capCents) return@writeLedger ledger
             val next = ledger.pruned(spend.dayKey, keepHashes)
             val record = QuickPayLedgerRecord(
                 id = UUID.randomUUID().toString(),

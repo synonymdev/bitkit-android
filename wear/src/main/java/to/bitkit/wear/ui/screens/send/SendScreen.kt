@@ -52,23 +52,30 @@ import to.bitkit.wear.R
 import to.bitkit.wear.models.formatToModernDisplay
 import to.bitkit.wear.ui.components.BezelLoading
 import to.bitkit.wear.ui.components.CenteredScreen
+import to.bitkit.wear.ui.components.Confetti
 import to.bitkit.wear.ui.components.HoldToPayRing
 import to.bitkit.wear.ui.components.LargeAmountRow
+import to.bitkit.wear.ui.components.PopIn
 import to.bitkit.wear.ui.components.ScreenAwake
 import to.bitkit.wear.ui.components.SmallAmountRow
 import to.bitkit.wear.ui.components.WearPreview
 import to.bitkit.wear.ui.components.WearPreviewDevices
 import to.bitkit.wear.ui.components.amountRowGap
 import to.bitkit.wear.ui.components.isAmbient
+import to.bitkit.wear.ui.components.rememberCelebration
 import to.bitkit.wear.ui.components.rememberHoldToPayState
 import to.bitkit.wear.ui.screens.home.DisplayAmount
 import to.bitkit.wear.ui.theme.Colors
+import to.bitkit.wear.ui.theme.SpendingTheme
 
 /** The size of the icon that tops a status: the check, the cross, the clock, the cloud and the bolt while loading. */
 private val STATUS_ICON_SIZE = 48.dp
 
 /** The opacity of the bolt that shows while the send is loading or under way. */
 private const val LOADING_ICON_ALPHA = 0.4f
+
+/** The celebration key of a flow's one sent result. */
+private const val SENT_KEY = "sent"
 
 /**
  * The send flow of a deeplink: review with the hold to pay, the send under way, and its result, which closes the
@@ -88,7 +95,6 @@ fun SendScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val currentOnClose by rememberUpdatedState(onClose)
     val currentOnBusyChange by rememberUpdatedState(onBusyChange)
-    val haptic = LocalHapticFeedback.current
     LaunchedEffect(viewModel) {
         viewModel.effects.collect {
             when (it) {
@@ -105,17 +111,6 @@ fun SendScreen(
     // A screen that leaves while busy must not leave the swipe to dismiss off for every other screen.
     DisposableEffect(Unit) { onDispose { currentOnBusyChange(false) } }
     val step = uiState.step
-    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again.
-    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
-        when (step) {
-            is SendStep.Done if step.result == SendResult.Sent ->
-                haptic.performHapticFeedback(HapticFeedbackType.Confirm)
-            // Softer than the other two: the payment is under way, neither done nor refused.
-            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
-            is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
-            else -> Unit
-        }
-    }
     BackHandler(enabled = uiState.isBusy) {}
     Content(
         uiState = uiState,
@@ -139,16 +134,18 @@ fun TagRefusedScreen(
 ) {
     val haptic = LocalHapticFeedback.current
     LaunchedEffect(Unit) { haptic.performHapticFeedback(HapticFeedbackType.Reject) }
-    StatusScreen(
-        icon = R.drawable.ic_close,
-        tint = MaterialTheme.colorScheme.error,
-        text = stringResource(R.string.send__error_unsupported),
-        textTag = "WatchTagRefused",
-        textStyle = MaterialTheme.typography.titleSmall,
-        amount = null,
-        onCloseClick = onClose,
-        modifier = modifier
-    )
+    SpendingTheme {
+        StatusScreen(
+            icon = R.drawable.ic_close,
+            tint = MaterialTheme.colorScheme.error,
+            text = stringResource(R.string.send__error_unsupported),
+            textTag = "WatchTagRefused",
+            textStyle = MaterialTheme.typography.titleSmall,
+            amount = null,
+            onCloseClick = onClose,
+            modifier = modifier
+        )
+    }
 }
 
 @Composable
@@ -160,13 +157,28 @@ internal fun Content(
     onHoldComplete: () -> Unit,
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
-) {
+) = SpendingTheme {
     val step = uiState.step
     // The always-on screen shows no amount, typed, reviewed or sent, and nothing to hold.
     val isSent = step is SendStep.Done && step.result == SendResult.Sent
+    // Decided above the ambient screen, so that waking the watch does not play it again. A flow sends once.
+    val celebration = rememberCelebration(key = SENT_KEY.takeIf { isSent }, isAmbient = isAmbient)
+    val haptic = LocalHapticFeedback.current
+    // Keyed by the result too, so a pending payment that turns sent or failed while it shows is felt again. Sent is
+    // felt once, in ambient mode too, and not again when the screen is made again.
+    LaunchedEffect((step as? SendStep.Done)?.result, step is SendStep.Failed, step is SendStep.Offline) {
+        when (step) {
+            is SendStep.Done if step.result == SendResult.Sent ->
+                if (celebration.isFirstShown) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+            // Softer than the other two: the payment is under way, neither done nor refused.
+            is SendStep.Done -> haptic.performHapticFeedback(HapticFeedbackType.ContextClick)
+            is SendStep.Failed, SendStep.Offline -> haptic.performHapticFeedback(HapticFeedbackType.Reject)
+            else -> Unit
+        }
+    }
     if (isAmbient && (step is SendStep.Amount || step is SendStep.Review || isSent)) {
         Hidden(modifier = modifier)
-        return
+        return@SpendingTheme
     }
     when (step) {
         SendStep.Loading -> Loading(modifier = modifier)
@@ -188,6 +200,7 @@ internal fun Content(
         is SendStep.Done, is SendStep.Failed, SendStep.Offline -> Ended(
             step = step,
             isAmountShown = !isAmbient,
+            isCelebrated = celebration.isCelebrated,
             onCloseClick = onCloseClick,
             modifier = modifier
         )
@@ -410,6 +423,7 @@ private fun Sending(
 private fun Ended(
     step: SendStep,
     isAmountShown: Boolean,
+    isCelebrated: Boolean,
     onCloseClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -426,7 +440,7 @@ private fun Ended(
     StatusScreen(
         icon = icon,
         tint = when (result) {
-            SendResult.Sent -> Colors.Brand
+            SendResult.Sent -> MaterialTheme.colorScheme.primary
             null -> MaterialTheme.colorScheme.error
             else -> Colors.White64
         },
@@ -435,11 +449,16 @@ private fun Ended(
         textStyle = if (result == null) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleMedium,
         amount = (step as? SendStep.Done)?.amount.takeIf { isAmountShown && result != SendResult.Unknown },
         onCloseClick = onCloseClick.takeIf { result == null },
+        // Sent pops its check in under the confetti, on the frame its haptic plays; see rememberCelebration.
+        isCelebrated = isCelebrated && result == SendResult.Sent,
         modifier = modifier
     )
 }
 
-/** [icon] and the one line [text], with the [amount] of a result or, for a refusal, the action that closes it. */
+/**
+ * [icon] and the one line [text], with the [amount] of a result or, for a refusal, the action that closes it.
+ * [isCelebrated] pops the icon in and lets the confetti fall over the screen.
+ */
 @Composable
 private fun StatusScreen(
     @DrawableRes icon: Int,
@@ -450,8 +469,10 @@ private fun StatusScreen(
     amount: DisplayAmount?,
     onCloseClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    isCelebrated: Boolean = false,
 ) {
     CenteredScreen(
+        overlay = { if (isCelebrated) Confetti() },
         edgeButton = onCloseClick?.let { onClick ->
             {
                 EdgeButton(
@@ -465,7 +486,11 @@ private fun StatusScreen(
         },
         modifier = modifier
     ) {
-        StatusIcon(icon = icon, tint = tint)
+        if (isCelebrated) {
+            PopIn { StatusIcon(icon = icon, tint = tint) }
+        } else {
+            StatusIcon(icon = icon, tint = tint)
+        }
         Text(
             text = text,
             style = textStyle,

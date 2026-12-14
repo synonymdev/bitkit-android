@@ -19,9 +19,9 @@
     <string name="home__toggle_unit">Cambiar unidad</string>
     <string name="nfc__open_settings">Abrir ajustes de NFC</string>
     <string name="nfc__service_description">Solicitud de pago de Bitkit</string>
-    <string name="onboarding__from_phone">Desde el teléfono</string>
     <string name="onboarding__restore">Restaurar</string>
     <string name="pair__confirm">Coinciden</string>
+    <string name="pair__connecting">Conectando…</string>
     <string name="pair__done">Vinculado</string>
     <string name="pair__error_cancelled">Cancelado</string>
     <string name="pair__error_different_wallet">Otra billetera</string>
@@ -29,7 +29,6 @@
     <string name="pair__error_timeout">Tiempo agotado</string>
     <string name="pair__error_unverified">Reloj no verificado</string>
     <string name="pair__error_update">Actualizar Bitkit</string>
-    <string name="pair__waiting">Ve al teléfono</string>
     <string name="receive__error">No se creó la factura</string>
     <string name="receive__hidden">QR oculto</string>
     <string name="receive__new">Nueva factura</string>
@@ -79,7 +78,6 @@
     <string name="send__sent">Enviado</string>
     <string name="send__unknown">Revisa la actividad</string>
     <string name="send__waiting">Esperando la red</string>
-    <string name="settings__pair">Vincular teléfono</string>
     <string name="settings__phone">Teléfono</string>
     <string name="settings__phone_settings">Ajustes del teléfono</string>
     <string name="settings__phone_settings_failed">No se pudo importar</string>

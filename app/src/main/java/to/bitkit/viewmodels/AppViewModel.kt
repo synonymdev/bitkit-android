@@ -111,8 +111,6 @@ import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.resetPin
 import to.bitkit.di.BgDispatcher
-import to.bitkit.domain.commands.NotifyChannelReady
-import to.bitkit.domain.commands.NotifyChannelReadyHandler
 import to.bitkit.domain.commands.NotifyPaymentReceived
 import to.bitkit.domain.commands.NotifyPaymentReceivedHandler
 import to.bitkit.env.Defaults
@@ -123,6 +121,8 @@ import to.bitkit.ext.amountSats
 import to.bitkit.ext.callbackAmountMsats
 import to.bitkit.ext.channelId
 import to.bitkit.ext.claimableAtHeight
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.getClipboardText
 import to.bitkit.ext.getSatsPerVByteFor
 import to.bitkit.ext.isFixedAmount
@@ -180,6 +180,7 @@ import to.bitkit.models.sanitizedQrLogValue
 import to.bitkit.models.toActivityFilter
 import to.bitkit.models.toLdkNetwork
 import to.bitkit.models.toTxType
+import to.bitkit.nfc.isRefusedScan
 import to.bitkit.nfc.nfcPaymentRequest
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.BackupRepo
@@ -306,6 +307,8 @@ import to.bitkit.utils.timedsheets.sheets.NfcTimedSheet
 import to.bitkit.utils.timedsheets.sheets.NotificationsTimedSheet
 import to.bitkit.utils.timedsheets.sheets.QuickPayTimedSheet
 import to.bitkit.utils.timedsheets.sheets.UsdtTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchInstallTimedSheet
+import to.bitkit.utils.timedsheets.sheets.WatchPairTimedSheet
 import java.math.BigDecimal
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -345,7 +348,6 @@ class AppViewModel @Inject constructor(
     private val blocktankRepo: BlocktankRepo,
     private val appUpdaterService: AppUpdaterService,
     private val notifyPaymentReceivedHandler: NotifyPaymentReceivedHandler,
-    private val notifyChannelReadyHandler: NotifyChannelReadyHandler,
     private val cacheStore: CacheStore,
     private val quickPayRepo: QuickPayRepo,
     private val transferRepo: TransferRepo,
@@ -377,6 +379,8 @@ class AppViewModel @Inject constructor(
     private val usdtSheet: UsdtTimedSheet,
     private val usdtPreferences: UsdtPreferencesRepo,
     private val highBalanceSheet: HighBalanceTimedSheet,
+    private val watchPairSheet: WatchPairTimedSheet,
+    private val watchInstallSheet: WatchInstallTimedSheet,
     private val formatMoneyValue: FormatMoneyValue,
     private val widgetsRepo: WidgetsRepo,
     private val wakeRepo: WakeRepo,
@@ -776,6 +780,9 @@ class AppViewModel @Inject constructor(
         registerSheet(nfcSheet)
         registerSheet(quickPaySheet)
         registerSheet(highBalanceSheet)
+        // Registered after High balance at the same priority, so the wallet's own warning comes first.
+        registerSheet(watchPairSheet)
+        registerSheet(watchInstallSheet)
     }
     private var isCompletingMigration = false
     private var isCompletingRestoreHold = false
@@ -969,6 +976,10 @@ class AppViewModel @Inject constructor(
             isAuthenticated.collect { authenticated ->
                 if (authenticated) timedSheetManager.reevaluate()
             }
+        }
+        viewModelScope.launch {
+            // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
+            watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
         }
         viewModelScope.launch {
             combine(
@@ -2834,7 +2845,7 @@ class AppViewModel @Inject constructor(
                     is Event.BalanceChanged -> handleBalanceChanged()
                     is Event.ChannelClosed -> handleChannelClosed(event)
                     is Event.ChannelPending -> handleChannelPending()
-                    is Event.ChannelReady -> handleChannelReady(event)
+                    is Event.ChannelReady -> handleChannelReady()
                     is Event.OnchainTransactionConfirmed -> handleOnchainTransactionConfirmed(
                         event,
                         publicPaykitAdmission,
@@ -2876,9 +2887,9 @@ class AppViewModel @Inject constructor(
         transferRepo.syncTransferStates()
     }
 
-    private suspend fun handleChannelReady(event: Event.ChannelReady) {
+    private suspend fun handleChannelReady() {
         refreshPaykitEndpointsAfterChannelAvailabilityChanged("channel ready")
-        notifyChannelReady(event)
+        notifyChannelReady()
         delay(PAYKIT_CHANNEL_USABILITY_REFRESH_DELAY_MS)
         refreshPaykitEndpointsAfterChannelAvailabilityChanged(
             reason = "channel ready delayed",
@@ -3479,14 +3490,7 @@ class AppViewModel @Inject constructor(
 
     // region Notifications
 
-    private suspend fun notifyChannelReady(event: Event.ChannelReady) {
-        val command = NotifyChannelReady.Command(event = event)
-        val result = notifyChannelReadyHandler(command).getOrNull()
-        if (result is NotifyChannelReady.Result.ShowSheet) {
-            showTransactionSheet(result.sheet)
-            return
-        }
-        if (result is NotifyChannelReady.Result.Duplicate) return
+    private fun notifyChannelReady() {
         toast(
             type = Toast.ToastType.LIGHTNING,
             title = context.getString(R.string.lightning__channel_opened_title),
@@ -3839,7 +3843,11 @@ class AppViewModel @Inject constructor(
             return@withContext
         }
 
-        val scanResult = runCatching { coreService.decode(input.removeLightningSchemes()) }
+        val scanResult = runSuspendCatching {
+            val request = input.removeLightningSchemes()
+            check(!isRefusedScan(request)) { "Refused address-less request" }
+            coreService.decode(request)
+        }
 
         if (scanResult.isFailure) {
             showAddressValidationError(
@@ -5527,18 +5535,18 @@ class AppViewModel @Inject constructor(
         val generation = sendStateGeneration
         val contact = synchronized(contactPaymentContextLock) { activeContactPaymentContext }
         val fromSpending = state.payMethod == SendMethod.LIGHTNING
-        val lightningSpendable = if (fromSpending) maxSendableLightningSats() else 0uL
+        // The same capacity Amount accepted the amount against, Spark's live balance included.
+        val lightningSpendable = if (fromSpending) spendingCapacitySats(state.amount) else 0uL
         val onchainSpendable = if (fromSpending) 0uL else walletRepo.balanceState.value.maxSendOnchainSats
         _sendUiState.update { it.copy(isLoading = true) }
         // An LNURL whose limits refuse the amount must never win over an affordable Spark leg.
         val refusingLnurl = route.lnurl?.takeIf { fromSpending && !it.accepts(state.amount) }
+        val isLnurlOverLimit = isLnurlOverNodeLimit(route, fromSpending, state.amount)
+        val skipsLnurl = refusingLnurl != null || isLnurlOverLimit
+        val endpoints = routeEndpoints(route, fromSpending, skipsLnurl)
         val result = paykitRouteRepo.route(
             amountSats = state.amount,
-            endpoints = when {
-                !fromSpending -> route.endpoints.filter { it.isOnchain() }
-                refusingLnurl != null -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
-                else -> route.endpoints
-            },
+            endpoints = endpoints,
             lightningSpendableSats = lightningSpendable,
             onchainSpendableSats = onchainSpendable,
             quoteServiceLegs = fromSpending && route.offersSparkLeg,
@@ -5610,7 +5618,8 @@ class AppViewModel @Inject constructor(
                     validateLnurlAmount(refusingLnurl, state.amount)
                     return PaykitRouteOutcome.Refused
                 }
-                val isBalanceShort = isAmountShort || isLegOverBalance
+                // The node's limit says why only when it dropped the contact's last endpoint, an LNURL.
+                val isBalanceShort = isAmountShort || isLegOverBalance || (isLnurlOverLimit && endpoints.isEmpty())
                 toast(
                     type = Toast.ToastType.ERROR,
                     title = context.getString(
@@ -5813,9 +5822,7 @@ class AppViewModel @Inject constructor(
                     return lightningRepo.canSendWithSpark(sparkDebit)
                 }
                 when (val lnurl = _sendUiState.value.lnurl) {
-                    // The cached limit is re-derived only once the node runs, so it can trail Spark's balance
-                    null -> (amount <= maxSendable || lightningRepo.canSendWithSpark(sparkDebit)) &&
-                        lightningRepo.canSend(amount)
+                    null -> amount <= spendingCapacitySats(amount, routingFee) && lightningRepo.canSend(amount)
                     is LnurlParams.LnurlWithdraw -> amount <= lnurl.data.maxWithdrawableSat()
                     is LnurlParams.LnurlPay -> {
                         val maxSat = lnurl.data.maxSendableSat()
@@ -5880,6 +5887,21 @@ class AppViewModel @Inject constructor(
     private fun maxSendableLightningSats(fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
         val max = walletRepo.balanceState.value.maxSendLightningSats
         return max.safe() - fee.safe()
+    }
+
+    private fun routeEndpoints(route: PaykitRouteUi, fromSpending: Boolean, skipsLnurl: Boolean) = when {
+        !fromSpending -> route.endpoints.filter { it.isOnchain() }
+        skipsLnurl -> route.endpoints.filterNot { it.methodId == MethodId.Lnurl.rawValue }
+        else -> route.endpoints
+    }
+
+    private fun isLnurlOverNodeLimit(route: PaykitRouteUi, fromSpending: Boolean, amount: ULong) =
+        fromSpending && amount > maxSendableLightningSats() &&
+            route.endpoints.any { it.methodId == MethodId.Lnurl.rawValue }
+
+    private fun spendingCapacitySats(amount: ULong, fee: ULong = _sendUiState.value.estimatedRoutingFee): ULong {
+        val cached = maxSendableLightningSats(fee)
+        return if (amount > cached && lightningRepo.canSendWithSpark(amount.safe() + fee.safe())) amount else cached
     }
 
     private fun onPasteClick() {
@@ -6072,7 +6094,10 @@ class AppViewModel @Inject constructor(
             }
         }
 
-        val scan = runSuspendCatching { coreService.decode(input) }
+        val scan = runSuspendCatching {
+            check(!isRefusedScan(input)) { "Refused address-less request" }
+            coreService.decode(input)
+        }
             .onFailure {
                 if (isPaymentRequest) {
                     Logger.error("Failed to decode incoming Paykit payment request target", context = TAG)
@@ -8131,7 +8156,7 @@ class AppViewModel @Inject constructor(
                 if (current.transferContext == null) return@runSuspendCatching
                 val orderId = current.orderId ?: return@runSuspendCatching
                 hideSheet()
-                mainScreenEffect(MainScreenEffect.Navigate(Routes.OrderDetail(orderId)))
+                mainScreenEffect(MainScreenEffect.Navigate(Routes.ChannelDetail(orderId)))
             }.onFailure { Logger.warn("Failed to open recovered transfer", it, context = TAG) }
         }
     }
@@ -11229,6 +11254,12 @@ class AppViewModel @Inject constructor(
 
     fun dismissTimedSheet() = timedSheetManager.dismissCurrentSheet()
 
+    /**
+     * Pair on the prompt to pair a watch: opens the Watch sheet on a pairing with the watch the prompt offered, which
+     * is noted as offered only once that pairing succeeded.
+     */
+    fun pairPromptedWatch() = showSheet(Sheet.Watch(pairNodeId = watchPairSheet.takeOfferedNodeId()))
+
     @VisibleForTesting
     internal suspend fun checkCriticalAppUpdate(isDebug: Boolean = Env.isDebug) = withContext(bgDispatcher) {
         if (isDebug) return@withContext
@@ -11586,7 +11617,8 @@ sealed interface SendFundingSource {
 data class SendFundingOption(
     val source: SendFundingSource,
     val name: String? = null,
-    val balance: ULong = 0uL,
+    /** The balance to show, where it isn't the wallet's own send maximum. */
+    val balance: ULong? = null,
     val enabled: Boolean,
     val transportType: TransportType? = null,
     val isConnected: Boolean = false,

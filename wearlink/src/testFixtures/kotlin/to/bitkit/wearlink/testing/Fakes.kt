@@ -1,7 +1,10 @@
 package to.bitkit.wearlink.testing
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
@@ -34,6 +37,12 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
     /** Whether the watch has Bitkit installed, and whether it is reached directly. */
     var hasWatchApp = true
     var isWatchNearby = true
+
+    /** While true, storing a state document fails, as a Data Layer write that throws does. */
+    var isStateWriteFailing = false
+
+    /** While set, storing a state document waits for it before it stores or fails, as a slow Data Layer write does. */
+    var stateWriteGate: CompletableDeferred<Unit>? = null
 
     /** Sees every packet on its way and returns what is delivered instead, or null to drop it. */
     var intercept: (Sent) -> ByteArray? = { it.payload }
@@ -77,6 +86,8 @@ class FakeLinkNetwork(private val scope: CoroutineScope) {
         }
 
         override suspend fun putState(path: String, payload: ByteArray) {
+            stateWriteGate?.await()
+            if (isStateWriteFailing) throw LinkError.Unreachable()
             states[path] = payload
             if (isConnected) deliver(path, payload, isState = true)
         }
@@ -137,6 +148,8 @@ class InMemoryRecordStore(initial: LinkRecord? = null) : LinkRecordStore {
     override suspend fun load(): LinkRecord? = state.value
 
     override suspend fun update(transform: (LinkRecord?) -> LinkRecord?): LinkRecord? {
+        // A cancelled caller saves nothing, as with DataStore.
+        currentCoroutineContext().ensureActive()
         state.update(transform)
         return state.value
     }

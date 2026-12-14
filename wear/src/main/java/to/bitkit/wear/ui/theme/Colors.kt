@@ -5,6 +5,9 @@ import androidx.compose.ui.graphics.Color
 
 object Colors {
     val Brand = Color(0xFFFF4400)
+
+    /** The phone's spending (Lightning) colour: the watch only ever spends and receives from that balance. */
+    val Purple = Color(0xFFB95CE8)
     val Red = Color(0xFFE95164)
 
     val Black = Color(0xFF000000)
@@ -20,5 +23,6 @@ object Colors {
     val White64 = Color.White.copy(alpha = 0.64f)
     val White32 = Color.White.copy(alpha = 0.32f)
     val Brand24 = Brand.copy(alpha = 0.24f)
+    val Purple16 = Purple.copy(alpha = 0.16f)
     val Red24 = Red.copy(alpha = 0.24f)
 }

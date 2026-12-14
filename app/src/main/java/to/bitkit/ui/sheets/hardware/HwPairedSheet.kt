@@ -60,7 +60,13 @@ fun HwPairedSheet(
     HwPairedContent(
         uiState = uiState,
         header = stringResource(uiState.vendor.pairedHeaderRes()).withAccent(accentColor = Colors.Blue),
-        text = stringResource(pairedTextRes(isPassphraseWallet = false, balanceSats = uiState.balanceSats)),
+        text = stringResource(
+            pairedTextRes(
+                isPassphraseWallet = false,
+                balanceSats = uiState.balanceSats,
+                isBalanceLoaded = uiState.isBalanceLoaded,
+            )
+        ),
         screenTag = "HardwareWalletPairedScreen",
         onLabelChange = onLabelChange,
         onPassphrase = onPassphrase,
@@ -76,13 +82,18 @@ internal fun passphrasePairedHeaderRes(balanceSats: ULong): Int = when (balanceS
     else -> R.string.hardware__passphrase_paired_header
 }
 
-/** The found-funds copy only when there are funds: an empty wallet gets copy that does not claim any were found. */
+/**
+ * The found-funds copy only when there are funds, and the no-funds copy only once the balance is known: a wallet
+ * whose watcher has not reported yet reads 0 whatever it holds, so it gets copy that it is being checked.
+ */
 @StringRes
-internal fun pairedTextRes(isPassphraseWallet: Boolean, balanceSats: ULong): Int = when {
-    isPassphraseWallet && balanceSats == 0uL -> R.string.hardware__passphrase_paired_text_empty
-    isPassphraseWallet -> R.string.hardware__passphrase_paired_text
-    balanceSats == 0uL -> R.string.hardware__paired_text_empty
-    else -> R.string.hardware__paired_text
+internal fun pairedTextRes(isPassphraseWallet: Boolean, balanceSats: ULong, isBalanceLoaded: Boolean): Int = when {
+    balanceSats > 0uL && isPassphraseWallet -> R.string.hardware__passphrase_paired_text
+    balanceSats > 0uL -> R.string.hardware__paired_text
+    !isBalanceLoaded && isPassphraseWallet -> R.string.hardware__passphrase_paired_text_loading
+    !isBalanceLoaded -> R.string.hardware__paired_text_loading
+    isPassphraseWallet -> R.string.hardware__passphrase_paired_text_empty
+    else -> R.string.hardware__paired_text_empty
 }
 
 /**

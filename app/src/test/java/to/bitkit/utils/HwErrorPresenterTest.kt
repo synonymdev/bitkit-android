@@ -8,6 +8,7 @@ import org.junit.Test
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.R
+import to.bitkit.repositories.HwQrSignError
 import kotlin.test.assertEquals
 
 class HwErrorPresenterTest {
@@ -25,6 +26,7 @@ class HwErrorPresenterTest {
         whenever(context.getString(R.string.hardware__jade_pinserver_error)).thenReturn("pinserver")
         whenever(context.getString(R.string.hardware__device_busy)).thenReturn("trezor busy")
         whenever(context.getString(R.string.hardware__connect_error)).thenReturn("connect error")
+        whenever(context.getString(R.string.hardware__qr_sign_error)).thenReturn("not the signed transaction")
     }
 
     @Test
@@ -41,6 +43,14 @@ class HwErrorPresenterTest {
     @Test
     fun `maps a wrapped jade error through the cause chain`() {
         assertEquals("wrong pin", HwErrorPresenter.userMessage(context, AppError(JadeException.InvalidPin())))
+    }
+
+    @Test
+    fun `maps a scanned QR code that is not the signed transaction`() {
+        assertEquals(
+            "not the signed transaction",
+            HwErrorPresenter.userMessage(context, AppError(HwQrSignError(IllegalStateException("bad psbt")))),
+        )
     }
 
     @Test

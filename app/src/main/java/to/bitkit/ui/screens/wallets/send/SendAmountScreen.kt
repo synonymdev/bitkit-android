@@ -623,10 +623,10 @@ private fun FundingSourceBalance(option: SendFundingOption) {
         )
     } else {
         MoneyMSB(
-            sats = when (source) {
+            sats = option.balance?.toLong() ?: when (source) {
                 SendFundingSource.Savings -> balances.maxSendOnchainSats.toLong()
                 SendFundingSource.Spending -> balances.maxSendLightningSats.toLong()
-                else -> option.balance.toLong()
+                else -> 0L
             },
             unit = PrimaryDisplay.BITCOIN,
             showSymbol = false,

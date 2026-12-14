@@ -30,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -155,6 +156,19 @@ class SparkServiceTest {
             assertNull(config.lnurlDomain, "$network")
             assertFalse(config.useDefaultExternalInputParsers, "$network")
             assertEquals("key", config.apiKey)
+        }
+    }
+
+    @Test
+    fun `config registers the cross-chain provider on mainnet only`() {
+        Network.entries.forEach { network ->
+            val config = SparkService.configure(defaults(network), apiKey = "key", isExiting = false)
+
+            if (network == Network.MAINNET) {
+                assertNotNull(config.crossChainConfig, "$network")
+            } else {
+                assertNull(config.crossChainConfig, "$network")
+            }
         }
     }
 

@@ -47,6 +47,17 @@ class PhoneSettingsParserTest {
     }
 
     @Test
+    fun `the watch's own quickpay keys of an earlier build are ignored, and the phone's quickpay holds`() {
+        val settings = parse(
+            """{"version":1,"settings":{"isQuickPayEnabled":true,"quickPayAmount":5,""" +
+                """"quickPayDailyLimitMultiplier":5,"isWatchQuickPayEnabled":true,"watchQuickPayAmount":20,""" +
+                """"watchQuickPayDailyLimitMultiplier":2}}""",
+        )
+
+        assertEquals(QuickPayLimits(isEnabled = true, amountUsd = 5, dailyMultiplier = 5), settings.quickPay)
+    }
+
+    @Test
     fun `enums written by ios are read too`() {
         val settings = parse(
             """{"version":1,"createdAt":1,"settings":{"primaryDisplay":{"fiat":{}},"displayUnit":"classic"}}""",

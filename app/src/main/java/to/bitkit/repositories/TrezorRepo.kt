@@ -1615,4 +1615,5 @@ private fun KnownDevice.toDeviceInfo() = TrezorDeviceInfo(
 private fun TransportType.toCoreTransportType(): TrezorTransportType = when (this) {
     TransportType.BLUETOOTH -> TrezorTransportType.BLUETOOTH
     TransportType.USB -> TrezorTransportType.USB
+    TransportType.QR -> throw AppError("A device added by QR code has no link to connect over")
 }

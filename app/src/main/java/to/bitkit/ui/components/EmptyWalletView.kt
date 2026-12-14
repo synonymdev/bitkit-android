@@ -55,6 +55,7 @@ fun EmptyStateView(
                 Display(
                     text = text,
                     fontSize = fontSize,
+                    preserveLineBreaks = false,
                     modifier = Modifier.width(220.dp)
                 )
                 Image(

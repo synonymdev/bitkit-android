@@ -84,6 +84,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendInput
@@ -112,6 +113,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 
@@ -156,17 +158,6 @@ internal fun idlePeerIds(
     val busyPeerIds = channels.map { it.counterpartyNodeId }.toSet() +
         lightningBalances.map { it.counterpartyNodeId() }
     return peers.filter { it.isPersisted && it.nodeId !in busyPeerIds }.map { it.nodeId }
-}
-
-/** Returns the [lspPeers] that are stored channel peers saved under another address. */
-internal fun movedPeers(
-    peers: List<PeerDetails>,
-    channels: List<ChannelDetails>,
-    lspPeers: List<PeerDetails>,
-): List<PeerDetails> {
-    val channelPeerIds = channels.map { it.counterpartyNodeId }.toSet()
-    val stored = peers.filter { it.isPersisted && it.nodeId in channelPeerIds }.associate { it.nodeId to it.address }
-    return lspPeers.filter { stored[it.nodeId] != null && stored[it.nodeId] != it.address }
 }
 
 internal fun enabledOnchainWalletAccountConfigs(
@@ -225,6 +216,7 @@ class LightningService internal constructor(
     private val clock: Clock = Clock.System,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
+    private val cancelNodeStopWork: () -> Unit = {},
 ) : BaseCoroutineScope(bgDispatcher, TAG) {
 
     companion object {
@@ -285,6 +277,7 @@ class LightningService internal constructor(
         watchOnlyAccountStore: WatchOnlyAccountStore,
         loggerLdk: LoggerLdk,
         watchOnlyAccountLifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
+        nodeStopWork: NodeStopWork,
         clock: Clock = Clock.System,
     ) : this(
         bgDispatcher = bgDispatcher,
@@ -297,6 +290,7 @@ class LightningService internal constructor(
         watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
         ldkQueue = ServiceQueue.LDK.queueContext,
         clock = clock,
+        cancelNodeStopWork = nodeStopWork::cancel,
     )
 
     @Volatile
@@ -415,16 +409,9 @@ class LightningService internal constructor(
                     context = "Migration"
                 )
             }
-
-            val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
-                ?: throw ServiceError.MnemonicNotFound()
-            setEntropyBip39Mnemonic(
-                mnemonic = mnemonic,
-                passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
-            )
         }
+        val vssStoreId = applyWalletSecrets(builder, walletIndex)
         try {
-            val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
             val vssUrl = Env.vssServerUrl
             val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
             val lnurlAuthKeyDomain = Env.lnurlAuthKeyDomain
@@ -452,6 +439,20 @@ class LightningService internal constructor(
         } finally {
             // TODO: cleanup sensitive data after implementing a `SecureString` value holder for Keychain return values
         }
+    }
+
+    /**
+     * Reads the wallet secrets once and gives them to both the node and its VSS store id, so the store always
+     * belongs to the wallet the node is built with.
+     */
+    internal fun applyWalletSecrets(builder: Builder, walletIndex: Int): String {
+        val start = TimeSource.Monotonic.markNow()
+        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
+            ?: throw ServiceError.MnemonicNotFound()
+        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+        Logger.debug("Read wallet secrets in '${start.elapsedNow().inWholeMilliseconds}ms'", context = TAG)
+        builder.setEntropyBip39Mnemonic(mnemonic = mnemonic, passphrase = passphrase)
+        return vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
     }
 
     private suspend fun Builder.configureGossipSource(customRgsServerUrl: String?) {
@@ -696,6 +697,8 @@ class LightningService internal constructor(
 
     private suspend fun exitBeforeDetachedWorkOverlaps(): Boolean {
         Logger.warn("Exiting process: node stop left ldk_node tasks detached while in background", context = TAG)
+        // Cancelled before the wait, so WorkManager does not run the killed job again and start the app for it.
+        cancelNodeStopWork()
         delay(EXIT_LOG_FLUSH_DELAY)
         if (!isAppInBackground()) {
             Logger.warn("Cancelled process exit: app returned to foreground", context = TAG)
@@ -927,19 +930,6 @@ class LightningService internal constructor(
                     .onSuccess { Logger.info("Disconnected idle peer '$nodeId'", context = TAG) }
                     .onFailure { Logger.warn("Failed to disconnect idle peer '$nodeId'", it, context = TAG) }
             }
-        }
-    }
-
-    /** Connects channel peers that [lspPeers] lists at another address, which replaces the stored one. */
-    suspend fun connectMovedPeers(lspPeers: List<PeerDetails>) {
-        val moved = ServiceQueue.LDK.background(ldkQueue) {
-            // Read on the queue, as this runs detached and a stop may have released the node meanwhile
-            val node = this@LightningService.node ?: throw ServiceError.NodeNotSetup()
-            movedPeers(node.listPeers(), node.listChannels(), lspPeers)
-        }
-        for (peer in moved) {
-            // The first try can join a dial of the old address already in flight, and fail with it.
-            if (connectPeer(peer).isFailure) connectPeer(peer)
         }
     }
 

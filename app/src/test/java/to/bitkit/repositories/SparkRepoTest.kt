@@ -86,6 +86,8 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.env.Env
 import to.bitkit.ext.create
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
@@ -94,9 +96,12 @@ import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.test.FakeWatchGuardState
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.utils.AppError
 import to.bitkit.utils.ServiceError
+import to.bitkit.wearlink.LinkGuards
+import to.bitkit.wearlink.OpenSend
 import java.io.File
 import java.io.IOException
 import java.math.BigInteger
@@ -138,6 +143,7 @@ class SparkRepoTest : BaseUnitTest() {
     private val coreService = mock<CoreService> { on { onchain } doReturn onchainService }
     private val payoutChain = mock<SparkPayoutChain>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
+    private val watchGuards = FakeWatchGuardState()
     private var now = Instant.fromEpochSeconds(1_800_000_000)
 
     /** The Spark operators' answer to a send status fetch; unreachable unless a test says otherwise. */
@@ -160,6 +166,7 @@ class SparkRepoTest : BaseUnitTest() {
         coreService = { coreService },
         settingsStore = settingsStore,
         payoutChain = payoutChain,
+        watchGuards = watchGuards,
     )
 
     @get:Rule
@@ -231,6 +238,16 @@ class SparkRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an invoice is not counted as spark made while its remembered invoices cannot be read`() = test {
+        val store = mock<CacheStore>()
+        whenever { store.hasSparkOwnInvoice(any(), any()) }.doSuspendableAnswer { throw IOException("disk") }
+        whenever { sparkService.carriesOwnSparkAddress(any()) }.thenReturn(false)
+        val sut = createSut(cacheStore = store)
+
+        assertFalse(sut.madeInvoice("lnbcrt1other", "cd34"))
+    }
+
+    @Test
     fun `an invoice that carries this wallet's spark address is its own without being remembered`() = test {
         whenever { sparkService.carriesOwnSparkAddress("lnbcrt1hint") }.thenReturn(true)
         whenever { sparkService.carriesOwnSparkAddress("lnbcrt1other") }.thenReturn(false)
@@ -239,6 +256,20 @@ class SparkRepoTest : BaseUnitTest() {
         assertTrue(sut.isOwnInvoice("lnbcrt1hint", "ab12"))
         assertFalse(sut.isOwnInvoice("lnbcrt1other", "cd34"))
     }
+
+    @Test
+    fun `an invoice the paired watch created is the wallet's own, and a watch set that cannot be read is not`() =
+        test {
+            whenever { sparkService.carriesOwnSparkAddress(any()) }.thenReturn(false)
+            val sut = createSut(cacheStore = CacheStore(InMemoryDataStore(AppCacheData()), clock))
+            watchGuards.invoices = setOf("ab12")
+
+            assertTrue(sut.isOwnInvoice("lnbcrt1watch", "AB12"))
+            assertFalse(sut.isOwnInvoice("lnbcrt1other", "cd34"))
+
+            watchGuards.failure = IllegalStateException("disk")
+            assertFalse(sut.isOwnInvoice("lnbcrt1watch", "AB12"))
+        }
 
     @Test
     fun `a remembered invoice is the wallet's own while spark is not connected`() = test {
@@ -1314,8 +1345,8 @@ class SparkRepoTest : BaseUnitTest() {
             ServiceRouteLeg(
                 service = "spark",
                 endpoint = contactEndpoint,
-                deliveredSat = 20_000uL,
-                debitSat = 20_500uL,
+                delivered = paykitSats(20_000uL),
+                debit = paykitSats(20_500uL),
                 atomicity = "trusted",
                 validUntilUnix = 1_900_000_000uL,
             ),
@@ -3721,6 +3752,107 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals("hash", first.await().getOrThrow())
         verify(sparkService, times(1)).send(any(), anyOrNull())
     }
+
+    @Test
+    fun `an invoice the paired watch has an open send of is pending and never sent`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        watchGuards.sends = listOf(open("hash-0", paymentHash = "HASH"))
+        val sut = createSut()
+
+        val error = sut.payInvoice("lnbc1", 100uL).exceptionOrNull()
+
+        assertEquals("hash", assertIs<PaymentPendingException>(error).paymentHash)
+        verify(sparkService, never()).send(any(), anyOrNull())
+        assertTrue(cacheStore.data.first().sparkUncertainSends.isEmpty())
+    }
+
+    @Test
+    fun `a watch send whose attempt spark lists failed holds nothing, and the next attempt goes out`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0).copy(id = "hash-1"))
+        watchGuards.sends = listOf(open("hash-0"))
+        val sut = createSut()
+
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+
+        verify(sparkService).send(any(), eq("hash-1"))
+    }
+
+    @Test
+    fun `a watch send spark never listed stops holding the invoice five minutes after its start`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        watchGuards.sends = listOf(open("hash-0"))
+        val sut = createSut()
+
+        now += (LinkGuards.OPEN_SEND_HOLD_SECS - 1).seconds
+        assertIs<PaymentPendingException>(sut.payInvoice("lnbc1", 100uL).exceptionOrNull())
+        verify(sparkService, never()).send(any(), anyOrNull())
+
+        now += 1.seconds
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+    }
+
+    @Test
+    fun `a watch send of another invoice, or a watch list that cannot be read holds nothing`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val prepared = prepared(feeSats = 0uL)
+        whenever { sparkService.prepareSend(any(), anyOrNull(), anyOrNull()) }.thenReturn(prepared)
+        whenever { sparkService.send(any(), anyOrNull()) }.thenReturn(sentPayment(fees = 0))
+        val sut = createSut()
+
+        watchGuards.sends = listOf(open("other-0", paymentHash = "other"))
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+
+        watchGuards.sends = listOf(open("hash-0"))
+        watchGuards.failure = IllegalStateException("disk")
+        assertEquals("hash", sut.payInvoice("lnbc1", 100uL).getOrThrow())
+    }
+
+    @Test
+    fun `the node does not pay an invoice the paired watch has an open send of`() = test {
+        watchGuards.sends = listOf(open("hash-0", paymentHash = "HASH"))
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever { sparkService.listPayments() }.thenReturn(emptyList())
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+
+        // Spark lists another attempt failed, and its list may be unreadable: the watch's send still holds.
+        val failed = sentPayment(fees = 0).copy(id = "other-0", status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+        whenever(sparkService.isConnected).thenReturn(false)
+        assertEquals(EarlierSend.Pending("hash"), sut.earlierLightningSend("lnbc1280n1send", "hash"))
+    }
+
+    @Test
+    fun `the node pays an invoice whose watch send spark lists failed, or that the watch is not paying`() = test {
+        whenever(sparkService.isConnected).thenReturn(true)
+        val failed = sentPayment(fees = 0).copy(id = "hash-0", status = PaymentStatus.FAILED)
+        whenever { sparkService.listPayments() }.thenReturn(listOf(failed))
+        val sut = createSut()
+        sut.start(0).getOrThrow()
+
+        watchGuards.sends = listOf(open("hash-0"))
+        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+
+        watchGuards.sends = listOf(open("other-0", paymentHash = "other"))
+        assertNull(sut.earlierLightningSend("lnbc1280n1send", "hash"))
+    }
+
+    private fun open(key: String, paymentHash: String = "hash") =
+        OpenSend(key, paymentHash = paymentHash, startedAtSecs = now.epochSeconds)
 
     @Test
     fun `an invoice spark already paid or is paying is not sent again`() = test {

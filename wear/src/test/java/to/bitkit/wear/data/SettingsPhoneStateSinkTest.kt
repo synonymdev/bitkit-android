@@ -13,6 +13,9 @@ import to.bitkit.wear.models.PhoneSettings
 import to.bitkit.wear.models.PrimaryDisplay
 import to.bitkit.wear.models.QuickPayLimits
 import to.bitkit.wear.test.BaseUnitTest
+import to.bitkit.wearlink.OpenSend
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -33,7 +36,8 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
         val dataStore = settingsDataStore(CoroutineScope(Job())) { File(folder.root, "settings.preferences_pb") }
         SettingsStore(dataStore, WipeMarker(lazy { File(folder.root, "seed") }))
     }
-    private val sut by lazy { SettingsPhoneStateSink(store) }
+    private val sut by lazy { SettingsPhoneStateSink(store, peer) }
+    private val peer = FakePeerGuardStore()
 
     private suspend fun quickPay() = store.data.first().quickPay
 
@@ -90,7 +94,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     fun `a push that lands while a backup import writes is not undone by it`() = test {
         val racing = storeWithPushBeforeNextEdit(OFF, changedAtMs = 2_000)
 
-        val isApplied = SettingsPhoneStateSink(racing)
+        val isApplied = SettingsPhoneStateSink(racing, peer)
             .applySettings(ON, PhoneStateSource.Backup(createdAtMs = 1_000), syncedAtMs = 20)
 
         assertFalse(isApplied)
@@ -101,7 +105,7 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
     fun `a push that lands while a missing backup is noted keeps its quickpay`() = test {
         val racing = storeWithPushBeforeNextEdit(ON, changedAtMs = 2_000)
 
-        SettingsPhoneStateSink(racing).onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
+        SettingsPhoneStateSink(racing, peer).onSettingsMissing(PhoneStateSource.Backup(createdAtMs = null))
 
         assertEquals(ON.quickPay, racing.data.first().quickPay)
     }
@@ -171,4 +175,23 @@ class SettingsPhoneStateSinkTest : BaseUnitTest() {
 
         assertNull(store.pushedSettingsAtMs())
     }
+
+    @Test
+    fun `the phone's guard documents land in the peer store, and the pairing's end clears them`() =
+        test {
+            val send = OpenSend("key-0", paymentHash = "ab".repeat(32))
+            sut.applyPeerInvoices(listOf(PeerInvoice("ab".repeat(32), 2_000)))
+            sut.applyPeerQuickPay(QuickPayDoc("2026-11-28", 300))
+            sut.applyPeerSends(listOf(send))
+
+            assertEquals(listOf(PeerInvoice("ab".repeat(32), 2_000)), peer.invoices)
+            assertEquals(QuickPayDoc("2026-11-28", 300), peer.quickPay)
+            assertEquals(listOf(send), peer.sends)
+
+            sut.clearPeerState()
+
+            assertTrue(peer.invoices.isEmpty())
+            assertNull(peer.quickPay)
+            assertTrue(peer.sends.isEmpty())
+        }
 }

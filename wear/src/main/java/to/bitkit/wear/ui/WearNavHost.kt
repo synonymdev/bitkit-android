@@ -18,8 +18,11 @@ import androidx.navigation.navArgument
 import androidx.navigation.navigation
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
+import androidx.wear.compose.navigation.currentBackStackEntryAsState
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import to.bitkit.wear.ext.navigateTo
+import to.bitkit.wear.ui.components.NfcReaderEffect
+import to.bitkit.wear.ui.components.isAmbient
 import to.bitkit.wear.ui.screens.activity.ActivityDetailScreen
 import to.bitkit.wear.ui.screens.activity.ActivityViewModel
 import to.bitkit.wear.ui.screens.home.HomeScreen
@@ -46,6 +49,7 @@ fun WearNavHost(
     onLaunchRequestHandle: () -> Unit,
     modifier: Modifier = Modifier,
     isSendUnderWay: () -> Boolean = { false },
+    onTagRead: (tagTexts: List<String>) -> Unit = {},
 ) {
     val navController = rememberSwipeDismissableNavController()
     var isRestoreSaving by remember { mutableStateOf(false) }
@@ -69,6 +73,10 @@ fun WearNavHost(
         }
         navController.showLaunchRequest(request)
     }
+    // Paying comes first: every screen reads a tapped payment tag (see NfcReaderEffect), except the receive QR, which
+    // offers the watch's own tag that reader mode would pause. The always-on screen does not read.
+    val route = navController.currentBackStackEntryAsState().value?.destination?.route
+    NfcReaderEffect(onRead = onTagRead, enabled = route != null && route != Routes.RECEIVE_QR && !isAmbient())
     SwipeDismissableNavHost(
         navController = navController,
         startDestination = startRoute,
@@ -78,7 +86,6 @@ fun WearNavHost(
         composable(Routes.ONBOARDING) {
             OnboardingScreen(
                 onRestoreClick = { navController.navigateTo(Routes.RESTORE) },
-                onPairClick = { navController.navigateTo(Routes.PAIR) },
                 onWalletFind = { navController.navigateClearingBackStack(Routes.HOME) },
             )
         }
@@ -91,7 +98,6 @@ fun WearNavHost(
                 onReceiveClick = { navController.navigateTo(Routes.RECEIVE_QR) },
                 onPaymentClick = { navController.navigateTo(Routes.activityDetail(it)) },
                 onAboutClick = { navController.navigateTo(Routes.ABOUT) },
-                onPairClick = { navController.navigateTo(Routes.PAIR) },
                 onWalletRemove = { navController.navigateClearingBackStack(Routes.ONBOARDING) },
                 onSeedKeyLoss = { navController.navigateClearingBackStack(Routes.WALLET_REMOVED) },
             )
@@ -230,18 +236,25 @@ private fun NavController.showLaunchRequest(request: LaunchRequest) {
 
 /**
  * Opens the Pair screen above Home, or above onboarding for a watch without a wallet, which is how it receives one.
- * Anywhere else, such as during the restore, the request is dropped.
+ * Anywhere else, such as during the restore, the request is dropped. This is the only way to the Pair screen: the
+ * watch never starts a pairing, the phone does and asks for it.
  */
 private fun NavController.showPair() {
     val route = currentBackStackEntry?.destination?.route
     val hasHome = runCatching { getBackStackEntry(Routes.HOME) }.isSuccess
-    if (!hasHome && route != Routes.ONBOARDING) {
+    if (!canShowPair(route, hasHome)) {
         Logger.info("Dropped the pair request outside home and onboarding", context = TAG)
         return
     }
     if (hasHome) popBackStack(Routes.HOME, inclusive = false)
     navigateTo(Routes.PAIR)
 }
+
+/**
+ * Whether the phone's pair request may open the Pair screen: above Home, [hasHome] in the back stack, or on
+ * onboarding, the screen [route] of a watch without a wallet.
+ */
+internal fun canShowPair(route: String?, hasHome: Boolean): Boolean = hasHome || route == Routes.ONBOARDING
 
 private const val TAG = "WearNavHost"
 

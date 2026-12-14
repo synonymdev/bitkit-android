@@ -6,7 +6,9 @@ import org.junit.Test
 import to.bitkit.wear.nfc.NdefCodec
 import to.bitkit.wear.nfc.nfcPaymentUri
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class LaunchRequestTest {
     @Test
@@ -74,6 +76,24 @@ class LaunchRequestTest {
         val request = fromTag(data = "lightning:lnbcrt1other", texts = NdefCodec.decodeTexts(message))
 
         assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), request)
+    }
+
+    @Test
+    fun `a tag Home reads asks for the send a tapped tag asks for, or nothing`() {
+        val message = NdefCodec.encodeUriMessage("lightning:lnbcrt1abc")
+
+        assertEquals(LaunchRequest.Send("lightning:lnbcrt1abc"), LaunchRequest.fromTag(NdefCodec.decodeTexts(message)))
+        assertNull(LaunchRequest.fromTag(listOf("https://example.com")))
+    }
+
+    @Test
+    fun `only a tag whose first record is a payment uri is one the app's reader takes, as the manifest's filter`() {
+        assertTrue(LaunchRequest.isPaymentTag("LIGHTNING:LNBCRT1ABC"))
+        assertTrue(LaunchRequest.isPaymentTag("bitcoin:?req-foo=1"))
+        assertFalse(LaunchRequest.isPaymentTag("https://example.com"))
+        assertFalse(LaunchRequest.isPaymentTag("lnurlw://example.com/withdraw"))
+        // A Text record, or a first record of another kind, has no URI: the link in a later record does not count.
+        assertFalse(LaunchRequest.isPaymentTag(null))
     }
 
     @Test

@@ -4,6 +4,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +52,9 @@ class SocketLinkTransport(
     private val inbox = Channel<LinkPacket>(Channel.UNLIMITED)
     private val writeLock = Any()
 
+    private val _nodeChanges = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    override val nodeChanges: Flow<Unit> = _nodeChanges.asSharedFlow()
+
     @Volatile
     private var output: DataOutputStream? = null
 
@@ -89,6 +95,7 @@ class SocketLinkTransport(
     private fun read(socket: Socket) {
         val input = DataInputStream(socket.getInputStream().buffered())
         output = DataOutputStream(socket.getOutputStream().buffered())
+        _nodeChanges.tryEmit(Unit)
         try {
             states.forEach { (path, payload) -> frame(FRAME_STATE, path, payload) }
             while (true) {
@@ -101,6 +108,7 @@ class SocketLinkTransport(
             }
         } finally {
             output = null
+            _nodeChanges.tryEmit(Unit)
         }
     }
 

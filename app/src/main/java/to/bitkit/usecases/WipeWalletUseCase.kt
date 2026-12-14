@@ -118,6 +118,7 @@ class WipeWalletUseCase @Inject constructor(
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
+        backupRepo.reset()
         if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
         step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         step("delete FCM token") { firebaseMessaging.deleteToken() }
@@ -127,6 +128,7 @@ class WipeWalletUseCase @Inject constructor(
         step("reset cache") { cacheStore.reset() }
         step("clear watch-only accounts") { watchOnlyAccountRepo.clear() }
         step("reset widgets") { widgetsStore.reset() }
+        step("clear watch pair prompts") { watchLinkRepo.get().clearPairPrompts() }
         blocktankRepo.resetState()
         activityRepo.resetState()
         hwWalletRepo.resetState()

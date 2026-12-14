@@ -13,7 +13,7 @@
     <action>Tap EUR in the list</action>
     <action>Wait up to 10 s until `adb -s $WATCH logcat -d -s BitkitWear` lists "Applied the settings the phone pushed"</action>
     <action>On the phone, go back to Settings and tap Watch (tag "PairedWatchSettings")</action>
-    <action>Verify "PairedWatchSettingsState" reads "Watch settings up to date.", then tap OK (tag "PairedWatchClose")</action>
+    <action>Verify "PairedWatchSettingsState" reads "Watch settings up to date.", then close the sheet with the system Back</action>
     <action>On the watch, tap "WatchHomeBalanceToggle" until "WatchHomeBalanceSymbol" is a fiat symbol, and verify it reads "€"</action>
     <action>On the phone, set Local Currency back to USD</action>
     <action>Wait up to 10 s until "WatchHomeBalanceSymbol" on the watch reads "$"</action>

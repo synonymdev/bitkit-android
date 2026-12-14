@@ -93,6 +93,7 @@ class MainActivity : ComponentActivity() {
                                 launchRequest = launchRequest,
                                 onLaunchRequestHandle = { launchRequest = null },
                                 isSendUnderWay = { launchGate.isSending },
+                                onTagRead = ::handleTagRead,
                                 // A screen reader gets only the outcome while it covers the screen beneath, whose
                                 // actions it could otherwise still run unseen.
                                 modifier = if (isOutcomeShown) Modifier.clearAndSetSemantics {} else Modifier
@@ -144,6 +145,11 @@ class MainActivity : ComponentActivity() {
             nfcTagToGuard = IntentCompat.getParcelableExtra(intent, NfcAdapter.EXTRA_TAG, Tag::class.java)
         }
         launchGate.admit(LaunchRequest.from(intent), isTap = isTap, tapData = intent.dataString)
+            ?.let { launchRequest = arrived(it) }
+    }
+
+    private fun handleTagRead(tagTexts: List<String>) {
+        launchGate.admit(LaunchRequest.fromTag(tagTexts), isTap = true, tapData = tagTexts.firstOrNull())
             ?.let { launchRequest = arrived(it) }
     }
 

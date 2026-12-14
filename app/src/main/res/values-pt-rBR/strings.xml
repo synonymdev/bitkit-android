@@ -896,11 +896,7 @@
     <string name="settings__support__title_unsuccess">Falha no Envio</string>
     <string name="settings__support__copyright">Bitkit foi criado pela Synonym Software, S.A. DE C.V. ©2025. Todos os direitos reservados.</string>
     <string name="settings__support_title">Suporte</string>
-    <string name="settings__watch__erase">Desparear e Apagar Relógio</string>
-    <string name="settings__watch__erase_confirm">Apagar</string>
     <string name="settings__watch__erase_pending">Aguardando o relógio apagar a carteira. Um relógio que nunca se reconectar continuará com ela.</string>
-    <string name="settings__watch__erase_text">O relógio vai esquecer este telefone e excluir a carteira na próxima vez que se conectar. Um relógio que nunca se reconectar continuará com a carteira, então mova seus fundos para uma nova carteira se o relógio for perdido.</string>
-    <string name="settings__watch__erase_title">Apagar Relógio?</string>
     <string name="settings__watch__error_cancelled">Pareamento cancelado.</string>
     <string name="settings__watch__error_cancelled_watch">O pareamento foi cancelado no relógio.</string>
     <string name="settings__watch__error_different_wallet">O relógio contém uma carteira diferente.</string>
@@ -915,6 +911,11 @@
     <string name="settings__watch__error_unverified">Não foi possível verificar o hardware seguro deste relógio, então sua carteira não foi enviada.</string>
     <string name="settings__watch__error_update">Atualize a Bitkit no telefone e no relógio.</string>
     <string name="settings__watch__full_wallet">Este relógio contém sua carteira completa e pode gastar seus fundos.</string>
+    <string name="settings__watch__install_button">Instalar</string>
+    <string name="settings__watch__install_on_watch">Instalar no relógio</string>
+    <string name="settings__watch__install_opened">Continue no seu relógio.</string>
+    <string name="settings__watch__install_text">{name} ainda não tem o Bitkit. Instale para pagar pelo pulso.</string>
+    <string name="settings__watch__install_title">Bitkit no seu relógio</string>
     <string name="settings__watch__key_strongbox">Chaves do relógio verificadas no StrongBox.</string>
     <string name="settings__watch__key_tee">Chaves do relógio verificadas em hardware seguro.</string>
     <string name="settings__watch__key_unverified">Hardware seguro do relógio não verificado.</string>
@@ -928,6 +929,8 @@
     <string name="settings__watch__pair_confirm">Parear</string>
     <string name="settings__watch__pair_connecting">Abra a Bitkit no seu relógio.</string>
     <string name="settings__watch__pair_done">Seu relógio está pareado.</string>
+    <string name="settings__watch__pair_prompt_text">O Bitkit está no seu relógio. Pareie-o com este celular para usar sua carteira nele e manter as configurações sincronizadas.</string>
+    <string name="settings__watch__pair_prompt_title">Pareie seu relógio</string>
     <string name="settings__watch__pair_sending">Enviando sua carteira para o relógio…</string>
     <string name="settings__watch__pair_sends_wallet">Este relógio não tem carteira. O pareamento envia sua frase de recuperação para ele, que passará a conter sua carteira completa.</string>
     <string name="settings__watch__pair_title">Parear Relógio</string>
@@ -937,8 +940,7 @@
     <string name="settings__watch__settings_synced">Ajustes do relógio atualizados.</string>
     <string name="settings__watch__stop_waiting">Parar de Esperar</string>
     <string name="settings__watch__unpair">Desparear</string>
-    <string name="settings__watch__unpair_pending">Aguardando o relógio ser despareado.</string>
-    <string name="settings__watch__unpair_text">O relógio vai esquecer este telefone. A carteira permanece no relógio.</string>
+    <string name="settings__watch__unpair_text">O relógio vai esquecer este telefone e excluir a carteira na próxima vez que se conectar. Um relógio que nunca se reconectar continuará com a carteira, então mova seus fundos para uma nova carteira se o relógio for perdido.</string>
     <string name="settings__watch__unpair_title">Desparear Relógio?</string>
     <string name="settings__widgets__nav_title">Widgets</string>
     <string name="settings__widgets__showWidgets">Widgets</string>
@@ -1461,6 +1463,7 @@
     <string name="hardware__paired_label">Rotular Fundos</string>
     <string name="hardware__paired_text">A Bitkit encontrou fundos no seu dispositivo e os adicionou ao seu saldo.</string>
     <string name="hardware__paired_text_empty">Seu dispositivo está pareado. Os fundos que você receber nele aparecerão no seu saldo.</string>
+    <string name="hardware__paired_text_loading">O Bitkit está verificando se há fundos nesta carteira.</string>
     <string name="hardware__paired_title">Dispositivo Conectado</string>
     <string name="hardware__pairing_text">Digite o código de 6 dígitos exibido no seu dispositivo de hardware.</string>
     <string name="hardware__pairing_title">Parear Dispositivo</string>
@@ -1473,6 +1476,7 @@
     <string name="hardware__passphrase_paired_header_empty">Carteira da frase secreta &lt;accent&gt;pareada&lt;/accent&gt;</string>
     <string name="hardware__passphrase_paired_text">A Bitkit encontrou fundos protegidos por uma frase secreta e os adicionou ao saldo da sua carteira.</string>
     <string name="hardware__passphrase_paired_text_empty">Nenhum fundo foi encontrado com esta frase secreta ainda. Os fundos que você receber aparecerão no saldo da sua carteira.</string>
+    <string name="hardware__passphrase_paired_text_loading">O Bitkit está verificando se há fundos nesta frase secreta.</string>
     <string name="hardware__passphrase_sign_text">Digite a frase secreta desta carteira para que seu dispositivo de hardware possa assinar a transação.</string>
     <string name="hardware__passphrase_text">Se você tem fundos protegidos por uma frase secreta, digite-a abaixo para adicionar esses fundos ao saldo da sua carteira também.</string>
     <string name="hardware__passphrase_verify_address_text">Digite a frase secreta desta carteira para que seu dispositivo de hardware possa exibir o endereço de recebimento para verificação.</string>

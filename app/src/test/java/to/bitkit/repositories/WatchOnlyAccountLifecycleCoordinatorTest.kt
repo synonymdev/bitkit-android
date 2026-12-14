@@ -165,6 +165,7 @@ class WatchOnlyAccountLifecycleCoordinatorTest : BaseUnitTest() {
         watchOnlyAccountStore = store,
         loggerLdk = mock<LoggerLdk>(),
         watchOnlyAccountLifecycleCoordinator = coordinator,
+        nodeStopWork = mock<NodeStopWork>(),
     ).apply { this.node = node }
 
     private fun repository(

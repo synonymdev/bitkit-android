@@ -332,6 +332,72 @@ class DisplayComposeTest {
         assertFalse(autoLayout.hasVisualOverflow)
     }
 
+    @Test
+    fun `empty state spending title wraps at word boundaries at full 44sp when preserveLineBreaks is false`() {
+        val text = "<accent>Send\nbitcoin</accent>\nto your\nspending balance".withAccent()
+        composeRule.setContent {
+            AppThemeSurface {
+                Column {
+                    Box(modifier = Modifier.width(220.dp)) {
+                        Display(
+                            text = text,
+                            preserveLineBreaks = false,
+                            modifier = Modifier.testTag("AutoSized")
+                        )
+                    }
+                    Box(modifier = Modifier.width(220.dp)) {
+                        Display(
+                            text = text,
+                            autoSize = false,
+                            modifier = Modifier.testTag("FixedSize")
+                        )
+                    }
+                }
+            }
+        }
+
+        val autoLayout = composeRule.onNodeWithTag("AutoSized").textLayoutResult()
+        val fixedLayout = composeRule.onNodeWithTag("FixedSize").textLayoutResult()
+
+        assertEquals(5, fixedLayout.lineCount)
+        assertEquals(5, autoLayout.lineCount)
+        assertEquals(fixedLayout.firstLineHeight(), autoLayout.firstLineHeight())
+        assertFalse(hasMidWordWrap(autoLayout.layoutInput.text.text, autoLayout))
+    }
+
+    @Test
+    fun `empty state long single word still shrinks to avoid mid-word wrap when preserveLineBreaks is false`() {
+        val text = "<accent>Stuur\nbitcoin</accent>\nnaar je\nbestedingssaldo".withAccent()
+        composeRule.setContent {
+            AppThemeSurface {
+                Column {
+                    Box(modifier = Modifier.width(220.dp)) {
+                        Display(
+                            text = text,
+                            preserveLineBreaks = false,
+                            modifier = Modifier.testTag("AutoSized")
+                        )
+                    }
+                    Box(modifier = Modifier.width(220.dp)) {
+                        Display(
+                            text = text,
+                            autoSize = false,
+                            modifier = Modifier.testTag("FixedSize")
+                        )
+                    }
+                }
+            }
+        }
+
+        val autoLayout = composeRule.onNodeWithTag("AutoSized").textLayoutResult()
+        val fixedLayout = composeRule.onNodeWithTag("FixedSize").textLayoutResult()
+
+        assertTrue(hasMidWordWrap(fixedLayout.layoutInput.text.text, fixedLayout))
+        assertEquals(4, autoLayout.lineCount)
+        assertTrue(autoLayout.firstLineHeight() < fixedLayout.firstLineHeight())
+        assertFalse(hasMidWordWrap(autoLayout.layoutInput.text.text, autoLayout))
+    }
+
     private fun TextLayoutResult.firstLineHeight(): Float = getLineBottom(0) - getLineTop(0)
 
     private fun SemanticsNodeInteraction.textLayoutResult(): TextLayoutResult {

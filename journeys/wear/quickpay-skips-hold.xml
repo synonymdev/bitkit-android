@@ -22,9 +22,11 @@
     <action>Swipe right three times to the Balance page</action>
     <action>Wait up to 1 minute until "WatchHomeBalanceSecondary" reads a fiat value: QuickPay needs the rates</action>
     <action>Run `../bitkit-docker/spark invoice 200` and note the BOLT11 invoice it prints as &lt;invoice&gt;</action>
+    <action>Run `adb logcat -c`</action>
     <action>Run `adb shell am start -a android.intent.action.VIEW -d "lightning:&lt;invoice&gt;" to.bitkit.dev`</action>
-    <action>Wait up to 20 s until "WatchSendSent" is listed, touching nothing</action>
-    <action>Verify "WatchSendResultAmount" reads "200"</action>
+    <action>Run `adb shell 'for i in $(seq 200); do logcat -d -s BitkitWear | grep -q "Showed the success celebration" &amp;&amp; break; sleep 0.1; done; screencap -p /sdcard/sent.png'`, which waits on the watch up to about 20 s for the celebration's log line and takes a screenshot as soon as it appears, since the screen closes 2 s after it shows and its confetti keeps a dump waiting past that (README › The confetti), touching nothing</action>
+    <action>Run `adb logcat -d -s BitkitWear | grep -oE "Finished send with outcome '[^']*'|Showed the success celebration for '[^']*'"` and verify it prints "Finished send with outcome 'Sent'" and "Showed the success celebration for 'sent'": the send went out and the confetti started</action>
+    <action>Run `adb pull /sdcard/sent.png &amp;&amp; adb shell rm /sdcard/sent.png` and verify from sent.png, the screenshot the step above took, that it shows the check, "Sent" and "200"</action>
     <action>Verify `adb logcat -d -s BitkitWear` lists "Skipped the hold to pay under QuickPay"</action>
     <action>Wait up to 6 s until "WatchHomeBalance" is listed: the flow closed by itself</action>
   </actions>

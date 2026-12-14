@@ -17,6 +17,11 @@ formats so Android and iOS interoperate.
 - Readers accept URI, Text (`T`) and absolute-URI records, and use the single distinct value found.
 - Type 4 tag: NDEF application AID `D2760000850101`, capability container `E103`, NDEF file `E104`,
   read-only. The emulated tag answers only while the Receive screen is in the foreground.
+- Polling while offering: two devices that touch both poll for tags by default, and the one that wins reads the
+  other. On Android 15 and later Receive stops the phone's own polling while it offers the tag
+  (`setDiscoveryTechnology` with `FLAG_READER_DISABLE` and `FLAG_LISTEN_KEEP`, reset when the offer ends), so a
+  reader that cannot switch to reader mode itself, such as the Wear OS app in the background, reads the phone. Below
+  Android 15 the phone keeps polling, and such a reader may lose the tap.
 - Compatible tags and terminals: static `lightning:`/`bitcoin:`/LNURL tags, Numo and ZEUS tap-to-pay,
   and (inferred, unverified) Square Register 2nd generation. Bolt Card terminals, which read an
   `lnurlw` card, are not supported.

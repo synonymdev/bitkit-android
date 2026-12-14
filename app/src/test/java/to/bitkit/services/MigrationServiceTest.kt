@@ -2,13 +2,10 @@ package to.bitkit.services
 
 import android.content.Context
 import com.synonym.bitkitcore.Activity
-import com.synonym.bitkitcore.IBtOrder
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
-import kotlinx.coroutines.test.runTest
 import org.junit.Test
 import org.mockito.kotlin.any
-import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -72,7 +69,7 @@ class MigrationServiceTest : BaseUnitTest() {
     private fun createService(activityRepo: ActivityRepo): MigrationService {
         val context = mock<Context>()
         whenever(context.applicationContext).thenReturn(context)
-        return MigrationService(context, mock(), mock(), mock(), mock(), activityRepo, mock(), mock(), mock(), mock())
+        return MigrationService(context, mock(), mock(), mock(), mock(), activityRepo, mock(), mock(), mock())
     }
 
     private fun onchain(id: String) = OnchainActivity.create(
@@ -86,47 +83,6 @@ class MigrationServiceTest : BaseUnitTest() {
         address = "address",
         timestamp = 1uL,
     )
-
-    @Test
-    fun `fetchOrdersInChunks should split ids into chunks and concatenate results`() = runTest {
-        val orderIds = (1..25).map { "order$it" }
-        val requests = mutableListOf<List<String>>()
-
-        val result = fetchOrdersInChunks(orderIds) { ids, _ ->
-            requests += ids
-            ids.map { orderId -> mock<IBtOrder> { on { id } doReturn orderId } }
-        }
-
-        assertEquals(listOf(20, 5), requests.map { it.size })
-        assertEquals(orderIds, requests.flatten())
-        assertEquals(orderIds, result.map { it.id })
-    }
-
-    @Test
-    fun `fetchOrdersInChunks should refresh active orders only on the first chunk`() = runTest {
-        val orderIds = (1..45).map { "order$it" }
-        val refreshFlags = mutableListOf<Boolean>()
-
-        fetchOrdersInChunks(orderIds) { _, refreshActive ->
-            refreshFlags += refreshActive
-            emptyList()
-        }
-
-        assertEquals(listOf(true, false, false), refreshFlags)
-    }
-
-    @Test
-    fun `fetchOrdersInChunks should not fetch when ids are empty`() = runTest {
-        val requests = mutableListOf<List<String>>()
-
-        val result = fetchOrdersInChunks(emptyList()) { ids, _ ->
-            requests += ids
-            emptyList()
-        }
-
-        assertTrue(requests.isEmpty())
-        assertTrue(result.isEmpty())
-    }
 
     @Test
     fun `unapplied metadata keeps only tags whose activity is missing`() {

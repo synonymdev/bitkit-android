@@ -10,11 +10,18 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import to.bitkit.wear.data.OwnInvoiceStore
 import to.bitkit.wear.data.PhoneStateSink
 import to.bitkit.wear.data.PhoneStateSource
+import to.bitkit.wear.data.QuickPaySpendStore
+import to.bitkit.wear.data.UncertainSendStore
 import to.bitkit.wear.di.IoDispatcher
 import to.bitkit.wear.env.Env
 import to.bitkit.wear.ext.runSuspendCatching
@@ -31,8 +38,11 @@ import to.bitkit.wearlink.LinkKeyStore
 import to.bitkit.wearlink.LinkPacket
 import to.bitkit.wearlink.LinkRecord
 import to.bitkit.wearlink.LinkTransport
+import to.bitkit.wearlink.OpenSend
 import to.bitkit.wearlink.PairingMode
 import to.bitkit.wearlink.PairingState
+import to.bitkit.wearlink.PeerInvoice
+import to.bitkit.wearlink.QuickPayDoc
 import to.bitkit.wearlink.SeedPayload
 import to.bitkit.wearlink.SeedStoreResult
 import to.bitkit.wearlink.SettingsDoc
@@ -53,8 +63,10 @@ import javax.inject.Singleton
  *
  * A pairing runs only while the Pair screen asks for it, in this repo's own scope: once a seed has arrived it is
  * stored and answered even if the screen went away meanwhile. The phone's settings go to the [PhoneStateSink], as
- * the backup import's do. The phone's erase command runs the wallet's own wipe, noted on disk before the phone is
- * told, so an erase the phone was told about is always finished.
+ * the backup import's do, and so do its guard documents: its invoices, its QuickPay count and its open sends. The
+ * watch publishes its own three to the phone when the pairing is made, whenever they change, and again once the
+ * phone says it noted the pairing, each from its one publisher. The phone's erase command runs the wallet's own
+ * wipe, noted on disk before the phone is told, so an erase the phone was told about is always finished.
  */
 @Singleton
 class PhoneLinkRepo internal constructor(
@@ -68,6 +80,9 @@ class PhoneLinkRepo internal constructor(
     private val bip39: Bip39,
     private val sink: PhoneStateSink,
     private val deviceLock: DeviceLock,
+    private val ownInvoiceStore: OwnInvoiceStore,
+    private val spendStore: QuickPaySpendStore,
+    private val uncertainSendStore: UncertainSendStore,
     private val appId: String,
     private val nowMs: () -> Long,
 ) {
@@ -88,6 +103,9 @@ class PhoneLinkRepo internal constructor(
         bip39: Bip39,
         sink: PhoneStateSink,
         deviceLock: DeviceLock,
+        ownInvoiceStore: OwnInvoiceStore,
+        spendStore: QuickPaySpendStore,
+        uncertainSendStore: UncertainSendStore,
     ) : this(
         ioDispatcher = ioDispatcher,
         transport = transport,
@@ -99,11 +117,15 @@ class PhoneLinkRepo internal constructor(
         bip39 = bip39,
         sink = sink,
         deviceLock = deviceLock,
+        ownInvoiceStore = ownInvoiceStore,
+        spendStore = spendStore,
+        uncertainSendStore = uncertainSendStore,
         appId = context.packageName,
         nowMs = System::currentTimeMillis,
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val republish = MutableStateFlow(0)
 
     private val listener = object : WatchLinkListener {
         override suspend fun applySettings(settings: SettingsDoc) {
@@ -133,6 +155,24 @@ class PhoneLinkRepo internal constructor(
             sink.onPushSourceGone()
             Logger.info("Ended the pairing with the phone", context = TAG)
         }
+
+        override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
+            sink.applyPeerInvoices(invoices)
+            Logger.debug("Applied '${invoices.size}' invoices of the phone", context = TAG)
+        }
+
+        override suspend fun applyQuickPay(quickPay: QuickPayDoc) = sink.applyPeerQuickPay(quickPay)
+
+        override suspend fun applySends(sends: List<OpenSend>) {
+            sink.applyPeerSends(sends)
+            Logger.debug("Applied '${sends.size}' open sends of the phone", context = TAG)
+        }
+
+        override suspend fun clearPeerState() = runSuspendCatching { sink.clearPeerState() }
+            .onFailure { Logger.warn("Failed to clear the phone's guard state", it, context = TAG) }
+            .getOrThrow()
+
+        override fun onPhonePaired() = republish.update { it + 1 }
     }
 
     private val link = WatchLink(
@@ -166,6 +206,22 @@ class PhoneLinkRepo internal constructor(
             runSuspendCatching { if (store.load() == null) keys.clear() }
                 .onFailure { Logger.warn("Failed to delete link keys without a pairing", it, context = TAG) }
         }
+        scope.launch { publishOnChange(ownInvoiceStore.remembered) { link.publishInvoices(it) } }
+        scope.launch {
+            val spent = spendStore.spent.map { spend -> spend?.let { QuickPayDoc(it.dayKey, it.cents) } }
+            publishOnChange(spent) { link.publishQuickPay(it) }
+        }
+        scope.launch { publishOnChange(uncertainSendStore.open) { link.publishSends(it) } }
+    }
+
+    private suspend fun <T> publishOnChange(state: Flow<T>, publish: suspend (T) -> Unit) {
+        val pairing = store.record.map { it?.pairingId }.distinctUntilChanged()
+        combine(pairing, state.distinctUntilChanged(), republish) { pairingId, current, _ -> pairingId to current }
+            .collectLatest { (pairingId, current) ->
+                if (pairingId == null) return@collectLatest
+                runSuspendCatching { publish(current) }
+                    .onFailure { Logger.warn("Failed to publish a guard document to the phone", it, context = TAG) }
+            }
     }
 
     /**
