@@ -814,7 +814,7 @@ class ActivityService(
         ) -> List<PreActivityMetadata>,
     ): PreActivityMetadataMerge = ServiceQueue.CORE.background {
         var applied = false
-        val receivedIds by lazy {
+        val receipts by lazy {
             getActivities(
                 walletId = WalletScope.default,
                 filter = ActivityFilter.ONCHAIN,
@@ -827,9 +827,6 @@ class ActivityService(
                 sortDirection = null,
             ).mapNotNull { (it as? Activity.Onchain)?.v1 }
                 .filter { it.doesExist }
-                // Newest first, so a reused address maps to its latest payment.
-                .distinctBy { it.walletId to it.address }
-                .associate { (it.walletId to it.address) to it.id }
         }
 
         // Hardware wallet tags travel as rows for activities both devices hold, so only default-wallet rows count.
@@ -838,7 +835,7 @@ class ActivityService(
             val activityId = listOfNotNull(row.paymentId, row.paymentHash)
                 .firstOrNull { getActivityById(row.walletId, it) != null }
                 ?: row.txId?.let { getActivityByTxId(row.walletId, it)?.id }
-                ?: row.address?.takeIf { row.isReceive && it.isNotEmpty() }?.let { receivedIds[row.walletId to it] }
+                ?: onlyReceiptAt(row, receipts)
                 ?: return false
             val own = getTags(walletId = row.walletId, activityId = activityId)
             val added = row.tags.filter { it.isNotBlank() && it !in own }
@@ -2567,7 +2564,15 @@ class OnchainService {
 // endregion
 
 /** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
-data class PreActivityMetadataMerge(val rowsChanged: Boolean, val tagsApplied: Boolean)
+/**
+ * What a tag metadata merge changed. [folded] maps each stored row whose tags went into this device's row under another
+ * payment id, for the same receive address, to that row, both as `<walletId>/<paymentId>`.
+ */
+data class PreActivityMetadataMerge(
+    val rowsChanged: Boolean,
+    val tagsApplied: Boolean,
+    val folded: Map<String, String> = emptyMap(),
+)
 
 /** The default wallet's activities with their tags, and the closed channels, read in one Core-queue step. */
 data class ActivityBackupSnapshot(
@@ -2575,3 +2580,23 @@ data class ActivityBackupSnapshot(
     val activityTags: List<ActivityTags>,
     val closedChannels: List<ClosedChannelDetails>,
 )
+
+/** How much earlier than its tag row a receipt's block time can be. */
+private const val RECEIPT_TIME_SLACK_SECS = 7_200uL
+
+/** A row time above this is in milliseconds, as this app writes it; iOS writes seconds. */
+private const val MILLIS_ROW_TIME = 100_000_000_000uL
+
+/**
+ * The id of the only main-wallet receipt at a receive row's address, as Core matches a row by its address; with two
+ * receipts at the address the row's payment is unknown. A receipt dated well before the row paid an earlier request at
+ * a reused address, so it is no match. A receipt's time can be its block's, a little before the row, hence the slack.
+ */
+internal fun onlyReceiptAt(row: PreActivityMetadata, receipts: List<OnchainActivity>): String? {
+    val address = row.address?.takeIf { row.walletId == WalletScope.default && row.isReceive && it.isNotEmpty() }
+        ?: return null
+    val rowSecs = if (row.createdAt > MILLIS_ROW_TIME) row.createdAt / 1000uL else row.createdAt
+    val earliest = if (rowSecs > RECEIPT_TIME_SLACK_SECS) rowSecs - RECEIPT_TIME_SLACK_SECS else 0uL
+    return receipts.filter { it.walletId == row.walletId && it.address == address && it.timestamp >= earliest }
+        .singleOrNull()?.id
+}

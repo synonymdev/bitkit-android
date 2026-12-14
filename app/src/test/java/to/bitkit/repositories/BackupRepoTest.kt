@@ -3302,6 +3302,34 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the startup merge merges metadata past a stored activity copy it cannot read`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.getObject(BackupCategory.ACTIVITY.name))
+            .thenReturn(Result.failure(VssMergeException.Read("unreadable")))
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(preActivityMetadataRepo) { mergeStored(listOf(preActivityMetadata())) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `the startup merge leaves metadata for later when the stored activities fail to merge`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
@@ -3752,7 +3780,11 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a merged write passes back the copy it last wrote`() = test {
-        stubActivityBackupReads()
+        // Each write backs up other bytes, so only the first write's digest matches what the second one is given.
+        // A write reads the snapshot twice: once to skip an unchanged upload, once to build it.
+        val coffee = Result.success(activitySnapshot(listOf(defaultTag())))
+        val rent = Result.success(activitySnapshot(listOf(defaultTag().copy(tags = listOf("rent")))))
+        whenever { activityRepo.getBackupSnapshot() }.thenReturn(coffee, coffee, rent, rent)
         // Saves statuses into the cache, so the second write reads what the first one saved.
         stubHeldTagRows(emptySet())
 
@@ -3763,9 +3795,11 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient, times(2)) {
             putMerged(eq(BackupCategory.ACTIVITY.name), seen.capture(), any(), any())
         }
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.ACTIVITY.name), written.capture()) }
+        assertFalse(written.firstValue.contentEquals(written.secondValue))
         assertEquals(MergedCopy(0), seen.firstValue)
-        assertEquals(1L, seen.secondValue.version)
-        assertNotNull(seen.secondValue.digest)
+        assertEquals(MergedCopy.of(written.firstValue, 1), seen.secondValue)
     }
 
     @Test
