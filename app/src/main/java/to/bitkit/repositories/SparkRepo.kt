@@ -19,6 +19,7 @@ import breez_sdk_spark.SdkEvent
 import breez_sdk_spark.SdkException
 import breez_sdk_spark.SendOnchainFeeQuote
 import breez_sdk_spark.SendPaymentMethod
+import breez_sdk_spark.SyncError
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.OnchainActivity
@@ -55,7 +56,6 @@ import kotlinx.serialization.Serializable
 import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.PaymentFailureReason
 import org.lightningdevkit.ldknode.PaymentId
-import to.bitkit.App
 import to.bitkit.async.appScope
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsStore
@@ -73,6 +73,7 @@ import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.models.safe
 import to.bitkit.services.CoreService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.utils.Logger
@@ -112,6 +113,7 @@ class SparkRepo @Inject constructor(
     private val settingsStore: SettingsStore,
     private val payoutChain: SparkPayoutChain,
     private val watchGuards: WatchGuardState,
+    private val nodeServiceFgState: NodeServiceFgState,
 ) {
     companion object {
         private const val TAG = "SparkRepo"
@@ -1114,17 +1116,18 @@ class SparkRepo @Inject constructor(
         val info = runSuspendCatching { sparkService.getInfo() }
             .onFailure { Logger.warn("Failed to read Spark's sync state", it, context = TAG) }
             .getOrNull() ?: return false
-        info.lastSyncError?.let {
-            // Spark keeps syncing in the background, where Android blocks the app's network, so a failure there is
-            // expected and not a fault to warn about
-            if (App.currentActivity?.hasStartedActivity == false) {
-                Logger.debug("Spark's last sync failed in the background: '$it'", context = TAG)
-            } else {
-                Logger.warn("Spark's last sync failed: '$it'", context = TAG)
-            }
-        }
+        info.lastSyncError?.let { logSyncError("Spark's last sync failed", it) }
         val syncedAt = info.lastSyncedAt
         return info.lastSyncError == null && syncedAt != null && (seconds == null || syncedAt > seconds)
+    }
+
+    /** Spark keeps syncing in the background, where Android can block the app's network. */
+    private fun logSyncError(message: String, error: SyncError) {
+        if (nodeServiceFgState.isNetworkRestricted) {
+            Logger.debug("$message in the background: '$error'", context = TAG)
+        } else {
+            Logger.warn("$message: '$error'", context = TAG)
+        }
     }
 
     private fun sendAmountSats(amountSats: ULong?, invoice: Bolt11InvoiceDetails): ULong =
@@ -2131,7 +2134,7 @@ class SparkRepo @Inject constructor(
 
     private suspend fun refresh() = refreshMutex.withLock {
         val info = sparkService.getInfo()
-        info.lastSyncError?.let { Logger.warn("Failed to sync Spark, balances may be stale: '$it'", context = TAG) }
+        info.lastSyncError?.let { logSyncError("Failed to sync Spark, balances may be stale", it) }
         val unclaimed = sparkService.listUnclaimedDeposits()
         val payments = listPayments()
         val claimedPayments = payments

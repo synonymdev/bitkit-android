@@ -298,7 +298,7 @@ class LightningRepo @Inject constructor(
                 runSync().onSuccess {
                     when (it) {
                         SyncRun.Synced -> Logger.info("Sync retry succeeded", context = TAG)
-                        // The sync in progress runs once more for it, and its outcome decides the next check
+                        // The sync in progress runs once more for it unless it fails; the next check sees its outcome
                         SyncRun.Deferred -> Logger.info("Sync retry deferred to the sync in progress", context = TAG)
                     }
                 }.onFailure {
@@ -1054,7 +1054,7 @@ class LightningRepo @Inject constructor(
 
     suspend fun sync(): Result<Unit> = runSync().map { }
 
-    /** Whether a sync ran, or was left to the one in progress, which runs once more after it ends. */
+    /** Whether a sync ran, or was left to the one in progress, which runs once more unless it fails. */
     private enum class SyncRun { Synced, Deferred }
 
     private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {

@@ -113,6 +113,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -3481,6 +3482,7 @@ class LightningRepoTest : BaseUnitTest() {
             settingsStore = settingsStore,
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
+            nodeServiceFgState = NodeServiceFgState(),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
