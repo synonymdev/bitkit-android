@@ -2563,7 +2563,6 @@ class OnchainService {
 
 // endregion
 
-/** What [ActivityService.mergePreActivityMetadata] changed: its stored rows, and tags it put onto activities. */
 /**
  * What a tag metadata merge changed. [folded] maps each stored row whose tags went into this device's row under another
  * payment id, for the same receive address, to that row, both as `<walletId>/<paymentId>`.

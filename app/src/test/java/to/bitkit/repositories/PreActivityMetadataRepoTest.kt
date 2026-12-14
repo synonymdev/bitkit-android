@@ -679,9 +679,10 @@ class PreActivityMetadataRepoTest : BaseUnitTest() {
         )
         val written = stubMerge(emptyList())
 
-        sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
+        val result = sut.mergeStored(listOf(first, first.copy(paymentId = "hw-2", tags = listOf("b"))))
 
         assertEquals(listOf(first.copy(tags = listOf("a", "b"))), written.single())
+        assertEquals(mapOf("wallet0/hw-2" to "wallet0/hw-1"), result.getOrThrow().folded)
     }
 
     @Test
