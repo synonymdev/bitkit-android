@@ -23,4 +23,50 @@ class PubkyProfileTest {
         assertEquals("Alice", PubkyProfile.forDisplay(publicKey, name = "Alice", imageUrl = null).name)
         assertEquals("3rsd...w5xg", PubkyProfile.forDisplay(publicKey, name = null, imageUrl = null).name)
     }
+
+    @Test
+    fun `forDisplay replaces legacy generated placeholder label with display form`() {
+        val rawKey = "3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val prefixedKey = "pubky$rawKey"
+        val legacyLabel = "pubky…yw5xg"
+
+        val fromPrefixed = PubkyProfile.forDisplay(prefixedKey, name = legacyLabel, imageUrl = null)
+        val fromRaw = PubkyProfile.forDisplay(rawKey, name = legacyLabel, imageUrl = null)
+
+        assertEquals("3rsd...w5xg", fromPrefixed.name)
+        assertEquals(PubkyProfile.placeholder(prefixedKey), fromPrefixed)
+        assertEquals("3rsd...w5xg", fromRaw.name)
+    }
+
+    @Test
+    fun `forDisplay keeps custom labels and labels belonging to another key`() {
+        val publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        assertEquals("pubky…1abcd", PubkyProfile.forDisplay(publicKey, name = "pubky…1abcd", imageUrl = null).name)
+        assertEquals("pubky friend", PubkyProfile.forDisplay(publicKey, name = "pubky friend", imageUrl = null).name)
+        assertEquals("pubky...yw5xg", PubkyProfile.forDisplay(publicKey, name = "pubky...yw5xg", imageUrl = null).name)
+        assertEquals("PUBKY…YW5XG", PubkyProfile.forDisplay(publicKey, name = "PUBKY…YW5XG", imageUrl = null).name)
+        assertEquals("pubky", PubkyProfile.forDisplay(publicKey, name = "pubky", imageUrl = null).name)
+    }
+
+    @Test
+    fun `withNameFallback replaces legacy placeholder and keeps custom labels`() {
+        val publicKey = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        val blankProfile = PubkyProfile(
+            publicKey = publicKey,
+            name = "",
+            bio = "Bio",
+            imageUrl = null,
+            links = emptyList(),
+            status = null,
+        )
+        val namedProfile = blankProfile.copy(name = "Alice")
+
+        assertEquals("3rsd...w5xg", blankProfile.withNameFallback("pubky…yw5xg").name)
+        assertEquals("3rsd...w5xg", blankProfile.withNameFallback(null).name)
+        assertEquals("3rsd...w5xg", blankProfile.withNameFallback("   ").name)
+        assertEquals("Bob", blankProfile.withNameFallback("Bob").name)
+        assertEquals("pubky…1abcd", blankProfile.withNameFallback("pubky…1abcd").name)
+        assertEquals("Alice", namedProfile.withNameFallback("pubky…yw5xg").name)
+    }
 }

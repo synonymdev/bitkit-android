@@ -6050,6 +6050,74 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals("pubky://avatar", contact.imageUrl)
     }
 
+    @Test
+    fun `loadContacts should replace legacy placeholder label when profile is unavailable`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk)).thenReturn(null)
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals(VALID_CONTACT_KEY_A, contact.publicKey)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder label when paykit profile has blank name`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(
+                listOf(
+                    createContactRecord(
+                        VALID_CONTACT_KEY_A,
+                        label = "pubky…yw5xy",
+                        profile = createPaykitProfile(name = "", bio = "Bio", image = "pubky://avatar"),
+                    ),
+                ),
+            )
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals("Bio", contact.bio)
+        assertEquals("pubky://avatar", contact.imageUrl)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder label when refreshed profile has blank name`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk))
+            .thenReturn(
+                createResolution(
+                    VALID_CONTACT_KEY_A,
+                    paykitProfile = createPaykitProfile(name = "", bio = "Refreshed bio"),
+                ),
+            )
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals("Refreshed bio", contact.bio)
+    }
+
+    @Test
+    fun `loadContacts should keep label matching legacy placeholder for a different key`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…1abcd")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk)).thenReturn(null)
+
+        sut.loadContacts()
+
+        assertEquals("pubky…1abcd", sut.contacts.value.first().name)
+    }
+
     private suspend fun authenticateForTesting(
         publicKey: String = "test_pk_12345",
         secret: String = "test_secret",
