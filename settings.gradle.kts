@@ -91,9 +91,6 @@ dependencyResolutionManagement {
             url = uri("https://mvn.breez.technology/releases")
             content { includeGroup("breez_sdk_spark") }
         }
-        // Paykit v0.2 from a local paykit-rs build (paykit-ffi/build_android.sh, then
-        // :lib:publishToMavenLocal) until a v0.2 release is published.
-        mavenLocal { content { includeModule("com.synonym", "paykit-android") } }
         maven {
             url = uri("https://maven.pkg.github.com/pubky/paykit-rs")
             credentials {
