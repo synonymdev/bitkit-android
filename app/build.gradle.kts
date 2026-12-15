@@ -179,6 +179,10 @@ val bitkitAndroidTestAnnotation = bitkitAndroidTestAnnotationName?.let {
     "$androidTestAnnotationPackage.$it"
 }
 
+// Instrumentation also selects the E2E backend. Only external Appium builds request R8.
+val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
+    providers.environmentVariable("E2E_MINIFY").orElse("false").get().toBooleanStrict()
+
 android {
     namespace = "to.bitkit"
     compileSdk = 37
@@ -240,8 +244,23 @@ android {
             keyPassword = keystoreProperties.getProperty("keyPassword")
         }
     }
+    fun com.android.build.api.dsl.ApplicationBuildType.enableReleaseShrinking() {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro",
+        )
+    }
+
     buildTypes {
         debug {
+            if (shrinkE2e) {
+                // AGP disables R8 optimization for debuggable variants. The debug manifest
+                // keeps the installed test APK debuggable for adb run-as diagnostics.
+                isDebuggable = false
+                enableReleaseShrinking()
+            }
             signingConfig = signingConfigs.getByName("debug")
             ndk {
                 // noinspection ChromeOsAbiSupport
@@ -249,12 +268,7 @@ android {
             }
         }
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            enableReleaseShrinking()
             signingConfig = signingConfigs.getByName("release")
             ndk {
                 debugSymbolLevel = "FULL"

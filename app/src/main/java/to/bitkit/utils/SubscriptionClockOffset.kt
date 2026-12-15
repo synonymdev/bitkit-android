@@ -4,10 +4,10 @@ import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
-import to.bitkit.BuildConfig
 import to.bitkit.async.appScope
 import to.bitkit.data.SettingsStore
 import to.bitkit.di.IoDispatcher
+import to.bitkit.env.Env
 import to.bitkit.repositories.PaykitPaymentRequestRepo
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,7 +27,7 @@ object SubscriptionClockOffset {
     /** Offsets offered in Dev Settings, in whole days. */
     val OFFSET_DAYS_PRESETS = listOf(0, 1, 7, 30, 31, 62, 365)
 
-    val isAvailable: Boolean get() = BuildConfig.DEBUG
+    val isAvailable: Boolean get() = Env.isDebug
 
     @Volatile
     var offsetDays: Int = 0

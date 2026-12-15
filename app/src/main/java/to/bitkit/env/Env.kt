@@ -60,7 +60,7 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
-    val isDebug = BuildConfig.DEBUG
+    val isDebug = BuildConfig.BUILD_TYPE == "debug"
 
     const val isE2eTest = BuildConfig.E2E
     val e2eBackend = BuildConfig.E2E_BACKEND.lowercase()

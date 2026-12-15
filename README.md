@@ -203,7 +203,16 @@ Release builds are minified with R8, so Java and Kotlin stack traces from them a
 
 ### Build for E2E Testing
 
-Pass `E2E=true` and build any flavor. By default, E2E uses a local Electrum override.
+The Appium workflows, `just e2e` and the shared APK helper set `E2E=true E2E_MINIFY=true` by default.
+This applies release R8 optimization, obfuscation, keep rules and resource shrinking to the phone debug build.
+It retains the debug sources, fixtures, signing key, x86_64 support and debuggable manifest for `adb run-as`.
+Use only on test devices. Ordinary debug builds omit R8. For troubleshooting, use `E2E_MINIFY=false just e2e`
+or choose `debug_apk` on a manual workflow run. Save `app/build/outputs/mapping/devDebug/mapping.txt`
+with its APK before rebuilding. CI uploads it separately. Migration only rebuilds the destination app.
+
+The separate Android instrumentation suite runs in-process and calls app internals through Hilt.
+It keeps the normal debug build. Setting `E2E=true` alone selects the test backend without shrinking.
+By default, E2E uses a local Electrum override.
 
 ```sh
 just e2e
@@ -218,11 +227,11 @@ Set `E2E_BACKEND=network` to use the network Electrum based on the build flavor:
 
 ```sh
 # regtest (dev flavor)
-just e2e network :app:assembleDevRelease
+just e2e network :app:assembleDevDebug
 # testnet (tnet flavor)
-just e2e network :app:assembleTnetRelease
+just e2e network :app:assembleTnetDebug
 # mainnet
-just e2e network :app:assembleMainnetRelease
+just e2e network :app:assembleMainnetDebug
 ```
 
 ## Contributing
