@@ -930,6 +930,15 @@ class AppViewModel @Inject constructor(
 
     fun onSparkExitNotificationTapped() = _isSparkExitRequested.update { true }
 
+    private val _isSubscriptionsRequested = MutableStateFlow(false)
+
+    /** A subscription reminder was tapped; kept until the unlocked UI opens the subscriptions, across a cold start. */
+    val isSubscriptionsRequested = _isSubscriptionsRequested.asStateFlow()
+
+    fun onSubscriptionReminderTapped() = _isSubscriptionsRequested.update { true }
+
+    fun onSubscriptionsOpened() = _isSubscriptionsRequested.update { false }
+
     /** A Spark emergency exit is under way, so the Savings transfer banner on Home opens its progress. */
     val isSparkExiting: StateFlow<Boolean> = sparkExitRepo.state.map { it.isExiting }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)

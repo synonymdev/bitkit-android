@@ -61,6 +61,8 @@ import to.bitkit.ui.components.SecondaryButton
 import to.bitkit.ui.components.VerticalSpacer
 import to.bitkit.ui.scaffold.AppTopBar
 import to.bitkit.ui.scaffold.DrawerNavIcon
+import to.bitkit.ui.screens.subscriptions.frequencyText
+import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.util.gradientBackground
 import to.bitkit.ui.shared.util.outerGlow
 import to.bitkit.ui.theme.AppThemeSurface
@@ -73,6 +75,7 @@ fun PaymentRequestsScreen(
     onBack: () -> Unit,
     onPay: (PaykitIncomingRequest) -> Unit,
     onRequestPayment: () -> Unit,
+    onSubscription: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -85,6 +88,7 @@ fun PaymentRequestsScreen(
         onDecline = viewModel::decline,
         onCancel = viewModel::cancel,
         onRequestPayment = onRequestPayment,
+        onSubscription = onSubscription,
     )
 }
 
@@ -98,6 +102,7 @@ internal fun PaymentRequestsContent(
     onCancel: (PaykitSentRequest) -> Unit,
     onRequestPayment: () -> Unit,
     modifier: Modifier = Modifier,
+    onSubscription: (String) -> Unit = {},
 ) {
     val (activeIncoming, pastIncoming) = uiState.incoming.partition {
         PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
@@ -116,6 +121,7 @@ internal fun PaymentRequestsContent(
             onBackClick = onBack,
             actions = { DrawerNavIcon() },
         )
+        val isEmpty = uiState.incoming.isEmpty() && uiState.sent.isEmpty() && uiState.duePeriods.isEmpty()
         if (!uiState.isIdentityChecked) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -127,7 +133,7 @@ internal fun PaymentRequestsContent(
             ) {
                 GradientCircularProgressIndicator()
             }
-        } else if (uiState.hasLoaded && uiState.incoming.isEmpty() && uiState.sent.isEmpty()) {
+        } else if (uiState.hasLoaded && isEmpty) {
             EmptyState(modifier = Modifier.weight(1f))
         } else {
             LazyColumn(
@@ -137,8 +143,9 @@ internal fun PaymentRequestsContent(
                     .weight(1f)
                     .padding(horizontal = 16.dp),
             ) {
-                if (activeIncoming.isNotEmpty() || activeSent.isNotEmpty()) {
+                if (activeIncoming.isNotEmpty() || activeSent.isNotEmpty() || uiState.duePeriods.isNotEmpty()) {
                     item { SectionTitle(stringResource(R.string.wallet__payment_requests_section)) }
+                    duePeriodCards(uiState, contacts, onPay, onSubscription)
                     incomingCards(activeIncoming, uiState, contacts, onPay, onDecline)
                     sentCards(activeSent, uiState, contacts, onCancel)
                 }
@@ -196,6 +203,36 @@ private fun LazyListScope.incomingCards(
             isBusy = request.key in uiState.busyKeys,
             onPay = { onPay(request) }.takeIf { canAct && !uiState.isUnavailable },
             onDecline = { onDecline(request) }.takeIf { canAct && !uiState.isUnavailable },
+        )
+    }
+}
+
+private fun LazyListScope.duePeriodCards(
+    uiState: PaymentRequestsUiState,
+    contacts: ImmutableList<PubkyProfile>,
+    onPay: (PaykitIncomingRequest) -> Unit,
+    onSubscription: (String) -> Unit,
+) {
+    items(uiState.duePeriods, key = { "period-${it.key}" }) { request ->
+        val needsCheck = uiState.needsCheck(request)
+        // No Dismiss: a subscription is cancelled on its own screen.
+        PaymentRequestCard(
+            contact = contacts.contactFor(request.payee),
+            amount = request.amount.toPaykitAmount(),
+            note = request.note.ifBlank { stringResource(R.string.subscriptions__subscription) },
+            // A subscription, and how often it is due, until a payment may need checking.
+            status = if (needsCheck) {
+                stringResource(R.string.wallet__payment_request_needs_check)
+            } else {
+                listOfNotNull(
+                    stringResource(R.string.subscriptions__subscription),
+                    request.recurrence?.let { frequencyText(it) },
+                ).joinToString(" · ")
+            },
+            testTagId = "period-${request.id.requestHash.toHex()}",
+            isBusy = request.key in uiState.busyKeys,
+            onPay = { onPay(request) }.takeIf { !needsCheck },
+            onClick = { onSubscription(request.key) },
         )
     }
 }
@@ -264,6 +301,7 @@ internal fun PaymentRequestCard(
     onPay: (() -> Unit)? = null,
     onDecline: (() -> Unit)? = null,
     onCancel: (() -> Unit)? = null,
+    onClick: (() -> Unit)? = null,
 ) {
     val isHighlighted = onPay != null
     Card(
@@ -285,6 +323,7 @@ internal fun PaymentRequestCard(
                     Modifier
                 }
             )
+            .then(onClick?.let { Modifier.clickableAlpha(onClick = it) } ?: Modifier)
             .testTag("PaymentRequestRow-$testTagId")
     ) {
         FlowRow(

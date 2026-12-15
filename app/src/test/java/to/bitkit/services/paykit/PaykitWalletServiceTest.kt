@@ -97,6 +97,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
+    private val allowances = mock<PaykitWalletAllowances>()
+    private val reminders = mock<PaykitSubscriptionReminders>()
     private val pubkyService = mock<PubkyService>()
     private val sut = createSut(Dispatchers.IO)
 
@@ -133,6 +135,16 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
         verify(store).delete()
+    }
+
+    @Test
+    fun `shutdown, sign-out and wipe each forget the identity's reminders and allowance state`() = test {
+        sut.shutdown()
+        sut.forgetIdentity()
+        sut.wipe()
+
+        verify(reminders, times(3)).removeAll()
+        verify(allowances, times(3)).reset()
     }
 
     @Test
@@ -1089,6 +1101,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
         publicEndpoints = Lazy { publicEndpoints },
+        allowances = Lazy { allowances },
+        reminders = Lazy { reminders },
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         ioDispatcher = ioDispatcher,
     )

@@ -22,6 +22,7 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.UsdtPreference
 import to.bitkit.models.PaykitAmount
 import to.bitkit.models.PaykitAsset
 import to.bitkit.repositories.ActivityRepo
@@ -32,6 +33,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -194,5 +196,28 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
 
         verify(requests).sendUsdtRequest(eq(PAYER), eq(5_000_000uL), eq(""), anyOrNull())
         verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+    }
+
+    @Test
+    fun `a subscription is proposed once per sheet, in bitcoin, at the picked frequency`() = test {
+        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 1_000uL, note = "Gym", createdAtMs = 0)
+        whenever(requests.sendSubscription(any(), any(), any(), any())).thenReturn(sent)
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(usdtPreference = UsdtPreference.ENABLED)))
+        val sut = createSut()
+        sut.startSubscription()
+        advanceUntilIdle()
+        sut.start(PAYER)
+        sut.setFrequency(SubscriptionFrequency.WEEKLY)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 1_000uL))
+        sut.setNote("Gym")
+
+        sut.startSubscription()
+        sut.send()
+        advanceUntilIdle()
+
+        assertEquals(false, sut.uiState.value.isUsdtEnabled)
+        verify(requests).sendSubscription(PAYER, 1_000uL, "Gym", SubscriptionFrequency.WEEKLY)
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+        assertEquals(sent, sut.uiState.value.sent)
     }
 }

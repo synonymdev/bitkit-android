@@ -315,7 +315,14 @@ class PaymentRequestSheetViewModel @Inject constructor(
                 _uiState.update { it.copy(isPaying = false) }
                 return@launch
             }
-            runSuspendCatching { requests.pay(request.id, plan, confirmed.map { it.refusal }) }
+            runSuspendCatching {
+                val refusals = confirmed.map { it.refusal }
+                if (request.isRecurring) {
+                    requests.payPeriod(request, plan, refusals)
+                } else {
+                    requests.pay(request.id, plan, refusals)
+                }
+            }
                 .onSuccess { onPayResult(it) }
                 .onFailure {
                     confirmed.clear()

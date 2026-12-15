@@ -27,6 +27,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitV01SubscriptionsNotice
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.utils.AppError
@@ -55,6 +56,7 @@ class WipeWalletUseCase @Inject constructor(
     private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val paykitWalletService: PaykitWalletService,
+    private val paykitV01Notice: PaykitV01SubscriptionsNotice,
     private val firebaseMessaging: FirebaseMessaging,
     private val migrationService: MigrationService,
     private val usdtRepo: UsdtRepo,
@@ -127,6 +129,7 @@ class WipeWalletUseCase @Inject constructor(
         pubkySwapsRouteRepo.resetForWipe()
         // Before the keychain goes, so no request check under way saves the shown requests back after it.
         paymentRequestPresenter.get().resetForWipe()
+        step("reset Paykit v0.1 notice") { paykitV01Notice.reset() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
         step("delete FCM token") { firebaseMessaging.deleteToken() }

@@ -80,11 +80,15 @@ class PaymentRequestsViewModel @Inject constructor(
     private suspend fun load() = loadMutex.withLock {
         runSuspendCatching {
             val incoming = requests.incomingRequests()
-            val sent = requests.sentRequests()
+            // A subscription's due period is paid here too, as in 3.2.0; its card opens the subscription.
+            val due = requests.recurringRequests().filter { it.period != null && it.isPayable }
+            // Subscriptions show only under Subscriptions.
+            val sent = requests.sentRequests().filter { it.frequency == null }
             val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
                 it.copy(
                     incoming = incoming.toImmutableList(),
+                    duePeriods = due.toImmutableList(),
                     sent = sent.toImmutableList(),
                     checkedHashes = checked.toImmutableSet(),
                 )
@@ -97,7 +101,12 @@ class PaymentRequestsViewModel @Inject constructor(
                 return@onFailure
             }
             _uiState.update {
-                it.copy(incoming = persistentListOf(), sent = persistentListOf(), checkedHashes = persistentSetOf())
+                it.copy(
+                    incoming = persistentListOf(),
+                    duePeriods = persistentListOf(),
+                    sent = persistentListOf(),
+                    checkedHashes = persistentSetOf(),
+                )
             }
         }
         _uiState.update { it.copy(hasLoaded = true) }
@@ -125,6 +134,8 @@ class PaymentRequestsViewModel @Inject constructor(
 data class PaymentRequestsUiState(
     val incoming: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val sent: ImmutableList<PaykitSentRequest> = persistentListOf(),
+    /** Subscriptions with a Billing Period to pay now. */
+    val duePeriods: ImmutableList<PaykitIncomingRequest> = persistentListOf(),
     val hasLoaded: Boolean = false,
     /** Requests with a decline or cancel in flight, by incoming key or sent ID. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),

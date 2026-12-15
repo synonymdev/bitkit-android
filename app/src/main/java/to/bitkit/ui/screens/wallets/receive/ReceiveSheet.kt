@@ -81,6 +81,7 @@ fun ReceiveSheet(
     }
     LaunchedEffect(startRoute) {
         if (startRoute is ReceiveRoute.PaymentRequestAmount) createRequestViewModel.start(startRoute.publicKey)
+        if (startRoute is ReceiveRoute.SubscriptionRecipient) createRequestViewModel.startSubscription()
     }
     val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
     val canRequestFromContacts by createRequestViewModel.canRequestFromContacts.collectAsStateWithLifecycle()
@@ -201,6 +202,15 @@ fun ReceiveSheet(
                                 }
                             )
                         },
+                    )
+                }
+                composableWithDefaultTransitions<ReceiveRoute.SubscriptionRecipient> {
+                    PaymentRequestRecipientScreen(
+                        viewModel = createRequestViewModel,
+                        onBack = {
+                            if (!navController.popBackStack()) appViewModel.hideSheet()
+                        },
+                        onSelect = { navController.navigateTo(ReceiveRoute.PaymentRequestAmount()) },
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.PaymentRequestAmount> {
@@ -353,6 +363,10 @@ sealed interface ReceiveRoute {
 
     @Serializable
     data object PaymentRequestSent : InternalOnly
+
+    /** Proposes a subscription to a contact, through the request steps. */
+    @Serializable
+    data object SubscriptionRecipient : InternalOnly
 
     companion object {
         private val DEEP_LINK_STARTS: List<DeepLinkStart> = listOf(

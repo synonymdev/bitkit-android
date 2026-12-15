@@ -1,21 +1,26 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
 import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
+import com.synonym.paykit.Recurrence
+import com.synonym.paykit.RecurringRequest
+import com.synonym.paykit.RecurringRequestStatus
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import com.synonym.paykit.billingPeriodAt
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
 
-/** A one-time request a contact sent this identity, as Paykit holds it. */
+/** A request a contact sent this identity, as Paykit holds it: one-time, or recurring with [recurrence]. */
 data class PaykitIncomingRequest(
     val id: RequestId,
     val payee: String,
@@ -26,6 +31,16 @@ data class PaykitIncomingRequest(
     val status: Status,
     /** Paid only by hand, never automatically. */
     val manualOnly: Boolean,
+    /** A recurring request's periods; null for a one-time request. */
+    val recurrence: Recurrence? = null,
+    /** The Billing Period a payment now pays, for a recurring request with a current unpaid period. */
+    val period: BillingPeriod? = null,
+    /** The user accepted the recurring request; each period is still paid by hand. */
+    val isSubscribed: Boolean = false,
+    /** A recurring request's Billing Periods already paid. */
+    val paidPeriods: List<BillingPeriod> = emptyList(),
+    /** The Billing Period a running subscription renews at, read when the request was. */
+    val nextPeriod: BillingPeriod? = null,
 ) {
     enum class Status {
         /** Nothing paid it yet: the user can pay it. */
@@ -45,6 +60,8 @@ data class PaykitIncomingRequest(
     }
 
     companion object {
+        private val ENDED = setOf(Status.CANCELLED, Status.EXPIRED, Status.DECLINED)
+
         fun from(request: OneTimeRequest, payee: String) = PaykitIncomingRequest(
             id = request.id,
             payee = payee,
@@ -54,6 +71,78 @@ data class PaykitIncomingRequest(
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
         )
+
+        /**
+         * A recurring request, payable for the Billing Period containing [nowMs] while that period isn't paid. Before
+         * the first period starts, it is that period. Subscribing schedules nothing: the user pays each period.
+         */
+        fun from(request: RecurringRequest, payee: String, nowMs: Long): PaykitIncomingRequest {
+            val atMs = maxOf(nowMs.coerceAtLeast(0).toULong(), request.recurrence.startsAt)
+            val current = runCatching { billingPeriodAt(request.recurrence, atMs) }.getOrNull()
+            val isCurrentPaid = current != null && request.periods.any { it.billingPeriod == current && it.paid }
+            val period = current.takeUnless { isCurrentPaid }
+            val paidPeriods = request.periods.filter { it.paid }.map { it.billingPeriod }
+            val isSubscribed = isSubscribed(request)
+            val status = status(request.status, hasPayablePeriod = period != null, isCurrentPaid = isCurrentPaid)
+            val isRunning = isSubscribed && status !in ENDED
+            return PaykitIncomingRequest(
+                id = request.id,
+                payee = payee,
+                amount = request.amount,
+                note = request.label ?: PaykitPaymentReference.note(request.paymentReference),
+                // A proposal's expiry ends with its acceptance: a renewal period has none.
+                expiresAtMs = request.proposalExpiresAtMs?.toLong()?.takeUnless { isSubscribed },
+                status = status,
+                manualOnly = request.manualOnly,
+                recurrence = request.recurrence,
+                period = period,
+                isSubscribed = isSubscribed,
+                paidPeriods = paidPeriods,
+                nextPeriod = if (isRunning) PaykitBillingPeriods.next(request.recurrence, paidPeriods, nowMs) else null,
+            )
+        }
+
+        /**
+         * Paykit pays a period only once the subscription is accepted, so a period being paid or paid shows acceptance;
+         * a held, blocked or divergent request counts as accepted when it has a period record.
+         */
+        fun isSubscribed(request: RecurringRequest): Boolean = when (request.status) {
+            RecurringRequestStatus.SUBSCRIBED, RecurringRequestStatus.BEING_PAID_HERE,
+            RecurringRequestStatus.BEING_HANDLED_BY_OTHER_WALLET, RecurringRequestStatus.MAY_BE_PAID,
+            RecurringRequestStatus.PAID,
+            -> true
+
+            RecurringRequestStatus.HELD, RecurringRequestStatus.BLOCKED, RecurringRequestStatus.DIVERGENT ->
+                request.periods.isNotEmpty()
+
+            RecurringRequestStatus.OPEN, RecurringRequestStatus.ENDED, RecurringRequestStatus.REJECTED,
+            RecurringRequestStatus.CANCELLED, RecurringRequestStatus.EXPIRED, RecurringRequestStatus.UNRECORDED,
+            RecurringRequestStatus.OTHER,
+            -> false
+        }
+
+        /**
+         * Only a current, unpaid period is payable: without one, a doubtful attempt counts as that period's payment.
+         */
+        @Suppress("CyclomaticComplexMethod")
+        fun status(status: RecurringRequestStatus, hasPayablePeriod: Boolean, isCurrentPaid: Boolean): Status {
+            val withoutPeriod = if (isCurrentPaid) Status.PAID else Status.EXPIRED
+            return when (status) {
+                RecurringRequestStatus.OPEN, RecurringRequestStatus.SUBSCRIBED ->
+                    if (hasPayablePeriod) Status.PAYABLE else withoutPeriod
+
+                RecurringRequestStatus.BEING_PAID_HERE -> Status.BEING_PAID
+                RecurringRequestStatus.BEING_HANDLED_BY_OTHER_WALLET -> Status.HANDLED_ELSEWHERE
+                RecurringRequestStatus.MAY_BE_PAID -> if (hasPayablePeriod) Status.MAY_BE_PAID else withoutPeriod
+                RecurringRequestStatus.PAID -> Status.PAID
+                RecurringRequestStatus.ENDED, RecurringRequestStatus.CANCELLED -> Status.CANCELLED
+                RecurringRequestStatus.REJECTED -> Status.DECLINED
+                RecurringRequestStatus.EXPIRED -> Status.EXPIRED
+                RecurringRequestStatus.HELD, RecurringRequestStatus.DIVERGENT -> Status.HELD
+                RecurringRequestStatus.BLOCKED -> Status.BLOCKED
+                RecurringRequestStatus.UNRECORDED, RecurringRequestStatus.OTHER -> Status.UNAVAILABLE
+            }
+        }
 
         @Suppress("CyclomaticComplexMethod")
         fun status(status: OneTimeRequestStatus, isReceipted: Boolean): Status = when {
@@ -87,6 +176,11 @@ data class PaykitIncomingRequest(
 
     /** Whether the user can pay or dismiss it: Paykit asks before it pays a held or blocked one. */
     val canAct: Boolean get() = isPayable || status == Status.HELD || status == Status.BLOCKED
+    val isRecurring: Boolean get() = recurrence != null
+
+    /** A subscription the user pays that still runs: accepted, and neither ended nor refused. */
+    val isRunning: Boolean
+        get() = isSubscribed && status !in ENDED
 
     /** The request's identity, as both payee and request hash name it. */
     val key: String get() = "${id.payee.toHex()}:${id.requestHash.toHex()}"
@@ -185,6 +279,8 @@ data class PaykitSentRequest(
     val status: Status = Status.SENDING,
     /** A USDT request's amount in atomic units; [sats] is then 0. */
     val usdtUnits: ULong? = null,
+    /** A subscription's frequency; null for a one-time request. */
+    val frequency: SubscriptionFrequency? = null,
 ) {
     @Serializable
     enum class Status { SENDING, REQUESTED, ACCEPTED, DECLINED, CANCELLED, PROOF_RECEIVED, PAID, FAILED }

@@ -75,6 +75,8 @@ class PaykitWalletService @Inject constructor(
     private val paymentChecks: Lazy<PaykitPaymentChecks>,
     private val usdtContacts: Lazy<PaykitUsdtContacts>,
     private val publicEndpoints: Lazy<PublicPaykitRepo>,
+    private val allowances: Lazy<PaykitWalletAllowances>,
+    private val reminders: Lazy<PaykitSubscriptionReminders>,
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -463,6 +465,7 @@ class PaykitWalletService @Inject constructor(
         if (unreadOpen.getAndSet(open) == 0L) startsUnderway.update { it + 1 }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
+        allowances.get().reload()
         publicEndpoints.get().resume()
         _openToken.update { open }
         feedJob = scope.launch {
@@ -470,6 +473,10 @@ class PaykitWalletService @Inject constructor(
             launch {
                 runSuspendCatching { publicEndpoints.get().watchReceipts { watching.complete(Unit) } }
                 watching.complete(Unit)
+            }
+            launch {
+                runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
+                    .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
             }
             // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
             watching.await()
@@ -624,12 +631,17 @@ class PaykitWalletService @Inject constructor(
      * Ends the feed and releases the store's writer, so another handle can open it. A node stop leaves the public
      * endpoints up, so payers can still pay offline.
      */
-    suspend fun shutdown() = stop { shutdownLocked() }
+    suspend fun shutdown() = stop {
+        withContext(NonCancellable) {
+            shutdownLocked()
+            forgetIdentityState()
+        }
+    }
 
     /**
      * The identity's sign-in ends: its public endpoints are withdrawn, then the wallet shuts down and keeps its store.
      */
-    suspend fun close() = stop { closeLocked() }
+    suspend fun close() = stop { closeLocked { forgetIdentityState() } }
 
     /**
      * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
@@ -637,6 +649,7 @@ class PaykitWalletService @Inject constructor(
      */
     suspend fun forgetIdentity() = stop {
         closeLocked {
+            forgetIdentityState()
             synchronized(takeoverLock) { takeoverConsents.clear() }
             _signerTakeoverNeeded.update { false }
             keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
@@ -647,6 +660,7 @@ class PaykitWalletService @Inject constructor(
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         closeLocked {
+            forgetIdentityState()
             synchronized(takeoverLock) { takeoverConsents.clear() }
             _signerTakeoverNeeded.update { false }
             deleteStore()
@@ -666,6 +680,12 @@ class PaykitWalletService @Inject constructor(
                 cleanup()
             }
         }
+    }
+
+    /** The identity's subscription reminders and the allowance state kept in memory go with it. */
+    private fun forgetIdentityState() {
+        reminders.get().removeAll()
+        allowances.get().reset()
     }
 
     private suspend fun deleteStore() = requests.get().betweenOutcomes {
@@ -821,6 +841,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun runFeed(wallet: NativeWallet) {
+        allowances.get().showLedgerAlarm(wallet, isOpen = true)
         runSuspendCatching {
             val outcomes = wallet.resumePayments()
             Logger.info("Resumed Paykit payments with '${outcomes.size}' outcomes", context = TAG)
@@ -848,6 +869,12 @@ class PaykitWalletService @Inject constructor(
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
+        allowances.get().afterReceive(wallet)
+        // An account alarm event shows the alarm again; any other receive only a new one.
+        val hasAlarmEvent = report.events.any { (it.data as? WalletEventData.Account)?.event is AccountEvent.Alarm }
+        allowances.get().showLedgerAlarm(wallet, isOpen = hasAlarmEvent)
+        runSuspendCatching { reminders.get().reschedule { requests.get().recurringRequests() } }
+            .onFailure { Logger.warn("Failed to schedule subscription reminders: '${describe(it)}'", context = TAG) }
         handleNotices(wallet)
         runSuspendCatching { keepContactPaymentsOn.get()() }
             .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }

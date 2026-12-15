@@ -70,6 +70,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.paykitRate
 import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
@@ -391,6 +392,7 @@ fun PaymentRequestDetailsScreen(
         onNoteChange = viewModel::setNote,
         onExpirationChange = viewModel::setExpiration,
         onToggleRail = viewModel::toggleRail,
+        onFrequencyChange = viewModel::setFrequency,
         onSend = viewModel::send,
     )
 }
@@ -406,6 +408,7 @@ internal fun PaymentRequestDetailsContent(
     onToggleRail: (PaymentRequestRail) -> Unit,
     onSend: () -> Unit,
     modifier: Modifier = Modifier,
+    onFrequencyChange: (SubscriptionFrequency) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -417,7 +420,13 @@ internal fun PaymentRequestDetailsContent(
             .testTag("PaymentRequestDetails")
     ) {
         SheetTopBar(
-            titleText = stringResource(R.string.wallet__payment_request),
+            titleText = stringResource(
+                if (uiState.isSubscription) {
+                    R.string.subscriptions__create_subscription
+                } else {
+                    R.string.wallet__payment_request
+                }
+            ),
             onBack = onBack.takeUnless { uiState.isSending },
         )
         Column(
@@ -470,34 +479,27 @@ internal fun PaymentRequestDetailsContent(
             VerticalSpacer(8.dp)
             RecipientCard(contact = contact, amount = uiState.amount, subtitle = uiState.note)
             VerticalSpacer(32.dp)
-            Caption13Up(text = stringResource(R.string.wallet__payment_request_expires), color = Colors.White64)
-            VerticalSpacer(8.dp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                PaymentRequestExpiration.entries.forEach { option ->
-                    val isSelected = option == uiState.expiration
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier
-                            .weight(1f)
-                            .clickableAlpha(enabled = !uiState.isSending) { onExpirationChange(option) }
-                            .semantics { selected = isSelected }
-                            .testTag("PaymentRequestExpiry${option.name}"),
-                    ) {
-                        VerticalSpacer(8.dp)
-                        CaptionB(
-                            text = option.title(),
-                            color = if (isSelected) Colors.White else Colors.White50,
-                            letterSpacing = 0.sp,
-                        )
-                        VerticalSpacer(8.dp)
-                        HorizontalDivider(
-                            thickness = 2.dp,
-                            color = if (isSelected) Colors.White else Colors.White50,
-                        )
-                    }
-                }
-            }
-            if (uiState.availableRails.isNotEmpty()) {
+            uiState.frequency?.let {
+                Caption13Up(text = stringResource(R.string.subscriptions__frequency), color = Colors.White64)
+                VerticalSpacer(8.dp)
+                OptionTabs(
+                    options = SubscriptionFrequency.entries.toImmutableList(),
+                    selected = it,
+                    title = { option -> option.title() },
+                    testTag = { option -> "SubscriptionFrequency${option.name}" },
+                    onSelect = onFrequencyChange,
+                    enabled = !uiState.isSending,
+                )
+            } ?: OptionTabs(
+                options = PaymentRequestExpiration.entries.toImmutableList(),
+                selected = uiState.expiration,
+                title = { option -> option.title() },
+                testTag = { option -> "PaymentRequestExpiry${option.name}" },
+                onSelect = onExpirationChange,
+                enabled = !uiState.isSending,
+                caption = stringResource(R.string.wallet__payment_request_expires),
+            )
+            if (!uiState.isSubscription && uiState.availableRails.isNotEmpty()) {
                 VerticalSpacer(32.dp)
                 AcceptedRails(
                     rails = uiState.availableRails.toImmutableList(),
@@ -509,7 +511,13 @@ internal fun PaymentRequestDetailsContent(
             VerticalSpacer(32.dp)
         }
         PrimaryButton(
-            text = stringResource(R.string.wallet__payment_request_send_request),
+            text = stringResource(
+                if (uiState.isSubscription) {
+                    R.string.subscriptions__propose_subscription
+                } else {
+                    R.string.wallet__payment_request_send_request
+                }
+            ),
             textStyle = AppTextStyles.BodySSB.copy(letterSpacing = 0.sp),
             enabled = !uiState.isSending && uiState.canSend,
             isLoading = uiState.isSending,
@@ -524,6 +532,47 @@ internal fun PaymentRequestDetailsContent(
             modifier = Modifier.testTag("PaymentRequestSend"),
         )
         VerticalSpacer(16.dp)
+    }
+}
+
+@Composable
+private fun <T> OptionTabs(
+    options: ImmutableList<T>,
+    selected: T,
+    title: @Composable (T) -> String,
+    testTag: (T) -> String,
+    onSelect: (T) -> Unit,
+    enabled: Boolean = true,
+    caption: String? = null,
+) {
+    caption?.let {
+        Caption13Up(text = it, color = Colors.White64)
+        VerticalSpacer(8.dp)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+        options.forEach { option ->
+            val isSelected = option == selected
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickableAlpha(enabled = enabled) { onSelect(option) }
+                    .semantics { this.selected = isSelected }
+                    .testTag(testTag(option)),
+            ) {
+                VerticalSpacer(8.dp)
+                CaptionB(
+                    text = title(option),
+                    color = if (isSelected) Colors.White else Colors.White50,
+                    letterSpacing = 0.sp,
+                )
+                VerticalSpacer(8.dp)
+                HorizontalDivider(
+                    thickness = 2.dp,
+                    color = if (isSelected) Colors.White else Colors.White50,
+                )
+            }
+        }
     }
 }
 
@@ -804,6 +853,16 @@ internal fun PaymentRequestSentContent(
         VerticalSpacer(16.dp)
     }
 }
+
+@Composable
+internal fun SubscriptionFrequency.title(): String = stringResource(
+    when (this) {
+        SubscriptionFrequency.DAILY -> R.string.subscriptions__daily
+        SubscriptionFrequency.WEEKLY -> R.string.subscriptions__weekly
+        SubscriptionFrequency.MONTHLY -> R.string.subscriptions__monthly
+        SubscriptionFrequency.YEARLY -> R.string.subscriptions__yearly
+    }
+)
 
 @Composable
 internal fun PaymentRequestExpiration.title(): String = stringResource(

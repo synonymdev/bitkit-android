@@ -39,6 +39,19 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         PaymentRequestPresenter(requests, PaykitShownRequests(keychain, testDispatcher)) { identity }
 
     @Test
+    fun `a closed wallet counts nothing of the identity before`() = test {
+        whenever(requests.isSynced).thenReturn(true)
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable())).thenThrow(PaykitWalletClosedError())
+        val sut = presenter()
+
+        sut.presentNext({ false }) {}
+        assertEquals(1, sut.payableCount.value)
+        sut.presentNext({ false }) {}
+
+        assertEquals(0, sut.payableCount.value)
+    }
+
+    @Test
     fun `a wipe waits out a mark under way, so nothing is saved after it`() = test {
         val saving = CompletableDeferred<Unit>()
         val finishSave = CompletableDeferred<Unit>()
