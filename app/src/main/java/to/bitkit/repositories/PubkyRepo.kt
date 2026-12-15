@@ -1254,43 +1254,50 @@ class PubkyRepo @Inject constructor(
         // A refresh that signed another identity in leaves it alone.
         if (hasEnded()) return@withContext Result.failure(PubkyContactError.SignInChanged)
 
-        deleteProfile(signIn ?: currentSignIn())
+        // The retry keeps the starting sign-in: one made meanwhile is another identity's, not this deletion's.
+        deleteProfile(signIn)
     }
 
     /**
      * Deletes the profile of [signIn] and signs it out. Once that sign-in ends, each later step is skipped and it
      * fails with [PubkyContactError.SignInChanged], so the next identity keeps its profile and stays signed in.
-     * Without a sign-in it only deletes the wallet's contacts and signs out.
+     * Without a sign-in it only deletes the wallet's contacts and signs out, and stops once anyone signs in.
+     * Each destructive step runs through [whileSignedIn], so none acts on an identity this deletion did not start on.
      */
     suspend fun deleteProfile(signIn: PubkySignIn? = currentSignIn()): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
-            clearSessionContactProfiles()
+            whileSignedIn(signIn) { clearSessionContactProfiles() }
             if (signIn == null) {
                 // No sign-in yet, as while restoration waits: the sign-out below clears the local state.
-                deleteWalletContacts()
+                whileSignedIn(null) { deleteWalletContacts() }
                 return@withContext
             }
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
-                requireCurrent(signIn)
-                profileDeletionGeneration.incrementAndGet()
+                whileSignedIn(signIn) { profileDeletionGeneration.incrementAndGet() }
                 try {
-                    if (!isRingAdoptedIdentity()) deletePubkyAppProfile(signIn)
-                    requireCurrent(signIn)
-                    pubkyService.deleteBitkitProfileCopy(signIn.publicKey)
+                    if (!isRingAdoptedIdentity()) whileSignedIn(signIn) { deletePubkyAppProfile(signIn) }
+                    whileSignedIn(signIn) { pubkyService.deleteBitkitProfileCopy(signIn.publicKey) }
                 } finally {
                     profileDeletionGeneration.incrementAndGet()
                 }
             }
             profileWriteGeneration.incrementAndGet()
         }
-        signOut(signIn).getOrThrow()
+        whileSignedIn(signIn) { signOut(signIn).getOrThrow() }
     }.recoverCatching {
         if (signIn != null && !isCurrent(signIn)) throw PubkyContactError.SignInChanged
         throw it
+    }
+
+    private suspend fun <T> whileSignedIn(signIn: PubkySignIn?, step: suspend () -> T): T {
+        // Without a sign-in, a sign-in made since is another identity's.
+        if (signIn == null && currentSignIn() != null) throw PubkyContactError.SignInChanged
+        if (signIn != null) requireCurrent(signIn)
+        return step()
     }
 
     private suspend fun deleteWalletContacts() {
@@ -1299,7 +1306,7 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun deleteAllContacts(signIn: PubkySignIn) {
-        deleteWalletContacts()
+        whileSignedIn(signIn) { deleteWalletContacts() }
         // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
         requireCurrent(signIn)
         pubkyStore.update { data ->
@@ -1329,7 +1336,7 @@ class PubkyRepo @Inject constructor(
             requireCurrent(signIn)
             if (current != null) withPubkyAppScope { pubkyService.deletePubkyProfile(current, publicKey) }
         }
-        ownProfileRevision = null
+        if (isCurrent(signIn)) ownProfileRevision = null
     }
 
     private suspend fun writeProfile(
@@ -1899,7 +1906,8 @@ class PubkyRepo @Inject constructor(
     /** Deletes a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
     suspend fun removeContact(publicKey: String): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+            // Signed out before the removal began: that is the sign-out's, as one that stops it on the way.
+            val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
             runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {

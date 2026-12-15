@@ -2292,6 +2292,8 @@ class AppViewModel @Inject constructor(
                 return false
             }
         }
+        // Locked during the wait: the link waits for the unlock instead of a toast over the lock screen.
+        if (isContactLink && deferLockedScan(scan)) return false
         if (isContactLink && PaykitFeatureFlags.arePaymentsAvailable && pubkyRepo.isRingAdoptedIdentity()) {
             showRingContactsUnavailableToast()
             return false
