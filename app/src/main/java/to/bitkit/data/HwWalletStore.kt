@@ -13,6 +13,7 @@ import to.bitkit.data.serializers.HwWalletDataSerializer
 import to.bitkit.di.IoDispatcher
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
+import to.bitkit.models.jadeFundingWalletId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,12 +47,27 @@ class HwWalletStore @Inject constructor(
         devices: List<KnownDevice>,
         pendingName: PendingNameUpdate? = null,
         vendor: HwWalletVendor? = null,
+    ) = saveKnownDevicesMarkingDropped(devices, pendingName, vendor, droppedJadeWalletId = null)
+
+    /**
+     * [saveKnownDevices] that also marks [droppedJadeWalletId], a Jade wallet removed without keeping its data, in the
+     * same write that forgets its entries: a removal that loses the mark then fails instead of reporting success.
+     * Never cleared but by [reset]: data a later removal keeps goes under this same id, which pairing still adopts,
+     * and a wired connect that failed to drop the older data tries again on the next one.
+     */
+    suspend fun saveKnownDevicesMarkingDropped(
+        devices: List<KnownDevice>,
+        pendingName: PendingNameUpdate?,
+        vendor: HwWalletVendor?,
+        droppedJadeWalletId: String?,
     ) = withContext(ioDispatcher) {
+        val dropped = listOfNotNull(droppedJadeWalletId?.takeIf { it.isNotBlank() })
         store.updateData { data ->
             val kept = if (vendor == null) emptyList() else data.knownDevices.filter { it.vendor != vendor }
             data.copy(
                 knownDevices = kept + devices,
                 pendingNames = pendingName?.applyTo(data.pendingNames) ?: data.pendingNames,
+                droppedJadeWalletIds = data.droppedJadeWalletIds + dropped,
             )
         }
         Unit
@@ -79,17 +95,18 @@ class HwWalletStore @Inject constructor(
     }
 
     /**
-     * Never cleared but by [reset]: data a later removal keeps goes under this same id, which pairing still adopts,
-     * and a wired connect that failed to drop the older data tries again on the next one.
+     * Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
+     * A wallet paired here is left unmarked: another device's removal must not drop what this one still holds.
      */
-    suspend fun markJadeWalletDataDropped(walletId: String) = restoreDroppedJadeWalletIds(listOf(walletId))
-
-    /** Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it. */
     suspend fun restoreDroppedJadeWalletIds(walletIds: List<String>) = withContext(ioDispatcher) {
         val added = walletIds.filter { it.isNotBlank() }
         if (added.isEmpty()) return@withContext
         store.updateData { data ->
-            val ids = data.droppedJadeWalletIds + added
+            // A Jade paired under an older id is marked by its native segwit id, so both count as paired.
+            val paired = data.knownDevices.flatMap { device ->
+                listOfNotNull(device.walletId, jadeFundingWalletId(device.xpubs, device.vendor))
+            }.toSet()
+            val ids = data.droppedJadeWalletIds + added.filterNot { it in paired }
             if (ids == data.droppedJadeWalletIds) data else data.copy(droppedJadeWalletIds = ids)
         }
         Unit

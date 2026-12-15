@@ -1191,10 +1191,13 @@ class HwWalletRepo @Inject constructor(
                             walletKey = device.walletKey,
                             pendingName = pendingName,
                         )
+                        // A Jade added by QR code could not name every older id: its next wired connect drops what
+                        // is left. Marked in this same write, so losing the mark fails the removal.
                         HwWalletVendor.BLOCKSTREAM -> jadeRepo.forgetDevice(
                             device.id,
                             walletKey = device.walletKey,
                             pendingName = pendingName,
+                            droppedJadeWalletId = keptWalletId.takeUnless { keepBackupData },
                         )
                     }.exceptionOrNull()
                 }
@@ -1208,11 +1211,6 @@ class HwWalletRepo @Inject constructor(
                 olderJadeIds.forEach { olderId ->
                     runSuspendCatching { hwWalletStore.setPendingName(olderId, name = null) }
                         .onFailure { Logger.warn("Failed to drop the name kept under '$olderId'", it, context = TAG) }
-                }
-                // A Jade added by QR code could not name every older id: its next wired connect drops what is left.
-                if (!keepBackupData && targets.any { it.vendor == HwWalletVendor.BLOCKSTREAM }) {
-                    runSuspendCatching { hwWalletStore.markJadeWalletDataDropped(keptWalletId) }
-                        .onFailure { Logger.warn("Failed to record what removing '$walletId' kept", it, context = TAG) }
                 }
                 val remaining = hwWalletStore.loadKnownDevices()
                 failures.firstOrNull()?.let { throw it }

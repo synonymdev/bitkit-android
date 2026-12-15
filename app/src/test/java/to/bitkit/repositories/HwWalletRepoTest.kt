@@ -36,6 +36,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -2219,7 +2220,9 @@ class HwWalletRepoTest : BaseUnitTest() {
             jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)
         ).thenReturn(listOf("jade:all", "jade:no-taproot"))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
-        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull())
+        }.thenReturn(Result.success(Unit))
         val sut = createRepo()
 
         val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
@@ -2229,7 +2232,12 @@ class HwWalletRepoTest : BaseUnitTest() {
         verify(activityRepo).deleteForWallet("jade:no-taproot")
         verify(hwWalletStore).setPendingName("jade:all", name = null)
         verify(hwWalletStore).setPendingName("jade:no-taproot", name = null)
-        verify(hwWalletStore).markJadeWalletDataDropped(any())
+        verify(jadeRepo).forgetDevice(
+            any(),
+            walletKey = anyOrNull(),
+            pendingName = anyOrNull(),
+            droppedJadeWalletId = eq(JADE_WALLET_ID),
+        )
     }
 
     @Test
@@ -2238,7 +2246,9 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
         whenever { activityRepo.getTagMetadataForWallet(JADE_WALLET_ID) }.thenReturn(Result.success(emptyList()))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
-        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull())
+        }.thenReturn(Result.success(Unit))
         val sut = createRepo()
 
         val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = true)
@@ -2246,6 +2256,12 @@ class HwWalletRepoTest : BaseUnitTest() {
         assertTrue(result.isSuccess)
         verify(activityRepo, never()).deleteForWallet("jade:all")
         verify(hwWalletStore, never()).setPendingName(eq("jade:all"), anyOrNull())
+        verify(jadeRepo).forgetDevice(
+            any(),
+            walletKey = anyOrNull(),
+            pendingName = anyOrNull(),
+            droppedJadeWalletId = isNull(),
+        )
     }
 
     @Test
@@ -2254,7 +2270,9 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice, other), listOf(other))
         whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
         whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
-        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        whenever {
+            jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull())
+        }.thenReturn(Result.success(Unit))
         val sut = createRepo()
 
         val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)

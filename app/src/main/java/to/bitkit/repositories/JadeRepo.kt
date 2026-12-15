@@ -560,6 +560,7 @@ class JadeRepo @Inject constructor(
         deviceId: String,
         walletKey: String? = null,
         pendingName: PendingNameUpdate? = null,
+        droppedJadeWalletId: String? = null,
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             // Saved under the lock and disconnected after it, so the device I/O never holds up another writer.
@@ -574,7 +575,9 @@ class JadeRepo @Inject constructor(
                 }
                 val updated = knownDevices.filterNot(isForgotten)
                 val connected = _state.value.connected
-                saveKnownDevices(updated, pendingName)
+                // A removal whose entries or dropped mark were not stored must fail, so the user can retry it.
+                val saved = saveKnownDevices(updated, pendingName, droppedJadeWalletId)
+                check(saved) { "Failed to forget Jade '$deviceId'" }
                 _state.update { it.copy(knownDevices = updated.toImmutableList()) }
                 connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
             }
@@ -997,12 +1000,15 @@ class JadeRepo @Inject constructor(
         val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
             .toSet()
+        // An id another pairing still holds keeps its tags, activities and proofs: they belong to that pairing.
+        val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
+            .getOrElse { return }
         val legacyIds = legacyJadeWalletIds(
             xpubs,
             walletId = toWalletId,
             keptWalletIds = tagged,
             derive = jadeService::deriveWalletId,
-        )
+        ).filterNot { it in held }
         if (dropTags) {
             legacyIds.forEach { activityRepo.get().deleteForWallet(it) }
         } else {
@@ -1023,7 +1029,7 @@ class JadeRepo @Inject constructor(
             keptWalletIds = paying,
             derive = jadeService::deriveWalletId,
         )
-        payingIds.forEach { legacyId ->
+        payingIds.filterNot { it in held }.forEach { legacyId ->
             runSuspendCatching { proofs.moveHardwareProofs(fromWalletId = legacyId, toWalletId = toWalletId) }
                 .onFailure { Logger.warn("Failed to move pending payments to the Jade's wallet id", it, context = TAG) }
         }
@@ -1147,9 +1153,22 @@ class JadeRepo @Inject constructor(
     }.getOrDefault(emptyList())
 
     /** Returns whether the list was saved. */
-    private suspend fun saveKnownDevices(devices: List<KnownDevice>, pendingName: PendingNameUpdate? = null): Boolean =
+    private suspend fun saveKnownDevices(
+        devices: List<KnownDevice>,
+        pendingName: PendingNameUpdate? = null,
+        droppedJadeWalletId: String? = null,
+    ): Boolean =
         runSuspendCatching {
-            hwWalletStore.saveKnownDevices(devices, pendingName, vendor = HwWalletVendor.BLOCKSTREAM)
+            if (droppedJadeWalletId == null) {
+                hwWalletStore.saveKnownDevices(devices, pendingName, vendor = HwWalletVendor.BLOCKSTREAM)
+            } else {
+                hwWalletStore.saveKnownDevicesMarkingDropped(
+                    devices,
+                    pendingName,
+                    HwWalletVendor.BLOCKSTREAM,
+                    droppedJadeWalletId,
+                )
+            }
         }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }.isSuccess
 
     private fun errorMessage(error: Throwable): String? = when {

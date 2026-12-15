@@ -3529,6 +3529,24 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `metadata restore stays due when the dropped jade wallets cannot be stored`() = test {
+        stubWalletBackup()
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                droppedJadeWalletIds = listOf("jade:ns"),
+            ),
+        )
+        whenever { hwWalletStore.restoreDroppedJadeWalletIds(any()) }
+            .doSuspendableAnswer { throw BackupRepoTestError("store unavailable") }
+
+        sut.performFullRestoreFromLatestBackup()
+
+        // A lost mark lets a wired pairing bring back dropped data: the copy stays unread for a later merge.
+        verify(vssBackupClient, never()).markSeen(eq(BackupCategory.METADATA.name), any())
+    }
+
+    @Test
     fun `metadata restore records the category when the hardware wallet names cannot be stored`() = test {
         stubWalletBackup()
         stubMetadataRestore(

@@ -1486,14 +1486,17 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky contact profile overrides", it, context = TAG)
             }
             .isSuccess
-        val complete = persisted && sessionRestored && overridesRestored
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
         runSuspendCatching { hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty()) }
             .onFailure { Logger.warn("Failed to restore hardware wallet names", it, context = TAG) }
-        runSuspendCatching { hwWalletStore.restoreDroppedJadeWalletIds(parsed.droppedJadeWalletIds.orEmpty()) }
-            .onFailure { Logger.warn("Failed to restore dropped Jade wallets", it, context = TAG) }
+        // Unlike a name, a lost mark lets a wired pairing bring back data the user dropped: the copy stays due until
+        // its marks are stored.
+        val marksRestored = runSuspendCatching {
+            hwWalletStore.restoreDroppedJadeWalletIds(parsed.droppedJadeWalletIds.orEmpty())
+        }.onFailure { Logger.warn("Failed to restore dropped Jade wallets", it, context = TAG) }.isSuccess
+        val complete = persisted && sessionRestored && overridesRestored && marksRestored
         Logger.debug("Restored ${parsed.tagMetadata.size} pre-activity metadata", TAG)
         Logger.debug("Restored ${parsed.hwWalletNames.orEmpty().size} hardware wallet names", TAG)
 

@@ -115,6 +115,7 @@ class JadeRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(emptyList())
         whenever { hwWalletStore.loadPendingNames() }.thenReturn(emptyMap())
         whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(emptyList())
         whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }.thenReturn(Result.success(emptyList()))
         whenever { jadeService.isConnected() }.thenReturn(false)
         whenever { jadeService.listDevices() }.thenReturn(emptyList())
@@ -720,6 +721,19 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `forgetting a jade whose dropped mark cannot be stored fails`() = test {
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
+        whenever {
+            hwWalletStore.saveKnownDevicesMarkingDropped(any(), anyOrNull(), anyOrNull(), eq(WALLET_ID))
+        }.doSuspendableAnswer { throw IllegalStateException("store unavailable") }
+        val sut = createRepo()
+
+        val result = sut.forgetDevice(knownUsb.id, droppedJadeWalletId = WALLET_ID)
+
+        assertTrue(result.isFailure)
+    }
+
+    @Test
     fun `signPsbt completes the signed psbt into a transaction`() = test {
         val completed = CompletedTransaction(serializedTx = "rawtx", txid = "txid")
         whenever { jadeService.signPsbt(JadeNetwork.REGTEST, "psbt") }.thenReturn("signed")
@@ -792,7 +806,6 @@ class JadeRepoTest : BaseUnitTest() {
         verify(hwWalletStore).setPendingName(LEGACY_WALLET_ID, null)
         verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
-        verify(hwWalletStore, never()).markJadeWalletDataDropped(any())
     }
 
     @Test
@@ -880,6 +893,21 @@ class JadeRepoTest : BaseUnitTest() {
 
         verify(paykitPaymentProofRepo).moveHardwareProofs(fromWalletId = LEGACY_WALLET_ID, toWalletId = WALLET_ID)
         verify(paykitPaymentProofRepo, never()).moveHardwareProofs(eq("trezor:other"), any())
+    }
+
+    @Test
+    fun `a wired connect leaves the tags and payments of an older id another pairing still holds`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(knownUsb.copy(walletId = LEGACY_WALLET_ID)))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(paykitPaymentProofRepo, never()).moveHardwareProofs(any(), any())
+        verify(preActivityMetadataRepo, never()).moveWalletMetadata(eq(LEGACY_WALLET_ID), any())
     }
 
     @Test
