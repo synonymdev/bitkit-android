@@ -149,8 +149,9 @@ data class OnchainSendAttempt(
      */
     val canBeAbandoned: Boolean
         get() {
-            val isShopPayment = requestId != null && !isTransfer && !payerIdentity.isNullOrBlank()
-            return isUnresolved && (isShopPayment || isBlocktankFunding || mayFundSparkExit) &&
+            // Any Paykit v0.1 request attempt, since nothing resolves its request anymore.
+            val isPaykitRequest = requestId != null && !isTransfer
+            return isUnresolved && (isPaykitRequest || isBlocktankFunding || mayFundSparkExit) &&
                 walletId == WalletScope.default &&
                 initialDispatchAttempted && txid != null && !originalInputs.isNullOrEmpty() &&
                 candidateTxids.isNotEmpty()

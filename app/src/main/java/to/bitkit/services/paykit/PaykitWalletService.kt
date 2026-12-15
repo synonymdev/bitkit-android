@@ -231,7 +231,7 @@ class PaykitWalletService @Inject constructor(
         private set
 
     suspend fun start() = mutex.withLock {
-        if (!PaykitFeatureFlags.isUiAvailable || nativeWallet != null) return@withLock
+        if (!PaykitFeatureFlags.arePaymentsAvailable || nativeWallet != null) return@withLock
         val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withLock
         val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
             ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }

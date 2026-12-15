@@ -793,6 +793,8 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         store.recordOutcome(attempt.attemptId, outcome, 0)
         val unknown = requireNotNull(store.current())
         assertTrue(unknown.canBeAbandoned)
+        // A v0.1 request attempt without a payer identity stays releasable, so it cannot lock Send.
+        assertTrue(unknown.copy(payerIdentity = null).canBeAbandoned)
         // The release transaction, not the restore marker, keeps a restored attempt safe to cancel.
         assertTrue(unknown.copy(restoredFromBackup = true).canBeAbandoned)
 

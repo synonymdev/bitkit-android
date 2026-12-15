@@ -8587,7 +8587,9 @@ class LightningRepoTest : BaseUnitTest() {
         whenever { cacheStore.update(any()) }.thenReturn(Unit)
         val hardware = mock<HwWalletRepo>()
         whenever(hardware.wallets).thenReturn(MutableStateFlow(persistentListOf()))
-        whenever(lightningService.newAddress()).thenReturn("new-address")
+        val reservations = mock<PrivatePaykitAddressReservationRepo>()
+        whenever { reservations.nextReusableReceiveAddress() }.thenReturn(Result.success("new-address"))
+        whenever { reservations.isUnavailableForReusableReceive(any()) }.thenReturn(false)
         return WalletRepo(
             bgDispatcher = testDispatcher,
             keychain = keychain,
@@ -8598,6 +8600,7 @@ class LightningRepoTest : BaseUnitTest() {
             preActivityMetadataRepo = preActivityMetadataRepo,
             deriveBalanceStateUseCase = mock(),
             wipeWalletUseCase = mock(),
+            privatePaykitAddressReservationRepo = reservations,
             transferRepo = mock(),
             activityRepo = mock(),
             hwWalletRepo = hardware,

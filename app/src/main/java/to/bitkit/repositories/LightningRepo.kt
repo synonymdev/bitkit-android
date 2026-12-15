@@ -823,7 +823,7 @@ class LightningRepo @Inject constructor(
                 )
                 val attempt = observed ?: onchainSendAttemptStore.current()
                 if (attempt != null && attempt.txid.equals(observedTxid, ignoreCase = true) &&
-                    attempt.hasPositiveEvidence && !attempt.localFollowupComplete && attempt.requestId == null
+                    attempt.hasPositiveEvidence && !attempt.localFollowupComplete
                 ) {
                     finishOnchainSendLocally(attempt)
                     onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
@@ -2984,7 +2984,7 @@ class LightningRepo @Inject constructor(
                 delay(1.seconds)
                 if (!_lightningState.value.nodeLifecycleState.isRunning()) return@launch
                 val attempt = runSuspendCatching { onchainSendAttemptStore.current() }.getOrNull() ?: return@launch
-                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete || attempt.requestId != null) {
+                if (!attempt.hasPositiveEvidence || attempt.localFollowupComplete) {
                     return@launch
                 }
                 completeAcceptedOrdinaryFollowup(requireNotNull(attempt.txid))
@@ -2995,9 +2995,8 @@ class LightningRepo @Inject constructor(
 
     suspend fun completeAcceptedOrdinaryFollowup(txid: String) {
         val attempt = onchainSendAttemptStore.current()
-        if (attempt != null && attempt.requestId == null &&
-            attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence
-        ) {
+        // A Paykit v0.1 request's proof is no longer sent, so its accepted send finishes like an ordinary one.
+        if (attempt != null && attempt.txid.equals(txid, ignoreCase = true) && attempt.hasPositiveEvidence) {
             runSuspendCatching {
                 finishOnchainSendLocally(attempt)
                 onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)

@@ -50,6 +50,9 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PrivatePaykitReservationData
+import to.bitkit.data.PrivatePaykitReservationStore
+import to.bitkit.data.PrivatePaykitStoredAssignmentData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.keychain.Keychain
@@ -92,6 +95,7 @@ class WalletRepoTest : BaseUnitTest() {
     private val preActivityMetadataRepo = mock<PreActivityMetadataRepo>()
     private val deriveBalanceStateUseCase = mock<DeriveBalanceStateUseCase>()
     private val wipeWalletUseCase = mock<WipeWalletUseCase>()
+    private val privatePaykitAddressReservationRepo = mock<PrivatePaykitAddressReservationRepo>()
     private val transferRepo = mock<TransferRepo>()
     private val onchainService = mock<OnchainService>()
     private val activityRepo = mock<ActivityRepo>()
@@ -151,7 +155,10 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(lightningRepo.calculateTotalFee(any(), any(), any(), any(), anyOrNull(), any()))
             .thenReturn(Result.success(SATS))
         whenever(lightningRepo.canReceive()).thenReturn(false)
-        whenever { lightningRepo.newAddress() }.thenReturn(Result.success(ADDRESS_NEW))
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }
+            .thenReturn(Result.success(ADDRESS_NEW))
+        whenever { privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(any()) }
+            .thenReturn(false)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever { settingsStore.update(any()) }.thenReturn(Unit)
         whenever(deriveBalanceStateUseCase.invoke()).thenReturn(Result.success(BalanceState()))
@@ -180,6 +187,7 @@ class WalletRepoTest : BaseUnitTest() {
 
     private fun createSut(
         dispatcher: CoroutineDispatcher = testDispatcher,
+        reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         spark: SparkRepo = sparkRepo,
     ) = WalletRepo(
         bgDispatcher = dispatcher,
@@ -191,6 +199,7 @@ class WalletRepoTest : BaseUnitTest() {
         preActivityMetadataRepo = preActivityMetadataRepo,
         deriveBalanceStateUseCase = deriveBalanceStateUseCase,
         wipeWalletUseCase = wipeWalletUseCase,
+        privatePaykitAddressReservationRepo = reservationRepo,
         transferRepo = transferRepo,
         activityRepo = activityRepo,
         hwWalletRepo = hwWalletRepo,
@@ -218,6 +227,35 @@ class WalletRepoTest : BaseUnitTest() {
         networkType = NetworkType.REGTEST,
         payeeNodeId = null,
     )
+
+    @Test
+    fun `spark becoming ready during a restore reveals no receive address`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(true)
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `spark becoming ready outside a restore refreshes the receive address`() = test {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        val sparkState = MutableStateFlow(SparkState())
+        sut = createSut(spark = sparkRepoWith(sparkState))
+        testScheduler.runCurrent()
+
+        sparkState.update { it.copy(isReady = true) }
+        testScheduler.runCurrent()
+
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
 
     @Test
     fun `a restore that completes after the node and spark started refreshes the receive invoice once`() = test {
@@ -329,6 +367,266 @@ class WalletRepoTest : BaseUnitTest() {
         testScheduler.runCurrent()
 
         assertFalse(sut.walletState.value.isReceiveInvoiceUpdating)
+    }
+
+    @Test
+    fun `cache hydration never exposes a quarantined public Receive address`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bip21 = "bitcoin:$ADDRESS")))
+        whenever(privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS)).thenReturn(true)
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals("", sut.walletState.value.bip21)
+        val update = argumentCaptor<(AppCacheData) -> AppCacheData>()
+        verify(cacheStore).update(update.capture())
+        assertEquals("", update.firstValue(AppCacheData(onchainAddress = ADDRESS)).onchainAddress)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `cached balance is immediate while starting node leaves Receive unvalidated`() = test {
+        val cachedBalance = BalanceState(totalOnchainSats = 50_000uL)
+        val address = "bcrt1qterdweva9vextackckt6pjy0mmuc54g87g6lsq"
+        whenever(cacheStore.data).thenReturn(
+            flowOf(AppCacheData(balance = cachedBalance, onchainAddress = address, bip21 = "bitcoin:$address")),
+        )
+        val reservations = mock<PrivatePaykitReservationStore>()
+        whenever(reservations.data).thenReturn(
+            flowOf(
+                PrivatePaykitReservationData(reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1))),
+            ),
+        )
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Starting))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        val lookupStarted = CompletableDeferred<Unit>()
+        val startupFailed = CompletableDeferred<Unit>()
+        val failure = AppError("node startup failed")
+        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
+            lookupStarted.complete(Unit)
+            startupFailed.await()
+            Result.failure(failure)
+        }
+        val reservationRepo = PrivatePaykitAddressReservationRepo(
+            testDispatcher,
+            reservations,
+            settingsStore,
+            coreService,
+            lightningRepo,
+            cacheStore,
+            keychain,
+        )
+        sut = createSut(reservationRepo = reservationRepo)
+
+        sut.loadFromCache()
+        lookupStarted.await()
+        assertEquals(0L, testScheduler.currentTime)
+        assertEquals(cachedBalance, sut.balanceState.value)
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals("", sut.walletState.value.bip21)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.ErrorStarting(failure))
+        startupFailed.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(0L, testScheduler.currentTime)
+        assertEquals(cachedBalance, sut.balanceState.value)
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals("", sut.walletState.value.bip21)
+        assertFalse(sut.walletState.value.isReceiveInvoiceUpdating)
+    }
+
+    @Test
+    fun `receive refresh recovers saved ordinary address after node startup with public reservations`() = test {
+        val address = "bcrt1q60d6qvf8lufpxpw6pvdnzsplxx4edspe04nyqz"
+        val publicAddress = "bcrt1qqfq4x88n5y8ce2nd9qnu2t4ktp5rdvrr2sqv06"
+        val cachedBalance = BalanceState(totalOnchainSats = 50_000uL)
+        val cache = MutableStateFlow(
+            AppCacheData(balance = cachedBalance, onchainAddress = address, bip21 = "bitcoin:$address"),
+        )
+        whenever(cacheStore.data).thenReturn(cache)
+        whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
+            cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
+        }
+        whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+            cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
+        }
+        val reservations = mock<PrivatePaykitReservationStore>()
+        whenever(reservations.data).thenReturn(
+            flowOf(
+                PrivatePaykitReservationData(
+                    reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+                    publicAssignments = mapOf(
+                        "profile" to PrivatePaykitStoredAssignmentData("nativeSegwit", 1, publicAddress),
+                    ),
+                ),
+            ),
+        )
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Stopped))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        whenever(lightningRepo.addressInfoForType(AddressType.P2WPKH, 1)).doSuspendableAnswer {
+            if (nodeState.value.nodeLifecycleState.isRunning()) {
+                Result.success(AddressDerivationInfo(publicAddress, 1))
+            } else {
+                Result.failure(NodeNotRunningError("addressInfoForType", nodeState.value.nodeLifecycleState))
+            }
+        }
+        whenever(lightningRepo.revealReceiveAddresses(any(), any())).thenReturn(Result.success(Unit))
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH))
+            .thenReturn(Result.success(AddressDerivationInfo(ADDRESS_NEW, 2)))
+        whenever(coreService.isAddressUsed(address)).thenReturn(false)
+        val reservationRepo = PrivatePaykitAddressReservationRepo(
+            testDispatcher,
+            reservations,
+            settingsStore,
+            coreService,
+            lightningRepo,
+            cacheStore,
+            keychain,
+        )
+        sut = createSut(reservationRepo = reservationRepo)
+
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        assertEquals(cachedBalance, sut.balanceState.value)
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals("", sut.walletState.value.bip21)
+        assertEquals(address, cache.value.onchainAddress)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running)
+        sut.refreshBip21().getOrThrow()
+
+        assertEquals(address, sut.walletState.value.onchainAddress)
+        assertEquals("bitcoin:$address", sut.walletState.value.bip21)
+        assertEquals(address, cache.value.onchainAddress)
+        verify(lightningRepo, never()).newAddressInfoForType(any())
+    }
+
+    @Test
+    fun `cached receive recovery validates availability and usage against current storage`() = test {
+        val scenarios = listOf(
+            "unavailable", "used", "lookup failure", "usage failure", "cleared", "replacement",
+            "replacement during lookup", "promotion failure", "promotion cancellation",
+        )
+        for (scenario in scenarios) {
+            val cache = MutableStateFlow(AppCacheData(onchainAddress = ADDRESS, bip21 = "bitcoin:$ADDRESS"))
+            whenever(cacheStore.data).thenReturn(cache)
+            whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
+                if (scenario == "promotion failure") throw AppError("cache unavailable")
+                if (scenario == "promotion cancellation") throw CancellationException("cache update cancelled")
+                cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
+            }
+            whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+                cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
+            }
+            var checks = 0
+            whenever(privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(any())).doSuspendableAnswer {
+                if (checks++ == 0 || scenario == "lookup failure") throw AppError("address lookup unavailable")
+                if (scenario == "replacement during lookup") {
+                    cache.value = cache.value.copy(onchainAddress = "replacementAddress")
+                }
+                scenario == "unavailable"
+            }
+            whenever(coreService.isAddressUsed(any())).doSuspendableAnswer {
+                if (scenario == "usage failure") throw AppError("address usage unavailable")
+                scenario == "used"
+            }
+            var allocations = 0
+            whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress()).doSuspendableAnswer {
+                allocations++
+                Result.success(ADDRESS_NEW)
+            }
+            sut = createSut()
+            sut.loadFromCache()
+            testScheduler.runCurrent()
+            assertEquals("", sut.walletState.value.onchainAddress, scenario)
+            when (scenario) {
+                "cleared" -> cache.value = AppCacheData()
+                "replacement" -> cache.value = AppCacheData(onchainAddress = "replacementAddress")
+            }
+
+            val result = runCatching { sut.refreshReusableReceiveAddress().getOrThrow() }
+            val failed = scenario.endsWith("failure") || scenario.endsWith("cancellation")
+            val replacement = scenario.startsWith("replacement")
+            val expectedAddress = when {
+                failed -> ""
+                replacement -> "replacementAddress"
+                else -> ADDRESS_NEW
+            }
+            assertEquals(failed, result.isFailure, scenario)
+            assertEquals(scenario.endsWith("cancellation"), result.exceptionOrNull() is CancellationException, scenario)
+            assertEquals(expectedAddress, sut.walletState.value.onchainAddress, scenario)
+            assertEquals(if (failed) "" else "bitcoin:$expectedAddress", sut.walletState.value.bip21, scenario)
+            assertEquals(if (failed) ADDRESS else expectedAddress, cache.value.onchainAddress, scenario)
+            assertEquals(if (failed || replacement) 0 else 1, allocations, scenario)
+            assertFalse(sut.walletState.value.isReceiveInvoiceUpdating, scenario)
+        }
+    }
+
+    @Test
+    fun `settlement during cached receive recovery rotates before exposing the saved address`() = test {
+        val cache = MutableStateFlow(AppCacheData(onchainAddress = ADDRESS, bip21 = "bitcoin:$ADDRESS"))
+        whenever(cacheStore.data).thenReturn(cache)
+        whenever(cacheStore.update(any())).doSuspendableAnswer { invocation ->
+            cache.value = invocation.getArgument<(AppCacheData) -> AppCacheData>(0)(cache.value)
+        }
+        whenever(cacheStore.setOnchainAddress(any())).doSuspendableAnswer { invocation ->
+            cache.value = cache.value.copy(onchainAddress = invocation.getArgument(0))
+        }
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        val validationStarted = CompletableDeferred<Unit>()
+        val finishValidation = CompletableDeferred<Unit>()
+        var checks = 0
+        whenever(privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS)).doSuspendableAnswer {
+            if (checks++ == 0) throw AppError("node not started")
+            validationStarted.complete(Unit)
+            finishValidation.await()
+            false
+        }
+        whenever(coreService.isAddressUsed(ADDRESS)).thenReturn(false)
+        sut = createSut()
+        val states = mutableListOf<WalletState>()
+        sut.walletState.onEach { states.add(it) }.launchIn(backgroundScope)
+        sut.loadFromCache()
+        testScheduler.runCurrent()
+        val recovery = launch { sut.refreshReusableReceiveAddress().getOrThrow() }
+        validationStarted.await()
+        cache.value = cache.value.invalidateReceiveOnchainAddress()
+        val settlement = launch {
+            events.emit(
+                NodeEventUpdate(
+                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    settledReceiveAddress = SettledReceiveAddress(ADDRESS),
+                ),
+            )
+        }
+        testScheduler.runCurrent()
+        finishValidation.complete(Unit)
+        recovery.join()
+        settlement.join()
+        testScheduler.runCurrent()
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertEquals(ADDRESS_NEW, cache.value.onchainAddress)
+        assertTrue(states.filter { it.onchainAddress == ADDRESS }.all { it.isReceiveInvoiceUpdating })
+        assertFalse(
+            states.any {
+                getInvoiceForTab(
+                    tab = ReceiveTab.SAVINGS,
+                    bip21 = it.bip21,
+                    bolt11 = it.bolt11,
+                    canShowBolt11 = true,
+                    onchainAddress = it.onchainAddress,
+                    isReceiveInvoiceUpdating = it.isReceiveInvoiceUpdating,
+                ).contains(ADDRESS)
+            },
+            "A settled address must never be available in Savings",
+        )
+        assertTrue(states.none { it.onchainAddress == ADDRESS })
+        verify(cacheStore, never()).setOnchainAddress(ADDRESS)
+        assertFalse(sut.walletState.value.isReceiveInvoiceUpdating)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
     }
 
     @Test
@@ -573,6 +871,27 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `reserved address-only refresh does not mark the receive invoice as updating`() = test {
+        sut.loadFromCache()
+        sut.setBolt11(INVOICE)
+        whenever { privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS) }.thenReturn(true)
+        val releaseAddress = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            releaseAddress.await()
+            Result.success(ADDRESS_NEW)
+        }
+        val job = launch { sut.refreshReusableReceiveAddressIfReserved() }
+        val updatingWhileSuspended = sut.walletState.value.isReceiveInvoiceUpdating
+        val invoiceWhileSuspended = sut.walletState.value.bolt11
+        releaseAddress.complete(Unit)
+        job.join()
+
+        assertFalse(updatingWhileSuspended)
+        assertEquals(INVOICE, invoiceWhileSuspended)
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+    }
+
+    @Test
     fun `bip21-only publication does not mark the receive invoice as updating`() = test {
         sut.loadFromCache()
         sut.setBolt11(INVOICE)
@@ -759,6 +1078,38 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `onchain settlement address rotation keeps the spending invoice available`() = test {
+        val events = MutableSharedFlow<NodeEventUpdate>()
+        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        sut = createSut()
+        sut.setOnchainAddress(ADDRESS)
+        sut.setBolt11(INVOICE)
+        val releaseAddress = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            releaseAddress.await()
+            Result.success(ADDRESS_NEW)
+        }
+        val event = launch {
+            events.emit(
+                NodeEventUpdate(
+                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
+                    settledReceiveAddress = SettledReceiveAddress(ADDRESS),
+                ),
+            )
+        }
+        testScheduler.runCurrent()
+        val updatingDuringRotation = sut.walletState.value.isReceiveInvoiceUpdating
+        val invoiceDuringRotation = sut.walletState.value.bolt11
+        releaseAddress.complete(Unit)
+        event.join()
+
+        assertFalse(updatingDuringRotation)
+        assertEquals(INVOICE, invoiceDuringRotation)
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+    }
+
+    @Test
     fun `latest receive invocation wins despite reversed background scheduling`() = test {
         val dispatcher = DeferredReceiveDispatcher()
         sut = createSut(dispatcher)
@@ -819,6 +1170,24 @@ class WalletRepoTest : BaseUnitTest() {
         older.join()
 
         assertEquals("new text typed after reopening Edit", sut.walletState.value.bip21Description)
+    }
+
+    @Test
+    fun `retry must recover a failed initial address prerequisite`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
+        sut.loadFromCache()
+        whenever(lightningRepo.getChannels()).thenReturn(channels)
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.failure(error), Result.success(ADDRESS_NEW))
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
+            .thenReturn(Result.success(INVOICE))
+        assertTrue(sut.refreshReceiveState().isFailure)
+        assertTrue(sut.walletState.value.hasReceiveInvoiceError)
+
+        sut.retryReceiveInvoice().getOrThrow()
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.startsWith("bitcoin:$ADDRESS_NEW"))
     }
 
     @Test
@@ -936,6 +1305,25 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refreshBip21 should generate new address when current is empty`() = test {
+        val result = sut.refreshBip21()
+
+        assertTrue(result.isSuccess)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `refreshBip21 should generate new address when current has transactions`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(coreService.isAddressUsed(any())).thenReturn(true)
+
+        val result = sut.refreshBip21()
+
+        assertTrue(result.isSuccess)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
     fun `refreshBip21 on node start keeps the unexpired spark invoice already shown`() = test {
         givenSparkInvoiceShownBeforeNodeStart()
         whenever(lightningRepo.getChannels()).thenReturn(emptyList())
@@ -1045,6 +1433,20 @@ class WalletRepoTest : BaseUnitTest() {
         sut.updateBip21Invoice(amountSats, "test").getOrThrow()
         whenever(lightningRepo.lightningState)
             .thenReturn(MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running)))
+    }
+
+    @Test
+    fun `refreshBip21 should keep address when current has no transactions`() = test {
+        val existingAddress = "existingAddress"
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = existingAddress)))
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        sut = createSut()
+        sut.loadFromCache()
+
+        val result = sut.refreshBip21()
+
+        assertTrue(result.isSuccess)
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
     }
 
     @Test
@@ -1266,6 +1668,24 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `address refresh preserves committed invoice metadata while inputs are edited`() = test {
+        sut.loadFromCache()
+        sut.setBip21AmountSats(SATS)
+        sut.setBip21Description("committed")
+        sut.setBolt11(INVOICE)
+        sut.setBip21AmountSats(SATS * 2uL)
+        sut.setBip21Description("draft")
+        whenever(coreService.isAddressUsed(ADDRESS)).thenReturn(true)
+        whenever(privatePaykitAddressReservationRepo.nextReusableReceiveAddress())
+            .thenReturn(Result.success(ADDRESS_NEW))
+
+        sut.refreshReusableReceiveAddress().getOrThrow()
+
+        assertEquals(sut.buildBip21Url(ADDRESS_NEW, SATS, "committed", INVOICE), sut.walletState.value.bip21)
+        assertEquals("draft", sut.walletState.value.bip21Description)
+    }
+
+    @Test
     fun `queued invoice request cannot reset note typed after its invocation`() = test {
         sut.loadFromCache()
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
@@ -1404,6 +1824,55 @@ class WalletRepoTest : BaseUnitTest() {
 
         assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
         verify(cacheStore).setOnchainAddress(ADDRESS)
+    }
+
+    @Test
+    fun `refreshReusableReceiveAddress creates address when cached address is blank`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = "")))
+        sut = createSut()
+        sut.loadFromCache()
+
+        val result = sut.refreshReusableReceiveAddress()
+
+        assertTrue(result.isSuccess)
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+    }
+
+    @Test
+    fun `refreshReusableReceiveAddressIfReserved replaces unavailable cached address`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        sut = createSut()
+        sut.loadFromCache()
+        whenever { privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS) }
+            .thenReturn(true)
+
+        val result = sut.refreshReusableReceiveAddressIfReserved()
+
+        assertTrue(result.isSuccess)
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+    }
+
+    @Test
+    fun `refreshReusableReceiveAddressIfReserved clears unavailable cached address when replacement fails`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }
+            .thenReturn(Result.failure(error))
+        sut = createSut()
+        sut.loadFromCache()
+        whenever { privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS) }
+            .thenReturn(true)
+
+        val result = sut.refreshReusableReceiveAddressIfReserved()
+
+        assertTrue(result.isFailure)
+        assertEquals("", sut.walletState.value.onchainAddress)
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        verify(cacheStore).update(any())
     }
 
     @Test
@@ -1710,6 +2179,46 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refreshBip21ForEvent PaymentReceived should refresh address if used`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        whenever(coreService.isAddressUsed(any())).thenReturn(true)
+        sut = createSut()
+        sut.loadFromCache()
+
+        sut.refreshBip21ForEvent(
+            Event.PaymentReceived(
+                paymentId = "testPaymentId",
+                paymentHash = "testPaymentHash",
+                amountMsat = 1000uL,
+                customRecords = emptyList(),
+            ),
+            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
+        )
+
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `refreshBip21ForEvent PaymentReceived should not refresh address if not used`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        sut = createSut()
+        sut.loadFromCache()
+
+        sut.refreshBip21ForEvent(
+            Event.PaymentReceived(
+                paymentId = "testPaymentId",
+                paymentHash = "testPaymentHash",
+                amountMsat = 1000uL,
+                customRecords = emptyList(),
+            ),
+            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
+        )
+
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+    }
+
+    @Test
     fun `refreshBip21ForEvent PaymentReceived should invalidate the settled invoice`() = test {
         whenever(coreService.isAddressUsed(any())).thenReturn(false)
         whenever(lightningRepo.canReceive()).thenReturn(true)
@@ -1755,6 +2264,68 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         assertTrue(sut.walletState.value.bip21.contains(INVOICE))
         verify(cacheStore, never()).invalidateReceiveLightningInvoice(any())
+    }
+
+    @Test
+    fun `refreshBip21ForEvent PaymentReceived should preserve a replacement invoice`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        sut.setBolt11(INVOICE_REPLACEMENT)
+        sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT")
+
+        sut.refreshBip21ForEvent(
+            event = Event.PaymentReceived(
+                paymentId = "testPaymentId",
+                paymentHash = "testPaymentHash",
+                amountMsat = 1000uL,
+                customRecords = emptyList(),
+            ),
+            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
+        )
+
+        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
+        assertTrue(sut.walletState.value.bip21.contains(INVOICE_REPLACEMENT))
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `refreshBip21ForEvent OnchainTransactionReceived rotates the settled address`() = test {
+        sut.setOnchainAddress(ADDRESS)
+        sut.setBolt11(INVOICE)
+        sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
+
+        sut.refreshBip21ForEvent(
+            event = Event.OnchainTransactionReceived(
+                txid = "txid",
+                details = mock<TransactionDetails>(),
+            ),
+            settledReceiveAddress = SettledReceiveAddress(ADDRESS),
+        )
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
+        assertTrue(sut.walletState.value.bip21.contains(INVOICE))
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+        verify(coreService, never()).isAddressUsed(any())
+    }
+
+    @Test
+    fun `refreshBip21ForEvent OnchainTransactionReceived preserves a replacement address`() = test {
+        sut.setOnchainAddress(ADDRESS_NEW)
+        sut.setBolt11(INVOICE)
+        sut.setBip21("bitcoin:$ADDRESS_NEW?lightning=$INVOICE")
+
+        sut.refreshBip21ForEvent(
+            event = Event.OnchainTransactionReceived(
+                txid = "txid",
+                details = mock<TransactionDetails>(),
+            ),
+            settledReceiveAddress = SettledReceiveAddress(ADDRESS),
+        )
+
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+        verify(coreService, never()).isAddressUsed(any())
     }
 
     @Test
@@ -2091,251 +2662,5 @@ class WalletRepoTest : BaseUnitTest() {
         }
         sut.restoreWallet("restored-mnemonic", null).getOrThrow()
         assertTrue(observed.await().isSuccess)
-    }
-
-    @Test
-    fun `onchain settlement address rotation keeps the spending invoice available`() = test {
-        val events = MutableSharedFlow<NodeEventUpdate>()
-        whenever(lightningRepo.nodeEventUpdates).thenReturn(events)
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        sut = createSut()
-        sut.setOnchainAddress(ADDRESS)
-        sut.setBolt11(INVOICE)
-        val releaseAddress = CompletableDeferred<Unit>()
-        whenever { lightningRepo.newAddress() }.doSuspendableAnswer {
-            releaseAddress.await()
-            Result.success(ADDRESS_NEW)
-        }
-        val event = launch {
-            events.emit(
-                NodeEventUpdate(
-                    Event.OnchainTransactionReceived("txid", mock<TransactionDetails>()),
-                    settledReceiveAddress = SettledReceiveAddress(ADDRESS),
-                ),
-            )
-        }
-        testScheduler.runCurrent()
-        val updatingDuringRotation = sut.walletState.value.isReceiveInvoiceUpdating
-        val invoiceDuringRotation = sut.walletState.value.bolt11
-        releaseAddress.complete(Unit)
-        event.join()
-
-        assertFalse(updatingDuringRotation)
-        assertEquals(INVOICE, invoiceDuringRotation)
-        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
-    }
-
-    @Test
-    fun `retry must recover a failed initial address prerequisite`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        sut.loadFromCache()
-        whenever(lightningRepo.getChannels()).thenReturn(channels)
-        whenever(lightningRepo.newAddress())
-            .thenReturn(Result.failure(error), Result.success(ADDRESS_NEW))
-        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any()))
-            .thenReturn(Result.success(INVOICE))
-        assertTrue(sut.refreshReceiveState().isFailure)
-        assertTrue(sut.walletState.value.hasReceiveInvoiceError)
-
-        sut.retryReceiveInvoice().getOrThrow()
-
-        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
-        assertTrue(sut.walletState.value.bip21.startsWith("bitcoin:$ADDRESS_NEW"))
-    }
-
-    @Test
-    fun `address refresh preserves committed invoice metadata while inputs are edited`() = test {
-        sut.loadFromCache()
-        sut.setBip21AmountSats(SATS)
-        sut.setBip21Description("committed")
-        sut.setBolt11(INVOICE)
-        sut.setBip21AmountSats(SATS * 2uL)
-        sut.setBip21Description("draft")
-        whenever(coreService.isAddressUsed(ADDRESS)).thenReturn(true)
-        whenever(lightningRepo.newAddress())
-            .thenReturn(Result.success(ADDRESS_NEW))
-
-        sut.refreshReusableReceiveAddress().getOrThrow()
-
-        assertEquals(sut.buildBip21Url(ADDRESS_NEW, SATS, "committed", INVOICE), sut.walletState.value.bip21)
-        assertEquals("draft", sut.walletState.value.bip21Description)
-    }
-
-    @Test
-    fun `spark becoming ready during a restore reveals no receive address`() = test {
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(backupRepo.isRestoreInProgress()).thenReturn(true)
-        val sparkState = MutableStateFlow(SparkState())
-        sut = createSut(spark = sparkRepoWith(sparkState))
-        testScheduler.runCurrent()
-
-        sparkState.update { it.copy(isReady = true) }
-        testScheduler.runCurrent()
-
-        verify(lightningRepo, never()).newAddress()
-    }
-
-    @Test
-    fun `spark becoming ready outside a restore refreshes the receive address`() = test {
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData()))
-        val sparkState = MutableStateFlow(SparkState())
-        sut = createSut(spark = sparkRepoWith(sparkState))
-        testScheduler.runCurrent()
-
-        sparkState.update { it.copy(isReady = true) }
-        testScheduler.runCurrent()
-
-        verify(lightningRepo).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21 should generate new address when current is empty`() = test {
-        val result = sut.refreshBip21()
-
-        assertTrue(result.isSuccess)
-        verify(lightningRepo).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21 should generate new address when current has transactions`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
-        whenever(coreService.isAddressUsed(any())).thenReturn(true)
-
-        val result = sut.refreshBip21()
-
-        assertTrue(result.isSuccess)
-        verify(lightningRepo).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21 should keep address when current has no transactions`() = test {
-        val existingAddress = "existingAddress"
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = existingAddress)))
-        whenever(coreService.isAddressUsed(any())).thenReturn(false)
-        sut = createSut()
-        sut.loadFromCache()
-
-        val result = sut.refreshBip21()
-
-        assertTrue(result.isSuccess)
-        verify(lightningRepo, never()).newAddress()
-    }
-
-    @Test
-    fun `refreshReusableReceiveAddress creates address when cached address is blank`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = "")))
-        sut = createSut()
-        sut.loadFromCache()
-
-        val result = sut.refreshReusableReceiveAddress()
-
-        assertTrue(result.isSuccess)
-        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
-        verify(lightningRepo).newAddress()
-        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
-    }
-
-    @Test
-    fun `refreshBip21ForEvent PaymentReceived should refresh address if used`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
-        whenever(coreService.isAddressUsed(any())).thenReturn(true)
-        sut = createSut()
-        sut.loadFromCache()
-
-        sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
-                paymentId = "testPaymentId",
-                paymentHash = "testPaymentHash",
-                amountMsat = 1000uL,
-                customRecords = emptyList(),
-            ),
-            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
-        )
-
-        verify(lightningRepo).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21ForEvent PaymentReceived should not refresh address if not used`() = test {
-        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
-        whenever(coreService.isAddressUsed(any())).thenReturn(false)
-        sut = createSut()
-        sut.loadFromCache()
-
-        sut.refreshBip21ForEvent(
-            Event.PaymentReceived(
-                paymentId = "testPaymentId",
-                paymentHash = "testPaymentHash",
-                amountMsat = 1000uL,
-                customRecords = emptyList(),
-            ),
-            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
-        )
-
-        verify(lightningRepo, never()).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21ForEvent PaymentReceived should preserve a replacement invoice`() = test {
-        sut.setOnchainAddress(ADDRESS)
-        sut.setBolt11(INVOICE_REPLACEMENT)
-        sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE_REPLACEMENT")
-
-        sut.refreshBip21ForEvent(
-            event = Event.PaymentReceived(
-                paymentId = "testPaymentId",
-                paymentHash = "testPaymentHash",
-                amountMsat = 1000uL,
-                customRecords = emptyList(),
-            ),
-            settledReceiveInvoice = SettledReceiveInvoice(INVOICE),
-        )
-
-        assertEquals(INVOICE_REPLACEMENT, sut.walletState.value.bolt11)
-        assertTrue(sut.walletState.value.bip21.contains(INVOICE_REPLACEMENT))
-        verify(lightningRepo, never()).newAddress()
-    }
-
-    @Test
-    fun `refreshBip21ForEvent OnchainTransactionReceived rotates the settled address`() = test {
-        sut.setOnchainAddress(ADDRESS)
-        sut.setBolt11(INVOICE)
-        sut.setBip21("bitcoin:$ADDRESS?lightning=$INVOICE")
-
-        sut.refreshBip21ForEvent(
-            event = Event.OnchainTransactionReceived(
-                txid = "txid",
-                details = mock<TransactionDetails>(),
-            ),
-            settledReceiveAddress = SettledReceiveAddress(ADDRESS),
-        )
-
-        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
-        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
-        assertTrue(sut.walletState.value.bip21.contains(INVOICE))
-        verify(lightningRepo).newAddress()
-        verify(coreService, never()).isAddressUsed(any())
-    }
-
-    @Test
-    fun `refreshBip21ForEvent OnchainTransactionReceived preserves a replacement address`() = test {
-        sut.setOnchainAddress(ADDRESS_NEW)
-        sut.setBolt11(INVOICE)
-        sut.setBip21("bitcoin:$ADDRESS_NEW?lightning=$INVOICE")
-
-        sut.refreshBip21ForEvent(
-            event = Event.OnchainTransactionReceived(
-                txid = "txid",
-                details = mock<TransactionDetails>(),
-            ),
-            settledReceiveAddress = SettledReceiveAddress(ADDRESS),
-        )
-
-        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
-        assertTrue(sut.walletState.value.bip21.contains(ADDRESS_NEW))
-        verify(lightningRepo, never()).newAddress()
-        verify(coreService, never()).isAddressUsed(any())
     }
 }

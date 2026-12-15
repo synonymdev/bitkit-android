@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -810,6 +811,7 @@ class AppViewModel @Inject constructor(
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
+        observePubkySessionConnectivity()
         observeSendEvents()
         viewModelScope.launch {
             checkCriticalAppUpdate()
@@ -4263,9 +4265,7 @@ class AppViewModel @Inject constructor(
         }
         Logger.warn("On-chain payment outcome is uncertain after send started", error, context = TAG)
         val previous = (error as? OnchainSendBlockedError)?.attempt
-        if (previous != null && previous.hasPositiveEvidence && previous.txid != null &&
-            !previous.isTransfer && previous.requestId == null
-        ) {
+        if (previous != null && previous.hasPositiveEvidence && previous.txid != null && !previous.isTransfer) {
             // Finish the earlier payment, but this blocked confirmation did not send the new payment.
             runSuspendCatching { lightningRepo.completeAcceptedOrdinaryFollowup(previous.txid) }
                 .onFailure { Logger.warn("Failed to finish earlier ordinary send locally", it, context = TAG) }
@@ -6116,6 +6116,15 @@ class AppViewModel @Inject constructor(
         !showUsdtEnablePrompt &&
         !isScanPendingOrActive() &&
         !_isCriticalUpdateRequired.value
+
+    private fun observePubkySessionConnectivity() {
+        viewModelScope.launch {
+            isOnline
+                .drop(1)
+                .filter { it == ConnectivityState.CONNECTED }
+                .collect { pubkyRepo.restoreSessionIfNeeded() }
+        }
+    }
 
     fun onAppResumed() {
         viewModelScope.launch {
