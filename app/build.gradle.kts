@@ -59,7 +59,8 @@ val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<Strin
 // Tasks of this module that package an app bundle: bundle*, the AAB copy and the bundle-built universal APK.
 val isBuildingBundle = gradle.startParameter.taskNames
     .map { it.removePrefix(":") }
-    .filter { ':' !in it || it.startsWith("${project.path.removePrefix(":")}:") }
+    // A project part may be abbreviated (`:a:bundleDevRelease`), as Gradle allows.
+    .filter { project.path.removePrefix(":").startsWith(it.substringBeforeLast(':', "")) }
     .any {
         val name = it.substringAfterLast(':')
         name.startsWith("bundle") || name.startsWith("collectBitkitBundle") || name.endsWith("UniversalApk")

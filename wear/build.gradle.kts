@@ -59,7 +59,8 @@ val androidLocales = listOf(
 // Tasks of this module that package an app bundle: bundle* and the bundle-built universal APK.
 val isBuildingBundle = gradle.startParameter.taskNames
     .map { it.removePrefix(":") }
-    .filter { ':' !in it || it.startsWith("${project.path.removePrefix(":")}:") }
+    // A project part may be abbreviated (`:a:bundleDevRelease`), as Gradle allows.
+    .filter { project.path.removePrefix(":").startsWith(it.substringBeforeLast(':', "")) }
     .any {
         val name = it.substringAfterLast(':')
         name.startsWith("bundle") || name.endsWith("UniversalApk")
