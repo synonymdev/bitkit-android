@@ -34,6 +34,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
@@ -65,6 +66,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keychain = keychain,
         json = Json,
         pubkyRepo = Lazy { pubkyRepo },
+        lightningRepo = Lazy { mock<LightningRepo>() },
         ioDispatcher = Dispatchers.IO,
     )
 
@@ -254,6 +256,40 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a kept peer that is also blocked is no contact`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, true, null)),
+            deny = listOf(BOB_BYTES.copyOf()),
+        )
+        runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        assertEquals(listOf(ALICE), sut.contacts())
+    }
+
+    @Test
+    fun `an enrollment for other scopes is dropped with its store so the identity enrolls anew`() = test {
+        for (scopes in listOf(null, "pay")) {
+            val stateStore = MemoryStateStore(PaykitEnrollmentState("ref", "key", "auth", appId = "app", scopes))
+            whenever(store.exists).thenReturn(true)
+
+            assertNull(sut.resumableEnrollment(stateStore))
+        }
+
+        verify(keychain, times(2)).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verify(store, times(2)).delete()
+    }
+
+    @Test
+    fun `an enrollment for bitkit's scopes resumes and keeps its store`() = test {
+        val state = PaykitEnrollmentState("ref", "key", "auth", appId = "app", PaykitEnrollmentState.SCOPES)
+
+        assertEquals(state, sut.resumableEnrollment(MemoryStateStore(state)))
+
+        verify(keychain, never()).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        verify(store, never()).delete()
+    }
+
+    @Test
     fun `keeping contacts unblocks only a denied peer, then keeps it and lets it connect`() = test {
         val list = allowList(deny = listOf(BOB_BYTES.copyOf()))
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
@@ -358,6 +394,12 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.forgetIdentity()
         assertFalse(sut.confirmSignerTakeover())
+    }
+
+    private class MemoryStateStore(private val state: PaykitEnrollmentState?) : PaykitEnrollmentStateStore {
+        override fun load() = state
+
+        override suspend fun save(state: PaykitEnrollmentState) = Unit
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =

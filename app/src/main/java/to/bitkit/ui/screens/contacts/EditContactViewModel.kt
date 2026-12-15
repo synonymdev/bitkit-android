@@ -228,6 +228,11 @@ class EditContactViewModel @Inject constructor(
             }.onFailure {
                 if (pubkyRepo.isCurrent(signIn)) {
                     Logger.error("Failed to save contact '$publicKey'", it, context = TAG)
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.contacts__edit_save_error),
+                        description = it.message,
+                    )
                 } else {
                     Logger.info("Dropped a contact edit after the Pubky sign-in ended", context = TAG)
                 }

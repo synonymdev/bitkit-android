@@ -19,8 +19,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
 
@@ -108,12 +110,12 @@ class AddContactViewModel @Inject constructor(
                 }
                 .onFailure {
                     Logger.error("Failed to save contact", it, context = TAG)
-                    _uiState.update {
-                        it.copy(
-                            isLoading = false,
-                            error = context.getString(R.string.common__error_body),
-                        )
-                    }
+                    _uiState.update { state -> state.copy(isLoading = false) }
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.contacts__edit_save_error),
+                        description = it.message,
+                    )
                 }
         }
     }

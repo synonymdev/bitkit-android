@@ -808,6 +808,18 @@ class AppViewModel @Inject constructor(
                 }
             }
         }
+        viewModelScope.launch {
+            pubkyRepo.contactImportFailure.collect { error ->
+                if (error != null) {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.common__error),
+                        description = error.message,
+                    )
+                    pubkyRepo.clearContactImportFailure()
+                }
+            }
+        }
         observeReceiveSheetInvoice()
         observeReceiveSheetClosed()
         observeLdkNodeEvents()
@@ -1781,8 +1793,11 @@ class AppViewModel @Inject constructor(
         if (PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)) return
 
         if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) {
-            // A Pubky key opens its contact, which comes with Paykit payments.
-            if (PaykitFeatureFlags.arePaymentsAvailable) _sendUiState.update { it.copy(isAddressInputValid = true) }
+            // A Pubky key opens its contact, which comes with Paykit payments; Continue routes it only then.
+            if (!PaykitFeatureFlags.arePaymentsAvailable) return
+            addressValidationJob = viewModelScope.launch {
+                if (isPaykitUiEnabledFromSettings()) _sendUiState.update { it.copy(isAddressInputValid = true) }
+            }
             return
         }
 

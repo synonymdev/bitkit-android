@@ -184,6 +184,27 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed save shows an error and frees the form`() = test {
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(AppError("network")))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to save contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `contact still missing after refresh produces missing state`() = test {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)

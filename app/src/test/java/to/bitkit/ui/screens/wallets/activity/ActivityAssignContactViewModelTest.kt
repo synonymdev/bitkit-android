@@ -1,0 +1,49 @@
+package to.bitkit.ui.screens.wallets.activity
+
+import android.content.Context
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.repositories.ActivityRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.test.BaseUnitTest
+import kotlin.test.assertEquals
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ActivityAssignContactViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val ACTIVITY_ID = "activity"
+        private const val ALICE = "pubkyalice"
+        private const val BOB = "pubkybob"
+    }
+
+    private val activityRepo = mock<ActivityRepo>()
+    private val pubkyRepo = mock<PubkyRepo>()
+
+    @Test
+    fun `a tap on a second contact while the first is assigning assigns only the first`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
+        val write = CompletableDeferred<Result<Unit>>()
+        whenever { activityRepo.setContact(any(), any(), any(), any()) }.doSuspendableAnswer { write.await() }
+        val sut = ActivityAssignContactViewModel(mock<Context>(), testDispatcher, activityRepo, pubkyRepo)
+
+        sut.assignContact(ACTIVITY_ID, ALICE)
+        sut.assignContact(ACTIVITY_ID, BOB)
+        write.complete(Result.success(Unit))
+        advanceUntilIdle()
+
+        assertEquals(ALICE, sut.uiState.value.selectedContactKey)
+        verify(activityRepo, times(1)).setContact(ALICE, ACTIVITY_ID, false)
+        verify(activityRepo, never()).setContact(BOB, ACTIVITY_ID, false)
+    }
+}

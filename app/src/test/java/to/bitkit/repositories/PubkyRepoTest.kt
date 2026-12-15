@@ -1075,6 +1075,8 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(version, sut.backupStateVersion.value)
         assertTrue(sut.ensureDispatchSession("secret") { true }.isSuccess)
         assertEquals(version + 1, sut.backupStateVersion.value)
+        // The wallet's own start calls this, so it never starts the wallet again.
+        verify(paykitWalletService, never()).startIfNodeRunning()
     }
 
     @Test
@@ -1754,9 +1756,12 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertFalse(sut.restoreSessionIfNeeded())
         assertTrue(sut.sessionRestorationFailed.value)
+        verify(paykitWalletService, never()).startIfNodeRunning()
 
         canRestore = true
         assertTrue(sut.restoreSessionIfNeeded())
+        // The node may have started while the session was missing, so the wallet opens now.
+        verify(paykitWalletService).startIfNodeRunning()
 
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertTrue(sut.isAuthenticated.value)
@@ -4336,6 +4341,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { signIn("local-secret") }
         verifyBlocking(pubkyService, never()) { signUp(any(), any(), any()) }
         verify(keychain, never()).loadString(Keychain.Key.BIP39_MNEMONIC.name)
+        verify(paykitWalletService).startIfNodeRunning()
         httpClient.close()
     }
 

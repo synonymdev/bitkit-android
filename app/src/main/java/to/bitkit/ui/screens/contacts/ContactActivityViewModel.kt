@@ -10,6 +10,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -49,8 +50,12 @@ class ContactActivityViewModel @Inject constructor(
         observeActivityUpdates()
     }
 
+    private var loadJob: Job? = null
+
+    /** A newer load replaces one still running, so a stale result never overwrites newer activity. */
     fun loadActivities() {
-        viewModelScope.launch {
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true, error = null) }
             activityRepo.contactActivities(publicKey)
                 .onSuccess { activities ->
