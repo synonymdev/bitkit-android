@@ -1,16 +1,13 @@
 package to.bitkit.services.paykit
 
-import com.synonym.paykit.HomeserverException
-import com.synonym.paykit.InboxEvent
+import com.synonym.paykit.AllowList
+import com.synonym.paykit.AllowedPeer
 import com.synonym.paykit.NativeWallet
-import com.synonym.paykit.WalletEvent
-import com.synonym.paykit.WalletEventData
-import com.synonym.paykit.WalletException
+import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -18,9 +15,6 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -29,94 +23,50 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.KeychainError
 import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
-import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
-import kotlin.time.Duration.Companion.minutes
 
-@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletServiceTest : BaseUnitTest() {
     companion object {
         private const val DISPATCH_ORIGIN = "https://dispatch.example"
         private const val SECRET_KEY = "aa"
-        private const val IDENTITY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        private val ALICE_BYTES = ByteArray(32) { 1 }
+        private val BOB_BYTES = ByteArray(32) { 2 }
+        private val CAROL_BYTES = ByteArray(32) { 3 }
+        private val ALICE = checkNotNull(PubkyPublicKeyFormat.fromBytes(ALICE_BYTES))
+        private val BOB = checkNotNull(PubkyPublicKeyFormat.fromBytes(BOB_BYTES))
+        private val CAROL = checkNotNull(PubkyPublicKeyFormat.fromBytes(CAROL_BYTES))
     }
 
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val pubkyService = mock<PubkyService>()
     private val sut = PaykitWalletService(
         store = store,
-        pubkyService = pubkyService,
+        pubkyService = mock<PubkyService>(),
         keychain = keychain,
         json = Json,
         pubkyRepo = Lazy { pubkyRepo },
         ioDispatcher = Dispatchers.IO,
     )
-
-    @Test
-    fun `acknowledgement stops before the first event this layer does not handle`() {
-        val events = listOf(
-            WalletEvent(byteArrayOf(1), emptyList(), WalletEventData.Other),
-            WalletEvent(byteArrayOf(2), emptyList(), WalletEventData.Inbox(mock<InboxEvent>())),
-            WalletEvent(byteArrayOf(3), emptyList(), WalletEventData.Other),
-        )
-
-        assertContentEquals(byteArrayOf(1), PaykitWalletService.lastHandledId(events))
-        assertNull(PaykitWalletService.lastHandledId(events.drop(1)))
-        assertNull(PaykitWalletService.lastHandledId(emptyList()))
-    }
-
-    @Test
-    fun `an error is described by its kind, never by its message`() {
-        assertEquals("unexpected", PaykitWalletService.describe(IllegalStateException("secret aa")))
-        assertEquals("homeserver timeout", PaykitWalletService.describe(HomeserverException.Timeout()))
-    }
-
-    @Test
-    fun `a store with no enrollment of this identity is deleted before the wallet enrolls`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
-        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
-        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn("pubkyself")
-        // Copied from another identity's enrollment: it is dropped, and the store with it.
-        val copied = PaykitEnrollmentState(reference = "00", clientKey = "00", authSecret = "00", identity = "other")
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(copied))
-        whenever(store.exists).thenReturn(true)
-
-        sut.start(DISPATCH_ORIGIN)
-
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
-        verify(store).delete()
-    }
-
-    @Test
-    fun `an installed enrollment whose store is gone is dropped so the identity enrolls anew`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
-        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.success(Unit))
-        whenever(pubkyService.publicKeyFromSecret(SECRET_KEY)).thenReturn(IDENTITY)
-        val installed = PaykitEnrollmentState("00", "00", "00", appId = "00", identity = IDENTITY)
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)).thenReturn(Json.encodeToString(installed))
-        whenever(store.exists).thenReturn(false)
-
-        sut.start(DISPATCH_ORIGIN)
-
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_ENROLLMENT.name) }
-        verify(store, never()).delete()
-    }
 
     @Test
     fun `a wipe while the dispatch session is extended keeps the wallet closed`() = test {
@@ -209,19 +159,6 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a wallet whose start was cancelled as it opened is shut down and never runs`() = test {
-        val wallet = mock<NativeWallet>()
-
-        launch {
-            currentCoroutineContext().cancel()
-            sut.runIfCurrent(wallet, isCurrent = true)
-        }.join()
-
-        verifyBlocking(wallet) { shutdown() }
-        assertNull(sut.nativeWallet)
-    }
-
-    @Test
     fun `a shutdown cancelled while the wallet closes still closes it`() = test {
         var isClosed = false
         val closing = CompletableDeferred<Unit>()
@@ -273,7 +210,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     fun `shutdown returns only after the feed has stopped`() = test {
         val inReceive = CompletableDeferred<Unit>()
         var feedEnded = false
-        val wallet = runningWallet {
+        val wallet = runningWallet(receive = {
             inReceive.complete(Unit)
             try {
                 awaitCancellation()
@@ -281,58 +218,13 @@ class PaykitWalletServiceTest : BaseUnitTest() {
                 withContext(NonCancellable) { delay(50) }
                 feedEnded = true
             }
-        }
+        })
         inReceive.await()
 
         sut.shutdown()
 
         assertTrue(feedEnded)
         verifyBlocking(wallet) { shutdown() }
-    }
-
-    @Test
-    fun `a feed whose wallet was closed under it stops reading`() = test {
-        // On the test's clock, so a feed that kept retrying would read again within the minute.
-        val service = PaykitWalletService(
-            store = store,
-            pubkyService = pubkyService,
-            keychain = keychain,
-            json = Json,
-            pubkyRepo = Lazy { pubkyRepo },
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        var reads = 0
-        val wallet = mock<NativeWallet>()
-        whenever(wallet.resumePayments()).thenReturn(emptyList())
-        whenever(wallet.receive()).doSuspendableAnswer {
-            reads++
-            throw WalletException.Closed()
-        }
-
-        service.runWallet(wallet)
-        advanceTimeBy(1.minutes)
-
-        assertEquals(1, reads)
-    }
-
-    @Test
-    fun `a feed whose wallet was closed before it resumed payments reads nothing`() = test {
-        val service = PaykitWalletService(
-            store = store,
-            pubkyService = pubkyService,
-            keychain = keychain,
-            json = Json,
-            pubkyRepo = Lazy { pubkyRepo },
-            ioDispatcher = StandardTestDispatcher(testScheduler),
-        )
-        val wallet = mock<NativeWallet>()
-        whenever(wallet.resumePayments()).doSuspendableAnswer { throw WalletException.Closed() }
-
-        service.runWallet(wallet)
-        runCurrent()
-
-        verifyBlocking(wallet) { resumePayments() }
-        verifyBlocking(wallet, never()) { receive() }
     }
 
     @Test
@@ -351,10 +243,135 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verifyBlocking(wallet, never()) { feedWait(any()) }
     }
 
-    private suspend fun runningWallet(receive: suspend () -> Nothing = { awaitCancellation() }): NativeWallet {
+    @Test
+    fun `contacts are the kept peers of the allow list`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, false, null)),
+        )
+        runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        assertEquals(listOf(ALICE), sut.contacts())
+    }
+
+    @Test
+    fun `keeping contacts unblocks only a denied peer, then keeps it and lets it connect`() = test {
+        val list = allowList(deny = listOf(BOB_BYTES.copyOf()))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.keepContacts(listOf(ALICE, BOB))
+
+        val order = inOrder(wallet)
+        order.verify(wallet).keepPeer(ALICE_BYTES)
+        order.verify(wallet).allowConnect(ALICE_BYTES)
+        order.verify(wallet).unblock(BOB_BYTES)
+        order.verify(wallet).keepPeer(BOB_BYTES)
+        order.verify(wallet).allowConnect(BOB_BYTES)
+        verify(wallet, never()).unblock(ALICE_BYTES)
+    }
+
+    @Test
+    fun `deleting a contact drops both reasons it was admitted and blocks it`() = test {
+        val list = allowList(peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = mock<ReplyGrant>())))
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteContact(ALICE)
+
+        val order = inOrder(wallet)
+        order.verify(wallet).removeKeptPeer(ALICE_BYTES)
+        order.verify(wallet).removeReply(ALICE_BYTES)
+        order.verify(wallet).block(ALICE_BYTES)
+    }
+
+    @Test
+    fun `deleting a peer calls only what it holds`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = false, reply = null)),
+            deny = listOf(BOB_BYTES),
+        )
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteContact(ALICE)
+        sut.deleteContact(BOB)
+
+        verify(wallet).block(ALICE_BYTES)
+        verify(wallet, never()).block(BOB_BYTES)
+        verify(wallet, never()).removeKeptPeer(any())
+        verify(wallet, never()).removeReply(any())
+    }
+
+    @Test
+    fun `an import keeps only peers that are neither contacts nor blocked`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null)),
+            deny = listOf(BOB_BYTES),
+        )
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, CAROL)))
+
+        verify(wallet, times(1)).keepPeer(CAROL_BYTES)
+        verify(wallet, times(1)).allowConnect(CAROL_BYTES)
+        verify(wallet, never()).keepPeer(ALICE_BYTES)
+        verify(wallet, never()).keepPeer(BOB_BYTES)
+    }
+
+    @Test
+    fun `deleting all contacts deletes each kept peer and leaves other peers alone`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, false, null)),
+        )
+        val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
+
+        sut.deleteAllContacts()
+
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet).block(ALICE_BYTES)
+        verify(wallet, never()).removeReply(any())
+        verify(wallet, never()).removeKeptPeer(BOB_BYTES)
+        verify(wallet, never()).block(BOB_BYTES)
+    }
+
+    @Test
+    fun `contact calls on a closed wallet fail as closed`() = test {
+        assertFailsWith<PaykitWalletClosedError> { sut.contacts() }
+        assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
+        assertFalse(sut.isOpen.value)
+
+        runningWallet()
+        assertTrue(sut.isOpen.value)
+        sut.shutdown()
+        assertFalse(sut.isOpen.value)
+    }
+
+    @Test
+    fun `signer takeover is asked for and allowed only after the user's yes`() = test {
+        assertFalse(sut.confirmSignerTakeover())
+        assertTrue(sut.signerTakeoverNeeded.value)
+
+        sut.answerSignerTakeover(false)
+        assertFalse(sut.signerTakeoverNeeded.value)
+        assertFalse(sut.confirmSignerTakeover())
+
+        sut.answerSignerTakeover(true)
+        assertFalse(sut.signerTakeoverNeeded.value)
+        assertTrue(sut.confirmSignerTakeover())
+
+        sut.forgetIdentity()
+        assertFalse(sut.confirmSignerTakeover())
+    }
+
+    private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
+        AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
+
+    // Stubs land before the feed starts calling the wallet on another thread.
+    private suspend fun runningWallet(
+        receive: suspend () -> Nothing = { awaitCancellation() },
+        stub: suspend (NativeWallet) -> Unit = {},
+    ): NativeWallet {
         val wallet = mock<NativeWallet>()
         whenever(wallet.resumePayments()).thenReturn(emptyList())
         whenever(wallet.receive()).doSuspendableAnswer { receive() }
+        stub(wallet)
         sut.runWallet(wallet)
         return wallet
     }

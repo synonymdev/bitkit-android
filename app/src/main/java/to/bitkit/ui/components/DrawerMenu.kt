@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.ui.Routes
 import to.bitkit.ui.navigateTo
 import to.bitkit.ui.navigateToProfile
@@ -81,6 +82,9 @@ fun DrawerMenu(
     onOpenWidgetsHome: () -> Unit = {},
     onOpenWidgetsSheet: () -> Unit = {},
     hasSeenProfileIntro: Boolean = false,
+    hasSeenContactsIntro: Boolean = false,
+    hasContacts: Boolean = false,
+    isProfileAuthenticated: Boolean = false,
     isPaykitEnabled: Boolean = false,
 ) {
     val scope = rememberCoroutineScope()
@@ -134,7 +138,19 @@ fun DrawerMenu(
                 }
             },
             onClickContacts = {
-                rootNavController.navigateIfNotCurrent(Routes.Contacts)
+                when {
+                    !isPaykitEnabled || !PaykitFeatureFlags.arePaymentsAvailable ->
+                        rootNavController.navigateIfNotCurrent(Routes.Contacts())
+
+                    !hasSeenContactsIntro && !hasContacts ->
+                        rootNavController.navigateIfNotCurrent(Routes.ContactsIntro)
+
+                    isProfileAuthenticated -> rootNavController.navigateIfNotCurrent(Routes.Contacts())
+
+                    else -> scope.launch {
+                        rootNavController.navigateToProfile(profileIdentityExists, hasSeenProfileIntro)
+                    }
+                }
             },
             onClickProfile = {
                 if (!isPaykitEnabled) {

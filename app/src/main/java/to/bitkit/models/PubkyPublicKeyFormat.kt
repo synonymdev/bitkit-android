@@ -14,6 +14,10 @@ object PubkyPublicKeyFormat {
     private const val rawKeyLength = 52
 
     private const val pubkyPrefix = "pubky"
+    private const val KEY_BYTES = 32
+    private const val SYMBOL_BITS = 5
+    private const val SYMBOL_MASK = 0b11111
+    private const val BYTE_MASK = 0xff
     private const val displayEdgeLength = 4
     private const val redactedLength = 16
     const val maximumInputLength = 57
@@ -37,6 +41,44 @@ object PubkyPublicKeyFormat {
         val lastCharacterValue = zBase32Alphabet.indexOf(publicKey.last())
         val canonicalLastCharacter = zBase32Alphabet[lastCharacterValue and zBase32FinalSymbolDataMask]
         return publicKey.dropLast(1) + canonicalLastCharacter
+    }
+
+    /** The 32 key bytes of [publicKey], as Paykit takes an identity; null when it is no Pubky key. */
+    fun toBytes(publicKey: String): ByteArray? {
+        val rawKey = canonicalized(publicKey)?.removePrefix(pubkyPrefix) ?: return null
+        val bytes = ByteArray(KEY_BYTES)
+        var buffer = 0
+        var bits = 0
+        var index = 0
+        for (character in rawKey) {
+            buffer = (buffer shl SYMBOL_BITS) or zBase32Alphabet.indexOf(character)
+            bits += SYMBOL_BITS
+            if (bits >= Byte.SIZE_BITS) {
+                bits -= Byte.SIZE_BITS
+                if (index < KEY_BYTES) bytes[index++] = (buffer shr bits).toByte()
+                buffer = buffer and ((1 shl bits) - 1)
+            }
+        }
+        return bytes
+    }
+
+    /** The Pubky key of the 32 identity bytes Paykit returns; null for any other length. */
+    fun fromBytes(bytes: ByteArray): String? {
+        if (bytes.size != KEY_BYTES) return null
+        val rawKey = StringBuilder(rawKeyLength)
+        var buffer = 0
+        var bits = 0
+        for (byte in bytes) {
+            buffer = (buffer shl Byte.SIZE_BITS) or (byte.toInt() and BYTE_MASK)
+            bits += Byte.SIZE_BITS
+            while (bits >= SYMBOL_BITS) {
+                bits -= SYMBOL_BITS
+                rawKey.append(zBase32Alphabet[(buffer shr bits) and SYMBOL_MASK])
+            }
+            buffer = buffer and ((1 shl bits) - 1)
+        }
+        if (bits > 0) rawKey.append(zBase32Alphabet[(buffer shl (SYMBOL_BITS - bits)) and SYMBOL_MASK])
+        return pubkyPrefix + rawKey
     }
 
     fun matches(lhs: String?, rhs: String?): Boolean {

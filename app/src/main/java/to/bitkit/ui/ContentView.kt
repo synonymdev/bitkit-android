@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
+import androidx.navigation.NavDestination
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
@@ -68,6 +69,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.filterOpen
 import to.bitkit.ext.rawId
 import to.bitkit.ext.walletId
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
@@ -92,10 +94,28 @@ import to.bitkit.ui.onboarding.WalletRestoreErrorView
 import to.bitkit.ui.onboarding.WalletRestoreSuccessView
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.screens.common.ComingSoonScreen
+import to.bitkit.ui.screens.contacts.AddContactScreen
+import to.bitkit.ui.screens.contacts.AddContactViewModel
+import to.bitkit.ui.screens.contacts.ContactActivityScreen
+import to.bitkit.ui.screens.contacts.ContactActivityViewModel
+import to.bitkit.ui.screens.contacts.ContactDetailScreen
+import to.bitkit.ui.screens.contacts.ContactDetailViewModel
+import to.bitkit.ui.screens.contacts.ContactImportOverviewScreen
+import to.bitkit.ui.screens.contacts.ContactImportOverviewViewModel
+import to.bitkit.ui.screens.contacts.ContactImportSelectScreen
+import to.bitkit.ui.screens.contacts.ContactImportSelectViewModel
+import to.bitkit.ui.screens.contacts.ContactsIntroScreen
+import to.bitkit.ui.screens.contacts.ContactsScreen
+import to.bitkit.ui.screens.contacts.ContactsViewModel
+import to.bitkit.ui.screens.contacts.EditContactScreen
+import to.bitkit.ui.screens.contacts.EditContactViewModel
+import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
 import to.bitkit.ui.screens.profile.EditProfileViewModel
+import to.bitkit.ui.screens.profile.PayContactsScreen
+import to.bitkit.ui.screens.profile.PayContactsViewModel
 import to.bitkit.ui.screens.profile.ProfileIntroScreen
 import to.bitkit.ui.screens.profile.ProfileScreen
 import to.bitkit.ui.screens.profile.ProfileViewModel
@@ -139,6 +159,7 @@ import to.bitkit.ui.screens.wallets.HardwareWalletScreen
 import to.bitkit.ui.screens.wallets.HomeScreen
 import to.bitkit.ui.screens.wallets.SavingsWalletScreen
 import to.bitkit.ui.screens.wallets.SpendingWalletScreen
+import to.bitkit.ui.screens.wallets.activity.ActivityAssignContactScreen
 import to.bitkit.ui.screens.wallets.activity.ActivityDetailScreen
 import to.bitkit.ui.screens.wallets.activity.ActivityExploreScreen
 import to.bitkit.ui.screens.wallets.activity.AllActivityScreen
@@ -368,6 +389,16 @@ fun ContentView(
         navController.navigateTo(Routes.SparkDetail)
         if (showsResult) navController.navigateTo(Routes.SparkExitProgress)
     }
+    DisposableEffect(navController) {
+        var previous: NavDestination? = null
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            if (shouldDiscardPendingImport(previous, destination)) appViewModel.discardPendingPubkyImport()
+            previous = destination
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+
     LaunchedEffect(appViewModel) {
         appViewModel.mainScreenEffect.collect {
             when (it) {
@@ -526,6 +557,8 @@ fun ContentView(
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
+        val hasSeenContactsIntro by settingsViewModel.hasSeenContactsIntro.collectAsStateWithLifecycle()
+        val hasPubkyContacts by settingsViewModel.hasPubkyContacts.collectAsStateWithLifecycle()
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
@@ -831,6 +864,9 @@ fun ContentView(
                 hasSeenWidgetsIntro = hasSeenWidgetsIntro,
                 hasSeenShopIntro = hasSeenShopIntro,
                 hasSeenProfileIntro = hasSeenProfileIntro,
+                hasSeenContactsIntro = hasSeenContactsIntro,
+                hasContacts = hasPubkyContacts,
+                isProfileAuthenticated = isProfileAuthenticated,
                 profileIdentityExists = settingsViewModel.pubkyIdentityExists,
                 isPaykitEnabled = isPaykitEnabled,
                 showWidgets = showWidgets,
@@ -903,7 +939,7 @@ private fun RootNavHost(
             navController = navController,
         )
         settings(navController, settingsViewModel)
-        contacts(navController)
+        contacts(navController, settingsViewModel, appViewModel, activityListViewModel)
         profile(navController, settingsViewModel)
         shop(navController, settingsViewModel, appViewModel)
         generalSettingsSubScreens(navController, appViewModel, settingsViewModel)
@@ -919,7 +955,7 @@ private fun RootNavHost(
             walletViewModel,
             transferViewModel,
         )
-        activityItem(activityListViewModel, navController)
+        activityItem(activityListViewModel, navController, settingsViewModel)
         authCheck(navController)
         logs(navController)
         suggestions(navController)
@@ -1434,12 +1470,178 @@ private fun PaykitRouteGuard(
     }
 }
 
-private fun NavGraphBuilder.contacts(navController: NavHostController) {
-    deepLinkableComposable<Routes.Contacts> {
+/** Contacts live on the Paykit wallet's allow list, so they open with Paykit payments; until then: Coming soon. */
+@Composable
+private fun ContactsRouteGuard(
+    settingsViewModel: SettingsViewModel,
+    navController: NavHostController,
+    content: @Composable () -> Unit,
+) {
+    if (!PaykitFeatureFlags.arePaymentsAvailable) {
         ComingSoonScreen(
             onWalletOverviewClick = { navController.navigateToHome() },
             onBackClick = { navController.popBackStack() }
         )
+        return
+    }
+    PaykitRouteGuard(
+        settingsViewModel = settingsViewModel,
+        navController = navController,
+        redirectWhenDisabled = false,
+        disabledContent = {
+            ComingSoonScreen(
+                onWalletOverviewClick = { navController.navigateToHome() },
+                onBackClick = { navController.popBackStack() }
+            )
+        },
+        content = content,
+    )
+}
+
+private fun NavGraphBuilder.contacts(
+    navController: NavHostController,
+    settingsViewModel: SettingsViewModel,
+    appViewModel: AppViewModel,
+    activityListViewModel: ActivityListViewModel,
+) {
+    deepLinkableComposable<Routes.Contacts> { backStackEntry ->
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val route = backStackEntry.toRoute<Routes.Contacts>()
+            val viewModel: ContactsViewModel = hiltViewModel()
+            ContactsScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onClickMyProfile = { navController.navigateTo(Routes.Profile) },
+                onClickContact = { navController.navigateTo(Routes.ContactDetail(it)) },
+                onAddContact = { navController.navigateTo(Routes.AddContact(it)) },
+                onScanQr = {
+                    appViewModel.showScannerSheet(isPubkyScan = true) { scannedData ->
+                        navController.navigateTo(Routes.AddContact(scannedData))
+                    }
+                },
+                openAddContactSheet = route.showAddContactSheet,
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactsIntro> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val isAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
+            val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
+            val scope = rememberCoroutineScope()
+            ContactsIntroScreen(
+                onContinue = {
+                    settingsViewModel.setHasSeenContactsIntro(true)
+                    when {
+                        isAuthenticated -> navController.navigateTo(
+                            Routes.Contacts(showAddContactSheet = true)
+                        ) { popUpTo(Routes.Home) }
+
+                        else -> scope.launch {
+                            navController.navigateToProfile(
+                                settingsViewModel.pubkyIdentityExists,
+                                hasSeenProfileIntro,
+                            ) { popUpTo(Routes.Home) }
+                        }
+                    }
+                },
+                onBackClick = { navController.popBackStack() },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactDetail> { backStackEntry ->
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val route = backStackEntry.toRoute<Routes.ContactDetail>()
+            val viewModel: ContactDetailViewModel = hiltViewModel()
+            ContactDetailScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onActivityClick = { navController.navigateTo(Routes.ContactActivity(it)) },
+                showDeleteAction = route.showDeleteAction,
+                onContactDeleted = {
+                    navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
+                },
+                onEditContact = { navController.navigateTo(Routes.EditContact(it)) },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactActivity> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: ContactActivityViewModel = hiltViewModel()
+            ContactActivityScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onActivityItemClick = {
+                    navController.navToActivityDetail(
+                        activityListViewModel.resolvePublishedRbfActivity(it)
+                    )
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.AddContact> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: AddContactViewModel = hiltViewModel()
+            AddContactScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onContactSaved = { publicKey ->
+                    navController.navigateTo(
+                        Routes.ContactDetail(publicKey, showDeleteAction = true)
+                    ) {
+                        popUpTo(Routes.AddContact(publicKey)) { inclusive = true }
+                    }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.EditContact> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: EditContactViewModel = hiltViewModel()
+            EditContactScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onContactDeleted = {
+                    navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactImportOverview> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: ContactImportOverviewViewModel = hiltViewModel()
+            ContactImportOverviewScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onNavigateToSelect = { navController.navigateTo(Routes.ContactImportSelect) },
+                onImportComplete = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.ContactImportSelect> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: ContactImportSelectViewModel = hiltViewModel()
+            ContactImportSelectScreen(
+                viewModel = viewModel,
+                onBackClick = { navController.popBackStack() },
+                onImportComplete = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.PayContacts> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: PayContactsViewModel = hiltViewModel()
+            PayContactsScreen(
+                viewModel = viewModel,
+                onContinue = {
+                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                },
+                onBackClick = { navController.popBackStack() },
+            )
+        }
     }
 }
 
@@ -1484,6 +1686,12 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
+                onNavigateToContactImportOverview = {
+                    navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
+                },
+                onNavigateToPayContacts = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -1809,6 +2017,7 @@ private fun NavGraphBuilder.sparkExit(navController: NavHostController) {
 private fun NavGraphBuilder.activityItem(
     activityListViewModel: ActivityListViewModel,
     navController: NavHostController,
+    settingsViewModel: SettingsViewModel,
 ) {
     deepLinkableComposable<Routes.ActivityDetail> {
         val route = it.toRoute<Routes.ActivityDetail>()
@@ -1816,12 +2025,22 @@ private fun NavGraphBuilder.activityItem(
             listViewModel = activityListViewModel,
             route = route,
             onExploreClick = { id -> navController.navigateToActivityExplore(id, route.walletId) },
+            onAssignContactClick = { id -> navController.navigateTo(Routes.ActivityAssignContact(id)) },
             onChannelClick = { channelId ->
                 navController.navigateTo(Routes.ChannelDetail(channelId))
             },
             onBackClick = { navController.popBackStack() },
             onCloseClick = { navController.navigateToHome() },
         )
+    }
+    deepLinkableComposable<Routes.ActivityAssignContact> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val route = it.toRoute<Routes.ActivityAssignContact>()
+            ActivityAssignContactScreen(
+                activityId = route.id,
+                onBackClick = { navController.popBackStack() },
+            )
+        }
     }
     deepLinkableComposable<Routes.ActivityExplore> {
         ActivityExploreScreen(
@@ -2361,6 +2580,9 @@ sealed interface Routes {
     data class ActivityDetail(val id: String, val walletId: String? = null) : Routes.DeepLinkable
 
     @Serializable
+    data class ActivityAssignContact(val id: String) : Routes.DeepLinkable
+
+    @Serializable
     data class ActivityExplore(val id: String, val walletId: String? = null) : Routes.DeepLinkable
 
     @Serializable
@@ -2388,7 +2610,19 @@ sealed interface Routes {
     data object LanguageSettings : Routes.DeepLinkable
 
     @Serializable
-    data object Contacts : Routes.DeepLinkable
+    data class Contacts(val showAddContactSheet: Boolean = false) : Routes.DeepLinkable
+
+    @Serializable
+    data object ContactsIntro : Routes.DeepLinkable
+
+    @Serializable
+    data class ContactDetail(
+        val publicKey: String,
+        val showDeleteAction: Boolean = false,
+    ) : Routes.DeepLinkable
+
+    @Serializable
+    data class ContactActivity(val publicKey: String) : Routes.DeepLinkable
 
     @Serializable
     data object Profile : Routes.DeepLinkable
@@ -2404,6 +2638,21 @@ sealed interface Routes {
 
     @Serializable
     data object EditProfile : Routes.DeepLinkable
+
+    @Serializable
+    data object PayContacts : Routes.DeepLinkable
+
+    @Serializable
+    data class AddContact(val publicKey: String) : Routes.DeepLinkable
+
+    @Serializable
+    data class EditContact(val publicKey: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object ContactImportOverview : Routes.DeepLinkable
+
+    @Serializable
+    data object ContactImportSelect : Routes.DeepLinkable
 
     @Serializable
     data object ShopIntro : Routes.DeepLinkable

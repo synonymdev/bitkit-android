@@ -1,6 +1,7 @@
 package to.bitkit.models
 
 import kotlin.test.Test
+import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -73,5 +74,24 @@ class PubkyPublicKeyFormatTest {
 
         assertTrue(PubkyPublicKeyFormat.matches(rawKey, prefixedKey))
         assertFalse(PubkyPublicKeyFormat.matches(prefixedKey, "pubkyinvalid"))
+    }
+
+    @Test
+    fun `key bytes convert to and from z-base-32 most significant bit first`() {
+        val zeros = ByteArray(32)
+        val ones = ByteArray(32) { -1 }
+
+        assertEquals("pubky" + "y".repeat(52), PubkyPublicKeyFormat.fromBytes(zeros))
+        assertEquals("pubky" + "9".repeat(51) + "o", PubkyPublicKeyFormat.fromBytes(ones))
+        val bytes = ByteArray(32) { (it * 37 + 11).toByte() }
+        val key = checkNotNull(PubkyPublicKeyFormat.fromBytes(bytes))
+        assertContentEquals(bytes, PubkyPublicKeyFormat.toBytes(key))
+        assertContentEquals(bytes, PubkyPublicKeyFormat.toBytes(key.removePrefix("pubky").uppercase()))
+    }
+
+    @Test
+    fun `key bytes reject other lengths and invalid keys`() {
+        assertNull(PubkyPublicKeyFormat.fromBytes(ByteArray(31)))
+        assertNull(PubkyPublicKeyFormat.toBytes("pubkyshort"))
     }
 }

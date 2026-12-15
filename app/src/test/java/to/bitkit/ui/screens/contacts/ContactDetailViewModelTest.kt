@@ -1,0 +1,285 @@
+package to.bitkit.ui.screens.contacts
+
+import android.content.Context
+import androidx.lifecycle.SavedStateHandle
+import app.cash.turbine.test
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.times
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.R
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.AppError
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContactDetailViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val TEST_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+    }
+
+    private val context: Context = mock()
+    private val pubkyRepo: PubkyRepo = mock()
+    private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
+
+    @Test
+    fun `deleting contact emits deleted effect`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.showDeleteConfirmation()
+            assertTrue(sut.uiState.value.showDeleteDialog)
+
+            sut.deleteContact()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
+            assertFalse(sut.uiState.value.showDeleteDialog)
+            assertEquals(ContactDetailEffect.ContactDeleted, awaitItem())
+        }
+    }
+
+    @Test
+    fun `failed contact deletion restores loading state and shows an error`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY))
+            .thenReturn(Result.failure(ContactDetailTestError("delete failed")))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.showDeleteConfirmation()
+            sut.deleteContact()
+            advanceUntilIdle()
+
+            verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
+            assertFalse(sut.uiState.value.showDeleteDialog)
+            assertFalse(sut.uiState.value.isLoading)
+            expectNoEvents()
+        }
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to delete contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `adding a tag persists the updated contact and closes the sheet`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.showAddTagSheet()
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertEquals(listOf("Friend", "Bitcoin"), sut.uiState.value.tags)
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        verify(pubkyRepo).updateContact(
+            signIn = eq(signIn),
+            publicKey = eq(TEST_PUBLIC_KEY),
+            name = any(),
+            bio = any(),
+            imageUrl = anyOrNull(),
+            links = any(),
+            tags = eq(listOf("Friend", "Bitcoin")),
+        )
+    }
+
+    @Test
+    fun `removing a tag persists the remaining contact tags`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(
+            MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin")))),
+        )
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.removeTag("Friend")
+        advanceUntilIdle()
+
+        assertEquals(listOf("Bitcoin"), sut.uiState.value.tags)
+        verify(pubkyRepo).updateContact(
+            signIn = eq(signIn),
+            publicKey = eq(TEST_PUBLIC_KEY),
+            name = any(),
+            bio = any(),
+            imageUrl = anyOrNull(),
+            links = any(),
+            tags = eq(listOf("Bitcoin")),
+        )
+    }
+
+    @Test
+    fun `rapid tag removals use stable tag identity`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(
+            MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin")))),
+        )
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.removeTag("Friend")
+        sut.removeTag("Bitcoin")
+        advanceUntilIdle()
+
+        inOrder(pubkyRepo).apply {
+            verify(pubkyRepo).updateContact(any(), any(), any(), any(), anyOrNull(), any(), eq(listOf("Bitcoin")))
+            verify(pubkyRepo).updateContact(any(), any(), any(), any(), anyOrNull(), any(), eq(emptyList()))
+        }
+        assertEquals(emptyList(), sut.uiState.value.tags)
+    }
+
+    @Test
+    fun `double tag removal does not remove a neighboring tag`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(
+            MutableStateFlow(listOf(createContact(tags = listOf("Friend", "Bitcoin")))),
+        )
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.removeTag("Friend")
+        sut.removeTag("Friend")
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(1)).updateContact(
+            any(),
+            any(),
+            any(),
+            any(),
+            anyOrNull(),
+            any(),
+            eq(listOf("Bitcoin")),
+        )
+        assertEquals(listOf("Bitcoin"), sut.uiState.value.tags)
+    }
+
+    @Test
+    fun `adding a tag to a contact still showing its label waits for its profile`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val contacts = MutableStateFlow(listOf(createContact()))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val resolved = createContact().copy(name = "Alice", bio = "Hello", imageUrl = "https://example.com/a.jpg")
+        val lookup = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.resolvePendingContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer {
+            lookup.await()
+            contacts.value = listOf(resolved)
+        }
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+        lookup.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo).updateContact(
+            signIn = signIn,
+            publicKey = TEST_PUBLIC_KEY,
+            name = "Alice",
+            bio = "Hello",
+            imageUrl = "https://example.com/a.jpg",
+            links = emptyList(),
+            tags = listOf("Bitcoin"),
+        )
+    }
+
+    @Test
+    fun `adding a tag to a contact whose profile lookup failed saves it under its label`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val labelOnly = PubkyProfile.forDisplay(TEST_PUBLIC_KEY, "Alice", imageUrl = null)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(labelOnly)))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.success(Unit))
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        verify(pubkyRepo).updateContact(signIn, TEST_PUBLIC_KEY, "Alice", "", null, emptyList(), listOf("Bitcoin"))
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Bitcoin"), sut.uiState.value.tags)
+        verify(pubkyRepo, times(2)).resolvePendingContactProfile(TEST_PUBLIC_KEY)
+    }
+
+    @Test
+    fun `failed tag addition stays open and can be retried`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())).thenReturn(
+            Result.failure(ContactDetailTestError("save failed")),
+            Result.success(Unit),
+        )
+        val sut = createSut()
+        advanceUntilIdle()
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Friend"), sut.uiState.value.tags)
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(listOf("Friend", "Bitcoin"), sut.uiState.value.tags)
+        verify(pubkyRepo, times(2)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    private fun createSut() = ContactDetailViewModel(
+        context = context,
+        pubkyRepo = pubkyRepo.also {
+            whenever(it.currentSignIn()).thenReturn(signIn)
+            whenever(it.isCurrent(signIn)).thenReturn(true)
+        },
+        savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
+    )
+
+    private fun createContact(tags: List<String> = emptyList()) =
+        PubkyProfile.placeholder(TEST_PUBLIC_KEY).copy(tags = tags)
+}
+
+private class ContactDetailTestError(message: String) : AppError(message)

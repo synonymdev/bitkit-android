@@ -1,0 +1,245 @@
+package to.bitkit.ui.screens.contacts
+
+import android.content.Context
+import androidx.compose.runtime.Stable
+import androidx.lifecycle.SavedStateHandle
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import to.bitkit.R
+import to.bitkit.ext.setClipboardText
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+
+@HiltViewModel
+class ContactDetailViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val pubkyRepo: PubkyRepo,
+    savedStateHandle: SavedStateHandle,
+) : ViewModel() {
+
+    companion object {
+        private const val TAG = "ContactDetailViewModel"
+    }
+
+    private val publicKey: String = checkNotNull(
+        savedStateHandle["publicKey"],
+    ) { "publicKey not found in SavedStateHandle" }
+
+    private val redactedPublicKey = PubkyPublicKeyFormat.redacted(publicKey)
+    private val tagPersistenceMutex = Mutex()
+
+    private val _uiState = MutableStateFlow(ContactDetailUiState())
+    val uiState: StateFlow<ContactDetailUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<ContactDetailEffect>(extraBufferCapacity = 1)
+    val effects = _effects.asSharedFlow()
+
+    private var contactLoad: Job? = null
+
+    init {
+        loadContact()
+        observeContactUpdates()
+    }
+
+    fun loadContact() {
+        contactLoad = viewModelScope.launch {
+            _uiState.update { it.copy(isLoading = true) }
+            val cached = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+            if (cached != null) {
+                _uiState.update {
+                    it.copy(
+                        profile = cached,
+                        tags = cached.tags.toImmutableList(),
+                        isLoading = false,
+                    )
+                }
+                pubkyRepo.resolvePendingContactProfile(publicKey)
+                return@launch
+            }
+            pubkyRepo.fetchContactProfile(publicKey)
+                .onSuccess { profile ->
+                    _uiState.update {
+                        it.copy(
+                            profile = profile,
+                            tags = profile.tags.toImmutableList(),
+                            isLoading = false,
+                        )
+                    }
+                }
+                .onFailure {
+                    _uiState.update {
+                        it.copy(
+                            profile = it.profile ?: PubkyProfile.placeholder(publicKey),
+                            isLoading = false,
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun observeContactUpdates() {
+        viewModelScope.launch {
+            pubkyRepo.contacts.collect { contacts ->
+                val updated = contacts.find { it.publicKey == publicKey } ?: return@collect
+                _uiState.update {
+                    it.copy(
+                        profile = updated,
+                        tags = updated.tags.toImmutableList(),
+                    )
+                }
+            }
+        }
+    }
+
+    fun copyPublicKey() {
+        context.setClipboardText(publicKey, context.getString(R.string.profile__public_key))
+        viewModelScope.launch {
+            ToastEventBus.send(
+                type = Toast.ToastType.SUCCESS,
+                title = context.getString(R.string.common__copied),
+            )
+        }
+    }
+
+    fun showAddTagSheet() {
+        _uiState.update { it.copy(showAddTagSheet = true) }
+    }
+
+    fun dismissAddTagSheet() {
+        _uiState.update { it.copy(showAddTagSheet = false) }
+    }
+
+    fun showDeleteConfirmation() {
+        _uiState.update { it.copy(showDeleteDialog = true) }
+    }
+
+    fun dismissDeleteConfirmation() {
+        _uiState.update { it.copy(showDeleteDialog = false) }
+    }
+
+    fun deleteContact() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
+            pubkyRepo.removeContact(publicKey)
+                .onSuccess {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.SUCCESS,
+                        title = context.getString(R.string.contacts__delete_success),
+                        testTag = "ContactDeletedToast",
+                    )
+                    _effects.emit(ContactDetailEffect.ContactDeleted)
+                }
+                .onFailure {
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.contacts__delete_error),
+                    )
+                    Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
+                    _uiState.update { state -> state.copy(isLoading = false) }
+                }
+        }
+    }
+
+    fun addTag(tag: String) {
+        updateTags(
+            transform = { (it + tag).distinct().toImmutableList() },
+            onSuccess = { _uiState.update { it.copy(showAddTagSheet = false) } },
+        )
+    }
+
+    fun removeTag(tag: String) {
+        updateTags(transform = { tags -> tags.filterNot { it == tag }.toImmutableList() })
+    }
+
+    private fun updateTags(
+        transform: (ImmutableList<String>) -> ImmutableList<String>,
+        onSuccess: () -> Unit = {},
+    ) {
+        val signIn = pubkyRepo.currentSignIn() ?: return
+        viewModelScope.launch {
+            tagPersistenceMutex.withLock {
+                contactLoad?.join()
+                if (!isTagChangeCurrent(signIn)) return@withLock
+                pubkyRepo.resolvePendingContactProfile(publicKey)
+                if (!isTagChangeCurrent(signIn)) return@withLock
+                val state = _uiState.value
+                val profile = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+                    ?: state.profile
+                    ?: return@withLock
+                val tags = transform(state.tags)
+                if (tags == state.tags) {
+                    onSuccess()
+                    return@withLock
+                }
+                pubkyRepo.updateContact(
+                    signIn = signIn,
+                    publicKey = publicKey,
+                    name = profile.name,
+                    bio = profile.bio,
+                    imageUrl = profile.imageUrl,
+                    links = profile.links.map { PubkyProfileLink(it.label, it.url) },
+                    tags = tags,
+                ).onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            profile = it.profile?.copy(tags = tags),
+                            tags = tags,
+                        )
+                    }
+                    onSuccess()
+                }.onFailure {
+                    if (!isTagChangeCurrent(signIn)) return@onFailure
+                    Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
+                    ToastEventBus.send(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.contacts__edit_save_error),
+                        description = it.message,
+                    )
+                }
+            }
+        }
+    }
+
+    private fun isTagChangeCurrent(signIn: PubkySignIn): Boolean {
+        val isCurrent = pubkyRepo.isCurrent(signIn)
+        if (!isCurrent) {
+            Logger.info("Dropped a tag change for '$redactedPublicKey' after the Pubky sign-in ended", context = TAG)
+        }
+        return isCurrent
+    }
+}
+
+@Stable
+data class ContactDetailUiState(
+    val profile: PubkyProfile? = null,
+    val tags: ImmutableList<String> = persistentListOf(),
+    val isLoading: Boolean = false,
+    val showAddTagSheet: Boolean = false,
+    val showDeleteDialog: Boolean = false,
+)
+
+sealed interface ContactDetailEffect {
+    data object ContactDeleted : ContactDetailEffect
+}
