@@ -25,7 +25,7 @@ import kotlin.test.assertTrue
 class SheetDeepLinksTest : BaseUnitTest() {
     @Serializable
     @SerialName("example.routes.PriceEdit")
-    private data object RenamedRoute
+    internal data object RenamedRoute
 
     @Test
     fun `route ids survive a different runtime class name`() {
