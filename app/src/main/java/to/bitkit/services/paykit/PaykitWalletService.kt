@@ -32,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.keychain.Keychain
@@ -83,6 +84,9 @@ class PaykitWalletService @Inject constructor(
         // A wake reads a few pages at most; the app's open reads the rest.
         private const val WAKE_READS = 5
         private val RETRY_DELAY = 30.seconds
+
+        /** How long a teardown waits for the homeserver to take the public endpoints down. */
+        private val WITHDRAW_TIMEOUT = 15.seconds
 
         /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
         fun lastHandledId(events: List<WalletEvent>): ByteArray? {
@@ -657,7 +661,8 @@ class PaykitWalletService @Inject constructor(
 
     private suspend fun withdrawLocked() {
         val wallet = nativeWallet ?: return
-        runSuspendCatching { publicEndpoints.get().withdraw(wallet) }
+        runSuspendCatching { withTimeoutOrNull(WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) } }
+            .onSuccess { if (it == null) Logger.warn("Gave up withdrawing public endpoints", context = TAG) }
             .onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
     }
 

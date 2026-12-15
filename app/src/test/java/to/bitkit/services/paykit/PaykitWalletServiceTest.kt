@@ -890,6 +890,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.shutdown()
     }
 
+    @Test
+    fun `a homeserver that never answers the withdrawal gives up so the sign-out still shuts the wallet down`() = test {
+        val wallet = runningWallet()
+        whenever(publicEndpoints.withdraw(wallet)).doSuspendableAnswer { awaitCancellation() }
+
+        sut.shutdown()
+
+        verify(wallet).shutdown()
+        assertNull(sut.nativeWallet)
+    }
+
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
         AllowList(peers = peers, deny = deny, flagged = emptyList(), inviteCodes = emptyList())
 
