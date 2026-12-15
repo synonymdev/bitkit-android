@@ -5,6 +5,10 @@ on:
     - cron: "35 5 * * *"
   workflow_dispatch:
     inputs:
+      debug_apk:
+        description: "Troubleshoot with unminified debug APK"
+        type: boolean
+        default: false
       e2e_branch:
         description: "Ref in synonymdev/bitkit-e2e-tests"
         type: string
@@ -111,7 +115,16 @@ jobs:
         env:
           GITHUB_ACTOR: ${{ github.actor }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          E2E_MINIFY: ${{ !inputs.debug_apk }}
         run: ./scripts/build-android-apk.sh
+
+      - name: Archive E2E R8 mapping
+        if: ${{ !inputs.debug_apk }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-mapping-${{ github.run_id }}-${{ github.run_attempt }}
+          path: bitkit-android/app/build/outputs/mapping/devDebug/mapping.txt
+          if-no-files-found: error
 
       - name: Enable KVM
         run: |
