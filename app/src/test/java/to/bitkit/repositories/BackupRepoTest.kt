@@ -222,6 +222,7 @@ class BackupRepoTest : BaseUnitTest() {
         )
         whenever(hwWalletStore.data).thenReturn(hwWalletData)
         whenever { hwWalletStore.backupSnapshot() }.thenReturn(emptyMap())
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
@@ -2284,6 +2285,19 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a metadata backup carries the jade wallets removed without their data, sorted`() = test {
+        stubMetadataBackupReads()
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf("jade:b", "jade:a"))
+        val dataCaptor = argumentCaptor<ByteArray>()
+
+        sut.triggerBackup(BackupCategory.METADATA)
+
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.METADATA.name), dataCaptor.capture()) }
+        val payload = json.decodeFromString<MetadataBackupV1>(dataCaptor.firstValue.decodeToString())
+        assertEquals(listOf("jade:a", "jade:b"), payload.droppedJadeWalletIds)
+    }
+
+    @Test
     fun `a restore lists the backed-up earlier spark exit addresses and keeps the device's`() = test {
         val store = earlierAddressStore()
         val kept = SparkExitEarlierAddress.Kind.KEPT_CHANGE
@@ -3500,6 +3514,21 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `metadata restore carries the jade wallets removed without their data`() = test {
+        stubMetadataRestore(
+            envelope = metadataEnvelope(
+                metadata = listOf(preActivityMetadata()),
+                droppedJadeWalletIds = listOf("jade:ns"),
+            ),
+        )
+
+        sut.performFullRestoreFromLatestBackup()
+
+        // A restore on a fresh install must still drop what an older version kept for that Jade.
+        verifyBlocking(hwWalletStore) { restoreDroppedJadeWalletIds(listOf("jade:ns")) }
+    }
+
+    @Test
     fun `metadata restore records the category when the hardware wallet names cannot be stored`() = test {
         stubWalletBackup()
         stubMetadataRestore(
@@ -4200,12 +4229,14 @@ class BackupRepoTest : BaseUnitTest() {
         metadata: List<PreActivityMetadata> = emptyList(),
         cache: AppCacheData = AppCacheData(),
         hwWalletNames: Map<String, String>? = null,
+        droppedJadeWalletIds: List<String>? = null,
     ) = json.encodeToString(
         MetadataBackupV1(
             createdAt = 123,
             tagMetadata = metadata,
             cache = cache,
             hwWalletNames = hwWalletNames,
+            droppedJadeWalletIds = droppedJadeWalletIds,
         )
     )
 

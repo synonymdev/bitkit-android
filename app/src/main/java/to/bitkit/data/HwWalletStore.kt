@@ -74,6 +74,27 @@ class HwWalletStore @Inject constructor(
         Unit
     }
 
+    suspend fun loadDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
+        store.data.first().droppedJadeWalletIds
+    }
+
+    /**
+     * Never cleared but by [reset]: data a later removal keeps goes under this same id, which pairing still adopts,
+     * and a wired connect that failed to drop the older data tries again on the next one.
+     */
+    suspend fun markJadeWalletDataDropped(walletId: String) = restoreDroppedJadeWalletIds(listOf(walletId))
+
+    /** Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it. */
+    suspend fun restoreDroppedJadeWalletIds(walletIds: List<String>) = withContext(ioDispatcher) {
+        val added = walletIds.filter { it.isNotBlank() }
+        if (added.isEmpty()) return@withContext
+        store.updateData { data ->
+            val ids = data.droppedJadeWalletIds + added
+            if (ids == data.droppedJadeWalletIds) data else data.copy(droppedJadeWalletIds = ids)
+        }
+        Unit
+    }
+
     suspend fun backupSnapshot(): Map<String, String> = withContext(ioDispatcher) {
         store.data.first().hwWalletNames()
     }
@@ -117,6 +138,12 @@ data class HwWalletData(
      * the device's own `customLabel`.
      */
     val pendingNames: Map<String, String> = emptyMap(),
+    /**
+     * Native segwit ids of Jade wallets removed without keeping their data at least once. An older version may
+     * have kept that data under the Jade's all-accounts id, which a QR export cannot name: the next wired connect,
+     * which can, drops it instead of adopting it.
+     */
+    val droppedJadeWalletIds: Set<String> = emptySet(),
 )
 
 /**

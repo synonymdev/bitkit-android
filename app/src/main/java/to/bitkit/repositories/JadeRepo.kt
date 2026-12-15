@@ -48,9 +48,11 @@ import to.bitkit.models.HwNearbyDevice
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
 import to.bitkit.models.TransportType
+import to.bitkit.models.conflictingJade
 import to.bitkit.models.findHardwareWalletId
 import to.bitkit.models.isBlePath
 import to.bitkit.models.isReplacedBy
+import to.bitkit.models.jadeFundingWalletId
 import to.bitkit.models.legacyJadeWalletIds
 import to.bitkit.models.matches
 import to.bitkit.models.toJadeNetwork
@@ -87,6 +89,7 @@ class JadeRepo @Inject constructor(
     private val hwWalletStore: HwWalletStore,
     private val preActivityMetadataRepo: PreActivityMetadataRepo,
     private val activityRepo: Provider<ActivityRepo>,
+    private val paykitPaymentProofRepo: Provider<PaykitPaymentProofRepo>,
     private val clock: Clock,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
@@ -420,12 +423,19 @@ class JadeRepo @Inject constructor(
                 val storedEntries = stored.map { it.id to it.walletKey }.toSet()
                 val knownDevices = stored +
                     _state.value.knownDevices.filter { (it.id to it.walletKey) !in storedEntries }
+                // Checked before any id is carried over: an export that moves a paired Jade's keys to other address
+                // types, or pairs its account with other keys, would otherwise take that wallet's id and name.
+                knownDevices.conflictingJade(xpubs, export.masterFingerprint)?.let {
+                    throw IllegalArgumentException("The QR export disagrees with the keys of wallet '${it.walletId}'")
+                }
                 val id = "jade:qr:${export.masterFingerprint}"
+                // An export that carries more accounts could pick the older id for its kept data, which the user
+                // dropped. A paired entry sharing a key still wins.
                 val walletId = knownDevices.findHardwareWalletId(
                     xpubs,
                     fallback = id,
                     vendor = HwWalletVendor.BLOCKSTREAM,
-                    keptWalletIds = keptWalletIds(),
+                    keptWalletIds = if (droppedWalletId(xpubs) != null) emptySet() else keptWalletIds(),
                     derive = jadeService::deriveWalletId,
                 )
                 val previous = knownDevices.firstOrNull { it.id == id && it.walletKey == walletKey(xpubs, id) }
@@ -881,14 +891,19 @@ class JadeRepo @Inject constructor(
         val xpubs = previous?.xpubs.orEmpty() + fetchedXpubs
         val identityKey = walletKey(xpubs, id)
         val named = previous ?: knownDevices.firstOrNull { it.walletKey == identityKey }
+        // The user removed this wallet without keeping its data while it was added by QR code, which could not name
+        // the older id: that data is dropped here, not adopted, so the older id is never picked for having it. A paired
+        // entry sharing a key still wins, and then nothing is dropped: that wallet still holds its data.
+        val droppedWalletId = droppedWalletId(xpubs)
         val resolvedWalletId = previous?.walletId?.takeIf { it.isNotBlank() }
             ?: knownDevices.findHardwareWalletId(
                 xpubs,
                 fallback = id,
                 vendor = HwWalletVendor.BLOCKSTREAM,
-                keptWalletIds = keptWalletIds(),
+                keptWalletIds = if (droppedWalletId != null) emptySet() else keptWalletIds(),
                 derive = jadeService::deriveWalletId,
             )
+        val isDropped = droppedWalletId != null && droppedWalletId == resolvedWalletId
         // Checked on every wired connect, so a move that failed runs again. Only names are read here, so a reconnect
         // never waits on Core for tag rows; a first add reads them above, to find a derived id's kept tags.
         val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
@@ -899,7 +914,8 @@ class JadeRepo @Inject constructor(
             derive = jadeService::deriveWalletId,
         )
         val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
-            ?: legacyNameIds.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
+            ?: legacyNameIds.takeUnless { isDropped }
+                ?.firstNotNullOfOrNull { pendingNames[it]?.takeIf(String::isNotBlank) }
         val known = KnownDevice(
             id = id,
             name = device.name,
@@ -932,7 +948,9 @@ class JadeRepo @Inject constructor(
             legacyNameIds.forEach { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) } }
             // Off the connect path, which must not wait on Core or outlive a disconnect. Queued per wallet, so a
             // removal of this wallet waits for it instead of racing it.
-            queueTagMove(resolvedWalletId) { moveLegacyTags(xpubs, toWalletId = resolvedWalletId) }
+            queueTagMove(
+                resolvedWalletId
+            ) { moveLegacyTags(xpubs, toWalletId = resolvedWalletId, dropTags = isDropped) }
         }
         known
     }
@@ -969,7 +987,13 @@ class JadeRepo @Inject constructor(
         }
     }
 
-    private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String) {
+    /** The native segwit id of [xpubs] when the user removed that wallet without keeping its data. */
+    private suspend fun droppedWalletId(xpubs: Map<String, String>): String? =
+        jadeFundingWalletId(xpubs, HwWalletVendor.BLOCKSTREAM, jadeService::deriveWalletId)
+            ?.takeIf { it in runSuspendCatching { hwWalletStore.loadDroppedJadeWalletIds() }.getOrDefault(emptySet()) }
+
+    /** Moves tags kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
+    private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String, dropTags: Boolean = false) {
         val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
             .toSet()
@@ -979,11 +1003,35 @@ class JadeRepo @Inject constructor(
             keptWalletIds = tagged,
             derive = jadeService::deriveWalletId,
         )
-        val tagsApplied = legacyIds.map {
-            preActivityMetadataRepo.moveWalletMetadata(fromWalletId = it, toWalletId = toWalletId).getOrDefault(false)
-        }.any { it }
-        if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
+        if (dropTags) {
+            legacyIds.forEach { activityRepo.get().deleteForWallet(it) }
+        } else {
+            val tagsApplied = legacyIds.map {
+                preActivityMetadataRepo.moveWalletMetadata(
+                    fromWalletId = it,
+                    toWalletId = toWalletId
+                ).getOrDefault(false)
+            }.any { it }
+            if (tagsApplied) activityRepo.get().notifyPaymentActivityChanged()
+        }
+        // A payment sent from this Jade under its older id is reconciled only under the id it holds now.
+        val proofs = paykitPaymentProofRepo.get()
+        val paying = runSuspendCatching { proofs.hardwareWalletIds() }.getOrDefault(emptySet())
+        val payingIds = legacyJadeWalletIds(
+            xpubs,
+            walletId = toWalletId,
+            keptWalletIds = paying,
+            derive = jadeService::deriveWalletId,
+        )
+        payingIds.forEach { legacyId ->
+            runSuspendCatching { proofs.moveHardwareProofs(fromWalletId = legacyId, toWalletId = toWalletId) }
+                .onFailure { Logger.warn("Failed to move pending payments to the Jade's wallet id", it, context = TAG) }
+        }
     }
+
+    /** The all-accounts ids an older version gave the Jade wallet of [xpubs], other than [walletId]. */
+    fun olderWalletIds(xpubs: Map<String, String>, walletId: String): List<String> =
+        legacyJadeWalletIds(xpubs, walletId = walletId, keptWalletIds = null, derive = jadeService::deriveWalletId)
 
     /** Ids still carrying a wallet's name or tags with no entry left: a removed or restored wallet. */
     private suspend fun keptWalletIds(): Set<String> {

@@ -806,6 +806,44 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wallet's watcher restarts on the key its device reported over a key read from a qr code`() = test {
+        val scanned = device.copy(
+            id = "qr",
+            transportType = TransportType.QR,
+            xpubs = mapOf("nativeSegwit" to "zpubScanned")
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(scanned))
+        wheneverStartWatcher().thenReturn(Result.success(Unit))
+        whenever(trezorRepo.stopWatcher(any())).thenReturn(Result.success(Unit))
+
+        createRepo()
+        runCurrent()
+        storeData.value = HwWalletData(knownDevices = listOf(scanned, device))
+        runCurrent()
+
+        val order = inOrder(trezorRepo)
+        order.verify(trezorRepo).startWatcher(
+            watcherId = eq("hardware-wallet|nativeSegwit"),
+            extendedKey = eq("zpubScanned"),
+            network = any(),
+            gapLimit = any(),
+            accountType = anyOrNull(),
+            electrumUrl = any(),
+            walletId = any(),
+        )
+        order.verify(trezorRepo).stopWatcher("hardware-wallet|nativeSegwit")
+        order.verify(trezorRepo).startWatcher(
+            watcherId = eq("hardware-wallet|nativeSegwit"),
+            extendedKey = eq("zpubNS"),
+            network = any(),
+            gapLimit = any(),
+            accountType = anyOrNull(),
+            electrumUrl = any(),
+            walletId = any(),
+        )
+    }
+
+    @Test
     fun `moves the watcher to the new id when the wallet id changes`() = test {
         val derivedWalletId = "derived-zpubNS"
         storeData.value = HwWalletData(knownDevices = listOf(device.copy(walletId = "legacy-wallet-id")))
@@ -1711,6 +1749,24 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `funding account takes the key the device reported over a key read from a qr code`() = test {
+        val scanned = device.copy(
+            id = "qr",
+            transportType = TransportType.QR,
+            xpubs = mapOf("nativeSegwit" to "zpubScanned"),
+        )
+        storeData.value = HwWalletData(knownDevices = listOf(scanned, device))
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(scanned, device))
+        wheneverStartWatcher().thenReturn(Result.success(Unit))
+        val sut = createRepo()
+        runCurrent()
+
+        val account = sut.getFundingAccount(HARDWARE_WALLET_ID).getOrThrow()
+
+        assertEquals("zpubNS", account.xpub)
+    }
+
+    @Test
     fun `receive address uses synchronized watcher state without account scan`() = test {
         wheneverStartWatcher().thenReturn(Result.success(Unit))
         val sut = createRepo()
@@ -2154,6 +2210,58 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertEquals(listOf("move", "delete"), order)
+    }
+
+    @Test
+    fun `removeDevice without keeping data drops what an older version kept under the jade's other ids`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice), emptyList())
+        whenever(
+            jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)
+        ).thenReturn(listOf("jade:all", "jade:no-taproot"))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo).deleteForWallet("jade:all")
+        verify(activityRepo).deleteForWallet("jade:no-taproot")
+        verify(hwWalletStore).setPendingName("jade:all", name = null)
+        verify(hwWalletStore).setPendingName("jade:no-taproot", name = null)
+        verify(hwWalletStore).markJadeWalletDataDropped(any())
+    }
+
+    @Test
+    fun `removeDevice keeping backup data leaves the jade's other ids alone`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice), emptyList())
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.getTagMetadataForWallet(JADE_WALLET_ID) }.thenReturn(Result.success(emptyList()))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo, never()).deleteForWallet("jade:all")
+        verify(hwWalletStore, never()).setPendingName(eq("jade:all"), anyOrNull())
+    }
+
+    @Test
+    fun `removeDevice leaves an older id that a paired wallet holds`() = test {
+        val other = jadeDevice.copy(id = "jade2", xpubs = mapOf("nativeSegwit" to "zpubOther"), walletId = "jade:all")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice, other), listOf(other))
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { jadeRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        verify(activityRepo, never()).deleteForWallet("jade:all")
+        verify(hwWalletStore, never()).setPendingName(eq("jade:all"), anyOrNull())
     }
 
     @Test
