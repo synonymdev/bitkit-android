@@ -2,8 +2,14 @@ package to.bitkit.models
 
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.ext.ellipsisMiddle
+import to.bitkit.utils.AppError
 import com.synonym.bitkitcore.PubkyProfile as SdkPubkyProfile
 
 /** pubky.app profile name limits from pubky-app-specs. */
@@ -93,9 +99,17 @@ data class PubkyProfile(
         } else {
             this
         }
+
+    fun toProfileData() = PubkyProfileData(
+        name = name,
+        bio = bio,
+        image = imageUrl,
+        links = links.map { PubkyProfileDataLink(label = it.label, url = it.url) },
+        tags = tags,
+    )
 }
 
-/** A contact profile override as backups carry it. */
+/** A contact profile override as backups carry it, and the profile in Bitkit's profile copy. */
 @Serializable
 data class PubkyProfileDataLink(val label: String, val url: String)
 
@@ -106,7 +120,78 @@ data class PubkyProfileData(
     val image: String? = null,
     val links: List<PubkyProfileDataLink> = emptyList(),
     val tags: List<String> = emptyList(),
+) {
+    companion object {
+        /** Paykit's profile limits (`PaykitProfile::validate`), which v0.1 clients check when they read the copy. */
+        private const val PAYKIT_DISPLAY_NAME_MAX_LENGTH = 128
+        private const val PAYKIT_IMAGE_URI_MAX_LENGTH = 2048
+        private const val BITKIT_PROFILE_COPY_VERSION = 1
+        private const val BITKIT_PROFILE_COPY_KIND = "paykit.profile"
+
+        private val copyJson = Json {
+            ignoreUnknownKeys = true
+            encodeDefaults = true
+            explicitNulls = false
+        }
+
+        /** Reads Bitkit's profile copy: a `paykit.profile` document whose `extra` holds Bitkit's own profile fields. */
+        fun fromBitkitProfileCopy(bytes: ByteArray): PubkyProfileData {
+            val document = copyJson.decodeFromString<BitkitProfileCopy>(bytes.decodeToString())
+            if (document.version != BITKIT_PROFILE_COPY_VERSION || document.kind != BITKIT_PROFILE_COPY_KIND) {
+                throw BitkitProfileCopyUnsupportedError()
+            }
+            val extra = document.extra?.let { runCatching { copyJson.decodeFromJsonElement<PubkyProfileData>(it) } }
+                ?.getOrNull()
+            return PubkyProfileData(
+                name = document.displayName ?: extra?.name.orEmpty(),
+                bio = extra?.bio.orEmpty(),
+                image = document.imageUri ?: extra?.image,
+                links = extra?.links.orEmpty(),
+                tags = extra?.tags.orEmpty(),
+            )
+        }
+
+        private fun paykitProfileText(text: String, maxLength: Int): String? = text.takeIf {
+            it.isNotBlank() && it.codePointCount(0, it.length) <= maxLength &&
+                it.codePoints().noneMatch { point -> Character.getType(point) == Character.CONTROL.toInt() }
+        }
+    }
+
+    /**
+     * Bitkit's profile copy as Paykit v0.1 writes it, so its clients read it too: the profile in `extra`, with the
+     * name and avatar Paykit's profile rules accept also in `display_name` and `image_uri`.
+     */
+    fun toBitkitProfileCopy(): ByteArray = copyJson.encodeToString(
+        BitkitProfileCopy(
+            version = BITKIT_PROFILE_COPY_VERSION,
+            kind = BITKIT_PROFILE_COPY_KIND,
+            displayName = paykitProfileText(name, PAYKIT_DISPLAY_NAME_MAX_LENGTH),
+            imageUri = image?.let { paykitProfileText(it, PAYKIT_IMAGE_URI_MAX_LENGTH) },
+            extra = copyJson.encodeToJsonElement(this),
+        ),
+    ).encodeToByteArray()
+
+    fun toPubkyProfile(publicKey: String) = PubkyProfile(
+        publicKey = publicKey,
+        name = name,
+        bio = bio,
+        imageUrl = image,
+        links = links.map { PubkyProfileLink(label = it.label, url = it.url) },
+        tags = tags,
+        status = null,
+    )
+}
+
+@Serializable
+private data class BitkitProfileCopy(
+    val version: Int,
+    val kind: String,
+    @SerialName("display_name") val displayName: String? = null,
+    @SerialName("image_uri") val imageUri: String? = null,
+    val extra: JsonElement? = null,
 )
+
+class BitkitProfileCopyUnsupportedError : AppError("Unsupported Bitkit profile copy")
 
 @Serializable
 data class HomegateResponse(

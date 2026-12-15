@@ -52,6 +52,17 @@ class PaykitWalletStoreTest {
     }
 
     @Test
+    fun `a scan without a start key includes the empty key`() {
+        val sut = newStore()
+        sut.acquire(NAMESPACE, owner)
+        sut.commitIf(NAMESPACE, owner, listOf(StoreWrite.Put(ByteArray(0), "root".encodeToByteArray()), put("a", "1")))
+
+        val all = sut.scan(NAMESPACE, ByteArray(0), null, 10u)
+        assertEquals(listOf("", "a"), all.map { it.key.decodeToString() })
+        assertEquals(listOf("a"), sut.scan(NAMESPACE, ByteArray(0), ByteArray(0), 10u).map { it.key.decodeToString() })
+    }
+
+    @Test
     fun `deletes remove one key or a prefix`() {
         val sut = newStore()
         sut.acquire(NAMESPACE, owner)

@@ -14,8 +14,10 @@ import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletNoticeKind
+import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -30,6 +32,7 @@ import to.bitkit.env.Env
 import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -46,6 +49,7 @@ class PaykitWalletService @Inject constructor(
     private val pubkyService: PubkyService,
     private val keychain: Keychain,
     private val json: Json,
+    private val pubkyRepo: Lazy<PubkyRepo>,
     @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -230,12 +234,22 @@ class PaykitWalletService @Inject constructor(
     var nativeWallet: NativeWallet? = null
         private set
 
-    suspend fun start() = mutex.withLock {
-        if (!PaykitFeatureFlags.arePaymentsAvailable || nativeWallet != null) return@withLock
-        val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withLock
-        val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
-            ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
-            ?: return@withLock
+    /** Opens the wallet of the signed-in identity once [PubkyRepo] has restored its session. */
+    suspend fun start() {
+        if (!PaykitFeatureFlags.arePaymentsAvailable || nativeWallet != null) return
+        val dispatchOrigin = Env.paykitDispatchOrigin ?: return
+        val secretKeyHex = ownSecretKeyHex() ?: return
+        // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
+        pubkyRepo.get().ensureDispatchSession(secretKeyHex).onFailure {
+            Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
+            return
+        }
+        mutex.withLock { openLocked(secretKeyHex, dispatchOrigin) }
+    }
+
+    private suspend fun openLocked(secretKeyHex: String, dispatchOrigin: String) {
+        // The identity may have been signed out or switched since the session was extended.
+        if (nativeWallet != null || ownSecretKeyHex() != secretKeyHex) return
         runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
             .onSuccess { wallet ->
                 nativeWallet = wallet
@@ -247,6 +261,12 @@ class PaykitWalletService @Inject constructor(
     /** Ends the feed and releases the store's writer, so another handle can open it. */
     suspend fun shutdown() = mutex.withLock { shutdownLocked() }
 
+    /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
+    suspend fun forgetIdentity() = mutex.withLock {
+        shutdownLocked()
+        keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+    }
+
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = mutex.withLock {
         shutdownLocked()
@@ -254,20 +274,27 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun shutdownLocked() {
-        feedJob?.cancel()
+        val feed = feedJob
         feedJob = null
-        val wallet = nativeWallet ?: return
+        feed?.cancel()
+        val wallet = nativeWallet
         nativeWallet = null
-        runSuspendCatching { wallet.shutdown() }
-            .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
+        if (wallet != null) {
+            runSuspendCatching { wallet.shutdown() }
+                .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
+        }
+        // A wipe deletes the store next, so the feed must have stopped using it.
+        feed?.join()
     }
+
+    private fun ownSecretKeyHex(): String? = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+        ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
 
     private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
         val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
         val state = stateStore.load()
         // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
         if (state == null && store.exists) store.delete()
-        pubkyService.ensureDispatchSession(secretKeyHex)
 
         val host = WalletHost(
             store,
@@ -296,7 +323,7 @@ class PaykitWalletService @Inject constructor(
         runSuspendCatching { wallet.resumePayments() }
             .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
             .onFailure { Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG) }
-        while (scope.isActive) {
+        while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
                 .onFailure {

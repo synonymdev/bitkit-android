@@ -31,7 +31,11 @@ class PaykitHomeserver(
                 is PubkyException.Identity, is PubkyException.AuthFailed, is PubkyException.Refused ->
                     HomeserverException.Refused()
 
-                is PubkyException.InvalidInput -> HomeserverException.TooLarge(MAX_READ_BYTES)
+                // bitkit-core reports a body over the read limit as invalid input that "exceeds ... bytes".
+                is PubkyException.InvalidInput if error.isOverReadLimit() ->
+                    HomeserverException.TooLarge(MAX_READ_BYTES)
+
+                is PubkyException.InvalidInput -> HomeserverException.Refused()
                 is PubkyException.ConcurrentUpdate, is PubkyException.FetchFailed,
                 is PubkyException.InvalidCapabilities, is PubkyException.KeyException,
                 is PubkyException.NoActiveFlow, is PubkyException.ProfileNotFound,
@@ -62,6 +66,8 @@ class PaykitHomeserver(
 
             else -> HomeserverException.Timeout()
         }
+
+        private fun PubkyException.InvalidInput.isOverReadLimit() = " exceeds " in reason && reason.endsWith(" bytes")
 
         private fun publicKey(identity: ByteArray): String =
             runCatching { pubkyPublicKeyFromBytes(identity) }.getOrElse { throw HomeserverException.Refused() }

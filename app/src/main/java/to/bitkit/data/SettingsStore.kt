@@ -47,7 +47,9 @@ class SettingsStore @Inject constructor(
     private val localStore = context.localSettingsDataStore
 
     val data: Flow<SettingsData> = store.data
-    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { it[PAYKIT_ENABLED_KEY] ?: true }
+
+    /** Always on: the Dev Settings switch is gone, so an off it stored on 3.2.0 no longer hides Pubky identity. */
+    val isPaykitEnabled: Flow<Boolean> = localStore.data.map { true }
 
     val isPubkyProfileSetupPending: Flow<Boolean> = localStore.data.map {
         it[PUBKY_PROFILE_SETUP_PENDING_KEY] ?: false

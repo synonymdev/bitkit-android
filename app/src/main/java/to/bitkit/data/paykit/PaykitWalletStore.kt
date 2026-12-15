@@ -52,6 +52,9 @@ class PaykitWalletStore internal constructor(
         private const val ENTRIES = "entries"
         private const val SCHEMA = "CREATE TABLE IF NOT EXISTS $ENTRIES " +
             "(namespace TEXT NOT NULL, key BLOB NOT NULL, value BLOB NOT NULL, PRIMARY KEY (namespace, key))"
+
+        /** How long a write waits for another namespace's or process's commit before it fails as busy. */
+        private const val BUSY_TIMEOUT_MS = 5000
     }
 
     @Inject
@@ -68,6 +71,8 @@ class PaykitWalletStore internal constructor(
     /** Whether a store was written on this device before, by this installation or copied in from elsewhere. */
     val exists: Boolean get() = File(directory, DATABASE).exists()
 
+    // Reads hold the store's lock too, so a wipe never closes the database under one or a read reopens it after.
+    @Synchronized
     override fun get(namespace: String, key: ByteArray): ByteArray? = storageCall {
         database().rawQuery(
             "SELECT value FROM $ENTRIES WHERE namespace = ? AND key = ${key.toBlobLiteral()}",
@@ -75,13 +80,17 @@ class PaykitWalletStore internal constructor(
         ).use { if (it.moveToFirst()) unseal(key, it.getBlob(0)) else null }
     }
 
+    @Synchronized
     override fun scan(namespace: String, prefix: ByteArray, after: ByteArray?, limit: UInt): List<StoreEntry> =
         storageCall {
             val prefixHex = prefix.toHexKey()
+            // Without a start key every key counts, the empty key too.
+            val afterClause = if (after == null) "" else "AND hex(key) > ? "
+            val args = listOfNotNull(namespace, prefixHex.length.toString(), prefixHex, after?.toHexKey(), "$limit")
             database().rawQuery(
                 "SELECT key, value FROM $ENTRIES WHERE namespace = ? AND substr(hex(key), 1, ?) = ? " +
-                    "AND hex(key) > ? ORDER BY key LIMIT ?",
-                arrayOf(namespace, prefixHex.length.toString(), prefixHex, after?.toHexKey().orEmpty(), "$limit"),
+                    "${afterClause}ORDER BY key LIMIT ?",
+                args.toTypedArray(),
             ).use { cursor ->
                 buildList {
                     while (cursor.moveToNext()) {
@@ -100,7 +109,10 @@ class PaykitWalletStore internal constructor(
             val channel = RandomAccessFile(File(directory, "${namespace.encodeToByteArray().toHexKey()}.lock"), "rw")
                 .channel
             val lock = runCatching { channel.tryLock() }.getOrElse {
-                if (it !is OverlappingFileLockException) throw it
+                if (it !is OverlappingFileLockException) {
+                    channel.close()
+                    throw it
+                }
                 null
             }
             lock ?: channel.close()
@@ -150,6 +162,8 @@ class PaykitWalletStore internal constructor(
     private fun database(): SQLiteDatabase = openDatabase ?: run {
         directory.mkdirs()
         SQLiteDatabase.openOrCreateDatabase(File(directory, DATABASE), null).apply {
+            // Every namespace and process shares this file. A PRAGMA that returns a row runs as a query.
+            rawQuery("PRAGMA busy_timeout = $BUSY_TIMEOUT_MS", null).use { it.moveToFirst() }
             execSQL(SCHEMA)
             execSQL("PRAGMA synchronous = FULL")
         }.also { openDatabase = it }

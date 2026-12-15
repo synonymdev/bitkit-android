@@ -2391,12 +2391,6 @@ sealed interface Routes {
     data object Contacts : Routes.DeepLinkable
 
     @Serializable
-    data object ContactsIntro : Routes.DeepLinkable
-
-    @Serializable
-    data class ContactActivity(val publicKey: String) : Routes.DeepLinkable
-
-    @Serializable
     data object Profile : Routes.DeepLinkable
 
     @Serializable

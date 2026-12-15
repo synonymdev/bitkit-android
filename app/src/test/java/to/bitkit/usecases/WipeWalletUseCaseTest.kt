@@ -38,6 +38,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import javax.inject.Provider
@@ -68,6 +69,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     private val migrationService = mock<MigrationService>()
     private val wakeRepo = mock<WakeRepo>()
     private val watchLinkRepo = mock<WatchLinkRepo>()
+    private val paykitWalletService = mock<PaykitWalletService>()
 
     private lateinit var sut: WipeWalletUseCase
 
@@ -103,13 +105,92 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             lightningRepo = lightningRepo,
             pubkyRepo = pubkyRepo,
             privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
-            paykitWalletService = mock(),
+            paykitWalletService = paykitWalletService,
             firebaseMessaging = firebaseMessaging,
             migrationService = migrationService,
             connectionRecovery = connectionRecoveryFixture(settingsStore),
             wakeRepo = wakeRepo,
             watchLinkRepo = Provider { watchLinkRepo },
         )
+    }
+
+    @Test
+    fun `invoke should reset all app state in correct order`() = runTest {
+        val result = sut.invoke(
+            resetWalletState = { onWipeCalled = true },
+            onSuccess = { onSetWalletExistsStateCalled = true },
+        )
+
+        assertTrue(result.isSuccess)
+        val inOrder = inOrder(
+            backupRepo,
+            keychain,
+            coreService,
+            usdtRepo,
+            db,
+            settingsStore,
+            cacheStore,
+            watchOnlyAccountRepo,
+            widgetsStore,
+            blocktankRepo,
+            activityRepo,
+            hwWalletRepo,
+            lightningRepo,
+            pubkyRepo,
+            privatePaykitAddressReservationRepo,
+            paykitWalletService,
+            migrationService,
+            wakeRepo,
+            watchLinkRepo,
+        )
+        inOrder.verify(backupRepo).setWiping(true)
+        inOrder.verify(lightningRepo).setWiping(true)
+        inOrder.verify(backupRepo).reset()
+        inOrder.verify(lightningRepo).stop()
+        inOrder.verify(wakeRepo).unregister()
+        inOrder.verify(watchLinkRepo).forget()
+        inOrder.verify(lightningRepo).wipeStorage(0)
+        inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
+        inOrder.verify(migrationService).cleanupAfterMigration()
+        inOrder.verify(privatePaykitAddressReservationRepo).clear()
+        inOrder.verify(paykitWalletService).wipe()
+        inOrder.verify(pubkyRepo).wipeLocalState()
+        inOrder.verify(usdtRepo).wipe(any())
+        inOrder.verify(keychain).wipe()
+        inOrder.verify(backupRepo).reset()
+        inOrder.verify(coreService).wipeData()
+        inOrder.verify(db).clearAllTables()
+        inOrder.verify(settingsStore).reset()
+        inOrder.verify(cacheStore).reset()
+        inOrder.verify(watchOnlyAccountRepo).clear()
+        inOrder.verify(widgetsStore).reset()
+        inOrder.verify(watchLinkRepo).clearPairPrompts()
+        inOrder.verify(blocktankRepo).resetState()
+        inOrder.verify(activityRepo).resetState()
+        inOrder.verify(hwWalletRepo).resetState()
+        inOrder.verify(migrationService).markMigrationChecked()
+        assertTrue(onWipeCalled)
+        assertTrue(onSetWalletExistsStateCalled)
+        inOrder.verify(lightningRepo).setWiping(false)
+        inOrder.verify(backupRepo).setWiping(false)
+    }
+
+    @Test
+    fun `invoke should fail before wiping local state when LDK storage wipe fails`() = runTest {
+        val error = RuntimeException("Lightning wipe failed")
+        whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.failure(error))
+
+        val result = sut.invoke(
+            resetWalletState = { onWipeCalled = true },
+            onSuccess = { onSetWalletExistsStateCalled = true },
+        )
+
+        assertTrue(result.isFailure)
+        verify(paykitWalletService, never()).wipe()
+        verify(keychain, never()).wipe()
+        verify(db, never()).clearAllTables()
+        assertFalse(onWipeCalled)
+        assertFalse(onSetWalletExistsStateCalled)
     }
 
     @Test

@@ -1,8 +1,15 @@
 package to.bitkit.models
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 
 class PubkyProfileTest {
 
@@ -103,5 +110,54 @@ class PubkyProfileTest {
         assertEquals("3rsd...w5xg", PubkyProfile.resolveDisplayName(publicKey, "   "))
         assertEquals("Alice", PubkyProfile.resolveDisplayName(publicKey, "Alice"))
         assertEquals("pubky…1abcd", PubkyProfile.resolveDisplayName(publicKey, "pubky…1abcd"))
+    }
+
+    @Test
+    fun `reads Bitkit's profile copy from its paykit document`() {
+        val json = """
+            {"version":1,"kind":"paykit.profile","display_name":"Alice",
+            "image_uri":"pubky://key/pub/paykit/files/avatar.jpg",
+            "extra":{"name":"Old","bio":"Bio","links":[{"label":"Site","url":"https://example.com"}],
+            "tags":["friend"]}}
+        """.trimIndent()
+
+        val profile = PubkyProfileData.fromBitkitProfileCopy(json.encodeToByteArray())
+
+        assertEquals(
+            PubkyProfileData(
+                name = "Alice",
+                bio = "Bio",
+                image = "pubky://key/pub/paykit/files/avatar.jpg",
+                links = listOf(PubkyProfileDataLink("Site", "https://example.com")),
+                tags = listOf("friend"),
+            ),
+            profile,
+        )
+        assertFailsWith<BitkitProfileCopyUnsupportedError> {
+            PubkyProfileData.fromBitkitProfileCopy("""{"version":1,"kind":"other"}""".encodeToByteArray())
+        }
+    }
+
+    @Test
+    fun `writes Bitkit's profile copy as its paykit document`() {
+        val data = PubkyProfileData(
+            name = "Alice",
+            bio = "Bio",
+            image = "pubky://key/pub/pubky.app/files/0000000000000",
+            tags = listOf("friend"),
+        )
+
+        val document = data.toBitkitProfileCopy()
+
+        val json = Json.parseToJsonElement(document.decodeToString()).jsonObject
+        assertEquals(1, json.getValue("version").jsonPrimitive.int)
+        assertEquals("paykit.profile", json.getValue("kind").jsonPrimitive.content)
+        assertEquals("Alice", json.getValue("display_name").jsonPrimitive.content)
+        assertEquals(data.image, json.getValue("image_uri").jsonPrimitive.content)
+        val tags = json.getValue("extra").jsonObject.getValue("tags").jsonArray
+        assertEquals(listOf("friend"), tags.map { it.jsonPrimitive.content })
+        assertEquals(data, PubkyProfileData.fromBitkitProfileCopy(document))
+        val blankName = Json.parseToJsonElement(data.copy(name = " ").toBitkitProfileCopy().decodeToString())
+        assertNull(blankName.jsonObject["display_name"])
     }
 }

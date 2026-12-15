@@ -44,8 +44,10 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.atLeastOnce
 import org.mockito.kotlin.doAnswer
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.nullableArgumentCaptor
@@ -72,11 +74,14 @@ import to.bitkit.models.PubkyAuthClaim.Item
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.PubkyProfileData
+import to.bitkit.models.PubkyProfileDataLink
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
@@ -90,6 +95,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
 import com.synonym.bitkitcore.PubkyProfile as SdkPubkyProfile
+import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
 
 @OptIn(ExperimentalCoroutinesApi::class, ExperimentalTime::class)
 class PubkyRepoTest : BaseUnitTest() {
@@ -103,6 +109,7 @@ class PubkyRepoTest : BaseUnitTest() {
     private lateinit var sut: PubkyRepo
 
     private val pubkyService = mock<PubkyService>()
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val keychain = mock<Keychain>()
     private val sharedPubkyClient = mock<SharedPubkyClient>()
     private val imageLoader = mock<ImageLoader>()
@@ -164,6 +171,7 @@ class PubkyRepoTest : BaseUnitTest() {
         pubkyStore = pubkyStore,
         settingsStore = settingsStore,
         httpClient = httpClient,
+        paykitWalletService = paykitWalletService,
     )
 
     private fun stubAdoptedRingSource() {
@@ -980,6 +988,35 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.isAuthenticated.value)
         verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(pubkyStore) { reset() }
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).shutdown()
+        order.verify(pubkyService).signOut()
+        order.verify(paykitWalletService).forgetIdentity()
+    }
+
+    @Test
+    fun `signOut keeps the identity and the Paykit enrollment when the revocation fails`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
+
+        val result = sut.signOut()
+
+        assertTrue(result.isFailure)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(paykitWalletService) { shutdown() }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+    }
+
+    @Test
+    fun `ensureDispatchSession backs up a replaced session only`() = test {
+        val version = sut.backupStateVersion.value
+        whenever(pubkyService.ensureDispatchSession("secret")).thenReturn(false, true)
+
+        assertTrue(sut.ensureDispatchSession("secret").isSuccess)
+        assertEquals(version, sut.backupStateVersion.value)
+        assertTrue(sut.ensureDispatchSession("secret").isSuccess)
+        assertEquals(version + 1, sut.backupStateVersion.value)
     }
 
     @Test
@@ -2223,6 +2260,7 @@ class PubkyRepoTest : BaseUnitTest() {
         profileSetupPending.value = true
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
 
         val result = sut.createIdentity("Restored", "", emptyList(), emptyList(), null)
 
@@ -2242,6 +2280,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
         whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
         whenever(pubkyService.signIn("local-secret")).thenAnswer { throw TestAppError("offline") }.thenReturn(Unit)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
 
         val firstResult = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
 
@@ -2330,6 +2369,7 @@ class PubkyRepoTest : BaseUnitTest() {
         stubSignupKeys()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("ring-session")
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("")
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
 
         val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
 
@@ -2349,6 +2389,7 @@ class PubkyRepoTest : BaseUnitTest() {
             throw AppError(PubkyException.Refused("Identity lives on another homeserver"))
         }
         whenever(pubkyService.signIn("secret")).thenReturn(Unit)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
 
         val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
         httpClient.close()
@@ -2373,6 +2414,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.exceptionOrNull()?.isPubkyTemporarilyUnavailable() == true)
         assertNull(sut.publicKey.value)
         verifyBlocking(pubkyService, times(1)) { signUp(any(), any(), any()) }
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
     }
 
     @Test
@@ -2407,6 +2449,7 @@ class PubkyRepoTest : BaseUnitTest() {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
         stubSignupKeys()
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { throw TestAppError("offline") }
 
         val result = sut.createIdentity("Test", "", emptyList(), listOf("vip"), null)
         httpClient.close()
@@ -2423,6 +2466,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `createIdentity returns cache failure after profile publication`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
         whenever { pubkyStore.update(any()) }.thenAnswer {
             throw TestAppError("cache failed")
         }
@@ -2436,6 +2480,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `createIdentity keeps the published profile without waiting for readback`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         profileSetupPending.value = true
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
             .thenReturn(null)
         clearInvocations(pubkyService)
@@ -2534,6 +2579,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `saveProfile reports a tag change it could not store while the tags cannot be read`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
         sut.loadProfile()
 
         val result = sut.saveProfile(
@@ -2546,6 +2592,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         val error = assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
         assertEquals("revision", error.base.revision)
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
     }
 
     @Test
@@ -3109,6 +3156,587 @@ class PubkyRepoTest : BaseUnitTest() {
         "pubkyring://signup?hs=homeserver&relay=https%3A%2F%2Frelay.example" +
             "&secret=request&caps=%2Fpub%2Fexample%2F%3Arw&st=invite",
     ).getOrThrow()
+
+    @Test
+    fun `saveProfile without a tag change does not wait for the profile copy`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val finishCopy = CompletableDeferred<Unit>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            finishCopy.await()
+            Unit
+        }
+        clearInvocations(pubkyService)
+
+        val save = async {
+            sut.saveProfile(name = "Renamed", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null)
+        }
+        runCurrent()
+
+        assertTrue(save.isCompleted)
+        save.await().getOrThrow()
+        verifyBlocking(pubkyService) { publishBitkitProfileCopy(any(), any()) }
+        finishCopy.complete(Unit)
+    }
+
+    @Test
+    fun `a background copy write keeps a later load's unread tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val finishCopy = CompletableDeferred<Unit>()
+        whenever { pubkyService.publishBitkitProfileCopy(any(), any()) }.doSuspendableAnswer {
+            finishCopy.await()
+            Unit
+        }
+        sut.saveProfile(name = "Renamed", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null)
+            .getOrThrow()
+        runCurrent()
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+
+        finishCopy.complete(Unit)
+        runCurrent()
+
+        assertTrue(sut.profileEditBase().tagsUnread)
+    }
+
+    @Test
+    fun `a failed profile refresh cannot mark the displayed empty tags as read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        assertEquals(emptyList(), sut.profile.value?.tags)
+        assertTrue(sut.profileEditBase().tagsUnread)
+
+        val storedTags = listOf("friend", "work")
+        val record = PubkyProfileData(name = "Test", bio = "", tags = storedTags)
+        doReturn(record).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        val refreshReading = CompletableDeferred<Unit>()
+        val finishRefresh = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            refreshReading.complete(Unit)
+            finishRefresh.await()
+            throw TestAppError("public profile unavailable")
+        }
+
+        val refresh = async { sut.loadProfile() }
+        refreshReading.await()
+        val editBase = sut.profileEditBase()
+        assertTrue(editBase.tagsUnread)
+        finishRefresh.complete(Unit)
+        refresh.await()
+        assertTrue(sut.profileEditBase().tagsUnread)
+
+        sut.saveProfile("Test", "", emptyList(), listOf("vip"), null, editBase).getOrThrow()
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(storedTags + "vip", copy.firstValue.tags)
+    }
+
+    @Test
+    fun `a save that reads the copy itself lets the next edit remove a tag`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("a", "b"))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        sut.loadProfile()
+        val editBase = sut.profileEditBase()
+        doAnswer { throw TestAppError("offline") }.whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        sut.loadProfile()
+        doAnswer { copy }.whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+
+        sut.saveProfile(
+            name = "Test",
+            bio = "",
+            links = emptyList(),
+            tags = listOf("a"),
+            imageUrl = null,
+            editBase = editBase
+        ).getOrThrow()
+        runCurrent()
+        sut.saveProfile(name = "Test", bio = "", links = emptyList(), tags = listOf("a"), imageUrl = null).getOrThrow()
+        runCurrent()
+
+        assertEquals(listOf("a"), copy.tags)
+    }
+
+    @Test
+    fun `loadProfile keeps the Bitkit avatar when moving it to pubky app fails`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            createProfileCopy("Bitkit Name", image = "pubky://self/pub/paykit/blobs/avatar.jpg")
+        )
+        whenever(pubkyService.fetchFile(any(), any())).thenAnswer { throw TestAppError("offline") }
+        clearInvocations(pubkyService)
+
+        sut.loadProfile()
+
+        assertEquals("pubky://self/pub/paykit/blobs/avatar.jpg", sut.profile.value?.imageUrl)
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+    }
+
+    @Test
+    fun `createIdentity keeps stored tags when the restore form could not read them`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        val restored = checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow())
+        assertTrue(restored.tags.isEmpty())
+
+        val storedTags = listOf("friend", "work")
+        doReturn(
+            PubkyProfileData(name = "Test", bio = "", tags = storedTags)
+        ).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        sut.loadProfile()
+        clearInvocations(pubkyService)
+
+        sut.createIdentity("Renamed", restored.bio, restored.links, restored.tags, null).getOrThrow()
+
+        assertEquals(storedTags, sut.profile.value?.tags)
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(storedTags, copy.firstValue.tags)
+    }
+
+    @Test
+    fun `an edit after restoring without the Paykit copy keeps the stored tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        val restored = checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow())
+        val storedTags = listOf("friend", "work")
+        val record = PubkyProfileData(name = "Test", bio = "", tags = storedTags)
+        doReturn(record).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        sut.loadProfile()
+
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        clearInvocations(pubkyService)
+        sut.createIdentity("Renamed", restored.bio, restored.links, restored.tags, null).getOrThrow()
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+
+        doReturn(record).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        sut.saveProfile("Renamed Again", restored.bio, restored.links, restored.tags, null).getOrThrow()
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(storedTags, copy.firstValue.tags)
+    }
+
+    @Test
+    fun `a stale load cannot mark tags readable after restoring without the Paykit copy`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val storedTags = listOf("friend", "work")
+        val record = PubkyProfileData(name = "Test", bio = "", tags = storedTags)
+        val loadReading = CompletableDeferred<Unit>()
+        val finishLoad = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).doSuspendableAnswer {
+            when (++reads) {
+                1, 4 -> throw TestAppError("offline")
+                3 -> {
+                    loadReading.complete(Unit)
+                    finishLoad.await()
+                }
+            }
+            record
+        }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        val restored = checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow())
+        sut.loadProfile()
+        clearInvocations(pubkyService)
+
+        val staleLoad = async { sut.loadProfile() }
+        loadReading.await()
+        sut.createIdentity("Renamed", restored.bio, restored.links, restored.tags, null).getOrThrow()
+        finishLoad.complete(Unit)
+        staleLoad.await()
+        assertEquals("Renamed", sut.profile.value?.name)
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+
+        sut.saveProfile("Renamed Again", restored.bio, restored.links, restored.tags, null).getOrThrow()
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(storedTags, copy.firstValue.tags)
+    }
+
+    @Test
+    fun `loadProfile keeps an avatar set on pubky app over a pending avatar move`() = test {
+        whenever(pubkyStore.data).thenReturn(
+            flowOf(
+                PubkyStoreData(
+                    pubkyAppProfileOwners = setOf(VALID_SELF_KEY),
+                    pubkyAppAvatarPending = setOf(VALID_SELF_KEY)
+                )
+            )
+        )
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(image = "pubky://self/pub/pubky.app/files/0000000000000"))
+        )
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            createProfileCopy("Test", image = "pubky://self/pub/paykit/blobs/avatar.jpg")
+        )
+
+        sut.loadProfile()
+
+        assertEquals("pubky://self/pub/pubky.app/files/0000000000000", sut.profile.value?.imageUrl)
+        verifyBlocking(pubkyService, never()) { fetchFile(any(), any()) }
+    }
+
+    @Test
+    fun `loadProfile records the avatar move before it creates the pubky app profile`() = test {
+        val store = MutableStateFlow(PubkyStoreData())
+        whenever(pubkyStore.data).thenReturn(store)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            store.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(store.value)
+            Unit
+        }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            createProfileCopy("Bitkit Name", image = "pubky://self/pub/paykit/blobs/avatar.jpg")
+        )
+        var pendingAtCreate: Set<String>? = null
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
+            pendingAtCreate = pendingAtCreate ?: store.value.pubkyAppAvatarPending
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Bitkit Name"))
+        }
+        store.value = PubkyStoreData()
+
+        sut.loadProfile()
+
+        assertEquals(setOf(VALID_SELF_KEY), pendingAtCreate)
+    }
+
+    @Test
+    fun `loadProfile keeps a pending avatar move when the Paykit copy cannot be read`() = test {
+        val store = MutableStateFlow(
+            PubkyStoreData(pubkyAppProfileOwners = setOf(VALID_SELF_KEY), pubkyAppAvatarPending = setOf(VALID_SELF_KEY))
+        )
+        whenever(pubkyStore.data).thenReturn(store)
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            store.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(store.value)
+            Unit
+        }
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        sut.loadProfile()
+        doReturn(
+            createProfileCopy("Test", image = "pubky://self/pub/paykit/blobs/avatar.jpg")
+        ).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        clearInvocations(pubkyService)
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService) { fetchFile(eq("pubky://self/pub/paykit/blobs/avatar.jpg"), any()) }
+    }
+
+    @Test
+    fun `createIdentity fits a restored Bitkit-only profile to pubky app limits`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            PubkyProfileData(
+                name = "Bitkit Name",
+                bio = "b".repeat(200),
+                links = listOf(PubkyProfileDataLink("City", "New York")) +
+                    (1..6).map { PubkyProfileDataLink("Site $it", "site$it.com") },
+            )
+        )
+        val restored = checkNotNull(sut.fetchRemoteProfile(VALID_SELF_KEY).getOrThrow())
+        clearInvocations(pubkyService)
+
+        sut.createIdentity(restored.name, restored.bio, restored.links, restored.tags, null)
+
+        val update = argumentCaptor<PubkyProfileUpdate>()
+        verifyBlocking(pubkyService) { publishPubkyProfile(update.capture(), anyOrNull(), any()) }
+        assertEquals("b".repeat(160), update.firstValue.bio)
+        assertEquals((1..5).map { "https://site$it.com" }, update.firstValue.links?.map { it.url })
+    }
+
+    @Test
+    fun `saveProfile keeps the stored tags when a tag retry follows a failed read and write`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        doReturn(
+            PubkyProfileData(name = "Test", bio = "", tags = listOf("friend", "work"))
+        )
+            .whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any()))
+            .thenAnswer { throw TestAppError("offline") }
+            .thenAnswer { Unit }
+
+        val first = sut.saveProfile(name = "Test", bio = "", links = emptyList(), tags = listOf("vip"), imageUrl = null)
+        val base = assertIs<PubkyProfileTagsNotSavedError>(first.exceptionOrNull()).base
+        sut.saveProfile(
+            name = "Test",
+            bio = "",
+            links = emptyList(),
+            tags = listOf("vip"),
+            imageUrl = null,
+            editBase = base
+        )
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService, times(2)) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(listOf("friend", "work", "vip"), copy.lastValue.tags)
+    }
+
+    @Test
+    fun `a tag save after a failed read and write keeps the stored tags without the error's base`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        doReturn(
+            PubkyProfileData(name = "Test", bio = "", tags = listOf("friend", "work"))
+        )
+            .whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any()))
+            .thenAnswer { throw TestAppError("offline") }
+            .thenAnswer { Unit }
+
+        sut.saveProfile(name = "Test", bio = "", links = emptyList(), tags = listOf("vip"), imageUrl = null)
+        sut.saveProfile(name = "Test", bio = "", links = emptyList(), tags = listOf("vip"), imageUrl = null)
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService, times(2)) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(listOf("friend", "work", "vip"), copy.lastValue.tags)
+    }
+
+    @Test
+    fun `a name save after a failed read and write keeps the stored tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        doReturn(
+            PubkyProfileData(name = "Test", bio = "", tags = listOf("friend", "work"))
+        )
+            .whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any()))
+            .thenAnswer { throw TestAppError("offline") }
+            .thenAnswer { Unit }
+
+        sut.saveProfile(name = "Renamed", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null)
+        sut.saveProfile(name = "Renamed Again", bio = "", links = emptyList(), tags = emptyList(), imageUrl = null)
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService, times(2)) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(listOf("friend", "work"), copy.lastValue.tags)
+    }
+
+    @Test
+    fun `saveProfile keeps the stored tags when the edit began while they could not be read`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { throw TestAppError("offline") }
+        sut.loadProfile()
+        val editBase = sut.profileEditBase()
+        doReturn(
+            PubkyProfileData(name = "Test", bio = "", tags = listOf("friend", "work"))
+        ).whenever(pubkyService).fetchBitkitProfileCopy(VALID_SELF_KEY)
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        sut.loadProfile()
+
+        sut.saveProfile(
+            name = "Renamed",
+            bio = "",
+            links = emptyList(),
+            tags = emptyList(),
+            imageUrl = null,
+            editBase = editBase
+        ).getOrThrow()
+
+        val copy = argumentCaptor<PubkyProfileData>()
+        verifyBlocking(pubkyService, atLeastOnce()) { publishBitkitProfileCopy(copy.capture(), any()) }
+        assertEquals(listOf("friend", "work"), copy.lastValue.tags)
+    }
+
+    @Test
+    fun `deleteProfile is not followed by a profile copy write from a load under way`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY))
+            .thenReturn(PubkyProfileData(name = "Old", bio = ""))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        val snapshot = createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test"))
+        val loadReading = CompletableDeferred<Unit>()
+        val finishLoad = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            if (reads++ == 0) {
+                loadReading.complete(Unit)
+                finishLoad.await()
+            }
+            snapshot
+        }
+        val copyDeleted = CompletableDeferred<Unit>()
+        whenever(pubkyService.deleteBitkitProfileCopy(any())).doSuspendableAnswer {
+            copyDeleted.complete(Unit)
+            Unit
+        }
+        clearInvocations(pubkyService)
+
+        val load = async { sut.loadProfile() }
+        loadReading.await()
+        val deletion = async { sut.deleteProfile() }
+        copyDeleted.await()
+        finishLoad.complete(Unit)
+        deletion.await().getOrThrow()
+        load.await()
+
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+    }
+
+    @Test
+    fun `a load under way does not write back the tags a save replaced`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer {
+            copy = it.getArgument(0)
+            Unit
+        }
+        sut.loadProfile()
+        val loadReading = CompletableDeferred<Unit>()
+        val finishLoad = CompletableDeferred<Unit>()
+        val saved = createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New"))
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            loadReading.complete(Unit)
+            finishLoad.await()
+            saved
+        }
+
+        val load = async { sut.loadProfile() }
+        loadReading.await()
+        sut.saveProfile(name = "New", bio = "", links = emptyList(), tags = listOf("new"), imageUrl = null).getOrThrow()
+        finishLoad.complete(Unit)
+        load.await()
+
+        assertEquals(listOf("new"), copy.tags)
+    }
+
+    @Test
+    fun `a load during two saves does not write the profile copy back`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val copy = PubkyProfileData(name = "Test", bio = "", tags = listOf("old"))
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenAnswer { copy }
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenAnswer { Unit }
+        sut.loadProfile()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY))
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Loaded")))
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }
+            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New")))
+        // Both saves wait between their pubky.app write and their copy write, outside the write lock.
+        val savesWaiting = CompletableDeferred<Unit>()
+        val finishSaves = CompletableDeferred<Unit>()
+        var waiting = 0
+        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
+            if (++waiting <= 2) {
+                if (waiting == 2) savesWaiting.complete(Unit)
+                finishSaves.await()
+            }
+            Unit
+        }
+        clearInvocations(pubkyService)
+
+        val saves = (1..2).map {
+            async {
+                sut.saveProfile(name = "New", bio = "", links = emptyList(), tags = listOf("new"), imageUrl = null)
+            }
+        }
+        savesWaiting.await()
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+        finishSaves.complete(Unit)
+        saves.awaitAll()
+    }
+
+    @Test
+    fun `loadProfile moves a multi-line bio and scheme-less links to pubky app`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            PubkyProfileData(
+                name = "Bitkit Name",
+                bio = "line one\nline two",
+                links = listOf(
+                    PubkyProfileDataLink("Site", "example.com"),
+                    PubkyProfileDataLink("Mail", "a@b.com"),
+                    PubkyProfileDataLink("Medium", "medium.com/@alice"),
+                    PubkyProfileDataLink("City", "New York"),
+                    PubkyProfileDataLink("Date", "2024-01-01"),
+                    PubkyProfileDataLink("Dotted", "555.123.4567"),
+                    PubkyProfileDataLink("Version", "v1.2.3"),
+                    PubkyProfileDataLink("Loopback", "https://127.1"),
+                ),
+            )
+        )
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService) {
+            publishPubkyProfile(
+                PubkyProfileUpdate(
+                    name = "Bitkit Name",
+                    bio = "line one line two",
+                    image = null,
+                    links = listOf(
+                        CorePubkyProfileLink(title = "Site", url = "https://example.com"),
+                        CorePubkyProfileLink(title = "Medium", url = "https://medium.com/@alice"),
+                        CorePubkyProfileLink(title = "Loopback", url = "https://127.1"),
+                    ),
+                ),
+                null,
+                VALID_SELF_KEY,
+            )
+        }
+    }
+
+    @Test
+    fun `loadProfile shows the Bitkit profile when moving it to pubky app fails`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            createProfileCopy("Al")
+        )
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
+            .thenAnswer { throw PubkyException.InvalidInput("Pubky profile name must be 3 to 50 characters") }
+
+        sut.loadProfile()
+
+        assertEquals("Al", sut.profile.value?.name)
+    }
+
+    @Test
+    fun `loadProfile moves a Bitkit-only profile to pubky app`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(
+            createProfileCopy("Bitkit Name", bio = "b".repeat(200))
+        )
+
+        sut.loadProfile()
+
+        verifyBlocking(pubkyService) {
+            publishPubkyProfile(
+                PubkyProfileUpdate(name = "Bitkit Name", bio = "b".repeat(160), image = null, links = emptyList()),
+                null,
+                VALID_SELF_KEY,
+            )
+        }
+        assertEquals("Bitkit Name", sut.profile.value?.name)
+    }
+
+    private fun createProfileCopy(
+        name: String,
+        bio: String = "",
+        image: String? = null,
+    ) = PubkyProfileData(name = name, bio = bio, image = image)
 }
 
 private class TestAppError(message: String) : AppError(message)

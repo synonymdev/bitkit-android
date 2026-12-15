@@ -24,6 +24,9 @@ import com.synonym.bitkitcore.pubkyPublicKeyFromSecret
 import com.synonym.bitkitcore.pubkyRepublishIdentity
 import com.synonym.bitkitcore.pubkyRevokeGrantSession
 import com.synonym.bitkitcore.pubkySecretKeyFromMnemonic
+import com.synonym.bitkitcore.pubkySessionDelete
+import com.synonym.bitkitcore.pubkySessionGet
+import com.synonym.bitkitcore.pubkySessionPut
 import com.synonym.bitkitcore.publishPubkyProfile
 import com.synonym.bitkitcore.uploadPubkyAppAvatar
 import com.synonym.bitkitcore.wakeSignPubkyProof
@@ -42,6 +45,7 @@ import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PubkyAuthRequest
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyProfileData
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -79,8 +83,20 @@ class PubkyService @Inject constructor(
         val clientId: String
             get() = if (Env.network == Network.BITCOIN) "bitkit.to" else "staging.bitkit.to"
 
-        /** Capabilities Bitkit's own session needs. Paykit v0.1 sessions held these and more, so they restore. */
-        fun sessionCapabilities(): String = pubkyAppProfileSessionCapabilities()
+        /** Bitkit's profile copy, which Paykit v0.1 wrote: it holds the tags, and a profile from before pubky.app. */
+        private const val BITKIT_PROFILE_COPY_PATH = "/pub/paykit/profile.json"
+
+        /** Largest Bitkit profile copy read. */
+        private const val BITKIT_PROFILE_COPY_MAX_BYTES = 262_144uL
+
+        /** Where Paykit v0.1 kept Bitkit's profile copy; every v0.1 session holds it. */
+        private const val BITKIT_PROFILE_COPY_CAPABILITY = "/pub/paykit/:rw"
+
+        /**
+         * Capabilities Bitkit's own session needs: the pubky.app profile and Bitkit's profile copy. Paykit v0.1
+         * sessions held these and more, so they restore.
+         */
+        fun sessionCapabilities(): String = "${pubkyAppProfileSessionCapabilities()},$BITKIT_PROFILE_COPY_CAPABILITY"
 
         fun deriveSecretKey(mnemonic: String): String = pubkySecretKeyFromMnemonic(mnemonicPhrase = mnemonic)
 
@@ -105,17 +121,23 @@ class PubkyService @Inject constructor(
 
     /**
      * Paykit self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the
-     * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one.
+     * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one. Only the signed-in
+     * identity's session is extended. Returns whether it was replaced.
      */
-    suspend fun ensureDispatchSession(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
-        val capabilities = session?.capabilities?.split(',').orEmpty()
-        if (capabilities.containsAll(DISPATCH_CAPABILITIES)) return@background
+    suspend fun ensureDispatchSession(secretKeyHex: String): Boolean = ServiceQueue.PUBKY.background {
+        initialize()
+        val current = checkNotNull(session) { "No Pubky session to extend" }
+        check(PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))) {
+            "The Pubky session belongs to another identity"
+        }
+        if (current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES)) return@background false
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
             capabilities = (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(","),
         )
         activate(signedIn, secretKeyHex)
+        true
     }
 
     suspend fun initialize() = configureMutex.withLock {
@@ -147,13 +169,10 @@ class PubkyService @Inject constructor(
 
     fun currentPublicKey(): String? = session?.publicKey
 
+    /** Revokes the session, then forgets it. A failed revocation keeps it, so a retry revokes it. */
     suspend fun signOut(): Unit = ServiceQueue.PUBKY.background {
-        val current = session
-        try {
-            current?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
-        } finally {
-            clearSessionAccess()
-        }
+        session?.let { pubkyRevokeGrantSession(it.sessionSecret, clientId) }
+        clearSessionAccess()
     }
 
     suspend fun clearSessionAccess(): Unit = ServiceQueue.PUBKY.background {
@@ -236,6 +255,8 @@ class PubkyService @Inject constructor(
                 if (identity == republishedKey && now < nextRepublishAt) return@withLock
                 runSuspendCatching { pubkyRepublishIdentity(identity) }
                     .onSuccess {
+                        // No record found yet (a DHT miss or a new identity): the next call tries again.
+                        if (!it) return@onSuccess
                         republishedKey = identity
                         nextRepublishAt = now + IDENTITY_REPUBLISH_INTERVAL.inWholeMilliseconds
                     }
@@ -355,6 +376,28 @@ class PubkyService @Inject constructor(
     suspend fun uploadPubkyAppAvatar(bytes: ByteArray, contentType: String, expectedIdentity: String): String =
         ServiceQueue.PUBKY.background { uploadPubkyAppAvatar(requireSessionFor(expectedIdentity), bytes, contentType) }
 
+    /** Bitkit's profile copy of [publicKey], through its session when signed in, or null when it has none. */
+    suspend fun fetchBitkitProfileCopy(publicKey: String): PubkyProfileData? = cancellablePublicRead {
+        val bytes = when (val secret = ownSessionSecret(publicKey)) {
+            null -> fetchPubkyFileBounded(publicFileUri(publicKey), BITKIT_PROFILE_COPY_MAX_BYTES)
+            else -> pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES)
+        }
+        bytes?.let { PubkyProfileData.fromBitkitProfileCopy(it) }
+    }
+
+    /** Writes Bitkit's profile copy, only while [expectedIdentity] is signed in. */
+    suspend fun publishBitkitProfileCopy(data: PubkyProfileData, expectedIdentity: String) =
+        ServiceQueue.PUBKY.background {
+            pubkySessionPut(requireSessionFor(expectedIdentity), BITKIT_PROFILE_COPY_PATH, data.toBitkitProfileCopy())
+        }
+
+    /** Deletes Bitkit's profile copy, if any, only while [expectedIdentity] is signed in. */
+    suspend fun deleteBitkitProfileCopy(expectedIdentity: String) = ServiceQueue.PUBKY.background {
+        val secret = requireSessionFor(expectedIdentity)
+        pubkySessionGet(secret, BITKIT_PROFILE_COPY_PATH, BITKIT_PROFILE_COPY_MAX_BYTES) ?: return@background
+        pubkySessionDelete(secret, BITKIT_PROFILE_COPY_PATH)
+    }
+
     suspend fun getContacts(publicKey: String): List<String> = cancellablePublicRead {
         fetchPubkyFollows(publicKey, FOLLOWS_MAX_ENTRIES, ownSessionSecret(publicKey))
     }
@@ -379,6 +422,11 @@ class PubkyService @Inject constructor(
 
     private fun ownSessionSecret(publicKey: String): String? =
         session?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }?.sessionSecret
+
+    private fun publicFileUri(publicKey: String): String {
+        val rawKey = requireNotNull(PubkyPublicKeyFormat.normalized(publicKey)) { "Invalid Pubky public key" }
+        return "pubky://${rawKey.removePrefix("pubky")}$BITKIT_PROFILE_COPY_PATH"
+    }
 
     private fun requireSessionFor(expectedIdentity: String): String =
         ownSessionSecret(expectedIdentity) ?: throw PubkyProfileIdentityChangedError()

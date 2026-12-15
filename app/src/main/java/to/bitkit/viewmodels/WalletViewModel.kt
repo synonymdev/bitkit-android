@@ -900,7 +900,11 @@ class WalletViewModel @Inject constructor(
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
                 }
-                viewModelScope.launch(bgDispatcher) { paykitWalletService.start() }
+                viewModelScope.launch(bgDispatcher) {
+                    // The wallet uses the identity's session, which the repo restores first.
+                    pubkyRepo.awaitInitialization()
+                    paykitWalletService.start()
+                }
                 // checkForOrphanedChannelMonitorRecovery()
             }
     }
