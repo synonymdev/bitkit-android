@@ -796,6 +796,23 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a dropped mark from another device never drops the data of a jade still paired here`() = test {
+        // Paired here under its older all-accounts id; another device removed it without keeping its data.
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID, storedWalletId = LEGACY_WALLET_ID)
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        assertEquals(LEGACY_WALLET_ID, captor.firstValue.single { it.transportType == TransportType.USB }.walletId)
+        verify(activityRepo, never()).deleteForWallet(any())
+    }
+
+    @Test
     fun `a wired connect after a qr add adopts the name kept under the older id once the entry is saved`() = test {
         stubWiredConnectAfterQrAdd(pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"))
         val sut = createRepo()
@@ -949,6 +966,7 @@ class JadeRepoTest : BaseUnitTest() {
         pendingNames: Map<String, String> = emptyMap(),
         taggedWalletId: String? = null,
         stored: Boolean = true,
+        storedWalletId: String = WALLET_ID,
     ) {
         val qrAdded = knownUsb.copy(
             id = "jade:qr:deadbeef",
@@ -956,6 +974,7 @@ class JadeRepoTest : BaseUnitTest() {
             transportType = TransportType.QR,
             xpubs = mapOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey to "tpubNS"),
             jadeDeviceId = null,
+            walletId = storedWalletId,
         )
         val storedDevices = listOfNotNull(qrAdded.takeIf { stored })
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(storedDevices)
