@@ -167,6 +167,10 @@ class PubkyService @Inject constructor(
 
     // region Key derivation
 
+    suspend fun secretKeyFromMnemonic(mnemonic: String): String = ServiceQueue.PUBKY.background {
+        deriveSecretKey(mnemonic)
+    }
+
     suspend fun publicKeyFromSecret(secretKeyHex: String): String = ServiceQueue.PUBKY.background {
         pubkyPublicKeyFromSecret(secretKeyHex)
     }
@@ -305,7 +309,7 @@ class PubkyService @Inject constructor(
         } ?: throw PubkyRingAuthTimeoutError()
     }
 
-    private fun validatedApprovalClientId(authUrl: String, approvedClientId: String): String {
+    internal fun validatedApprovalClientId(authUrl: String, approvedClientId: String): String {
         val details = parsePubkyAuthUrl(authUrl)
         if (PubkyAuthRequest.displayRelay(details.relay) == null) {
             throw PubkyAuthRequestError.InvalidUrl(IllegalArgumentException("Relay is not an http(s) URL"))

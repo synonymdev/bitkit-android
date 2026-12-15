@@ -1602,7 +1602,7 @@ class PubkyRepo @Inject constructor(
         val mnemonic = requireNotNull(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)) {
             "BIP39 mnemonic not found in keychain"
         }
-        PubkyService.deriveSecretKey(mnemonic)
+        pubkyService.secretKeyFromMnemonic(mnemonic)
     }
 
     private fun notifyBackupStateChanged() {
