@@ -56,7 +56,14 @@ val androidLocales = listOf(
     "en", "ar", "b+es+419", "ca", "cs", "de", "el", "es", "es-rES", "fr", "it", "nl", "pl", "pt", "pt-rBR", "ru"
 )
 
-val isBuildingBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
+// Tasks of this module that package an app bundle: bundle* and the bundle-built universal APK.
+val isBuildingBundle = gradle.startParameter.taskNames
+    .map { it.removePrefix(":") }
+    .filter { ':' !in it || it.startsWith("${project.path.removePrefix(":")}:") }
+    .any {
+        val name = it.substringAfterLast(':')
+        name.startsWith("bundle") || name.endsWith("UniversalApk")
+    }
 
 val requestedNdkVersion = providers.environmentVariable("NDK_VERSION").orNull?.takeIf { it.isNotBlank() }
 

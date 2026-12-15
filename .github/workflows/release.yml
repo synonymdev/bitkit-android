@@ -92,8 +92,9 @@ jobs:
         run: |
           set -euo pipefail
           # Separate runs: a bundle build turns off ABI splits, which the APKs need (see app/build.gradle.kts).
-          ./gradlew :app:assembleMainnetRelease :app:syncNativeDebugSymbolArtifacts --no-daemon --stacktrace
+          # The APK run goes last so mapping.txt is the APKs' mapping; Play reads its own from the AAB.
           ./gradlew :app:bundleMainnetRelease --no-daemon --stacktrace
+          ./gradlew :app:assembleMainnetRelease :app:syncNativeDebugSymbolArtifacts --no-daemon --stacktrace
           scripts/create-native-debug-symbols.sh
 
       - name: Remove decoded keystore

@@ -56,7 +56,14 @@ val envFlag = extra["bitkitEnvFlag"] as (String, Boolean) -> Provider<String>
 @Suppress("UNCHECKED_CAST")
 val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<String, Pair<String, Provider<String>>>
 
-val isBuildingBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
+// Tasks of this module that package an app bundle: bundle*, the AAB copy and the bundle-built universal APK.
+val isBuildingBundle = gradle.startParameter.taskNames
+    .map { it.removePrefix(":") }
+    .filter { ':' !in it || it.startsWith("${project.path.removePrefix(":")}:") }
+    .any {
+        val name = it.substringAfterLast(':')
+        name.startsWith("bundle") || name.startsWith("collectBitkitBundle") || name.endsWith("UniversalApk")
+    }
 
 // Android resource qualifier format for androidResources.localeFilters
 val androidLocales = listOf(
