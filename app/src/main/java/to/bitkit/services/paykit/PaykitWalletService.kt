@@ -1,0 +1,327 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.AccountEvent
+import com.synonym.paykit.DispatchRefusalKind
+import com.synonym.paykit.FeedWake
+import com.synonym.paykit.HomeserverException
+import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.NoticeSubject
+import com.synonym.paykit.StorageException
+import com.synonym.paykit.WalletEnrollment
+import com.synonym.paykit.WalletEvent
+import com.synonym.paykit.WalletEventData
+import com.synonym.paykit.WalletException
+import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletHost
+import com.synonym.paykit.WalletNoticeKind
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import to.bitkit.async.appScope
+import to.bitkit.data.keychain.Keychain
+import to.bitkit.data.paykit.PaykitWalletStore
+import to.bitkit.di.IoDispatcher
+import to.bitkit.env.Env
+import to.bitkit.ext.fromHex
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.PaykitFeatureFlags
+import to.bitkit.services.PubkyService
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
+
+/**
+ * Paykit v0.2's wallet on this device: it enrolls the user's own identity (or reopens the installed app), resumes the
+ * payments a restart cut short and reads the feed. Off while [PaykitFeatureFlags] is off.
+ */
+@Singleton
+class PaykitWalletService @Inject constructor(
+    private val store: PaykitWalletStore,
+    private val pubkyService: PubkyService,
+    private val keychain: Keychain,
+    private val json: Json,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+) {
+    companion object {
+        private const val TAG = "PaykitWalletService"
+        private const val FEED_WAIT_SECONDS = 60u
+        private val RETRY_DELAY = 30.seconds
+
+        /** Acknowledges through the last of the leading events this layer handles; the rest wait for the flows. */
+        fun lastHandledId(events: List<WalletEvent>): ByteArray? {
+            var through: ByteArray? = null
+            for (event in events) {
+                if (!isHandled(event.data)) break
+                through = event.id
+            }
+            return through
+        }
+
+        fun isHandled(data: WalletEventData): Boolean = when (data) {
+            is WalletEventData.Account -> account(data.event).second
+            is WalletEventData.Inbox, is WalletEventData.Delivery, is WalletEventData.Record,
+            is WalletEventData.Key, is WalletEventData.Recovery,
+            -> false
+
+            is WalletEventData.Other -> true
+        }
+
+        fun eventName(data: WalletEventData): String = when (data) {
+            is WalletEventData.Inbox -> "inbox"
+            is WalletEventData.Delivery -> "delivery"
+            is WalletEventData.Record -> "record"
+            is WalletEventData.Key -> "key"
+            is WalletEventData.Account -> "account.${account(data.event).first}"
+            is WalletEventData.Recovery -> "recovery"
+            is WalletEventData.Other -> "other"
+        }
+
+        /** Account events that only inform are handled here; those the user must see wait for the flows. */
+        @Suppress("CyclomaticComplexMethod")
+        fun account(event: AccountEvent): Pair<String, Boolean> = when (event) {
+            is AccountEvent.Alarm -> "alarm" to false
+            is AccountEvent.IdentityUpdated -> "identity_updated" to true
+            is AccountEvent.RenewalSeen -> "renewal_seen" to true
+            is AccountEvent.CertificateTaken -> "certificate_taken" to true
+            is AccountEvent.MemberDropped -> "member_dropped" to true
+            is AccountEvent.MemberChanged -> "member_changed" to true
+            is AccountEvent.CertificateRefused -> "certificate_refused" to false
+            is AccountEvent.RecordPublishFailed -> "record_publish_failed" to true
+            is AccountEvent.RecordEditsHeld -> "record_edits_held" to false
+            is AccountEvent.RecordBaseUnread -> "record_base_unread" to false
+            is AccountEvent.OwnRecordConflict -> "own_record_conflict" to false
+            is AccountEvent.Removed -> "removed" to false
+            is AccountEvent.Left -> "left" to false
+            is AccountEvent.AccountGone -> "account_gone" to false
+            is AccountEvent.AccountBack -> "account_back" to true
+            is AccountEvent.ClockSkew -> "clock_skew" to false
+            is AccountEvent.PeerEquivocation -> "peer_equivocation" to false
+            is AccountEvent.DenyListChangeRefused -> "deny_list_change_refused" to false
+            is AccountEvent.ListsUnverified -> "lists_unverified" to false
+            is AccountEvent.ListsDiffer -> "lists_differ" to false
+            is AccountEvent.Other -> "other" to false
+        }
+
+        @Suppress("CyclomaticComplexMethod")
+        fun noticeName(kind: WalletNoticeKind): String = when (kind) {
+            WalletNoticeKind.PAID_AFTER_FAILED -> "paid_after_failed"
+            WalletNoticeKind.HELD_WITHOUT_PAY -> "held_without_pay"
+            WalletNoticeKind.MESSAGE_GIVEN_UP -> "message_given_up"
+            WalletNoticeKind.ALLOWANCE_PLACEMENT_EXPIRED -> "allowance_placement_expired"
+            WalletNoticeKind.ALLOWANCE_ACCEPTANCE_BEFORE_LOSS -> "allowance_acceptance_before_loss"
+            WalletNoticeKind.ALLOWANCE_WITHDRAWAL_CONFIRMED -> "allowance_withdrawal_confirmed"
+            WalletNoticeKind.POSSIBLY_DELIVERED -> "possibly_delivered"
+            WalletNoticeKind.LIST_DELIVERY_UNKNOWN -> "list_delivery_unknown"
+            WalletNoticeKind.BLOCKED_MESSAGES_LOST -> "blocked_messages_lost"
+            WalletNoticeKind.SETTLEMENT_BUCKET_FULL -> "settlement_bucket_full"
+            WalletNoticeKind.CREDIT_NEEDS_USER -> "credit_needs_user"
+            WalletNoticeKind.SETTLEMENT_MARKS_CHANGED -> "settlement_marks_changed"
+            WalletNoticeKind.SETTLEMENT_CREDITED_TWICE -> "settlement_credited_twice"
+            WalletNoticeKind.SETTLEMENT_CREDITED_ELSEWHERE -> "settlement_credited_elsewhere"
+            WalletNoticeKind.DROPPED_MESSAGES_LOST -> "dropped_messages_lost"
+            WalletNoticeKind.BLOCK_FLOOR_HELD -> "block_floor_held"
+            WalletNoticeKind.FLOOR_RAISE_WAITING -> "floor_raise_waiting"
+            WalletNoticeKind.AUTOMATIC_PAYMENTS_HELD -> "automatic_payments_held"
+            WalletNoticeKind.STOP_NOT_RECORDED -> "stop_not_recorded"
+            WalletNoticeKind.PUBLIC_ENDPOINT_CHANGE_NOT_PUBLISHED -> "public_endpoint_change_not_published"
+            WalletNoticeKind.OTHER -> "other"
+        }
+
+        fun subjectName(subject: NoticeSubject?): String = when (subject) {
+            null -> "none"
+            is NoticeSubject.Bucket -> "bucket"
+            is NoticeSubject.Changed -> "changed"
+            is NoticeSubject.Conflicting -> "conflicting"
+            is NoticeSubject.Tag -> "tag"
+            is NoticeSubject.RequestedProof -> "requested_proof"
+            is NoticeSubject.CreditedElsewhere -> "credited_elsewhere"
+            is NoticeSubject.Other -> "other"
+        }
+
+        @Suppress("CyclomaticComplexMethod")
+        fun refusalName(kind: DispatchRefusalKind): String = when (kind) {
+            is DispatchRefusalKind.Stopped -> "stopped"
+            is DispatchRefusalKind.Left -> "left"
+            is DispatchRefusalKind.Gone -> "gone"
+            is DispatchRefusalKind.RecoveryRequired -> "recovery_required"
+            is DispatchRefusalKind.Approval -> "approval"
+            is DispatchRefusalKind.NotJoined -> "not_joined"
+            is DispatchRefusalKind.RestoreQuestionOpen -> "restore_question_open"
+            is DispatchRefusalKind.BackupNamingKey -> "backup_naming_key"
+            is DispatchRefusalKind.NotNow -> "not_now"
+            is DispatchRefusalKind.Usage -> "usage"
+            is DispatchRefusalKind.Certificate -> "certificate"
+            is DispatchRefusalKind.CarriedTooLarge -> "carried_too_large"
+            is DispatchRefusalKind.PastReplayWindow -> "past_replay_window"
+            is DispatchRefusalKind.DeliveryGivenUp -> "delivery_given_up"
+            is DispatchRefusalKind.DeliveryTooLarge -> "delivery_too_large"
+            is DispatchRefusalKind.KeptBatchesAhead -> "kept_batches_ahead"
+            is DispatchRefusalKind.DutiesTooLarge -> "duties_too_large"
+            is DispatchRefusalKind.DenyListFull -> "deny_list_full"
+            is DispatchRefusalKind.Unknown -> "unknown"
+        }
+
+        /** A loggable description: Paykit's codes and context, never what a service, record or store said. */
+        @Suppress("CyclomaticComplexMethod")
+        fun describe(error: Throwable): String = when (error) {
+            is WalletException -> when (error) {
+                is WalletException.InvalidInput -> "invalid_input field=${error.field}"
+                is WalletException.SourceDeviceUnaccountedFor -> "source_device_unaccounted_for"
+                is WalletException.NotJoined -> "not_joined"
+                is WalletException.RestoreQuestionOpen -> "restore_question_open"
+                is WalletException.EnrollmentUnavailable -> "enrollment_unavailable"
+                is WalletException.EnrollmentConflict -> "enrollment_conflict"
+                is WalletException.SignerRestoreRequired -> "signer_restore_required"
+                is WalletException.ApprovalRefused -> "approval_refused"
+                is WalletException.RandomUnavailable -> "random_unavailable"
+                is WalletException.Storage -> "storage ${storageName(error.failure)}"
+                is WalletException.Closed -> "closed"
+                is WalletException.Reentrant -> "reentrant"
+                is WalletException.PaymentMethodWithoutLookup -> "payment_method_without_lookup"
+                is WalletException.RuntimeUnavailable -> "runtime_unavailable"
+                is WalletException.NeedsUser -> describe("needs_user", error.failure)
+                is WalletException.RetryLater -> describe("retry_later", error.failure)
+                is WalletException.OutcomeUnknown -> describe("outcome_unknown", error.failure)
+                is WalletException.NotSent -> describe("not_sent", error.failure)
+                is WalletException.Permanent -> describe("permanent", error.failure)
+                is WalletException.Recovery -> describe("recovery", error.failure)
+            }
+
+            is StorageException -> "storage ${storageName(error)}"
+            is HomeserverException -> when (error) {
+                is HomeserverException.Refused -> "homeserver refused"
+                is HomeserverException.Timeout -> "homeserver timeout"
+                is HomeserverException.TooLarge -> "homeserver too_large"
+                is HomeserverException.Unavailable -> "homeserver unavailable"
+            }
+
+            else -> "unexpected"
+        }
+
+        private fun storageName(error: StorageException): String = when (error) {
+            is StorageException.Corrupt -> "corrupt"
+            is StorageException.Full -> "full"
+            is StorageException.InUse -> "in_use"
+            is StorageException.NotOwner -> "not_owner"
+            is StorageException.Other -> "other"
+            is StorageException.TooLarge -> "too_large"
+            is StorageException.Unavailable -> "unavailable"
+            is StorageException.Unknown -> "unknown"
+        }
+
+        private fun describe(name: String, failure: WalletFailure): String {
+            val refusal = failure.dispatchRefusal()?.let { " dispatch_refusal=${refusalName(it.kind())}" }.orEmpty()
+            return "$name code=${failure.code()} context=${failure.context()}$refusal"
+        }
+    }
+
+    private val scope = appScope(ioDispatcher, TAG)
+    private val mutex = Mutex()
+    private var feedJob: Job? = null
+
+    /** The open wallet, for hosts that call it directly (paykit-wake). */
+    @Volatile
+    var nativeWallet: NativeWallet? = null
+        private set
+
+    suspend fun start() = mutex.withLock {
+        if (!PaykitFeatureFlags.isUiAvailable || nativeWallet != null) return@withLock
+        val dispatchOrigin = Env.paykitDispatchOrigin ?: return@withLock
+        val secretKeyHex = keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)
+            ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+            ?: return@withLock
+        runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
+            .onSuccess { wallet ->
+                nativeWallet = wallet
+                feedJob = scope.launch { runFeed(wallet) }
+            }
+            .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }
+    }
+
+    /** Ends the feed and releases the store's writer, so another handle can open it. */
+    suspend fun shutdown() = mutex.withLock { shutdownLocked() }
+
+    /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
+    suspend fun wipe() = mutex.withLock {
+        shutdownLocked()
+        store.delete()
+    }
+
+    private suspend fun shutdownLocked() {
+        feedJob?.cancel()
+        feedJob = null
+        val wallet = nativeWallet ?: return
+        nativeWallet = null
+        runSuspendCatching { wallet.shutdown() }
+            .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
+    }
+
+    private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = stateStore.load()
+        // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
+        if (state == null && store.exists) store.delete()
+        pubkyService.ensureDispatchSession(secretKeyHex)
+
+        val host = WalletHost(
+            store,
+            PaykitHomeserver(pubkyService::sessionSecret),
+            PaykitRefusingPaymentMethod(),
+            PaykitRefusingPaymentMethod.declaration,
+            PaykitRefusingPaymentMethod.endpoints,
+        )
+        state?.appId?.let { return host.load(it.fromHex()) }
+
+        val identitySecret = secretKeyHex.fromHex()
+        try {
+            val flow = PaykitEnrollmentFlow(
+                steps = PaykitSdkEnrollmentSteps(WalletEnrollment(store), host),
+                stateStore = stateStore,
+                clientId = PubkyService.clientId,
+            )
+            // Taking over signing from another device needs the user's yes, which the contacts flow asks for.
+            return flow.enroll(identitySecret, dispatchOrigin, confirmSignerTakeover = { false })
+        } finally {
+            identitySecret.fill(0)
+        }
+    }
+
+    private suspend fun runFeed(wallet: NativeWallet) {
+        runSuspendCatching { wallet.resumePayments() }
+            .onSuccess { Logger.info("Resumed Paykit payments with '${it.size}' outcomes", context = TAG) }
+            .onFailure { Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG) }
+        while (scope.isActive) {
+            runSuspendCatching { readFeedOnce(wallet) }
+                .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
+                .onFailure {
+                    Logger.warn("Failed to read Paykit feed: '${describe(it)}'", context = TAG)
+                    delay(RETRY_DELAY)
+                }
+        }
+    }
+
+    private suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
+        val report = wallet.receive()
+        report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
+        lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
+        wallet.flush()
+        wallet.notices().forEach {
+            Logger.info(
+                "Received Paykit notice '${noticeName(it.kind)}' subject '${subjectName(it.settlement)}'",
+                context = TAG,
+            )
+        }
+        if (report.stopped) Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
+        if (report.more) return false
+        return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
+            FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false
+            FeedWake.READ_LATER, FeedWake.OTHER -> true
+        }
+    }
+}

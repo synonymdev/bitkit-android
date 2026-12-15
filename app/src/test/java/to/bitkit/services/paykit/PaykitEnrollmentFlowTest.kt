@@ -1,0 +1,129 @@
+package to.bitkit.services.paykit
+
+import com.synonym.paykit.EnrollmentInfo
+import com.synonym.paykit.EnrollmentRequest
+import com.synonym.paykit.SelfEnrollmentApproval
+import com.synonym.paykit.WalletException
+import org.junit.Test
+import to.bitkit.ext.toHex
+import to.bitkit.test.BaseUnitTest
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PaykitEnrollmentFlowTest : BaseUnitTest() {
+    companion object {
+        private const val CLIENT_ID = "staging.bitkit.to"
+        private const val ORIGIN = "https://dispatch.example"
+        private val APP_ID = ByteArray(16) { 7 }
+        private val IDENTITY_SECRET = ByteArray(32) { 9 }
+    }
+
+    private val stateStore = MemoryStateStore()
+    private val steps = FakeSteps()
+    private var randomCalls = 0
+    private val sut = PaykitEnrollmentFlow(steps, stateStore, CLIENT_ID) { size ->
+        randomCalls++
+        ByteArray(size) { randomCalls.toByte() }
+    }
+
+    @Test
+    fun `a kill after approval resumes with the saved reference and auth values`() = test {
+        steps.failAccept = true
+
+        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+        val saved = checkNotNull(stateStore.state)
+        assertNull(saved.appId)
+
+        steps.failAccept = false
+        assertEquals("wallet", sut.enroll(IDENTITY_SECRET, ORIGIN) { false })
+
+        assertEquals(3, randomCalls)
+        assertEquals(setOf(saved.reference), steps.references.toSet())
+        assertEquals(setOf(saved.clientKey), steps.clientKeys.toSet())
+        assertEquals(setOf(saved.authSecret), steps.authSecrets.toSet())
+        assertEquals(setOf("/pub/app/record:rw"), steps.capabilities.toSet())
+        assertEquals(APP_ID.toHex(), stateStore.state?.appId)
+    }
+
+    @Test
+    fun `signer takeover runs only after the user agrees`() = test {
+        steps.signerRestoreRequired = true
+
+        assertFailsWith<WalletException.SignerRestoreRequired> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+        assertEquals(0, steps.signerRestores)
+
+        assertEquals("wallet", sut.enroll(IDENTITY_SECRET, ORIGIN) { true })
+        assertEquals(1, steps.signerRestores)
+        assertTrue(steps.approvals >= 2)
+    }
+
+    private class MemoryStateStore : PaykitEnrollmentStateStore {
+        var state: PaykitEnrollmentState? = null
+
+        override fun load() = state
+
+        override suspend fun save(state: PaykitEnrollmentState) = run { this.state = state }
+    }
+
+    private class FakeSteps : PaykitEnrollmentSteps<String> {
+        var failAccept = false
+        var signerRestoreRequired = false
+        var signerRestores = 0
+        var approvals = 0
+        val references = mutableListOf<String>()
+        val clientKeys = mutableListOf<String>()
+        val authSecrets = mutableListOf<String>()
+        val capabilities = mutableListOf<String>()
+
+        override suspend fun begin(reference: ByteArray): EnrollmentInfo {
+            references += reference.toHex()
+            return EnrollmentInfo(APP_ID, "/pub/app/record")
+        }
+
+        override suspend fun prepare(
+            reference: ByteArray,
+            clientId: String,
+            clientKey: ByteArray,
+            capabilities: String,
+            authSecret: ByteArray,
+        ): EnrollmentRequest {
+            references += reference.toHex()
+            clientKeys += clientKey.toHex()
+            authSecrets += authSecret.toHex()
+            this.capabilities += capabilities
+            return EnrollmentRequest(APP_ID, ByteArray(32), byteArrayOf(1))
+        }
+
+        override suspend fun approveOwn(
+            identitySecret: ByteArray,
+            dispatchOrigin: String,
+            signedRequest: ByteArray,
+            clientId: String,
+            clientKey: ByteArray,
+            capabilities: String,
+            authSecret: ByteArray,
+        ): SelfEnrollmentApproval {
+            approvals++
+            clientKeys += clientKey.toHex()
+            authSecrets += authSecret.toHex()
+            if (signerRestoreRequired && signerRestores == 0) throw WalletException.SignerRestoreRequired()
+            return SelfEnrollmentApproval(ByteArray(32), byteArrayOf(2), capabilities)
+        }
+
+        override suspend fun restoreOwnSigner(identitySecret: ByteArray) {
+            signerRestores++
+        }
+
+        override suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray) {
+            references += reference.toHex()
+            check(!failAccept) { "killed" }
+        }
+
+        override suspend fun complete(reference: ByteArray): String {
+            references += reference.toHex()
+            return "wallet"
+        }
+    }
+}

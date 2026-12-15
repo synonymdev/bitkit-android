@@ -136,6 +136,7 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             nodeServiceFgState = nodeServiceFgState,
+            paykitWalletService = mock(),
             sparkRepo = sparkRepo,
         )
     }
@@ -2111,6 +2112,7 @@ class WalletViewModelTest : BaseUnitTest() {
         connectivityRepo = connectivityRepo,
         connectionRecovery = connectionRecovery,
         nodeServiceFgState = nodeServiceFgState,
+        paykitWalletService = mock(),
         sparkRepo = sparkRepo,
     )
 

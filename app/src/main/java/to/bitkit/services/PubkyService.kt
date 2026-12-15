@@ -83,6 +83,12 @@ class PubkyService @Inject constructor(
         fun sessionCapabilities(): String = pubkyAppProfileSessionCapabilities()
 
         fun deriveSecretKey(mnemonic: String): String = pubkySecretKeyFromMnemonic(mnemonicPhrase = mnemonic)
+
+        /** Paths Paykit self-enrollment writes through the identity's own session (Paykit FFI README). */
+        private val DISPATCH_CAPABILITIES = listOf(
+            "/pub/pubky-dispatch/v1/:rw",
+            "/priv/pubky-dispatch/v1/signer-backup.json:rw",
+        )
     }
 
     private val configureMutex = Mutex()
@@ -93,6 +99,24 @@ class PubkyService @Inject constructor(
 
     @Volatile
     private var session: PubkyGrantSession? = null
+
+    /** The live session secret of [publicKey], for the Paykit host's homeserver. Null when it is not signed in. */
+    fun sessionSecret(publicKey: String): String? = ownSessionSecret(publicKey)
+
+    /**
+     * Paykit self-enrollment writes the Dispatch paths through the identity's own session. A session restored with the
+     * older scope lacks them, so it is replaced by a fresh sign-in, never kept beside a second one.
+     */
+    suspend fun ensureDispatchSession(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
+        val capabilities = session?.capabilities?.split(',').orEmpty()
+        if (capabilities.containsAll(DISPATCH_CAPABILITIES)) return@background
+        val signedIn = pubkyGrantSignIn(
+            secretKeyHex = secretKeyHex,
+            clientId = clientId,
+            capabilities = (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(","),
+        )
+        activate(signedIn, secretKeyHex)
+    }
 
     suspend fun initialize() = configureMutex.withLock {
         if (isConfigured) return@withLock

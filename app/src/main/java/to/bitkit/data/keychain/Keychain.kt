@@ -292,6 +292,7 @@ class Keychain @Inject constructor(
         PIN,
         PIN_ATTEMPTS_REMAINING,
         PAYKIT_SESSION,
+        PAYKIT_ENROLLMENT,
         PAYKIT_KEY_GENERATION,
         PAYKIT_RECOVERY_BACKUP,
         PAYKIT_PENDING_BACKUP_RESTORE,

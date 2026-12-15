@@ -100,6 +100,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             lightningRepo = lightningRepo,
             pubkyRepo = pubkyRepo,
+            paykitWalletService = mock(),
             firebaseMessaging = firebaseMessaging,
             migrationService = migrationService,
             connectionRecovery = connectionRecoveryFixture(settingsStore),

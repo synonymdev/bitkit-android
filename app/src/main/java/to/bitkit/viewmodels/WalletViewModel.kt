@@ -56,6 +56,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WipeInProgressError
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.onboarding.LOADING_MS
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -84,6 +85,7 @@ class WalletViewModel @Inject constructor(
     private val connectivityRepo: ConnectivityRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val nodeServiceFgState: NodeServiceFgState,
+    private val paykitWalletService: PaykitWalletService,
     sparkRepo: SparkRepo,
 ) : ViewModel() {
     companion object {
@@ -898,6 +900,7 @@ class WalletViewModel @Inject constructor(
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
                 }
+                viewModelScope.launch(bgDispatcher) { paykitWalletService.start() }
                 // checkForOrphanedChannelMonitorRecovery()
             }
     }

@@ -21,6 +21,7 @@ import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -42,6 +43,7 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
     private val firebaseMessaging: FirebaseMessaging,
     private val migrationService: MigrationService,
     private val usdtRepo: UsdtRepo,
@@ -97,6 +99,7 @@ class WipeWalletUseCase @Inject constructor(
         lightningRepo.wipeStorage(walletIndex).onFailure { return Result.failure(it) }
         step("clear post-migration sync flag") { migrationService.setNeedsPostMigrationSync(false) }
         step("clear migration data") { migrationService.cleanupAfterMigration() }
+        step("wipe Paykit wallet") { paykitWalletService.wipe() }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
