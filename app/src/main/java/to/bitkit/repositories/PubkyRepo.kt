@@ -970,6 +970,8 @@ class PubkyRepo @Inject constructor(
         adoptionMutex.withLock {
             var sessionInstalled = false
             var completed = false
+            // A failed sign-in leaves the stored identity as it was, so a restoration that had settled stays settled.
+            var settledBeforeSignIn: Long? = null
             try {
                 runSuspendCatching {
                     val publicKey = initializeMutex.withLock {
@@ -983,7 +985,9 @@ class PubkyRepo @Inject constructor(
                         // Before the SDK installs the session, which can be of the same identity: a contact save of the
                         // ending sign-in that the SDK runs after it then fails the sign-in check under the SDK lock.
                         signInGeneration.incrementAndGet()
-                        storedIdentityRevision.incrementAndGet()
+                        val wasSettled = isIdentityRestorationSettled()
+                        val revision = storedIdentityRevision.incrementAndGet()
+                        if (wasSettled) settledBeforeSignIn = revision
                         signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
                         sessionInstalled = true
 
@@ -1014,12 +1018,20 @@ class PubkyRepo @Inject constructor(
                         completed = true
                         hasProfile
                     }
-                }.onFailure { clearAdoptedSourceIfMatches(reference) }
+                }.onFailure {
+                    clearAdoptedSourceIfMatches(reference)
+                    if (!sessionInstalled) settledBeforeSignIn?.let(::keepRestorationSettled)
+                }
             } catch (error: CancellationException) {
                 if (!completed) rollBackInterruptedAdoption(reference, sessionInstalled)
+                if (!sessionInstalled) settledBeforeSignIn?.let(::keepRestorationSettled)
                 throw error
             }
         }
+    }
+
+    private fun keepRestorationSettled(revision: Long) {
+        if (storedIdentityRevision.get() == revision) settledIdentityRevision = revision
     }
 
     private suspend fun rollBackInterruptedAdoption(reference: String, sessionInstalled: Boolean) {

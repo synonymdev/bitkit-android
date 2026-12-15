@@ -562,6 +562,7 @@ class BackupRepoTest : BaseUnitTest() {
         privatePaykitRepo = Provider { privatePaykitRepo },
         privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         firebaseMessaging = mock(),
+        firebaseInstallations = mock(),
         migrationService = mock(),
         paykitSdkService = PaykitSdkService(mock(), keychain, mock(), settingsStore = mock()) { mock() },
         usdtRepo = usdtRepo,

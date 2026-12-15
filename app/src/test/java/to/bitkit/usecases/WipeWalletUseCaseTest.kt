@@ -409,7 +409,10 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
     @Test
     fun `pending restart wipe skips remote cleanup and only clears marker after local acknowledgement`() = test {
         val id = UUID.randomUUID().toString()
-        profileRemovalStore.withAccess(id, ProfileRemovalScope.WALLET_WIPE) { profileRemovalStore.begin(id) }
+        profileRemovalStore.withAccess(id, ProfileRemovalScope.WALLET_WIPE) {
+            profileRemovalStore.begin(id)
+            profileRemovalStore.beginLocalCleanup()
+        }
         whenever { privatePaykitRepo.finishProfileRemoval(any()) }.doSuspendableAnswer {
             assertEquals(id, profileRemovalStore.pendingAttempt())
             verify(keychain).wipe()
@@ -426,6 +429,41 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             verify(watchLinkRepo).forget()
             verify(keychain).wipe()
         }
+    }
+
+    @Test
+    fun `pending restart wipe stopped before its local wipe withdraws the endpoints again`() = test {
+        val id = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(id, ProfileRemovalScope.WALLET_WIPE) { profileRemovalStore.begin(id) }
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        assertNull(profileRemovalStore.pendingAttempt())
+        inOrder(privatePaykitRepo, pubkyRepo, wakeRepo, keychain) {
+            verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
+            verify(pubkyRepo).removeBitkitPaymentEndpoints()
+            verify(wakeRepo).unregister()
+            verify(keychain).wipe()
+        }
+    }
+
+    @Test
+    fun `a reset taking over a profile removal whose local cleanup began withdraws the endpoints`() = test {
+        val id = UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(id, ProfileRemovalScope.PROFILE) {
+            profileRemovalStore.begin(id)
+            profileRemovalStore.beginLocalCleanup()
+        }
+        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.doSuspendableAnswer {
+            throw CancellationException("stopped")
+        }
+        runCatching { sut.invoke(resetWalletState = {}, onSuccess = {}) }
+        whenever { privatePaykitRepo.removePublishedEndpointsForCleanup(any()) }.thenReturn(Result.success(Unit))
+        clearInvocations(privatePaykitRepo)
+
+        assertTrue(sut.invoke(resetWalletState = {}, onSuccess = {}).isSuccess)
+
+        verify(privatePaykitRepo).removePublishedEndpointsForCleanup(any())
     }
 
     @Test

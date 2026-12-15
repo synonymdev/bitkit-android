@@ -533,7 +533,9 @@ class LightningRepo @Inject constructor(
             var handlerAdmitted = false
             val result = try {
                 lifecycleMutex.withLock {
-                    startRefusal(stopRequestsSeen, yieldsToPendingStop)?.let { return@withLock Result.failure(it) }
+                    startRefusal(stopRequestsSeen, yieldsToPendingStop)?.let {
+                        return@withLock refuseStart(it, walletIndex)
+                    }
                     handlerAdmitted = true
                     // Spark needs no node, so it starts alongside it and stays up while the node stops in background.
                     // Spark does not join a wallet that a pending reset keeps out.
@@ -752,6 +754,17 @@ class LightningRepo @Inject constructor(
     private suspend fun dropStoppedNode() {
         if (lightningService.hasStoppedNode) stopLocked()
     }
+
+    /** Spark needs no node, so a start that yields to a stop still connects it, unless a pending reset keeps it out. */
+    private suspend fun refuseStart(refusal: Throwable, walletIndex: Int): Result<Unit> {
+        if (refusal is NodeStartYieldedToStopError && isWalletAvailable()) {
+            scope.launch { sparkRepo.start(walletIndex) }
+        }
+        return Result.failure(refusal)
+    }
+
+    private suspend fun isWalletAvailable(): Boolean =
+        runSuspendCatching { profileRemovalStore.requireWalletAvailable() }.isSuccess
 
     private suspend fun startRefusal(stopRequestsSeen: Long?, yieldsToPendingStop: Boolean): Throwable? {
         if (isWiping) return WipeInProgressError()

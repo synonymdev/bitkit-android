@@ -107,7 +107,12 @@ class WipeWalletUseCase @Inject constructor(
                                 privatePaykitRepo.get().withProfileDeletionPaused { pause ->
                                     lightningRepo.stop().getOrThrow()
                                     profileRemovalStore.begin(attemptId)
-                                    if (pending.scope != ProfileRemovalScope.WALLET_WIPE) cleanupRemote()
+                                    // A reset stopped before its local wipe withdraws the endpoints again: only
+                                    // the local wipe erases what that needs.
+                                    val isLocalWipeResumed =
+                                        pending.scope == ProfileRemovalScope.WALLET_WIPE && pending.localCleanupStarted
+                                    if (!isLocalWipeResumed) cleanupRemote()
+                                    profileRemovalStore.beginLocalCleanup()
                                     wipeLocal(walletIndex, pause) { credentialsMayBeErased = true }.getOrThrow()
                                     profileRemovalStore.complete(attemptId)
                                     resetWalletState()

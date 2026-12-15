@@ -185,7 +185,7 @@ internal fun EditProfileContent(
                 isSaveEnabled = isValidProfileName(uiState.name) && uiState.linkErrors.isEmpty() && !uiState.isBusy,
                 topBar = topBar,
                 isSaving = uiState.isSaving,
-                isDeleting = uiState.isDeleting,
+                isDeleting = uiState.isDeleting || uiState.isPreparingRemoval,
                 maxLinks = PROFILE_LINKS_MAX_COUNT,
                 avatarContent = {
                     AvatarSection(

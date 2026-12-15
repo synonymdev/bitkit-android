@@ -3691,6 +3691,23 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a failed Ring adoption keeps a settled stored identity restoration settled`() = test {
+        val session = "stale_session"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(session)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        whenever(pubkyService.importSession(session)).thenAnswer { throw TestAppError("Expired") }
+        sut.initialize()
+        assertTrue(sut.isIdentityRestorationSettled())
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Relay unavailable") }
+        whenever(pubkyService.hasIdentityRecord(ringPubky)).thenReturn(true)
+
+        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+
+        assertTrue(sut.isIdentityRestorationSettled())
+    }
+
+    @Test
     fun `adoptRingIdentity should not sign up when the identity record check fails`() = test {
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Relay unavailable") }

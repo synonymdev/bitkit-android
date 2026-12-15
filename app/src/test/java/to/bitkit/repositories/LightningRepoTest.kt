@@ -1288,6 +1288,30 @@ class LightningRepoTest : BaseUnitTest() {
         assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
     }
 
+    @Test
+    fun `a start that yields to a stop still connects Spark`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+
+        assertIs<NodeStartYieldedToStopError>(sut.start(shouldCancelPendingStop = false).exceptionOrNull())
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(sparkRepo) { start(0) }
+    }
+
+    @Test
+    fun `a start that yields to a stop leaves Spark off while a reset is pending`() = test {
+        stubNodeForRestart()
+        val attempt = java.util.UUID.randomUUID().toString()
+        profileRemovalStore.withAccess(attempt, ProfileRemovalScope.WALLET_WIPE) { profileRemovalStore.begin(attempt) }
+        sut.stopDebounced()
+
+        assertIs<NodeStartYieldedToStopError>(sut.start(shouldCancelPendingStop = false).exceptionOrNull())
+        testScheduler.advanceUntilIdle()
+
+        verify(sparkRepo, never()).start(any())
+    }
+
     // The deferred stop found nothing to stop, so a start after it would leave the node running in the background
     @Test
     fun `a start told to keep pending stops yields to a deferred stop that already ran`() = test {

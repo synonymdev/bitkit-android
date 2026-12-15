@@ -177,7 +177,12 @@ class ProfileRemovalStore internal constructor(private val store: DataStore<Prof
                 it.attemptId == null || it.scope == access.scope ||
                     access.scope == ProfileRemovalScope.WALLET_WIPE
             ) { "Wallet cleanup cannot become profile cleanup" }
-            it.copy(attemptId = attemptId, scope = access.scope)
+            // A profile removal a reset takes over has not begun the reset's local wipe.
+            it.copy(
+                attemptId = attemptId,
+                scope = access.scope,
+                localCleanupStarted = it.localCleanupStarted && it.scope == access.scope,
+            )
         }
         observationRevision.update { it + 1 }
     }
