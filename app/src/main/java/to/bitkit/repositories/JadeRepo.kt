@@ -910,10 +910,12 @@ class JadeRepo @Inject constructor(
         // Checked on every wired connect, so a move that failed runs again. Only names are read here, so a reconnect
         // never waits on Core for tag rows; a first add reads them above, to find a derived id's kept tags.
         val pendingNames = runSuspendCatching { hwWalletStore.loadPendingNames() }.getOrDefault(emptyMap())
+        // An older id another pairing still holds keeps its name: it belongs to that pairing.
+        val heldIds = knownDevices.map { it.walletId }.toSet()
         val legacyNameIds = legacyJadeWalletIds(
             xpubs,
             walletId = resolvedWalletId,
-            keptWalletIds = pendingNames.keys,
+            keptWalletIds = pendingNames.keys - heldIds,
             derive = jadeService::deriveWalletId,
         )
         val pendingName = pendingNames[resolvedWalletId]?.takeIf(String::isNotBlank)
@@ -1045,7 +1047,10 @@ class JadeRepo @Inject constructor(
         val tags = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
             .map { it.walletId }
             .filter { it.isNotBlank() }
-        return names + tags
+        // A wallet still paired holds its own name and tags: they are kept for nobody else.
+        val held = runSuspendCatching { hwWalletStore.loadKnownDevices().map { it.walletId }.toSet() }
+            .getOrDefault(emptySet())
+        return names + tags - held
     }
 
     private suspend fun pendingNameFor(walletId: String): String? = walletId

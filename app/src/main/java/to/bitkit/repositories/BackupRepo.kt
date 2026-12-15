@@ -52,6 +52,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backedUpDroppedJadeWalletIds
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
@@ -453,7 +454,7 @@ class BackupRepo @Inject constructor(
         // and reconnect traffic must not re-upload the whole metadata envelope.
         val hwWalletNamesJob = scope.launch {
             hwWalletStore.data
-                .map { it.hwWalletNames() to it.droppedJadeWalletIds }
+                .map { it.hwWalletNames() to it.backedUpDroppedJadeWalletIds() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -1098,7 +1099,7 @@ class BackupRepo @Inject constructor(
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
-        val droppedJadeWalletIds = hwWalletStore.loadDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
+        val droppedJadeWalletIds = hwWalletStore.loadBackedUpDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrDefault(null)

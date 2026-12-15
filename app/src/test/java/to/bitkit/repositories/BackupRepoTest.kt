@@ -222,7 +222,7 @@ class BackupRepoTest : BaseUnitTest() {
         )
         whenever(hwWalletStore.data).thenReturn(hwWalletData)
         whenever { hwWalletStore.backupSnapshot() }.thenReturn(emptyMap())
-        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(emptySet())
+        whenever { hwWalletStore.loadBackedUpDroppedJadeWalletIds() }.thenReturn(emptySet())
         whenever { hwWalletStore.restoreNames(any()) }.thenReturn(Unit)
         whenever { vssBackupClient.getObject(any()) }.thenReturn(Result.success(null))
         whenever { vssBackupClient.putObject(any(), any()) }
@@ -2287,7 +2287,7 @@ class BackupRepoTest : BaseUnitTest() {
     @Test
     fun `a metadata backup carries the jade wallets removed without their data, sorted`() = test {
         stubMetadataBackupReads()
-        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf("jade:b", "jade:a"))
+        whenever { hwWalletStore.loadBackedUpDroppedJadeWalletIds() }.thenReturn(setOf("jade:b", "jade:a"))
         val dataCaptor = argumentCaptor<ByteArray>()
 
         sut.triggerBackup(BackupCategory.METADATA)

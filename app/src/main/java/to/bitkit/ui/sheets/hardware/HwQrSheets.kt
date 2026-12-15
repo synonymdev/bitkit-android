@@ -171,17 +171,9 @@ fun UrFrameScanner(
                 val frames = scanned.text.orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
                 // A stray code that is no UR frame leaves the progress of the one being read.
                 for (frame in frames.filter { it.startsWith("ur:", ignoreCase = true) }) {
+                    // The decoder starts another code's frames afresh, and keeps its progress past one it refuses.
                     val status = runCatching { decoder.receive(frame) }
-                        .recoverCatching {
-                            // A frame of another code than the one being read starts that code afresh.
-                            decoder.reset()
-                            decoder.receive(frame)
-                        }
-                        .onFailure {
-                            Logger.debug("Dropped a UR frame the decoder refused", context = TAG)
-                            decoder.reset()
-                            progress = 0.0
-                        }
+                        .onFailure { Logger.debug("Dropped a UR frame the decoder refused", context = TAG) }
                         .getOrNull() ?: continue
                     progress = status.progress
                     status.payload?.let {

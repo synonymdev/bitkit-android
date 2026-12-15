@@ -896,6 +896,30 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wired connect leaves the name of an older id another pairing still holds`() = test {
+        stubWiredConnectAfterQrAdd(pendingNames = mapOf(LEGACY_WALLET_ID to "Other Jade"))
+        val holder = knownUsb.copy(
+            id = "jade:other",
+            path = "usb:other",
+            xpubs = mapOf(HwFundingAddressType.NATIVE_SEGWIT.settingsKey to "tpubOther"),
+            walletId = LEGACY_WALLET_ID,
+            jadeDeviceId = "other",
+        )
+        whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(holder))
+        whenever { hwWalletStore.loadKnownDevices() }.thenReturn(listOf(holder))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        val captor = argumentCaptor<List<KnownDevice>>()
+        verify(hwWalletStore).saveKnownDevices(captor.capture(), anyOrNull(), eq(HwWalletVendor.BLOCKSTREAM))
+        assertNull(captor.firstValue.single { it.id != holder.id }.customLabel)
+        verify(hwWalletStore, never()).setPendingName(eq(LEGACY_WALLET_ID), anyOrNull())
+    }
+
+    @Test
     fun `a wired connect leaves the tags and payments of an older id another pairing still holds`() = test {
         stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
         whenever { paykitPaymentProofRepo.hardwareWalletIds() }.thenReturn(setOf(LEGACY_WALLET_ID))

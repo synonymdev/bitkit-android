@@ -94,20 +94,27 @@ class HwWalletStore @Inject constructor(
         store.data.first().droppedJadeWalletIds
     }
 
+    suspend fun loadBackedUpDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
+        store.data.first().backedUpDroppedJadeWalletIds()
+    }
+
     /**
      * Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
-     * A wallet paired here is left unmarked: another device's removal must not drop what this one still holds.
+     * A mark for a wallet paired here, under either of its ids, is held for the next backup instead of applied:
+     * another device's removal must not drop what this pairing still holds.
      */
     suspend fun restoreDroppedJadeWalletIds(walletIds: List<String>) = withContext(ioDispatcher) {
-        val added = walletIds.filter { it.isNotBlank() }
+        val added = walletIds.filter { it.isNotBlank() }.toSet()
         if (added.isEmpty()) return@withContext
         store.updateData { data ->
-            // A Jade paired under an older id is marked by its native segwit id, so both count as paired.
             val paired = data.knownDevices.flatMap { device ->
                 listOfNotNull(device.walletId, jadeFundingWalletId(device.xpubs, device.vendor))
             }.toSet()
-            val ids = data.droppedJadeWalletIds + added.filterNot { it in paired }
-            if (ids == data.droppedJadeWalletIds) data else data.copy(droppedJadeWalletIds = ids)
+            val (held, applied) = added.partition { it in paired }
+            data.copy(
+                droppedJadeWalletIds = data.droppedJadeWalletIds + applied,
+                pairedDroppedJadeWalletIds = data.pairedDroppedJadeWalletIds + held,
+            )
         }
         Unit
     }
@@ -161,7 +168,16 @@ data class HwWalletData(
      * which can, drops it instead of adopting it.
      */
     val droppedJadeWalletIds: Set<String> = emptySet(),
+    /**
+     * Marks restored from a backup, or merged from another device's copy, while that wallet was paired here. Backed up
+     * with [droppedJadeWalletIds], so the removal survives this install's next upload, but never applied here: this
+     * pairing still holds the wallet's data.
+     */
+    val pairedDroppedJadeWalletIds: Set<String> = emptySet(),
 )
+
+/** Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here. */
+fun HwWalletData.backedUpDroppedJadeWalletIds(): Set<String> = droppedJadeWalletIds + pairedDroppedJadeWalletIds
 
 /**
  * Every hardware wallet name this wallet knows, keyed by wallet id: the name of each paired wallet,
