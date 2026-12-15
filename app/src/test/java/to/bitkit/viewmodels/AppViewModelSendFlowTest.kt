@@ -2209,8 +2209,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             sut.setIsAuthenticated(true)
             val initialized = CompletableDeferred<Unit>()
             whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
-            whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
             whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+            // The Ring toast this deferral also keeps off the lock screen can't show while
+            // PaykitFeatureFlags.arePaymentsAvailable is off, so this covers the link's deferral alone.
 
             sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
             runCurrent()

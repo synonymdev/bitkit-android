@@ -1,16 +1,20 @@
 package to.bitkit.ui.screens.profile
 
+import android.content.ContentResolver
 import android.content.Context
+import android.net.Uri
 import app.cash.turbine.test
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -20,11 +24,15 @@ import to.bitkit.R
 import to.bitkit.models.PubkyAppLinkError
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
+import java.io.ByteArrayInputStream
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -239,6 +247,55 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save a sign-out stops ends quietly`() = test {
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.save()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(toasts.isEmpty())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `an avatar upload a sign-out stops ends quietly on the sign-in the screen loaded`() = test {
+        val signIn = PubkySignIn(publicKey = TEST_PUBLIC_KEY, generation = 0)
+        val uri: Uri = mock()
+        val resolver: ContentResolver = mock()
+        whenever(context.contentResolver).thenReturn(resolver)
+        whenever(resolver.openInputStream(uri)).thenReturn(ByteArrayInputStream(byteArrayOf(1)))
+        whenever(pubkyRepo.uploadAvatar(any(), anyOrNull(), eq(signIn)))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut(signIn = signIn)
+        advanceUntilIdle()
+        sut.onAvatarSelected(uri)
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.save()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.isSaving)
+        assertTrue(toasts.isEmpty())
+        verify(pubkyRepo).uploadAvatar(any(), anyOrNull(), eq(signIn))
+        verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+        collectJob.cancel()
+    }
+
+    @Test
     fun `dismissDeleteFailureDialog should hide retry dialog`() = test {
         whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(
             Result.failure(TestAppError("expired session")),
@@ -258,6 +315,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         isRingIdentity: Boolean = false,
         ringCheck: CompletableDeferred<Boolean>? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
+        signIn: PubkySignIn? = null,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
@@ -267,7 +325,8 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(createProfile(links)))
-        whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(createProfile(links), "revision"))
+        whenever(pubkyRepo.profileEditBase())
+            .thenReturn(ProfileEditBase(createProfile(links), "revision", signIn = signIn))
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(TEST_PUBLIC_KEY))
 
         return EditProfileViewModel(
