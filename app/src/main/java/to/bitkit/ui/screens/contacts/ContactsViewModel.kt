@@ -26,7 +26,9 @@ class ContactsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _searchText = MutableStateFlow("")
-    private val isRingAdopted = MutableStateFlow(false)
+
+    // Null until checked.
+    private val isRingAdopted = MutableStateFlow<Boolean?>(null)
 
     private val myProfile: StateFlow<PubkyProfile?> = combine(
         pubkyRepo.profile,
@@ -68,7 +70,11 @@ class ContactsViewModel @Inject constructor(
             showSignerTakeover = isSignerTakeoverNeeded,
         )
     }.combine(isRingAdopted) { state, isRing ->
-        state.copy(isUnavailable = isRing, showSignerTakeover = state.showSignerTakeover && !isRing)
+        state.copy(
+            isUnavailable = isRing == true,
+            isIdentityChecked = isRing != null,
+            showSignerTakeover = state.showSignerTakeover && isRing != true,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
     fun onSearchTextChange(text: String) {
@@ -103,6 +109,8 @@ data class ContactsUiState(
     val searchText: String = "",
     val showSignerTakeover: Boolean = false,
     val isUnavailable: Boolean = false,
+    /** Whether [isUnavailable] is known yet: the identity check runs after the screen opens. */
+    val isIdentityChecked: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
 }

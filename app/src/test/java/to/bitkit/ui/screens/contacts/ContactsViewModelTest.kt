@@ -108,6 +108,20 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the identity counts as checked only once refresh checks it`() = test {
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isIdentityChecked)
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isIdentityChecked)
+        assertFalse(sut.uiState.value.isUnavailable)
+    }
+
+    @Test
     fun `a pubky ring identity shows contacts as unavailable and starts nothing`() = test {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
         signerTakeoverNeeded.value = true
@@ -118,6 +132,7 @@ class ContactsViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.isUnavailable)
+        assertTrue(sut.uiState.value.isIdentityChecked)
         assertFalse(sut.uiState.value.showSignerTakeover)
         verify(paykitWalletService, never()).launchStart()
         verify(pubkyRepo, never()).loadContacts()

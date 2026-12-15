@@ -187,6 +187,7 @@ import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
+import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
@@ -2159,6 +2160,45 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 assertEquals("Unable to read data", it.description)
             }
         )
+    }
+
+    @Test
+    fun `contact deeplink is dropped once the sign-in it waited for has ended`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(testPublicKey, generation = 1L))
+        whenever(pubkyRepo.isCurrent(any())).thenReturn(false)
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+        advanceUntilIdle()
+
+        verify(pubkyRepo).isCurrent(any())
+        verify(coreService, never()).decode(any())
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `contact deeplink that times out behind the lock shows nothing and tries again after the unlock`() = test {
+        enablePaykitUi()
+        advanceUntilIdle()
+        sut.setIsAuthenticated(true)
+        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { awaitCancellation() }
+
+        sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+        runCurrent()
+        verify(pubkyRepo, times(1)).awaitInitialization()
+        settingsData.value = SettingsData(isPinEnabled = true)
+        sut.resetIsAuthenticatedState()
+        advanceTimeBy(PubkyService.AUTHORIZATION_TIMEOUT.inWholeMilliseconds)
+        runCurrent()
+
+        verify(toastManager, never()).enqueue(any())
+        sut.setIsAuthenticated(true)
+        runCurrent()
+
+        verify(pubkyRepo, times(2)).awaitInitialization()
+        verify(toastManager, never()).enqueue(any())
     }
 
     @Test

@@ -21,6 +21,7 @@ import to.bitkit.models.PubkyAppLinkError
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
@@ -216,6 +217,25 @@ class EditProfileViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.uiState.value.isLoading)
         assertEquals(ProfileRemoval.UNLINK, sut.uiState.value.removal)
+    }
+
+    @Test
+    fun `a deletion a sign-in change stops ends quietly without the failure dialog`() = test {
+        whenever(pubkyRepo.deleteProfileWithSessionRetry()).thenReturn(
+            Result.failure(PubkyContactError.SignInChanged),
+        )
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.effects.test {
+            sut.deleteProfile()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.uiState.value.showDeleteFailureDialog)
+        assertFalse(sut.uiState.value.isDeleting)
+        verify(context, never()).getString(R.string.profile__delete_success)
     }
 
     @Test

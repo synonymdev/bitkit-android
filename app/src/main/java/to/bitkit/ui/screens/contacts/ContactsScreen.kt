@@ -149,8 +149,9 @@ private fun Content(
         }
     }
 
-    // A Pubky Ring identity can't add contacts here, even when the intro asked to open the sheet.
-    if (showAddContactSheet && !uiState.isUnavailable) {
+    // A Pubky Ring identity can't add contacts here, even when the intro asked to open the sheet, so the sheet
+    // waits for the identity check.
+    if (showAddContactSheet && uiState.isIdentityChecked && !uiState.isUnavailable) {
         AddContactSheet(
             currentPublicKey = uiState.myProfile?.publicKey,
             contacts = uiState.allContacts,
