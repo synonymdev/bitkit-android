@@ -8,6 +8,8 @@ import com.synonym.paykit.WalletEnrollment
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletScopes
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import to.bitkit.data.keychain.Keychain
@@ -88,6 +90,9 @@ interface PaykitEnrollmentSteps<W> {
     suspend fun restoreOwnSigner(identitySecret: ByteArray)
     suspend fun accept(reference: ByteArray, identity: ByteArray, claim: ByteArray)
     suspend fun complete(reference: ByteArray): W
+
+    /** Shuts down a wallet [complete] opened that enrollment can't hand back. */
+    suspend fun close(wallet: W)
 }
 
 class PaykitSdkEnrollmentSteps(
@@ -128,6 +133,8 @@ class PaykitSdkEnrollmentSteps(
         enrollment.acceptApproval(reference, identity, claim)
 
     override suspend fun complete(reference: ByteArray) = host.completeEnrollment(reference)
+
+    override suspend fun close(wallet: NativeWallet) = wallet.shutdown()
 }
 
 /**
@@ -173,7 +180,11 @@ class PaykitEnrollmentFlow<W>(
         }
         steps.accept(reference, approval.identity, approval.claim)
         val wallet = steps.complete(reference)
-        stateStore.save(state.installed(info.appId))
+        // A save that fails or is cancelled leaves nobody holding the wallet, so it is closed to release the store.
+        runCatching { stateStore.save(state.installed(info.appId)) }.onFailure {
+            withContext(NonCancellable) { runSuspendCatching { steps.close(wallet) } }
+            throw it
+        }
         return wallet
     }
 }

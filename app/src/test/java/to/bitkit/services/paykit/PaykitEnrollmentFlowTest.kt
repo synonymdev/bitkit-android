@@ -59,15 +59,30 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertTrue(steps.approvals >= 2)
     }
 
+    @Test
+    fun `a wallet whose enrollment can't be saved is closed, not left open`() = test {
+        stateStore.failInstalled = true
+
+        assertFailsWith<IllegalStateException> { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }
+
+        assertEquals(listOf("wallet"), steps.closed)
+    }
+
     private class MemoryStateStore : PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState? = null
 
         override fun load() = state
 
-        override suspend fun save(state: PaykitEnrollmentState) = run { this.state = state }
+        var failInstalled = false
+
+        override suspend fun save(state: PaykitEnrollmentState) = run {
+            check(!failInstalled || state.appId == null) { "keychain" }
+            this.state = state
+        }
     }
 
     private class FakeSteps : PaykitEnrollmentSteps<String> {
+        val closed = mutableListOf<String>()
         var failAccept = false
         var signerRestoreRequired = false
         var signerRestores = 0
@@ -125,5 +140,7 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             references += reference.toHex()
             return "wallet"
         }
+
+        override suspend fun close(wallet: String) = run { closed += wallet }
     }
 }

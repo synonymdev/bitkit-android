@@ -143,6 +143,29 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a shutdown cancelled while the wallet closes still closes it`() = test {
+        var isClosed = false
+        val closing = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.shutdown()).doSuspendableAnswer {
+            closing.complete(Unit)
+            release.await()
+            isClosed = true
+        }
+        sut.runIfCurrent(wallet, isCurrent = true)
+
+        val shutdown = launch { sut.shutdown() }
+        closing.await()
+        shutdown.cancel()
+        release.complete(Unit)
+        shutdown.join()
+
+        assertTrue(isClosed)
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `a key that cannot be read leaves the wallet closed without failing`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }

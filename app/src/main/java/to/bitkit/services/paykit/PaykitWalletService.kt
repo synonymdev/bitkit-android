@@ -327,17 +327,20 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun shutdownLocked() {
-        val feed = feedJob
-        feedJob = null
-        feed?.cancel()
-        val wallet = nativeWallet
-        nativeWallet = null
-        if (wallet != null) {
-            runSuspendCatching { wallet.shutdown() }
-                .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
+        // A cancelled caller still closes the wallet it cleared, so its store's writer is released.
+        withContext(NonCancellable) {
+            val feed = feedJob
+            feedJob = null
+            feed?.cancel()
+            val wallet = nativeWallet
+            nativeWallet = null
+            if (wallet != null) {
+                runSuspendCatching { wallet.shutdown() }
+                    .onFailure { Logger.warn("Failed to shut down Paykit wallet: '${describe(it)}'", context = TAG) }
+            }
+            // A wipe deletes the store next, so the feed must have stopped using it.
+            feed?.join()
         }
-        // A wipe deletes the store next, so the feed must have stopped using it.
-        feed?.join()
     }
 
     private fun ownSecretKeyHex(): String? = runCatching {
