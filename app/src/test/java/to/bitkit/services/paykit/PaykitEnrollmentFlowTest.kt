@@ -4,11 +4,17 @@ import com.synonym.paykit.EnrollmentInfo
 import com.synonym.paykit.EnrollmentRequest
 import com.synonym.paykit.SelfEnrollmentApproval
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import org.junit.Test
 import to.bitkit.ext.toHex
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -68,15 +74,36 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(listOf("wallet"), steps.closed)
     }
 
+    @Test
+    fun `a wallet whose enrollment save is cancelled is closed, not left open`() = test {
+        stateStore.holdInstalled = CompletableDeferred()
+
+        var thrown: Throwable? = null
+        val enrolling = launch {
+            thrown = runCatching { sut.enroll(IDENTITY_SECRET, ORIGIN) { false } }.exceptionOrNull()
+        }
+        stateStore.savingInstalled.await()
+        enrolling.cancelAndJoin()
+
+        assertIs<CancellationException>(thrown)
+        assertEquals(listOf("wallet"), steps.closed)
+    }
+
     private class MemoryStateStore : PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState? = null
 
         override fun load() = state
 
         var failInstalled = false
+        var holdInstalled: CompletableDeferred<Unit>? = null
+        val savingInstalled = CompletableDeferred<Unit>()
 
         override suspend fun save(state: PaykitEnrollmentState) = run {
             check(!failInstalled || state.appId == null) { "keychain" }
+            if (state.appId != null) {
+                savingInstalled.complete(Unit)
+                holdInstalled?.await()
+            }
             this.state = state
         }
     }
@@ -141,6 +168,9 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
             return "wallet"
         }
 
-        override suspend fun close(wallet: String) = run { closed += wallet }
+        override suspend fun close(wallet: String) {
+            yield()
+            closed += wallet
+        }
     }
 }

@@ -27,7 +27,9 @@ output="app/build/outputs/native-debug-symbols/$variant/native-debug-symbols-$bu
 output_dir=$(dirname "$output")
 dependency_symbols_dir="app/build/intermediates/native-debug-symbol-artifacts"
 shipped_dir="app/build/outputs/bitkit/$variant"
-required_libs="libbitkitcore.so libldk_node.so libpaykit.so libvss_rust_client_ffi.so"
+# The Paykit library is left out while Paykit 0.2.0-rc1 publishes no native-debug-symbols archive; add it back
+# with the first Paykit release that publishes one.
+required_libs="libbitkitcore.so libldk_node.so libvss_rust_client_ffi.so"
 archive_symbol_suffixes=".dbg .sym"
 
 tmp_dirs=""

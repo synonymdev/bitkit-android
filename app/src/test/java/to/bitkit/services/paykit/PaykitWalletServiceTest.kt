@@ -153,6 +153,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
             release.await()
             isClosed = true
         }
+        whenever(wallet.resumePayments()).thenReturn(emptyList())
+        whenever(wallet.receive()).doSuspendableAnswer { awaitCancellation() }
         sut.runIfCurrent(wallet, isCurrent = true)
 
         val shutdown = launch { sut.shutdown() }
