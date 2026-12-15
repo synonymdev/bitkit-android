@@ -267,9 +267,13 @@ class PaykitWalletService @Inject constructor(
             if (!isCurrent() || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) {
                 return@withLock
             }
-            runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
-                .onSuccess { runWallet(it) }
+            val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
                 .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }
+                .getOrNull() ?: return@withLock
+            // A reset that began during the open finds the wallet closed, never running.
+            if (isCurrent()) return@withLock runWallet(wallet)
+            runSuspendCatching { wallet.shutdown() }
+                .onFailure { Logger.warn("Failed to shut down stale Paykit wallet: '${describe(it)}'", context = TAG) }
         }
     }
 
@@ -299,7 +303,7 @@ class PaykitWalletService @Inject constructor(
         isTearingDown = true
         return try {
             generation.incrementAndGet()
-            // Waits for an open already under way, which the moved generation then shuts out.
+            // Waits for an open already under way, which then shuts its wallet down instead of running it.
             mutex.withLock {}
             block()
         } finally {

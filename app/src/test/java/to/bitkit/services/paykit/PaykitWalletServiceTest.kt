@@ -6,7 +6,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import org.junit.Test
@@ -24,6 +26,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -97,6 +100,25 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(store, never()).exists
         verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a reset cancelled while it waits lets the next start sign in`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).thenReturn(Result.failure(AppError("offline")))
+        val waiting = CompletableDeferred<Unit>()
+        val reset = launch {
+            sut.tearingDown {
+                waiting.complete(Unit)
+                awaitCancellation()
+            }
+        }
+        waiting.await()
+        reset.cancelAndJoin()
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(SECRET_KEY), any()) }
     }
 
     @Test
