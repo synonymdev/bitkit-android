@@ -1121,7 +1121,6 @@ class SparkRepo @Inject constructor(
         return info.lastSyncError == null && syncedAt != null && (seconds == null || syncedAt > seconds)
     }
 
-    /** Spark keeps syncing in the background, where Android can block the app's network. */
     private fun logSyncError(message: String, error: SyncError) {
         if (nodeServiceFgState.isNetworkRestricted) {
             Logger.debug("$message in the background: '$error'", context = TAG)

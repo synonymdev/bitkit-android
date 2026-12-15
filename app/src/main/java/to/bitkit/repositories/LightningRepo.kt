@@ -1054,7 +1054,6 @@ class LightningRepo @Inject constructor(
 
     suspend fun sync(): Result<Unit> = runSync().map { }
 
-    /** Whether a sync ran, or was left to the one in progress, which runs once more unless it fails. */
     private enum class SyncRun { Synced, Deferred }
 
     private suspend fun runSync(): Result<SyncRun> = executeWhenNodeRunning("sync") {
