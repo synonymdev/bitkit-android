@@ -3226,6 +3226,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a removal the sign-out closes the wallet under reports the sign-out, not a failure`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        whenever { paykitWalletService.deleteContact(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
+            assertTrue(sut.signOut().isSuccess)
+            throw PaykitWalletClosedError()
+        }
+
+        assertEquals(PubkyContactError.SignInChanged, sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull())
+    }
+
+    @Test
     fun `a delete that outlasts its sign-in leaves the next state alone`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)

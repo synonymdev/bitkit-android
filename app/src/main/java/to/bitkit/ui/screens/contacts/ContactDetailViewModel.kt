@@ -26,6 +26,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -156,6 +157,11 @@ class ContactDetailViewModel @Inject constructor(
                     _effects.emit(ContactDetailEffect.ContactDeleted)
                 }
                 .onFailure {
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped deleting a contact after a sign-out", context = TAG)
+                        _uiState.update { state -> state.copy(isLoading = false) }
+                        return@onFailure
+                    }
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__delete_error),
