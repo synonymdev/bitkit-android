@@ -1870,7 +1870,11 @@ class PubkyRepo @Inject constructor(
         withContext(ioDispatcher) {
             val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
-            paykitWalletService.deleteContact(prefixedKey)
+            // A sign-out closes the wallet under the removal, which then fails as closed: that is the sign-out's.
+            runSuspendCatching { paykitWalletService.deleteContact(prefixedKey) }.onFailure {
+                requireCurrent(signIn)
+                throw it
+            }
             requireCurrent(signIn)
             forgetContactProfile(prefixedKey)
             removeContactProfileOverride(prefixedKey, signIn)

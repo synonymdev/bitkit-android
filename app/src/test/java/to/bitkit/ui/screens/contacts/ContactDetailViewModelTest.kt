@@ -22,6 +22,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
@@ -78,6 +79,26 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(pubkyRepo, times(1)).removeContact(TEST_PUBLIC_KEY)
+    }
+
+    @Test
+    fun `a deletion a sign-out stops ends quietly`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.deleteContact()
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        assertFalse(sut.uiState.value.isLoading)
+        assertTrue(toasts.isEmpty())
+        collectJob.cancel()
     }
 
     @Test
