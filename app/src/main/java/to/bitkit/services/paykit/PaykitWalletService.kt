@@ -252,8 +252,9 @@ class PaykitWalletService @Inject constructor(
 
     @VisibleForTesting
     internal suspend fun start(dispatchOrigin: String) {
-        if (nativeWallet != null || isTearingDown) return
+        // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
+        if (nativeWallet != null || isTearingDown) return
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
         val isCurrent = { !isTearingDown && generation.get() == startedAt }
@@ -295,9 +296,11 @@ class PaykitWalletService @Inject constructor(
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
     suspend fun <T> tearingDown(block: suspend () -> T): T {
-        generation.incrementAndGet()
-        mutex.withLock { isTearingDown = true }
+        isTearingDown = true
         return try {
+            generation.incrementAndGet()
+            // Waits for an open already under way, which the moved generation then shuts out.
+            mutex.withLock {}
             block()
         } finally {
             isTearingDown = false
