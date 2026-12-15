@@ -73,6 +73,14 @@ class PaykitWalletRequests internal constructor(
     companion object {
         private const val TAG = "PaykitWalletRequests"
         private const val SUBSCRIBED = "subscribed"
+        private const val WAITING_FOR_LIST = "waiting_for_list"
+
+        /** Refusals a period is paid past to the payee's public endpoints, as the contact pay sheet offers them. */
+        private val PUBLIC_ENDPOINT_FALLBACKS = setOf(
+            WAITING_FOR_LIST,
+            "waiting_for_list_clock_behind",
+            "no_destination",
+        )
         const val METHOD_JOURNAL_FILE = "method-journal.json"
         const val SENT_REQUESTS_FILE = "sent-requests.json"
         const val OUTCOMES_FILE = "outcomes.json"
@@ -183,15 +191,24 @@ class PaykitWalletRequests internal constructor(
                 if (failureCode(it) != SUBSCRIBED) throw it
             }
         }
-        val options = PaymentOptions(
-            endpoint = null,
-            listApp = null,
-            publicEndpointsConfirmed = false,
-            unconfirmedIdentityConfirmed = false,
-            confirmedRefusals = confirmed,
-        )
+        suspend fun pay(publicEndpoints: Boolean): PaymentResult {
+            val options = PaymentOptions(
+                endpoint = null,
+                listApp = null,
+                publicEndpointsConfirmed = publicEndpoints,
+                unconfirmedIdentityConfirmed = false,
+                confirmedRefusals = confirmed,
+            )
+            return plans.during(plan) { wallet.payPeriod(request.id, period, options) }
+        }
         val paid = runSuspendCatching {
-            val result = plans.during(plan) { wallet.payPeriod(request.id, period, options) }
+            var result = pay(false)
+            // Bitkit's subscriptions name no destination and Bitkit sends no Private Payment List, so a period waiting
+            // for one would wait for good: the Pay the user tapped for this payee pays its public endpoints instead.
+            val decision = result.decision
+            if (decision is PaymentDecision.Error && failureCode(decision.error) in PUBLIC_ENDPOINT_FALLBACKS) {
+                result = pay(true)
+            }
             decide(result, wallet)
         }
         // The acceptance stands when the payment fails, so screens show it.

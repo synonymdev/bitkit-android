@@ -47,6 +47,8 @@ import org.junit.rules.TemporaryFolder
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
@@ -565,6 +567,28 @@ class PaykitWalletRequestsTest {
         val result = sut.payPeriod(recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false), plan)
 
         assertEquals(PaykitPayResult.Outcome(outcome), result)
+    }
+
+    @Test
+    fun `a period waiting for a payment list is paid to the payee's public endpoints`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payments()).thenReturn(emptyList())
+        listOf("waiting_for_list", "waiting_for_list_clock_behind", "no_destination").forEach { code ->
+            clearInvocations(wallet)
+            val waiting = WalletException.RetryLater(failure(code))
+            whenever(wallet.payPeriod(any(), any(), any())).thenReturn(
+                PaymentResult(PaymentDecision.Error(waiting), emptyList()),
+                PaymentResult(PaymentDecision.Outcome(outcome), emptyList()),
+            )
+
+            val result = sut.payPeriod(recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = true), plan)
+
+            val options = argumentCaptor<PaymentOptions>()
+            verify(wallet, times(2)).payPeriod(any(), any(), options.capture())
+            assertEquals(listOf(false, true), options.allValues.map { it.publicEndpointsConfirmed }, code)
+            assertEquals(PaykitPayResult.Outcome(outcome), result, code)
+        }
     }
 
     @Test
