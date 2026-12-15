@@ -53,10 +53,6 @@ class AddContactViewModel @Inject constructor(
         fetchProfile(publicKey)
     }
 
-    fun onPublicKeyChange(value: String) {
-        _uiState.update { it.copy(publicKeyInput = value, error = null) }
-    }
-
     fun fetchProfile(publicKey: String) {
         profileJob?.cancel()
         profileJob = viewModelScope.launch {

@@ -70,7 +70,7 @@ class EditContactViewModel @Inject constructor(
                 )
             }
 
-            val cachedContact = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+            val cachedContact = pubkyRepo.contacts.value.matchingContact()
             if (cachedContact != null) {
                 applyResolvedContact(cachedContact)
                 return@launch
@@ -78,7 +78,7 @@ class EditContactViewModel @Inject constructor(
 
             pubkyRepo.loadContacts()
 
-            val refreshedContact = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+            val refreshedContact = pubkyRepo.contacts.value.matchingContact()
             if (refreshedContact != null) {
                 applyResolvedContact(refreshedContact)
                 return@launch
@@ -97,7 +97,7 @@ class EditContactViewModel @Inject constructor(
     private fun observeContactUpdates() {
         viewModelScope.launch {
             pubkyRepo.contacts
-                .map { contacts -> contacts.find { it.publicKey == publicKey } }
+                .map { contacts -> contacts.matchingContact() }
                 .filterNotNull()
                 .distinctUntilChanged()
                 .collectLatest { if (!_uiState.value.isLoading && !hasEdits) applyContact(it) }
@@ -106,7 +106,7 @@ class EditContactViewModel @Inject constructor(
 
     private suspend fun applyResolvedContact(contact: PubkyProfile) {
         pubkyRepo.resolvePendingContactProfile(publicKey)
-        applyContact(pubkyRepo.contacts.value.find { it.publicKey == publicKey } ?: contact)
+        applyContact(pubkyRepo.contacts.value.matchingContact() ?: contact)
     }
 
     private fun applyContact(contact: PubkyProfile) {
@@ -266,6 +266,10 @@ class EditContactViewModel @Inject constructor(
                 }
         }
     }
+
+    // Saved contacts carry the canonical key; a link or screen may pass another form of it.
+    private fun List<PubkyProfile>.matchingContact(): PubkyProfile? =
+        firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
 }
 
 @Immutable

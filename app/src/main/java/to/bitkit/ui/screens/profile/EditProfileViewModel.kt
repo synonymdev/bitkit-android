@@ -39,6 +39,7 @@ import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
@@ -315,6 +316,9 @@ class EditProfileViewModel @Inject constructor(
                     title = context.getString(_uiState.value.removal.successToast),
                 )
                 _effects.emit(EditProfileEffect.DeleteSuccess)
+            } else if (result.exceptionOrNull() == PubkyContactError.SignInChanged) {
+                // A sign-out or reset overtook the deletion; the profile it began on is gone from this app already.
+                Logger.info("Dropped a profile deletion after the Pubky sign-in ended", context = TAG)
             } else {
                 val error = requireNotNull(result.exceptionOrNull()) { "Profile delete failed without an error" }
                 Logger.error("Failed to delete profile", error, context = TAG)

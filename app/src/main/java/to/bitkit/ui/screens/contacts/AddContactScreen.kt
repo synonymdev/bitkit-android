@@ -55,6 +55,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.collections.immutable.ImmutableList
 import to.bitkit.R
 import to.bitkit.ext.getClipboardText
+import to.bitkit.models.PubkyContactLink
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.PubkyPublicKeyFormat
@@ -116,7 +117,9 @@ fun AddContactSheet(
             isSubmitEnabled = validationResult is AddContactValidationResult.Valid,
             onPublicKeyChange = { publicKeyInput = PubkyPublicKeyFormat.bounded(it) },
             onPaste = {
-                context.getClipboardText()?.trim()?.let { publicKeyInput = PubkyPublicKeyFormat.bounded(it) }
+                context.getClipboardText()?.trim()?.let {
+                    publicKeyInput = PubkyPublicKeyFormat.bounded(PubkyContactLink.publicKeyOrInput(it))
+                }
             },
             onScanQr = onScanQr,
             onSubmit = {

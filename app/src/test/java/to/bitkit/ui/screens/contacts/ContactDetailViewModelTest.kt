@@ -35,6 +35,7 @@ import kotlin.test.assertTrue
 class ContactDetailViewModelTest : BaseUnitTest() {
     companion object {
         private const val TEST_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val CANONICAL_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
     }
 
     private val context: Context = mock()
@@ -284,6 +285,37 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.showAddTagSheet)
         assertEquals(listOf("Friend", "Bitcoin"), sut.uiState.value.tags)
         verify(pubkyRepo, times(2)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
+    fun `a lookup that returns after the saved contact arrived keeps the saved contact and its tags`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val lookup = CompletableDeferred<Result<PubkyProfile>>()
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer { lookup.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        val saved = createContact(tags = listOf("vip")).copy(name = "Alice")
+        contacts.value = listOf(saved)
+        advanceUntilIdle()
+        lookup.complete(Result.success(PubkyProfile.placeholder(TEST_PUBLIC_KEY).copy(name = "Remote")))
+        advanceUntilIdle()
+
+        assertEquals(saved, sut.uiState.value.profile)
+        assertEquals(listOf("vip"), sut.uiState.value.tags)
+        assertFalse(sut.uiState.value.isLoading)
+    }
+
+    @Test
+    fun `a saved contact is found under another form of its key`() = test {
+        val saved = PubkyProfile.placeholder(CANONICAL_PUBLIC_KEY).copy(name = "Alice")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(saved)))
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(saved, sut.uiState.value.profile)
+        verify(pubkyRepo, never()).fetchContactProfile(any())
     }
 
     private fun createSut() = ContactDetailViewModel(

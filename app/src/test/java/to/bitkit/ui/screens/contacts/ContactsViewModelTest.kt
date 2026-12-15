@@ -96,6 +96,18 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `refresh starts nothing while the takeover question waits for the user`() = test {
+        signerTakeoverNeeded.value = true
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        verify(paykitWalletService, never()).launchStart()
+        verify(pubkyRepo).loadContacts()
+    }
+
+    @Test
     fun `a pubky ring identity shows contacts as unavailable and starts nothing`() = test {
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
         signerTakeoverNeeded.value = true
