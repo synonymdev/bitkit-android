@@ -23,6 +23,7 @@ import kotlinx.collections.immutable.persistentSetOf
 import to.bitkit.R
 import to.bitkit.ext.scopedId
 import to.bitkit.ext.timestamp
+import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.TertiaryButton
 import to.bitkit.ui.components.VerticalSpacer
@@ -49,6 +50,10 @@ fun ActivityListSimple(
             .sortedByDescending { it.timestamp }.take(maxItems)
     }
 
+    val contacts by activityListViewModel?.contacts?.collectAsStateWithLifecycle() ?: remember {
+        mutableStateOf(persistentListOf())
+    }
+
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier.fillMaxWidth()
@@ -59,7 +64,9 @@ fun ActivityListSimple(
                     item = entry.item,
                     onClick = onActivityItemClick,
                     testTag = "ActivityShort-$index",
+                    title = contactActivityTitle(entry.item, contacts),
                     isHardware = entry.item.scopedId() in hardwareIds,
+                    contact = contactForActivity(entry.item, contacts),
                 )
                 is WalletActivity.Usdt -> UsdtActivityRow(
                     entry.item,

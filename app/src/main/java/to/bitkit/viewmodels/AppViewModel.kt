@@ -1780,7 +1780,11 @@ class AppViewModel @Inject constructor(
 
         if (PubkyAuthRequest.isProtocolUrl(valueWithoutSpaces)) return
 
-        if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) return
+        if (PubkyPublicKeyFormat.normalized(valueWithoutSpaces) != null) {
+            // A Pubky key opens its contact, which comes with Paykit payments.
+            if (PaykitFeatureFlags.arePaymentsAvailable) _sendUiState.update { it.copy(isAddressInputValid = true) }
+            return
+        }
 
         // Start debounced validation
         addressValidationJob = viewModelScope.launch {
@@ -2236,7 +2240,7 @@ class AppViewModel @Inject constructor(
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
-                true
+                awaitContactDataForDeeplink(isContactLink)
             } ?: false
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
@@ -2274,6 +2278,11 @@ class AppViewModel @Inject constructor(
             isOnline.first { it == ConnectivityState.CONNECTED }
             Logger.debug("Retrying Pubky session restore for a sign-in link", context = TAG)
         }
+    }
+
+    private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean): Boolean {
+        if (!isContactLink || pubkyRepo.publicKey.value == null || !PaykitFeatureFlags.arePaymentsAvailable) return true
+        return pubkyRepo.refreshContacts()
     }
 
     private suspend fun isPaykitUiEnabledFromSettings() =
@@ -3114,6 +3123,20 @@ class AppViewModel @Inject constructor(
                 )
             }
             return@withContext
+        }
+
+        if (routePubkyKeys && isPaykitUiEnabledFromSettings()) {
+            val route = resolvePastedPubkyRoute(
+                input = input,
+                ownPublicKey = pubkyRepo.publicKey.value,
+                contacts = pubkyRepo.contacts.value,
+                isPaykitEnabled = PaykitFeatureFlags.arePaymentsAvailable,
+            )
+            if (route != null) {
+                if (currentSheet.value is Sheet.Send) hideSheet()
+                mainScreenEffect(MainScreenEffect.Navigate(route))
+                return@withContext
+            }
         }
 
         val scan = runSuspendCatching {
@@ -5934,6 +5957,12 @@ class AppViewModel @Inject constructor(
         sheet is Sheet.Pin ||
         sheet is Sheet.PubkyAuth
 
+    fun discardPendingPubkyImport() {
+        viewModelScope.launch {
+            pubkyRepo.discardPendingImport()
+        }
+    }
+
     private fun processDeeplink(
         uri: Uri,
         value: String = uri.toString(),
@@ -6645,3 +6674,24 @@ data class QuickPayRequest(
     val lockGeneration: Long,
 )
 // endregion
+
+internal fun resolvePastedPubkyRoute(
+    input: String,
+    ownPublicKey: String?,
+    contacts: List<PubkyProfile>,
+    isPaykitEnabled: Boolean = true,
+): Routes? {
+    if (!isPaykitEnabled) return null
+
+    val normalizedKey = PubkyPublicKeyFormat.canonicalized(input) ?: return null
+
+    if (PubkyPublicKeyFormat.matches(normalizedKey, ownPublicKey)) {
+        return Routes.Profile
+    }
+
+    if (contacts.any { PubkyPublicKeyFormat.matches(it.publicKey, normalizedKey) }) {
+        return Routes.ContactDetail(normalizedKey)
+    }
+
+    return Routes.AddContact(normalizedKey)
+}

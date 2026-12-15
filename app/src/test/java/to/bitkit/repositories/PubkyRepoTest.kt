@@ -23,22 +23,26 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import org.junit.Before
@@ -86,11 +90,11 @@ import to.bitkit.models.PubkySessionBackupKind
 import to.bitkit.models.PubkySessionBackupV1
 import to.bitkit.services.PubkyRingAuthTimeoutError
 import to.bitkit.services.PubkyService
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.utils.AppError
-import java.io.IOException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -99,9 +103,11 @@ import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Clock
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 import com.synonym.bitkitcore.PubkyProfile as SdkPubkyProfile
 import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
 
@@ -112,6 +118,13 @@ class PubkyRepoTest : BaseUnitTest() {
         private const val VALID_CONTACT_KEY_A = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val VALID_CONTACT_KEY_B = "pubky1rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
         private const val VALID_SELF_KEY = "pubky5rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+        private const val NON_CANONICAL_CONTACT_KEY_A = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+
+        /** Saved contacts whose background lookups finish one after another in the batching test. */
+        private const val BATCHED_CONTACTS = 20
+
+        /** Virtual time between two background lookup results in the batching test. */
+        private val BATCHED_LOOKUP_INTERVAL = 50.milliseconds
     }
 
     private lateinit var sut: PubkyRepo
@@ -127,11 +140,16 @@ class PubkyRepoTest : BaseUnitTest() {
     private val settingsFlow = MutableStateFlow(SettingsData())
     private val profileSetupPending = MutableStateFlow(false)
     private var adoptedSource: String? = null
+    private val walletOpen = MutableStateFlow(false)
+    private val clock = object : Clock {
+        override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
+    }
 
     @Before
     fun setUp() = runBlocking {
         adoptedSource = null
         settingsFlow.value = SettingsData()
+        whenever(paykitWalletService.isOpen).thenReturn(walletOpen)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
@@ -183,6 +201,7 @@ class PubkyRepoTest : BaseUnitTest() {
         settingsStore = settingsStore,
         httpClient = httpClient,
         paykitWalletService = paykitWalletService,
+        clock = clock,
     )
 
     private fun stubAdoptedRingSource() {
@@ -243,7 +262,7 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `approval never signs a grant sign-in that names another pubky`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
         val other = "5jsjx1o6fzu6aeeo697r3i5rx15zq41kikcye8wtwdqm4nb4tryo"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
+        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1).wireValue
         val authUrl = "pubkyauth://signin_grant?caps=/pub/paykit/:rw&x-bitkit-claim=$claim&spk=$other"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
@@ -263,7 +282,7 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `approval never signs a grant sign-in with a repeated or malformed expected signer`() = test {
         val signer = "8um71us3fyw6h8wbcxb5ar3rwusy1a6u49956ikzojg3gcwd1dty"
-        val claim = PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1).wireValue
+        val claim = PubkyAuthClaim(Item.PAYKIT_ACCESS_V1).wireValue
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(signer)
 
@@ -646,201 +665,6 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a restore whose service can't start clears the old identity and fails without signing in`() = test {
-        whenever(pubkyService.initialize()).thenAnswer { throw TestAppError("Startup failed") }
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
-        val repo = createSut()
-        repo.awaitInitialization()
-        val version = repo.backupStateVersion.value
-
-        val result = repo.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed))
-
-        assertTrue(result.isFailure)
-        assertTrue(repo.backupStateVersion.value > version)
-        verifyBlocking(pubkyService, never()) { signIn(any()) }
-        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-        assertNull(repo.publicKey.value)
-    }
-
-    @Test
-    fun `an external session restore succeeds although the service can't start`() = test {
-        whenever(pubkyService.initialize()).thenAnswer { throw TestAppError("Startup failed") }
-        val repo = createSut()
-        repo.awaitInitialization()
-
-        val result = repo.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.ExternalSession))
-
-        assertTrue(result.isSuccess)
-        assertNull(repo.publicKey.value)
-    }
-
-    @Test
-    fun `a teardown clears the public key before the sign-out finishes`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val revoking = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.signOut()).doSuspendableAnswer {
-            revoking.complete(Unit)
-            release.await()
-        }
-
-        val signOut = async { sut.signOut() }
-        revoking.await()
-
-        assertNull(sut.publicKey.value)
-        assertNull(sut.signIn.value)
-        release.complete(Unit)
-        assertTrue(signOut.await().isSuccess)
-    }
-
-    @Test
-    fun `a load started during a Ring adoption waits for the adoption's own load`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        val loading = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
-            loading.complete(Unit)
-            release.await()
-            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Adopted"))
-        }
-        val adoption = async { sut.adoptRingIdentity(identity) }
-        loading.await()
-
-        val load = async { sut.loadProfile() }
-        runCurrent()
-
-        assertFalse(load.isCompleted)
-        verifyBlocking(pubkyService, times(1)) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
-        release.complete(Unit)
-        assertTrue(adoption.await().isSuccess)
-        load.await()
-        assertEquals("Adopted", sut.profile.value?.name)
-    }
-
-    @Test
-    fun `a local seed restore that fails after its sign-in rolls it back and ends signed out`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
-        whenever(pubkyService.signIn("derived_secret")).thenReturn(Unit)
-        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenAnswer { throw TestAppError("Bad key") }
-        whenever(pubkyService.clearSessionAccess()).thenAnswer { throw TestAppError("Keychain busy") }
-
-        val result = sut.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed))
-
-        assertTrue(result.isFailure)
-        // Once by the restore's teardown, once by the rollback.
-        verifyBlocking(pubkyService, times(2)) { clearSessionAccess() }
-        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
-        assertNull(sut.publicKey.value)
-        assertNull(sut.signIn.value)
-    }
-
-    @Test
-    fun `a teardown's backup state notice sees the keys and signed-in state already cleared`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val deleted = mutableSetOf<String>()
-        whenever(keychain.delete(any())).thenAnswer {
-            deleted += it.getArgument<String>(0)
-            Unit
-        }
-        val seen = mutableListOf<Boolean>()
-        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
-            sut.backupStateVersion.drop(1).collect {
-                seen += Keychain.Key.PUBKY_SECRET_KEY.name in deleted && sut.profile.value == null &&
-                    sut.publicKey.value == null
-            }
-        }
-
-        assertTrue(sut.signOut().isSuccess)
-
-        assertTrue(seen.isNotEmpty())
-        assertTrue(seen.all { it })
-    }
-
-    @Test
-    fun `a load started while a Ring adoption caches its handed-off profile waits for it`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        var armed = false
-        val caching = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyStore.update(any())).doSuspendableAnswer {
-            if (armed) {
-                armed = false
-                caching.complete(Unit)
-                release.await()
-            }
-            Unit
-        }
-        val handoff = PubkyProfile.forDisplay(identity, name = "Ring Profile", imageUrl = null)
-        val adoption = async {
-            sut.adoptRingIdentity(identity) {
-                armed = true
-                handoff
-            }
-        }
-        caching.await()
-
-        val load = async { sut.loadProfile() }
-        runCurrent()
-
-        assertFalse(load.isCompleted)
-        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(VALID_SELF_KEY) }
-        release.complete(Unit)
-        assertTrue(adoption.await().isSuccess)
-        load.await()
-    }
-
-    @Test
-    fun `a local seed restore cancelled during its teardown signs nothing in`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
-        val clearing = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.clearSessionAccess()).doSuspendableAnswer {
-            clearing.complete(Unit)
-            release.await()
-        }
-        val backup = PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)
-        val restore = async { sut.restoreSessionBackupState(backup) }
-        clearing.await()
-
-        restore.cancel()
-        release.complete(Unit)
-        restore.join()
-
-        verifyBlocking(pubkyService, never()) { signIn("derived_secret") }
-        assertNull(sut.publicKey.value)
-    }
-
-    @Test
-    fun `a local seed restore cancelled during its sign-in still completes it`() = test {
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
-        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        val signingIn = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.signIn("derived_secret")).doSuspendableAnswer {
-            signingIn.complete(Unit)
-            release.await()
-        }
-        val backup = PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)
-        val restore = async { sut.restoreSessionBackupState(backup) }
-        signingIn.await()
-
-        restore.cancel()
-        release.complete(Unit)
-        restore.join()
-
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(pubkyService, times(1)) { clearSessionAccess() }
-    }
-
-    @Test
     fun `restoreSessionBackupState stops the Paykit wallet before it switches identity`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
 
@@ -1178,7 +1002,7 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `hasSecretKey reports no key for a stale local secret and leaves it stored`() = test {
+    fun `hasSecretKey should mark backup state changed when stale local secret is removed`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val staleSecret = "stale_secret"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(staleSecret)
@@ -1188,8 +1012,8 @@ class PubkyRepoTest : BaseUnitTest() {
         val result = sut.hasSecretKey()
 
         assertFalse(result)
-        assertEquals(backupVersion, sut.backupStateVersion.value)
-        verifyBlocking(keychain, never()) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        assertEquals(backupVersion + 1, sut.backupStateVersion.value)
+        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
     }
 
     @Test
@@ -1209,65 +1033,6 @@ class PubkyRepoTest : BaseUnitTest() {
         order.verify(paykitWalletService).shutdown()
         order.verify(pubkyService).signOut()
         order.verify(paykitWalletService).forgetIdentity()
-    }
-
-    @Test
-    fun `a sign-out the user asks for removes the paykit v0_1 endpoints before it revokes the session`() =
-        test {
-            authenticateForTesting(publicKey = VALID_SELF_KEY)
-            clearInvocations(pubkyService)
-
-            sut.signOut()
-
-            val order = inOrder(pubkyService)
-            order.verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-            order.verifyBlocking(pubkyService) { signOut() }
-        }
-
-    @Test
-    fun `a sign-out whose paykit v0_1 removal fails still signs out and the next launch retries it`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-        whenever { pubkyStore.reset() }.thenAnswer {
-            stored.value = PubkyStoreData(legacyPaykitEndpointsRemoved = stored.value.legacyPaykitEndpointsRemoved)
-            Unit
-        }
-        var offline = true
-        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
-            if (offline) throw TestAppError("offline")
-        }
-        sut = createSut()
-        advanceUntilIdle()
-
-        assertTrue(sut.signOut().isSuccess)
-
-        assertNull(sut.publicKey.value)
-        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
-        offline = false
-        sut = createSut()
-        advanceUntilIdle()
-        // Startup, the sign-out, then the next startup.
-        verifyBlocking(pubkyService, times(3)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
-    }
-
-    @Test
-    fun `signOut retries a Paykit enrollment drop that failed and still signs out when it fails again`() = test {
-        authenticateForTesting()
-        whenever(paykitWalletService.forgetIdentity()).thenAnswer { throw TestAppError("keychain") }
-
-        val result = sut.signOut()
-
-        assertTrue(result.isSuccess)
-        verifyBlocking(paykitWalletService, times(2)) { forgetIdentity() }
-        verifyBlocking(keychain, atLeastOnce()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        assertNull(sut.signIn.value)
     }
 
     @Test
@@ -1850,196 +1615,6 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a restored identity removes its paykit v0_1 endpoints once and remembers it`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-        sut = createSut()
-
-        sut.initialize()
-        sut.restoreSessionIfNeeded()
-
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
-    }
-
-    @Test
-    fun `removing paykit v0_1 endpoints with no identity signed in reports that nothing ran`() = test {
-        sut.awaitInitialization()
-
-        assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
-        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-    }
-
-    @Test
-    fun `a paykit v0_1 removal that outlives its sign-in is not remembered`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-        val removing = CompletableDeferred<Unit>()
-        val finishRemoval = CompletableDeferred<Unit>()
-        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer {
-            if (!removing.isCompleted) {
-                removing.complete(Unit)
-                finishRemoval.await()
-            }
-        }
-        sut = createSut()
-
-        val restore = async { sut.initialize() }
-        removing.await()
-        sut.signOut()
-        finishRemoval.complete(Unit)
-        restore.await()
-
-        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
-    }
-
-    @Test
-    fun `a paykit v0_1 removal whose sign-in ends while it is recorded is not remembered`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        var armed = false
-        val recording = CompletableDeferred<Unit>()
-        val finishRecording = CompletableDeferred<Unit>()
-        whenever { pubkyStore.update(any()) }.doSuspendableAnswer {
-            if (armed) {
-                armed = false
-                recording.complete(Unit)
-                finishRecording.await()
-            }
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
-        whenever(pubkyService.importSession("saved_session")).thenReturn(VALID_SELF_KEY)
-        whenever { pubkyService.removeLegacyPaymentEndpoints(VALID_SELF_KEY) }.doSuspendableAnswer { armed = true }
-        sut = createSut()
-
-        val restore = async { sut.initialize() }
-        recording.await()
-        sut.signOut()
-        finishRecording.complete(Unit)
-        restore.await()
-
-        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
-    }
-
-    @Test
-    fun `createIdentity succeeds when recording its paykit v0_1 removal fails and leaves it owed`() = test {
-        val stored = failLegacyRemovalRecording()
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
-        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
-        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
-
-        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
-
-        assertTrue(result.isSuccess)
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
-    }
-
-    @Test
-    fun `adoptRingIdentity succeeds when recording its paykit v0_1 removal fails and leaves it owed`() = test {
-        val stored = failLegacyRemovalRecording()
-        val ringPubky = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-
-        val result = sut.adoptRingIdentity(ringPubky)
-
-        assertTrue(result.isSuccess)
-        assertTrue(sut.isAuthenticated.value)
-        verifyBlocking(pubkyService) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertTrue(stored.value.legacyPaykitEndpointsRemoved.isEmpty())
-    }
-
-    private suspend fun failLegacyRemovalRecording(): MutableStateFlow<PubkyStoreData> {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            val updated = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            if (updated.legacyPaykitEndpointsRemoved != stored.value.legacyPaykitEndpointsRemoved) {
-                throw IOException("Store write failed")
-            }
-            stored.value = updated
-            Unit
-        }
-        return stored
-    }
-
-    @Test
-    fun `removing paykit v0_1 endpoints restores a deferred session first`() = test {
-        val restore = stubSavedSessionRestore()
-        sut.initialize()
-        assertNull(sut.publicKey.value)
-        restore.answer = { VALID_SELF_KEY }
-
-        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
-        advanceUntilIdle()
-
-        // A wipe calls this, so the restore starts no profile load and no second removal.
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(any()) }
-    }
-
-    @Test
-    fun `removing paykit v0_1 endpoints during a Ring adoption leaves them`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        val loading = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
-            loading.complete(Unit)
-            release.await()
-            throw TestAppError("Profile load failed")
-        }
-        val adoption = async { sut.adoptRingIdentity(identity) }
-        loading.await()
-
-        // The adopted identity shows, but its adoption may still roll back.
-        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        assertEquals(false, sut.removeLegacyPaymentEndpoints().getOrThrow())
-        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-        release.complete(Unit)
-        adoption.await()
-
-        // The adoption survives its failed profile load, so the removal runs once it ends.
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-    }
-
-    @Test
-    fun `a Ring adoption whose rollback throws still ends the adoption`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        var cacheFails = false
-        whenever(imageLoader.memoryCache).thenAnswer {
-            if (cacheFails) throw TestAppError("Memory cache failed")
-            null
-        }
-
-        val adoption = sut.adoptRingIdentity(identity) {
-            cacheFails = true
-            throw TestAppError("Profile handoff failed")
-        }
-        cacheFails = false
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-
-        assertTrue(adoption.isFailure)
-        assertEquals(true, sut.removeLegacyPaymentEndpoints().getOrThrow())
-    }
-
-    @Test
     fun `saved profile load waits for initial restoration without a duplicate public read`() = test {
         sut.awaitInitialization()
         val restore = stubSavedSessionRestore()
@@ -2399,7 +1974,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out started during a refresh waits for it and ends signed out`() = test {
+    fun `a sign-out during a session refresh leaves the app signed out`() = test {
         val secretKey = "local_secret"
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
@@ -2413,83 +1988,14 @@ class PubkyRepoTest : BaseUnitTest() {
         val refresh = async { sut.refreshSessionIfPossible() }
         signingIn.await()
 
-        val signOut = async { sut.signOut() }
-        runCurrent()
-        verifyBlocking(pubkyService, never()) { signOut() }
+        assertTrue(sut.signOut().isSuccess)
         release.complete(Unit)
 
-        assertEquals(true, refresh.await().getOrNull())
-        assertTrue(signOut.await().isSuccess)
+        assertTrue(refresh.await().isFailure)
         assertNull(sut.publicKey.value)
         assertNull(sut.signIn.value)
-        verifyBlocking(pubkyService) { signOut() }
-    }
-
-    @Test
-    fun `a refresh started during a sign-out waits for it and the app ends signed out`() = test {
-        var secretKey: String? = "local_secret"
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { secretKey }
-        whenever(keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer { secretKey = null }
-        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        val revoking = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.signOut()).doSuspendableAnswer {
-            revoking.complete(Unit)
-            release.await()
-        }
-        val signOut = async { sut.signOut() }
-        revoking.await()
-
-        val refresh = async { sut.refreshSessionIfPossible() }
-        runCurrent()
-        verifyBlocking(pubkyService, never()) { signIn("local_secret") }
-        release.complete(Unit)
-
-        assertTrue(signOut.await().isSuccess)
-        assertEquals(false, refresh.await().getOrNull())
-        assertNull(sut.publicKey.value)
-        assertNull(sut.signIn.value)
-        verifyBlocking(pubkyService, never()) { signIn("local_secret") }
-    }
-
-    @Test
-    fun `a Ring adoption whose profile load its session refuses fails without a refresh`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        whenever(pubkyService.fetchBitkitProfileCopy(VALID_SELF_KEY)).thenReturn(createProfileCopy(name = "Copy"))
-        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
-        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
-            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
-
-        assertTrue(sut.adoptRingIdentity(identity).isFailure)
-
-        verifyBlocking(pubkyService, times(1)) { signIn("ring_secret") }
-        assertNull(adoptedSource)
-        assertNull(sut.signIn.value)
-        assertNull(sut.publicKey.value)
-    }
-
-    @Test
-    fun `a restore cancelled during its teardown still leaves the app signed out`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val clearing = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.clearSessionAccess()).doSuspendableAnswer {
-            clearing.complete(Unit)
-            release.await()
-        }
-        val restore = async { sut.restoreSessionBackupState(null) }
-        clearing.await()
-
-        restore.cancel()
-        release.complete(Unit)
-        restore.join()
-
-        assertNull(sut.signIn.value)
-        assertNull(sut.publicKey.value)
-        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        verifyBlocking(keychain) { delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        // The session the refresh wrote back after the sign-out is revoked too.
+        verifyBlocking(pubkyService, times(2)) { signOut() }
     }
 
     @Test
@@ -2559,8 +2065,6 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isFailure)
         verifyBlocking(pubkyService) { signOut() }
-        // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
-        verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
         verifyBlocking(paykitWalletService) { forgetIdentity() }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
@@ -2740,6 +2244,1724 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService, never()) { uploadPubkyAppAvatar(any(), any(), any()) }
     }
 
+    // region Contacts
+
+    @Test
+    fun `import saves prepared profiles without network lookups and ignores duplicates`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        clearInvocations(pubkyService)
+        val profiles = listOf(
+            PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice"),
+            PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Bob"),
+        )
+
+        val result = sut.importContacts(profiles + profiles)
+
+        assertTrue(result.isSuccess)
+        assertEquals(profiles, sut.contacts.value)
+        assertTrue(sut.importContacts(profiles).isSuccess)
+        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+        verify(paykitWalletService, times(1)).keepContacts(any())
+        verify(pubkyService, never()).fetchPubkyProfileWithRevision(any())
+    }
+
+    @Test
+    fun `failed batch keeps existing contacts and retries all selected missing contacts`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Bob")
+        val carol = PubkyProfile.placeholder("pubky8${VALID_CONTACT_KEY_A.removePrefix("pubky").drop(1)}")
+            .copy(name = "Carol")
+        assertTrue(sut.importContacts(listOf(alice)).isSuccess)
+        val missing = listOf(bob.publicKey, carol.publicKey)
+        whenever(paykitWalletService.keepContacts(missing))
+            .thenAnswer { throw TestAppError("Storage unavailable") }
+            .thenReturn(Unit)
+
+        assertTrue(sut.importContacts(listOf(alice, bob, carol)).isFailure)
+        assertEquals(listOf(alice), sut.contacts.value)
+        assertTrue(sut.importContacts(listOf(alice, bob, carol)).isSuccess)
+        assertEquals(listOf(alice, bob, carol), sut.contacts.value)
+        verify(paykitWalletService).keepContacts(listOf(alice.publicKey))
+        verify(paykitWalletService, times(2)).keepContacts(missing)
+    }
+
+    @Test
+    fun `prepareImport excludes own key and imports remaining follows`() = test {
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        val ownProfile = checkNotNull(sut.profile.value)
+        val ownKeys = listOf(
+            VALID_CONTACT_KEY_A,
+            VALID_CONTACT_KEY_A.removePrefix("pubky"),
+            NON_CANONICAL_CONTACT_KEY_A,
+            NON_CANONICAL_CONTACT_KEY_A.removePrefix("pubky"),
+        )
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Alice")
+        whenever(pubkyService.getContacts(VALID_CONTACT_KEY_A)).thenReturn(ownKeys + VALID_CONTACT_KEY_B)
+        stubProfileRead(VALID_CONTACT_KEY_B, "Alice")
+
+        assertTrue(sut.prepareImport().isSuccess)
+        assertEquals(ownProfile, sut.pendingImportProfile.value)
+        assertEquals(listOf(alice), sut.pendingImportContacts.value)
+        assertTrue(sut.importContacts(sut.pendingImportContacts.value).isSuccess)
+        assertEquals(listOf(alice), sut.contacts.value)
+        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_B))
+
+        whenever(pubkyService.getContacts(VALID_CONTACT_KEY_A)).thenReturn(ownKeys)
+
+        assertTrue(sut.prepareImport().isSuccess)
+        assertEquals(ownProfile, sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `prepareImport leaves out the pubky app moderation accounts`() = test {
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        val moderationKeys = listOf(
+            "pubkyeuarj183st16psbzusb44usk8i1k5foubnw7zt3n3j8h9zxg6hro",
+            "nto4u7kkagk5hfjk4wgueemzy61nssic811hid1ty9u81uatmqzy",
+        )
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Alice")
+        whenever(pubkyService.getContacts(VALID_CONTACT_KEY_A)).thenReturn(moderationKeys + VALID_CONTACT_KEY_B)
+        stubProfileRead(VALID_CONTACT_KEY_B, "Alice")
+
+        assertTrue(sut.prepareImport().isSuccess)
+        assertEquals(listOf(alice), sut.pendingImportContacts.value)
+
+        whenever(pubkyService.getContacts(VALID_CONTACT_KEY_A)).thenReturn(moderationKeys)
+
+        assertTrue(sut.prepareImport().isSuccess)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `clearPendingImport should only clear pending import state`() = test {
+        authenticateForTesting()
+        val existingContact = PubkyProfile(
+            publicKey = VALID_CONTACT_KEY_B,
+            name = "Existing Contact",
+            bio = "",
+            imageUrl = null,
+            links = emptyList(),
+            tags = emptyList(),
+            status = null,
+        )
+        val pendingContactKey = "pubkypending-contact"
+        val publicKey = checkNotNull(sut.publicKey.value)
+
+        sut.addContact(existingContact.publicKey, existingProfile = existingContact)
+        whenever(pubkyService.getContacts(publicKey)).thenReturn(listOf(pendingContactKey))
+        stubProfileRead(pendingContactKey, "Pending Contact")
+
+        val prepareResult = sut.prepareImport()
+
+        assertTrue(prepareResult.isSuccess)
+        assertNotNull(sut.pendingImportProfile.value)
+        assertEquals(1, sut.pendingImportContacts.value.size)
+
+        sut.clearPendingImport()
+
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+        assertEquals(listOf(existingContact), sut.contacts.value)
+    }
+
+    @Test
+    fun `prepareImport reuses the loaded profile of the active identity`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Alice")
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(emptyList())
+        clearInvocations(pubkyService)
+
+        val result = sut.prepareImport()
+
+        assertTrue(result.isSuccess)
+        assertEquals("Alice", sut.pendingImportProfile.value?.name)
+        assertEquals(sut.profile.value, sut.pendingImportProfile.value)
+        verify(pubkyService, never()).fetchPubkyProfileWithRevision(any())
+    }
+
+    @Test
+    fun `prepareImport looks up the follows and the own profile when it is not loaded`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("test_secret")
+        whenever(pubkyService.importSession("test_secret")).thenReturn(VALID_SELF_KEY)
+        stubContacts()
+        sut.initialize()
+        assertNull(sut.profile.value)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        stubProfileRead(VALID_SELF_KEY, "Me")
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+
+        assertTrue(sut.prepareImport().isSuccess)
+
+        assertEquals("Me", sut.pendingImportProfile.value?.name)
+        assertEquals(listOf("Alice"), sut.pendingImportContacts.value.map { it.name })
+    }
+
+    @Test
+    fun `prepareImport discards its results when the identity changes meanwhile`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val followsStarted = CompletableDeferred<Unit>()
+        val finishFollows = CompletableDeferred<Unit>()
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).doSuspendableAnswer {
+            followsStarted.complete(Unit)
+            finishFollows.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+        stubProfileRead(VALID_CONTACT_KEY_A, "Bob")
+        val preparation = async { sut.prepareImport() }
+        followsStarted.await()
+
+        sut.wipeLocalState()
+        finishFollows.complete(Unit)
+
+        assertTrue(preparation.await().isFailure)
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `import and contact reads resolve once without retrying a missing profile or an error`() = test {
+        listOf<Pair<String, suspend (String) -> Unit>>(
+            "fetchDisplayProfile" to { case ->
+                val missing = sut.fetchDisplayProfile(VALID_CONTACT_KEY_A.removePrefix("pubky"))
+                val failed = sut.fetchDisplayProfile(VALID_CONTACT_KEY_B)
+                assertTrue(missing.isSuccess, case)
+                assertNull(missing.getOrNull(), case)
+                assertTrue(failed.isFailure, case)
+            },
+            "prepareImport" to { case ->
+                authenticateForTesting(publicKey = VALID_SELF_KEY)
+                whenever(pubkyService.getContacts(VALID_SELF_KEY))
+                    .thenReturn(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B))
+                assertTrue(sut.prepareImport().isSuccess, case)
+                assertEquals(
+                    setOf(PubkyProfile.placeholder(VALID_CONTACT_KEY_A), PubkyProfile.placeholder(VALID_CONTACT_KEY_B)),
+                    sut.pendingImportContacts.value.toSet(),
+                    case,
+                )
+            },
+            "loadContacts" to { case ->
+                authenticateForTesting()
+                stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+                sut.loadContacts()
+                val keys = sut.contacts.value.map { it.publicKey }.toSet()
+                assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), keys, case)
+            },
+        ).forEachCase({ it.first }) { (case, readAndAssert) ->
+            resetForCase()
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)).thenReturn(null)
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B))
+                .thenAnswer { throw TestAppError("Unreachable") }
+
+            readAndAssert(case)
+
+            listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
+                verify(pubkyService, times(1).description(case)).fetchPubkyProfileWithRevision(it)
+            }
+        }
+    }
+
+    @Test
+    fun `importContacts keeps saving after its caller is cancelled`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val saveStarted = CompletableDeferred<Unit>()
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A))).doSuspendableAnswer {
+            saveStarted.complete(Unit)
+            finishSave.await()
+        }
+        assertFalse(sut.isImportingContacts.value)
+        val caller = launch { sut.importContacts(listOf(alice)) }
+        saveStarted.await()
+        assertTrue(sut.isImportingContacts.value)
+
+        caller.cancelAndJoin()
+        finishSave.complete(Unit)
+
+        assertEquals(listOf(alice), sut.contacts.value)
+        assertFalse(sut.isImportingContacts.value)
+    }
+
+    @Test
+    fun `importContacts discards a completed batch after the same identity signs in again`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val bob = PubkyProfile.placeholder(VALID_CONTACT_KEY_B).copy(name = "Bob")
+        val saveStarted = CompletableDeferred<Unit>()
+        val finishSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)))
+            .doSuspendableAnswer {
+                saveStarted.complete(Unit)
+                finishSave.await()
+            }
+        val import = async { sut.importContacts(listOf(alice, bob)) }
+        saveStarted.await()
+
+        sut.wipeLocalState()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        finishSave.complete(Unit)
+
+        assertTrue(import.await().isFailure)
+        assertTrue(sut.contacts.value.isEmpty())
+        assertFalse(sut.isImportingContacts.value)
+        assertNull(sut.contactImportFailure.value)
+        assertEquals(0L, sut.contactImportVersion.value)
+    }
+
+    @Test
+    fun `importContacts clears the pending import only once it succeeds`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A)))
+            .thenAnswer { throw TestAppError("Storage unavailable") }
+            .thenReturn(Unit)
+        assertTrue(sut.prepareImport().isSuccess)
+        assertEquals(1, sut.pendingImportContacts.value.size)
+
+        assertTrue(sut.importContacts(sut.pendingImportContacts.value).isFailure)
+        assertNotNull(sut.pendingImportProfile.value)
+        assertEquals(1, sut.pendingImportContacts.value.size)
+        assertEquals(0L, sut.contactImportVersion.value)
+
+        assertTrue(sut.importContacts(sut.pendingImportContacts.value).isSuccess)
+
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        assertEquals(1L, sut.contactImportVersion.value)
+    }
+
+    @Test
+    fun `leaving during a failing import keeps the pending import and reports the failure`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        val saveStarted = CompletableDeferred<Unit>()
+        val failSave = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A))).doSuspendableAnswer {
+            saveStarted.complete(Unit)
+            failSave.await()
+            throw TestAppError("Storage unavailable")
+        }
+        assertTrue(sut.prepareImport().isSuccess)
+        val pending = sut.pendingImportContacts.value
+        val screen = launch { sut.importContacts(pending) }
+        saveStarted.await()
+
+        sut.discardPendingImport()
+        screen.cancelAndJoin()
+        assertEquals(pending, sut.pendingImportContacts.value)
+        failSave.complete(Unit)
+
+        assertFalse(sut.isImportingContacts.value)
+        assertEquals("Storage unavailable", sut.contactImportFailure.value?.message)
+        assertEquals(0L, sut.contactImportVersion.value)
+        assertNotNull(sut.pendingImportProfile.value)
+        assertEquals(pending, sut.pendingImportContacts.value)
+        assertTrue(sut.contacts.value.isEmpty())
+
+        sut.clearContactImportFailure()
+        sut.discardPendingImport()
+        assertNull(sut.contactImportFailure.value)
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
+    fun `loadContacts should populate contacts on success`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice", bio = "Hello")
+
+        sut.loadContacts()
+
+        val contacts = sut.contacts.value.map { Triple(it.publicKey, it.name, it.bio) }
+        assertEquals(listOf(Triple(VALID_CONTACT_KEY_A, "Alice", "Hello")), contacts)
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `contacts load once the Paykit wallet opens`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        assertTrue(sut.contacts.value.isEmpty())
+
+        walletOpen.value = true
+        runCurrent()
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+    }
+
+    @Test
+    fun `a closed Paykit wallet completes the contact load with no contacts`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val version = sut.contactsLoadVersion.value
+        val completionVersion = sut.contactsLoadCompletionVersion.value
+        whenever(paykitWalletService.contacts()).thenAnswer { throw PaykitWalletClosedError() }
+
+        sut.loadContacts()
+
+        assertTrue(sut.contacts.value.isEmpty())
+        assertEquals(version, sut.contactsLoadVersion.value)
+        assertEquals(completionVersion + 1, sut.contactsLoadCompletionVersion.value)
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `loadContacts publishes saved contacts before their profile lookups finish`() = test {
+        authenticateForTesting()
+        stubContactOverrides(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { lookup.await() })
+        val loadVersion = sut.contactsLoadVersion.value
+        val completionVersion = sut.contactsLoadCompletionVersion.value
+
+        sut.loadContacts()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A), "Bob"), sut.contacts.value.map { it.name })
+        assertFalse(sut.isLoadingContacts.value)
+        assertEquals(loadVersion + 1, sut.contactsLoadVersion.value)
+        assertEquals(completionVersion + 1, sut.contactsLoadCompletionVersion.value)
+
+        lookup.complete(createPubkyProfile(name = "Alice"))
+
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+        assertEquals(listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey })
+        assertEquals(loadVersion + 1, sut.contactsLoadVersion.value)
+        assertEquals(completionVersion + 1, sut.contactsLoadCompletionVersion.value)
+        verify(pubkyService, never()).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)
+    }
+
+    @Test
+    fun `loadContacts shows a session profile without a lookup until it is stale, then while it refreshes`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { createPubkyProfile(name = "Alice") }, { lookup.await() })
+        assertTrue(sut.prepareImport().isSuccess)
+        stubContacts(VALID_CONTACT_KEY_A)
+        advanceTimeBy(PubkyRepo.CONTACT_PROFILE_FRESHNESS - 1.milliseconds)
+
+        sut.loadContacts()
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+        advanceTimeBy(1.milliseconds)
+
+        sut.loadContacts()
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        lookup.complete(createPubkyProfile(name = "Alice Renamed"))
+        assertEquals(listOf("Alice Renamed"), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `loadContacts looks up only contacts without a profile resolved within the freshness window`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B))
+            .thenAnswer { throw TestAppError("offline") }
+        sut.loadContacts()
+        advanceTimeBy(PubkyRepo.CONTACT_PROFILE_FRESHNESS - 1.milliseconds)
+
+        sut.loadContacts()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_B), "Alice"), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_B)
+    }
+
+    @Test
+    fun `sign out forgets which contact profiles are fresh`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        stubProfileReads(VALID_CONTACT_KEY_A, { createPubkyProfile(name = "Alice") }, { awaitCancellation() })
+        sut.loadContacts()
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `sign out drops session contact profiles and stops their refresh`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { createPubkyProfile(name = "Alice") },
+            { lookup.await() },
+            { awaitCancellation() },
+        )
+        assertTrue(sut.prepareImport().isSuccess)
+        stubContacts(VALID_CONTACT_KEY_A)
+        advanceTimeBy(PubkyRepo.CONTACT_PROFILE_FRESHNESS)
+        sut.loadContacts()
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+
+        sut.wipeLocalState()
+        lookup.complete(createPubkyProfile(name = "Alice"))
+        assertTrue(sut.contacts.value.isEmpty())
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `a contact profile refresh leaves an edited or removed contact alone`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val lookups = listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).associateWith { CompletableDeferred<Unit>() }
+        lookups.forEach { (key, gate) ->
+            stubProfileReads(key, {
+                gate.await()
+                createPubkyProfile(name = "Resolved")
+            })
+        }
+        sut.loadContacts()
+
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(
+            sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Edited", "", null, emptyList(), emptyList()).isSuccess,
+        )
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+        lookups.values.forEach { it.complete(Unit) }
+
+        assertEquals(listOf("Edited"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `loadContacts should return early when no public key`() = test {
+        sut.loadContacts()
+
+        verify(paykitWalletService, never()).contacts()
+    }
+
+    @Test
+    fun `loadContacts should allow retry when failure completion is observed`() = test {
+        authenticateForTesting()
+        val completionVersion = sut.contactsLoadCompletionVersion.value
+        clearInvocations(paykitWalletService)
+        whenever(paykitWalletService.contacts())
+            .thenAnswer { throw TestAppError("Offline") }
+            .thenReturn(emptyList())
+        val retry = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            sut.contactsLoadCompletionVersion.first { it > completionVersion }
+            sut.loadContacts()
+        }
+
+        sut.loadContacts()
+        retry.join()
+
+        verifyBlocking(paykitWalletService, times(2)) { contacts() }
+        assertEquals(completionVersion + 2, sut.contactsLoadCompletionVersion.value)
+    }
+
+    @Test
+    fun `loadContacts should use placeholder when profile fetch fails`() = test {
+        authenticateForTesting()
+        val contactKey = "pubkycontact2"
+        stubContacts(contactKey)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(contactKey))
+            .thenAnswer { throw TestAppError("Network error") }
+
+        sut.loadContacts()
+
+        assertEquals(listOf(PubkyProfile.placeholder(contactKey)), sut.contacts.value)
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `loadContacts should treat an empty allow list as no contacts`() = test {
+        authenticateForTesting()
+        stubContacts()
+
+        sut.loadContacts()
+
+        assertTrue(sut.contacts.value.isEmpty())
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `failed contact load preserves warm display without advancing successful load`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val contacts = sut.contacts.value
+        val version = sut.contactsLoadVersion.value
+        val completionVersion = sut.contactsLoadCompletionVersion.value
+        whenever(paykitWalletService.contacts()).thenAnswer { throw TestAppError("Unavailable") }
+
+        sut.loadContacts()
+
+        assertEquals(contacts, sut.contacts.value)
+        assertEquals(version, sut.contactsLoadVersion.value)
+        assertEquals(completionVersion + 1, sut.contactsLoadCompletionVersion.value)
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `deletion during initial load preserves other saved contacts`() = test {
+        authenticateForTesting()
+        val snapshotReady = CompletableDeferred<Unit>()
+        val resumeLoad = CompletableDeferred<Unit>()
+        var firstRead = true
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            if (!firstRead) return@doSuspendableAnswer listOf(VALID_CONTACT_KEY_A)
+            firstRead = false
+            snapshotReady.complete(Unit)
+            resumeLoad.await()
+            listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        }
+        val load = launch { sut.loadContacts() }
+        snapshotReady.await()
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_B).isSuccess)
+        resumeLoad.complete(Unit)
+        load.join()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `a contact load from an ended sign-in is hidden after the same identity returns`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val release = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            release.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+        val load = async { sut.loadContacts() }
+        runCurrent()
+        assertTrue(sut.signOut().isSuccess)
+        assertTrue(sut.contacts.value.isEmpty())
+        doReturn(emptyList<String>()).whenever(paykitWalletService).contacts()
+        val signIn = async { sut.initialize() }
+        runCurrent()
+        release.complete(Unit)
+        load.await()
+        signIn.await()
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `refreshContacts coalesces overlapping reads and refreshes warm contacts`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val released = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            released.await()
+            listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        }
+        clearInvocations(paykitWalletService)
+
+        val foreground = async { sut.refreshContacts() }
+        val checkout = async { sut.refreshContacts() }
+        runCurrent()
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        verifyBlocking(paykitWalletService) { contacts() }
+
+        released.complete(Unit)
+        assertTrue(foreground.await())
+        assertTrue(checkout.await())
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+        assertTrue(sut.refreshContacts())
+        verifyBlocking(paykitWalletService, times(2)) { contacts() }
+    }
+
+    @Test
+    fun `cancelling one contact refresh does not cancel another waiter`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val released = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            released.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+        clearInvocations(paykitWalletService)
+        val foreground = async { sut.refreshContacts() }
+        val checkout = async { sut.refreshContacts() }
+        runCurrent()
+
+        foreground.cancel()
+        foreground.join()
+        runCurrent()
+        assertFalse(checkout.isCompleted)
+        released.complete(Unit)
+
+        assertTrue(checkout.await())
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        verifyBlocking(paykitWalletService) { contacts() }
+    }
+
+    @Test
+    fun `Shop import reads again after an older foreground refresh`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val released = CompletableDeferred<Unit>()
+        val committed = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            if (++reads == 1) {
+                released.await()
+                listOf(VALID_CONTACT_KEY_A)
+            } else {
+                listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+            }
+        }
+        val seller = VALID_CONTACT_KEY_B.removePrefix("pubky")
+        val root = "pubky://${VALID_SELF_KEY.removePrefix("pubky")}${ShopContactImporter.MARKER_PATH}"
+        whenever(pubkyService.listPublicDirectoryPage(root, null, 10u)).thenReturn(listOf("$root$seller.json"))
+        whenever(pubkyService.fetchFile("$root$seller.json", ShopContactImporter.MARKER_MAX_BYTES))
+            .thenReturn("{\"seller\":\"$seller\",\"completedAt\":1}".toByteArray())
+        val shopUri = "pubky://$seller${ShopContactImporter.SHOP_PATH}"
+        whenever(pubkyService.fetchFile(shopUri, ShopContactImporter.SHOP_MAX_BYTES))
+            .thenReturn("{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"$seller\"}".toByteArray())
+        whenever(paykitWalletService.importContacts(listOf(VALID_CONTACT_KEY_B))).doSuspendableAnswer {
+            committed.complete(Unit)
+            listOf(VALID_CONTACT_KEY_B)
+        }
+        val foreground = async { sut.refreshContacts() }
+        runCurrent()
+        val importing = async { sut.importShopContacts() }
+        committed.await()
+        released.complete(Unit)
+
+        assertTrue(foreground.await())
+        assertTrue(importing.await().isSuccess)
+        assertEquals(2, reads)
+        assertEquals(setOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B), sut.contacts.value.map { it.publicKey }.toSet())
+    }
+
+    @Test
+    fun `refreshContacts does not count an older successful read as its own success`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val released = CompletableDeferred<Unit>()
+        var reads = 0
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            if (++reads == 1) {
+                released.await()
+                listOf(VALID_CONTACT_KEY_A)
+            } else {
+                throw TestAppError("Offline")
+            }
+        }
+        val older = launch { sut.loadContacts() }
+        runCurrent()
+        val refresh = async { sut.refreshContacts() }
+        runCurrent()
+        assertEquals(1, reads)
+        released.complete(Unit)
+        older.join()
+
+        assertFalse(refresh.await())
+        assertEquals(2, reads)
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        doReturn(emptyList<String>()).whenever(paykitWalletService).contacts()
+        assertTrue(sut.refreshContacts())
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `cancelling contact refresh preserves cache and permits another refresh`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val released = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            released.await()
+            emptyList()
+        }
+        val refresh = launch { sut.refreshContacts() }
+        runCurrent()
+        refresh.cancel()
+        refresh.join()
+        runCurrent()
+
+        assertEquals(listOf(VALID_CONTACT_KEY_A), sut.contacts.value.map { it.publicKey })
+        assertFalse(sut.isLoadingContacts.value)
+        released.complete(Unit)
+        assertTrue(sut.refreshContacts())
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `addContact should replace existing contact with normalized key`() = test {
+        authenticateForTesting()
+        val original = PubkyProfile(
+            publicKey = VALID_CONTACT_KEY_B,
+            name = "Alice",
+            bio = "",
+            imageUrl = null,
+            links = emptyList(),
+            tags = listOf("old"),
+            status = null,
+        )
+        val updated = original.copy(name = "Alice Updated", tags = listOf("new"))
+
+        sut.addContact(VALID_CONTACT_KEY_B, existingProfile = original)
+        sut.addContact(VALID_CONTACT_KEY_B, existingProfile = updated)
+
+        val contacts = sut.contacts.value
+        assertEquals(1, contacts.size)
+        assertEquals(VALID_CONTACT_KEY_B, contacts.first().publicKey)
+        assertEquals("Alice Updated", contacts.first().name)
+        assertEquals(listOf("new"), contacts.first().tags)
+    }
+
+    @Test
+    fun `addContact keeps the canonical key on the Paykit wallet`() = test {
+        authenticateForTesting()
+        val profile = PubkyProfile.placeholder(NON_CANONICAL_CONTACT_KEY_A)
+
+        val result = sut.addContact(NON_CANONICAL_CONTACT_KEY_A, existingProfile = profile)
+
+        assertTrue(result.isSuccess)
+        assertEquals(VALID_CONTACT_KEY_A, sut.contacts.value.single().publicKey)
+        verify(paykitWalletService).keepContacts(listOf(VALID_CONTACT_KEY_A))
+    }
+
+    @Test
+    fun `addContact retries a failed contact resolution once`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { throw TestAppError("Network error") },
+            { createPubkyProfile(name = "Alice") },
+        )
+
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `addContact should fail when adding current pubky`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        val result = sut.addContact(VALID_SELF_KEY)
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is PubkyContactError.CannotAddSelf)
+        verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
+    fun `removeContact deletes the contact from the Paykit wallet and drops its override`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(
+            sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend")).isSuccess,
+        )
+
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        verify(paykitWalletService).deleteContact(VALID_CONTACT_KEY_A)
+        assertTrue(sut.contacts.value.isEmpty())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+    }
+
+    @Test
+    fun `fetchContactProfile should return the pubky profile when available`() = test {
+        stubProfileRead(VALID_CONTACT_KEY_A, "Bob", bio = "Bio")
+
+        val result = sut.fetchContactProfile(VALID_CONTACT_KEY_A)
+
+        assertTrue(result.isSuccess)
+        assertEquals("Bob", result.getOrNull()?.name)
+        assertEquals("Bio", result.getOrNull()?.bio)
+        verify(pubkyService, never()).fetchBitkitProfileCopy(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `fetchContactProfile should use the Bitkit profile copy when there is no pubky profile`() = test {
+        whenever(pubkyService.fetchBitkitProfileCopy(VALID_CONTACT_KEY_A))
+            .thenReturn(createProfileCopy("Bob", bio = "Bio"))
+
+        val result = sut.fetchContactProfile(VALID_CONTACT_KEY_A)
+
+        assertTrue(result.isSuccess)
+        assertEquals("Bob" to "Bio", result.getOrNull()?.let { it.name to it.bio })
+    }
+
+    @Test
+    fun `fetchContactProfile should fall back to placeholder when remote profile is missing`() = test {
+        val result = sut.fetchContactProfile(VALID_CONTACT_KEY_A)
+
+        assertTrue(result.isSuccess)
+        assertEquals(PubkyProfile.placeholder(VALID_CONTACT_KEY_A), result.getOrNull())
+    }
+
+    @Test
+    fun `fetchContactProfile should fail for invalid pubky format`() = test {
+        val result = sut.fetchContactProfile("pubkyinvalid-short")
+
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull() is PubkyContactError.InvalidFormat)
+    }
+
+    @Test
+    fun `resolvePendingContactProfile looks up a placeholder contact once`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { awaitCancellation() }, { lookup.await() })
+        sut.loadContacts()
+
+        val callers = List(2) { async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) } }
+        lookup.complete(createPubkyProfile(name = "Alice", bio = "Hello", image = "pubky://a"))
+        callers.awaitAll()
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
+
+        assertEquals(
+            listOf(Triple("Alice", "Hello", "pubky://a")),
+            sut.contacts.value.map { Triple(it.name, it.bio, it.imageUrl) },
+        )
+        verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `resolvePendingContactProfile leaves a contact showing a profile alone`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).thenReturn(listOf(VALID_CONTACT_KEY_A))
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice")
+        assertTrue(sut.prepareImport().isSuccess)
+        stubContactOverrides(VALID_CONTACT_KEY_B to createProfileCopy("Bob"))
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        clearInvocations(pubkyService)
+        sut.loadContacts()
+
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_B)
+
+        assertEquals(listOf("Alice", "Bob"), sut.contacts.value.map { it.name })
+        verify(pubkyService, never()).fetchPubkyProfileWithRevision(any())
+    }
+
+    @Test
+    fun `a failed screen lookup does not wait for the background lookup still in flight`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        var queuedLookup: Job? = null
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            {
+                queuedLookup = currentCoroutineContext().job
+                awaitCancellation()
+            },
+            { throw TestAppError("offline") },
+        )
+        val otherLookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_B, { otherLookup.await() })
+        sut.loadContacts()
+
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        assertTrue(resolve.isCompleted)
+        assertEquals(true, queuedLookup?.isCancelled)
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(
+            sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Saved", "", null, emptyList(), listOf("Friend")).isSuccess,
+        )
+        otherLookup.complete(createPubkyProfile(name = "Bob"))
+        assertEquals(
+            listOf("Bob" to emptyList(), "Saved" to listOf("Friend")),
+            sut.contacts.value.map { it.name to it.tags },
+        )
+    }
+
+    @Test
+    fun `a background lookup taken over by a screen lookup applies no result`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val backgroundLookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { withContext(NonCancellable) { backgroundLookup.await() } },
+            { throw TestAppError("offline") },
+        )
+        sut.loadContacts()
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
+
+        backgroundLookup.complete(createPubkyProfile(name = "Alice", bio = "Hello", image = "pubky://a"))
+
+        assertEquals(listOf(PubkyProfile.forDisplay(VALID_CONTACT_KEY_A, null, imageUrl = null)), sut.contacts.value)
+    }
+
+    @Test
+    fun `resolvePendingContactProfile leaves a contact whose background lookup finished alone`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A))
+            .thenAnswer { throw TestAppError("offline") }
+        sut.loadContacts()
+
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_B)
+
+        assertEquals(
+            listOf(VALID_CONTACT_KEY_B, VALID_CONTACT_KEY_A).map { placeholderName(it) },
+            sut.contacts.value.map { it.name },
+        )
+        listOf(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B).forEach {
+            verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(it)
+        }
+    }
+
+    @Test
+    fun `a screen lookup overtaken by a sign-out applies nothing`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { awaitCancellation() },
+            { withContext(NonCancellable) { lookup.await() } },
+            { awaitCancellation() },
+        )
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        sut.wipeLocalState()
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        lookup.complete(createPubkyProfile(name = "Alice"))
+        resolve.await()
+
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+    }
+
+    @Test
+    fun `removeContact stops the screen lookup of the contact it removes`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val screenCancelled = CompletableDeferred<Unit>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { awaitCancellation() },
+            {
+                try {
+                    awaitCancellation()
+                } finally {
+                    screenCancelled.complete(Unit)
+                }
+            },
+        )
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        sut.removeContact(VALID_CONTACT_KEY_A).getOrThrow()
+
+        assertTrue(screenCancelled.isCompleted, "The removed contact's lookup gives up its read")
+        assertTrue(resolve.isCompleted)
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `a contact whose removal fails keeps its screen lookup`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val heldRead = holdScreenLookup(VALID_CONTACT_KEY_A)
+        whenever(paykitWalletService.deleteContact(VALID_CONTACT_KEY_A))
+            .thenAnswer { throw TestAppError("Remove failed") }
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        assertEquals("Remove failed", sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull()?.message)
+        heldRead.complete(createPubkyProfile(name = "Alice", bio = "Hi"))
+        resolve.await()
+
+        assertEquals(listOf("Alice" to "Hi"), sut.contacts.value.map { it.name to it.bio })
+    }
+
+    @Test
+    fun `a screen lookup of a removed contact never replaces the profile the contact is added back with`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val oldRead = holdScreenLookup(VALID_CONTACT_KEY_A, laterRead = createPubkyProfile(name = "Alice", bio = "New"))
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        sut.removeContact(VALID_CONTACT_KEY_A).getOrThrow()
+        sut.addContact(VALID_CONTACT_KEY_A).getOrThrow()
+        oldRead.complete(createPubkyProfile(name = "Alice", bio = "Old"))
+        resolve.await()
+        assertEquals(listOf("Alice" to "New"), sut.contacts.value.map { it.name to it.bio })
+        sut.loadContacts()
+
+        assertEquals(
+            listOf("Alice" to "New"),
+            sut.contacts.value.map { it.name to it.bio },
+            "A reload shows the profile the contact was added back with",
+        )
+        verify(pubkyService, times(3)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `a screen lookup of a contact a profile deletion removed never replaces the profile it is added back with`() =
+        test {
+            authenticateForTesting()
+            whenever(pubkyService.deleteBitkitProfileCopy(any())).thenAnswer { throw TestAppError("Offline") }
+            val oldRead = holdScreenLookup(
+                VALID_CONTACT_KEY_A,
+                laterRead = createPubkyProfile(name = "Alice", bio = "New"),
+            )
+            stubContacts(VALID_CONTACT_KEY_A)
+            val deletionStarted = CompletableDeferred<Unit>()
+            val finishDeletion = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer {
+                deletionStarted.complete(Unit)
+                finishDeletion.await()
+            }
+            val deletion = async { sut.deleteProfile() }
+            deletionStarted.await()
+            sut.loadContacts()
+            val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+            verify(pubkyService, times(2)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+
+            finishDeletion.complete(Unit)
+            assertTrue(deletion.await().isFailure)
+            assertNotNull(sut.publicKey.value)
+            assertTrue(sut.contacts.value.isEmpty())
+            sut.addContact(VALID_CONTACT_KEY_A).getOrThrow()
+            oldRead.complete(createPubkyProfile(name = "Alice", bio = "Old"))
+            resolve.await()
+            sut.loadContacts()
+
+            assertEquals(listOf("Alice" to "New"), sut.contacts.value.map { it.name to it.bio })
+        }
+
+    @Test
+    fun `a screen lookup that returns after its contact was removed applies nothing`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val heldRead = holdScreenLookup(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        sut.removeContact(VALID_CONTACT_KEY_A).getOrThrow()
+        heldRead.complete(createPubkyProfile(name = "Alice", bio = "Hi"))
+        resolve.await()
+
+        assertTrue(sut.contacts.value.isEmpty())
+        sut.loadContacts()
+        assertEquals(
+            listOf(placeholderName(VALID_CONTACT_KEY_A) to ""),
+            sut.contacts.value.map { it.name to it.bio },
+            "A contact saved again shows no profile the removed contact's lookup left behind",
+        )
+    }
+
+    @Test
+    fun `a screen lookup outlives a refresh that a later contact load replaces`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { awaitCancellation() }, { lookup.await() }, { awaitCancellation() })
+        sut.loadContacts()
+        val resolve = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        val joined = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+
+        assertFalse(resolve.isCompleted)
+        assertFalse(joined.isCompleted)
+        lookup.complete(createPubkyProfile(name = "Alice", bio = "Hi"))
+        listOf(resolve, joined).awaitAll()
+        assertEquals(
+            listOf(placeholderName(VALID_CONTACT_KEY_B) to "", "Alice" to "Hi"),
+            sut.contacts.value.map { it.name to it.bio },
+        )
+        verify(pubkyService, times(3)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `a background refresh updates the contact list in sorted batches and applies the last one when it ends`() =
+        test {
+            authenticateForTesting()
+            val keys = List(BATCHED_CONTACTS) { "pubkybatched-contact-$it" }
+            val names = keys.indices.map { "Friend ${'A' + BATCHED_CONTACTS - it}" }
+            stubContacts(*keys.toTypedArray())
+            keys.forEachIndexed { index, key ->
+                stubProfileReads(key, {
+                    delay(BATCHED_LOOKUP_INTERVAL * index)
+                    createPubkyProfile(name = names[index])
+                })
+            }
+            sut.loadContacts()
+            val updates = mutableListOf<List<String>>()
+            backgroundScope.launch { sut.contacts.collect { list -> updates += list.map { it.name } } }
+            val start = currentTime
+
+            advanceUntilIdle()
+
+            assertEquals(BATCHED_LOOKUP_INTERVAL.inWholeMilliseconds * (BATCHED_CONTACTS - 1), currentTime - start)
+            val refreshUpdates = updates.drop(1)
+            assertTrue(refreshUpdates.size in 1..BATCHED_CONTACTS / 4, "updates: ${refreshUpdates.size}")
+            assertTrue(refreshUpdates.all { it == it.sortedBy { name -> name.lowercase() } })
+            assertEquals(names.sortedBy { it.lowercase() }, sut.contacts.value.map { it.name })
+        }
+
+    @Test
+    fun `a refresh batch overtaken by a sign-out or an identity change is dropped`() = test {
+        listOf("sign-out", "identity change").forEachCase({ it }) { case ->
+            resetForCase()
+            authenticateForTesting()
+            stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+            stubProfileReads(VALID_CONTACT_KEY_A, { createPubkyProfile(name = "Alice") }, { awaitCancellation() })
+            val slowLookup = CompletableDeferred<Unit>()
+            stubProfileReads(VALID_CONTACT_KEY_B, {
+                withContext(NonCancellable) { slowLookup.await() }
+                null
+            })
+            val placeholders = listOf(VALID_CONTACT_KEY_B, VALID_CONTACT_KEY_A).map { placeholderName(it) }
+            sut.loadContacts()
+            assertEquals(placeholders, sut.contacts.value.map { it.name }, case)
+
+            if (case == "sign-out") {
+                sut.wipeLocalState()
+                authenticateForTesting()
+                stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+                sut.loadContacts()
+            } else {
+                val ringPubky = stubRingCredential()
+                whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+                assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess, case)
+            }
+            advanceTimeBy(PubkyRepo.CONTACT_REFRESH_BATCH_WINDOW)
+            runCurrent()
+
+            assertEquals(placeholders, sut.contacts.value.map { it.name }, case)
+            slowLookup.complete(Unit)
+        }
+    }
+
+    @Test
+    fun `resolvePendingContactProfile applies a profile the refresh found but has not applied yet`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        stubProfileRead(VALID_CONTACT_KEY_A, "Alice", bio = "Hello", image = "pubky://a")
+        stubProfileReads(VALID_CONTACT_KEY_B, { awaitCancellation() })
+        sut.loadContacts()
+        assertEquals(
+            listOf(VALID_CONTACT_KEY_B, VALID_CONTACT_KEY_A).map { placeholderName(it) },
+            sut.contacts.value.map { it.name },
+        )
+
+        sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A)
+
+        assertEquals(
+            listOf(Triple(placeholderName(VALID_CONTACT_KEY_B), "", null), Triple("Alice", "Hello", "pubky://a")),
+            sut.contacts.value.map { Triple(it.name, it.bio, it.imageUrl) },
+        )
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `repeated contact loads share one background profile refresh`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val lookup = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(VALID_CONTACT_KEY_A, { lookup.await() })
+
+        sut.loadContacts()
+        sut.loadContacts()
+        lookup.complete(createPubkyProfile(name = "Alice"))
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+        verify(pubkyService, times(1)).fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `deleteProfile stops profile lookups before forgetting contacts`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+        val bulkCancelled = CompletableDeferred<Unit>()
+        val screenCancelled = CompletableDeferred<Unit>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { awaitCancellation() },
+            {
+                try {
+                    awaitCancellation()
+                } finally {
+                    screenCancelled.complete(Unit)
+                }
+            },
+        )
+        stubProfileReads(VALID_CONTACT_KEY_B, {
+            try {
+                awaitCancellation()
+            } finally {
+                bulkCancelled.complete(Unit)
+            }
+        })
+        sut.loadContacts()
+        val screenLookup = async { sut.resolvePendingContactProfile(VALID_CONTACT_KEY_A) }
+        val deletionStarted = CompletableDeferred<Unit>()
+        val finishDeletion = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer {
+            deletionStarted.complete(Unit)
+            finishDeletion.await()
+        }
+        val deletion = async { sut.deleteProfile() }
+        deletionStarted.await()
+        bulkCancelled.await()
+        screenCancelled.await()
+        assertFalse(deletion.isCompleted)
+        finishDeletion.complete(Unit)
+        deletion.await().getOrThrow()
+        screenLookup.await()
+        assertTrue(sut.contacts.value.isEmpty())
+        verify(paykitWalletService).deleteAllContacts()
+        verify(paykitWalletService, never()).deleteContact(any())
+    }
+
+    @Test
+    fun `signOut should clear contacts`() = test {
+        authenticateForTesting()
+        val contactKey = "pubkycontact4"
+        stubContacts(contactKey)
+        stubProfileRead(contactKey, "Charlie")
+
+        sut.loadContacts()
+        assertEquals(1, sut.contacts.value.size)
+
+        sut.signOut()
+
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `signOut should clear pending import`() = test {
+        authenticateForTesting()
+        val publicKey = checkNotNull(sut.publicKey.value)
+        val pendingContactKey = "pubkypending-contact"
+        whenever(pubkyService.getContacts(publicKey)).thenReturn(listOf(pendingContactKey))
+        stubProfileRead(pendingContactKey, "Pending Contact")
+
+        sut.prepareImport()
+        assertNotNull(sut.pendingImportProfile.value)
+        assertEquals(1, sut.pendingImportContacts.value.size)
+
+        sut.signOut()
+
+        assertNull(sut.pendingImportProfile.value)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
+    fun `wipeLocalState should clear pubky state without server sign out`() = test {
+        authenticateForTesting()
+        clearInvocations(pubkyStore)
+        val contact = PubkyProfile.placeholder("pubkycontact4").copy(name = "Charlie")
+        sut.addContact(contact.publicKey, existingProfile = contact)
+
+        sut.wipeLocalState()
+
+        assertNull(sut.publicKey.value)
+        assertNull(sut.profile.value)
+        assertTrue(sut.contacts.value.isEmpty())
+        assertFalse(sut.isAuthenticated.value)
+        verify(pubkyService, never()).signOut()
+        verifyBlocking(pubkyService) { clearSessionAccess() }
+        verifyBlocking(pubkyStore) { reset() }
+    }
+
+    @Test
+    fun `contact profile overrides keep the cached profile owner of the previous identity`() = test {
+        var cached = PubkyStoreData()
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            cached = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(cached)
+            Unit
+        }
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A, profileName = "Previous")
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        sut.adoptRingIdentity(ringPubky)
+
+        sut.restoreContactProfileOverrides(emptyMap())
+
+        assertEquals(VALID_SELF_KEY, cached.ownerPublicKey)
+        assertEquals(VALID_CONTACT_KEY_A, cached.cachedProfileOwner)
+        assertEquals("Previous", cached.cachedName)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder name in local override while keeping tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContactOverrides(
+            VALID_CONTACT_KEY_A to PubkyProfileData(name = "pubky…yw5xy", bio = "", tags = listOf("vip")),
+        )
+        stubContacts(VALID_CONTACT_KEY_A)
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.single()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals(listOf("vip"), contact.tags)
+        assertEquals(VALID_CONTACT_KEY_A, contact.publicKey)
+    }
+
+    @Test
+    fun `loadContacts should keep custom and other-key names in local override with tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContactOverrides(
+            VALID_CONTACT_KEY_A to PubkyProfileData(name = "pubky…1abcd", bio = "", tags = listOf("vip")),
+            VALID_CONTACT_KEY_B to PubkyProfileData(name = "Alice", bio = "", tags = listOf("work")),
+        )
+        stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
+
+        sut.loadContacts()
+
+        assertEquals(
+            listOf("Alice" to listOf("work"), "pubky…1abcd" to listOf("vip")),
+            sut.contacts.value.map { it.name to it.tags },
+        )
+    }
+
+    @Test
+    fun `updateContact should normalize legacy placeholder name before saving while keeping tags`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
+
+        val signIn = checkNotNull(sut.currentSignIn())
+        val result = sut.updateContact(
+            signIn = signIn,
+            publicKey = VALID_CONTACT_KEY_A,
+            name = "pubky…yw5xy",
+            bio = "",
+            imageUrl = null,
+            links = emptyList(),
+            tags = listOf("vip"),
+        )
+
+        assertTrue(result.isSuccess)
+        val savedOverride = store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]
+        assertEquals("3rsd...w5xy", savedOverride?.name)
+        assertEquals(listOf("vip"), savedOverride?.tags)
+        assertEquals(listOf("3rsd...w5xy" to listOf("vip")), sut.contacts.value.map { it.name to it.tags })
+    }
+
+    @Test
+    fun `a contact edit saves an override for its own identity`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        stubProfileReads(VALID_CONTACT_KEY_A, { awaitCancellation() })
+        sut.loadContacts()
+
+        val signIn = checkNotNull(sut.currentSignIn())
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("Friend"), store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]?.tags)
+        assertEquals(VALID_SELF_KEY, store.data.ownerPublicKey)
+        assertEquals(listOf("Alice" to listOf("Friend")), sut.contacts.value.map { it.name to it.tags })
+        verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
+    fun `a contact edit from an ended sign-in saves nothing, also once the same identity signs back in`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(sut.isCurrent(signIn))
+
+        assertTrue(sut.signOut().isSuccess)
+        assertFalse(sut.isCurrent(signIn))
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertFalse(sut.isCurrent(signIn))
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
+    }
+
+    @Test
+    fun `a contact edit saves nothing once its identity is adopted again after another identity`() = test {
+        val store = stubGatedPubkyStore()
+        val identity = stubRingCredential()
+        val anotherIdentity = stubRingCredential(VALID_CONTACT_KEY_B, secret = "another_ring_secret")
+        whenever(pubkyService.signIn(any())).thenReturn(Unit)
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+
+        assertTrue(sut.adoptRingIdentity(anotherIdentity).isSuccess)
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertFalse(sut.isCurrent(signIn))
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+    }
+
+    @Test
+    fun `a contact edit saves nothing once its Ring identity is adopted again while signed in`() = test {
+        val store = stubGatedPubkyStore()
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertFalse(sut.isCurrent(signIn))
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
+    }
+
+    @Test
+    fun `a contact edit started before the session of its identity is refreshed still saves`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.signIn("local_secret")).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val signIn = checkNotNull(sut.currentSignIn())
+
+        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertTrue(result.isSuccess)
+        assertTrue(sut.isCurrent(signIn))
+        assertEquals(listOf("Friend"), store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]?.tags)
+    }
+
+    @Test
+    fun `a sign-in taken while a sign-out resets the store ends once the identity is restored`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        var signInDuringSignOut: PubkySignIn? = null
+        whenever(pubkyStore.reset()).thenAnswer {
+            signInDuringSignOut = sut.currentSignIn()
+            store.data = PubkyStoreData()
+            Unit
+        }
+        assertTrue(sut.signOut().isSuccess)
+        val signIn = checkNotNull(signInDuringSignOut)
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+    }
+
+    @Test
+    fun `createIdentity completes while contacts are still loading`() = test {
+        val contactsLoadStarted = CompletableDeferred<Unit>()
+        val finishContactsLoad = CompletableDeferred<Unit>()
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            contactsLoadStarted.complete(Unit)
+            finishContactsLoad.await()
+            emptyList()
+        }
+
+        val result = async { sut.createIdentity("Test", "", emptyList(), emptyList(), null) }
+        contactsLoadStarted.await()
+
+        try {
+            assertTrue(result.isCompleted)
+            assertTrue(result.await().isSuccess)
+            assertTrue(sut.isAuthenticated.value)
+            assertEquals("Test", sut.profile.value?.name)
+            verifyBlocking(pubkyService, never()) { signOut() }
+        } finally {
+            finishContactsLoad.complete(Unit)
+            result.join()
+            httpClient.close()
+        }
+    }
+
+    @Test
+    fun `wipe completes while identity creation waits for contact loading`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        profileSetupPending.value = true
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        val contactLoadStarted = CompletableDeferred<Unit>()
+        val finishContactLoad = CompletableDeferred<Unit>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            if (!contactLoadStarted.isCompleted) {
+                contactLoadStarted.complete(Unit)
+                finishContactLoad.await()
+            }
+            emptyList()
+        }
+        val activeContactLoad = async { sut.loadContacts() }
+        contactLoadStarted.await()
+
+        val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), null) }
+        assertTrue(creation.await().isSuccess)
+
+        try {
+            sut.wipeLocalState()
+
+            assertNull(sut.publicKey.value)
+        } finally {
+            finishContactLoad.complete(Unit)
+        }
+
+        activeContactLoad.await()
+        assertTrue(creation.await().isSuccess)
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `initialize completes a failed contact load without marking a successful load`() = test {
+        val session = "saved_session"
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(session)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
+        whenever(pubkyService.importSession(session)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        stubProfileRead(VALID_SELF_KEY, "Restored User")
+        whenever(paykitWalletService.contacts()).thenAnswer { throw TestAppError("Offline") }
+
+        sut.initialize()
+
+        assertEquals(1L, sut.contactsLoadCompletionVersion.value)
+        assertEquals(0L, sut.contactsLoadVersion.value)
+        assertTrue(sut.contacts.value.isEmpty())
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `session restoration loads contacts without waiting for the own profile`() = test {
+        listOf("initialize", "restore", "readiness").forEachCase({ it }) { entry ->
+            resetForCase()
+            val restore = stubSavedSessionRestore()
+            restore.answer = { VALID_SELF_KEY }
+            val finishProfile = CompletableDeferred<Unit>()
+            whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+                finishProfile.await()
+                createSnapshot(VALID_SELF_KEY, createPubkyProfile())
+            }
+            var contactsLoaded = false
+            whenever(paykitWalletService.contacts()).thenAnswer {
+                contactsLoaded = true
+                emptyList<String>()
+            }
+
+            val restoration = async {
+                when (entry) {
+                    "initialize" -> sut.initialize()
+                    "restore" -> sut.restoreSessionIfNeeded()
+                    else -> sut.awaitIdentityReady()
+                }
+            }
+            val loadedWhileProfilePending = contactsLoaded
+            finishProfile.complete(Unit)
+            restoration.await()
+
+            assertTrue(loadedWhileProfilePending, entry)
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value, entry)
+        }
+    }
+
+    @Test
+    fun `awaitIdentityReady retries a failed startup restore without waiting for contacts`() = test {
+        val restore = stubSavedSessionRestore()
+        sut.initialize()
+        assertNull(sut.publicKey.value)
+        restore.answer = { VALID_SELF_KEY }
+        stubProfileRead(VALID_SELF_KEY, "Test")
+        val contactsRequested = CompletableDeferred<Unit>()
+        val finishContacts = CompletableDeferred<List<String>>()
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            contactsRequested.complete(Unit)
+            finishContacts.await()
+        }
+
+        assertEquals(PubkyIdentityReadiness.Ready, sut.awaitIdentityReady())
+
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        contactsRequested.await()
+        assertTrue(sut.isLoadingContacts.value)
+        finishContacts.complete(emptyList())
+        assertFalse(sut.isLoadingContacts.value)
+    }
+
+    @Test
+    fun `adopted identity loads after previous identity loads finish`() = test {
+        val oldPublicKey = VALID_SELF_KEY
+        val newPublicKey = VALID_CONTACT_KEY_A
+        authenticateForTesting(publicKey = oldPublicKey)
+        val profileLoadStarted = CompletableDeferred<Unit>()
+        val contactsLoadStarted = CompletableDeferred<Unit>()
+        val finishOldProfileLoad = CompletableDeferred<Unit>()
+        val finishOldContactsLoad = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(oldPublicKey)).doSuspendableAnswer {
+            profileLoadStarted.complete(Unit)
+            finishOldProfileLoad.await()
+            createSnapshot(oldPublicKey, createPubkyProfile(name = "Old Profile"))
+        }
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer {
+            if (sut.publicKey.value == oldPublicKey) {
+                contactsLoadStarted.complete(Unit)
+                finishOldContactsLoad.await()
+                emptyList()
+            } else {
+                listOf(VALID_CONTACT_KEY_B)
+            }
+        }
+        stubProfileRead(VALID_CONTACT_KEY_B, "New Contact")
+        val oldProfileLoad = async { sut.loadProfile() }
+        val oldContactsLoad = async { sut.loadContacts() }
+        profileLoadStarted.await()
+        contactsLoadStarted.await()
+
+        sut.wipeLocalState()
+        val ringPubky = newPublicKey.removePrefix("pubky")
+        whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("new_ring_secret"))
+        whenever(pubkyService.publicKeyFromSecret("new_ring_secret")).thenReturn(ringPubky)
+        whenever(pubkyService.signIn("new_ring_secret")).thenReturn(Unit)
+        stubProfileRead(newPublicKey, "New Profile")
+        val adoption = async { sut.adoptRingIdentity(ringPubky) }
+
+        assertFalse(adoption.isCompleted)
+        finishOldProfileLoad.complete(Unit)
+        finishOldContactsLoad.complete(Unit)
+        oldProfileLoad.await()
+        oldContactsLoad.await()
+        assertTrue(adoption.await().isSuccess)
+
+        assertEquals(newPublicKey, sut.publicKey.value)
+        assertEquals("New Profile", sut.profile.value?.name)
+        assertEquals(listOf("New Contact"), sut.contacts.value.map { it.name })
+    }
+
+    // endregion
+
     private suspend fun authenticateForTesting(
         publicKey: String = "test_pk_12345",
         secret: String = "test_secret",
@@ -2750,9 +3972,52 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever { pubkyService.importSession(secret) }.thenReturn(publicKey)
         whenever { pubkyService.fetchPubkyProfileWithRevision(prefixedPublicKey) }
             .thenReturn(createSnapshot(prefixedPublicKey, createPubkyProfile(name = profileName)))
+        stubContacts()
 
         sut.initialize()
     }
+
+    private fun stubContacts(vararg publicKeys: String) {
+        whenever { paykitWalletService.contacts() }.thenReturn(publicKeys.toList())
+    }
+
+    private fun stubContactOverrides(vararg overrides: Pair<String, PubkyProfileData>) {
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData(contactProfileOverrides = overrides.toMap())))
+    }
+
+    private fun stubProfileRead(publicKey: String, name: String, bio: String = "", image: String? = null) {
+        whenever { pubkyService.fetchPubkyProfileWithRevision(publicKey) }
+            .thenReturn(createSnapshot(publicKey, createPubkyProfile(name = name, bio = bio, image = image)))
+    }
+
+    /** Answers the profile reads of [publicKey] in call order, repeating the last answer. */
+    private fun stubProfileReads(publicKey: String, vararg reads: suspend () -> SdkPubkyProfile?) {
+        var call = 0
+        whenever { pubkyService.fetchPubkyProfileWithRevision(publicKey) }.doSuspendableAnswer {
+            reads[minOf(call++, reads.lastIndex)]()?.let { createSnapshot(publicKey, it) }
+        }
+    }
+
+    /**
+     * Holds the screen lookup of a contact shown as a placeholder: its background lookup never returns, the screen
+     * lookup that takes it over returns what the result completes with, even once cancelled, and later reads return
+     * [laterRead].
+     */
+    private fun holdScreenLookup(
+        publicKey: String,
+        laterRead: SdkPubkyProfile? = null,
+    ): CompletableDeferred<SdkPubkyProfile?> {
+        val heldRead = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(
+            publicKey,
+            { awaitCancellation() },
+            { withContext(NonCancellable) { heldRead.await() } },
+            { laterRead },
+        )
+        return heldRead
+    }
+
+    private fun placeholderName(publicKey: String) = PubkyProfile.placeholder(publicKey).name
 
     private fun gateNextProfileLoadStoreWrite(store: GatedPubkyStore, loadedName: String) {
         whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY) }.doSuspendableAnswer {
@@ -2996,10 +4261,10 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
 
         val selections = listOf(
+            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1),
             PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-            PubkyAuthClaim.USDT_ADDRESS_V1,
-            PubkyAuthClaim.BITCOIN_AND_USDT,
-            requireNotNull(PubkyAuthClaim.fromWireValue("usdt-address-v1.watch-only-account-v1")),
+            PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+            requireNotNull(PubkyAuthClaim.fromWireValue("watch-only-account-v1.paykit-access-v1")),
         )
         for (claimType in selections) {
             val payload = if (claimType.includesWatchOnlyAccount) ByteArray(84).apply { this[0] = 1 } else byteArrayOf()
@@ -3021,25 +4286,6 @@ class PubkyRepoTest : BaseUnitTest() {
                 )
             }
         }
-    }
-
-    @Test
-    fun `approveAuthWithCompanionClaim rejects the removed Paykit access claim alone or combined`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
-
-        val claims = listOf(
-            "paykit-access-v1",
-            "paykit-access-v1.watch-only-account-v1",
-            "watch-only-account-v1.paykit-access-v1",
-            "usdt-address-v1.paykit-access-v1",
-        )
-        for (claim in claims) {
-            val authUrl = "pubkyauth://signin?caps=/pub/paykit/:rw&x-bitkit-claim=$claim"
-            val result = sut.approveAuthWithCompanionClaim(authUrl, "paykit.test", ByteArray(84))
-
-            assertIs<PubkyAuthRequestError.UnsupportedBitkitClaim>(result.exceptionOrNull(), claim)
-        }
-        verifyBlocking(pubkyService, never()) { approveAuthWithCompanionClaim(any(), any(), any(), any(), any()) }
     }
 
     @Test
@@ -3325,64 +4571,6 @@ class PubkyRepoTest : BaseUnitTest() {
 
         verifyBlocking(pubkyService) { signIn(secretKey) }
         verifyBlocking(pubkyService, times(2)) { publishPubkyProfile(any(), anyOrNull(), any()) }
-    }
-
-    @Test
-    fun `a profile write under the initialize lock refreshes its session in place`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        profileSetupPending.value = true
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
-        whenever(pubkyService.signIn("local_secret")).thenReturn(Unit)
-        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
-            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
-            .thenReturn(createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New")))
-
-        assertTrue(sut.createIdentity("New", "", emptyList(), emptyList(), null).isSuccess)
-
-        verifyBlocking(pubkyService) { signIn("local_secret") }
-        verifyBlocking(pubkyService, times(2)) { publishPubkyProfile(any(), anyOrNull(), any()) }
-    }
-
-    @Test
-    fun `a profile write while the initialize lock is busy fails without waiting for it`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
-        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        val signingIn = CompletableDeferred<Unit>()
-        val release = CompletableDeferred<Unit>()
-        whenever(pubkyService.signIn("local_secret")).doSuspendableAnswer {
-            signingIn.complete(Unit)
-            release.await()
-        }
-        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
-            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
-        val refresh = async { sut.refreshSessionIfPossible() }
-        signingIn.await()
-
-        val save = async { saveNewProfile() }
-        runCurrent()
-
-        assertTrue(save.isCompleted)
-        assertTrue(save.await().isFailure)
-        verifyBlocking(pubkyService, times(1)) { signIn("local_secret") }
-        release.complete(Unit)
-        refresh.await()
-    }
-
-    @Test
-    fun `a new identity's profile write its session refuses fails without a refresh`() = test {
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
-        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY)
-        whenever(pubkyService.signIn("local-secret")).thenReturn(Unit)
-        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any()))
-            .thenAnswer { throw PubkyException.Identity("Missing capabilities") }
-
-        assertTrue(sut.createIdentity("Test", "", emptyList(), emptyList(), null).isFailure)
-
-        verifyBlocking(pubkyService, times(1)) { signIn("local-secret") }
-        verifyBlocking(pubkyService, times(1)) { publishPubkyProfile(any(), anyOrNull(), any()) }
-        assertNull(sut.publicKey.value)
     }
 
     @Test
@@ -3955,87 +5143,24 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
     }
 
     @Test
-    fun `a local seed restored from backup removes its paykit v0_1 endpoints and remembers it`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
-        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
-        whenever(pubkyService.signIn("derived_secret")).thenReturn(Unit)
-        whenever(pubkyService.publicKeyFromSecret("derived_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        sut = createSut()
-
-        sut.restoreSessionBackupState(PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed)).getOrThrow()
-        sut.restoreSessionIfNeeded()
-
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
-    }
-
-    @Test
-    fun `an adopted Ring identity removes its paykit v0_1 endpoints and remembers it`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        sut = createSut()
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-
-        sut.adoptRingIdentity(identity).getOrThrow()
-        sut.restoreSessionIfNeeded()
-
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
-    }
-
-    @Test
-    fun `createIdentity with a stored local key removes its paykit v0_1 endpoints and remembers it`() = test {
-        val stored = MutableStateFlow(PubkyStoreData())
-        whenever(pubkyStore.data).thenReturn(stored)
-        whenever { pubkyStore.update(any()) }.thenAnswer {
-            stored.value = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored.value)
-            Unit
-        }
-        sut = createSut()
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
-        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
-
-        sut.createIdentity("Restored", "", emptyList(), emptyList(), null).getOrThrow()
-        sut.restoreSessionIfNeeded()
-
-        verifyBlocking(pubkyService, times(1)) { removeLegacyPaymentEndpoints(VALID_SELF_KEY) }
-        assertEquals(setOf(VALID_SELF_KEY), stored.value.legacyPaykitEndpointsRemoved)
-    }
-
-    @Test
-    fun `an offline local seed sign-in leaves no saved key and notifies the backup state`() = test {
+    fun `restoreSessionBackupState should keep local secret when local seed sign in fails`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
         whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("derived_secret")
         whenever(pubkyService.signIn("derived_secret")).thenThrow(RuntimeException("offline"))
-        val version = sut.backupStateVersion.value
 
         val result = sut.restoreSessionBackupState(
             PubkySessionBackupV1(kind = PubkySessionBackupKind.LocalSeed),
         )
 
         assertTrue(result.isFailure)
-        assertTrue(sut.backupStateVersion.value > version)
-        verifyBlocking(keychain, never()) { upsertString(eq(Keychain.Key.PUBKY_SECRET_KEY.name), any()) }
-        // Once by the restore's teardown, once by the sign-in's rollback.
-        verifyBlocking(pubkyService, times(2)) { clearSessionAccess() }
-        verifyBlocking(keychain, times(2)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        verifyBlocking(keychain) { upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, "derived_secret") }
+        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
         verifyBlocking(keychain, never()) { loadString(Keychain.Key.BIP39_PASSPHRASE.name) }
         assertNull(sut.publicKey.value)
         assertFalse(sut.isAuthenticated.value)

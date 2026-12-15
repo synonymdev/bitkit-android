@@ -1,0 +1,95 @@
+package to.bitkit.ui.screens.contacts
+
+import androidx.compose.runtime.Stable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import to.bitkit.models.PubkyProfile
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
+import javax.inject.Inject
+
+@HiltViewModel
+class ContactsViewModel @Inject constructor(
+    private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
+) : ViewModel() {
+
+    private val _searchText = MutableStateFlow("")
+
+    private val myProfile: StateFlow<PubkyProfile?> = combine(
+        pubkyRepo.profile,
+        pubkyRepo.publicKey,
+        pubkyRepo.displayName,
+        pubkyRepo.displayImageUri,
+    ) { profile, publicKey, displayName, displayImageUri ->
+        profile ?: publicKey?.let { PubkyProfile.forDisplay(it, displayName, displayImageUri) }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val isLoadingFirstContacts = combine(
+        pubkyRepo.isLoadingContacts,
+        pubkyRepo.contactsLoadVersion,
+    ) { isLoading, loadVersion -> isLoading && loadVersion == 0L }
+
+    val uiState: StateFlow<ContactsUiState> = combine(
+        pubkyRepo.contacts,
+        isLoadingFirstContacts,
+        myProfile,
+        _searchText,
+        paykitWalletService.signerTakeoverNeeded,
+    ) { contacts, isLoading, myProfileValue, search, isSignerTakeoverNeeded ->
+        val sortedContacts = contacts.sortedBy { it.name.lowercase() }.toImmutableList()
+        val filtered = if (search.isBlank()) {
+            contacts
+        } else {
+            contacts.filter {
+                it.name.contains(search, ignoreCase = true) ||
+                    it.publicKey.contains(search, ignoreCase = true)
+            }
+        }
+        val sorted = filtered.sortedBy { it.name.lowercase() }.toImmutableList()
+        ContactsUiState(
+            contacts = sorted,
+            allContacts = sortedContacts,
+            myProfile = myProfileValue,
+            isLoading = isLoading,
+            searchText = search,
+            showSignerTakeover = isSignerTakeoverNeeded,
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
+
+    fun onSearchTextChange(text: String) {
+        _searchText.update { text.trim() }
+    }
+
+    fun refresh() {
+        viewModelScope.launch { pubkyRepo.loadContacts() }
+    }
+
+    /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
+    fun answerSignerTakeover(takeOver: Boolean) {
+        viewModelScope.launch { paykitWalletService.answerSignerTakeover(takeOver) }
+    }
+}
+
+@Stable
+data class ContactsUiState(
+    val contacts: ImmutableList<PubkyProfile> = persistentListOf(),
+    val allContacts: ImmutableList<PubkyProfile> = persistentListOf(),
+    val myProfile: PubkyProfile? = null,
+    val isLoading: Boolean = false,
+    val searchText: String = "",
+    val showSignerTakeover: Boolean = false,
+) {
+    val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
+}

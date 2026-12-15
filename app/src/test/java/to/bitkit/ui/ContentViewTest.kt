@@ -88,12 +88,12 @@ class ContentViewTest {
     }
 
     @Test
-    fun `profile fallback awaits identity and removes the screen it left only when still current`() = runTest {
+    fun `contacts intro fallback awaits identity and removes intro only when still current`() = runTest {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
             navigatorProvider.addNavigator(ComposeNavigator())
             graph = createGraph(startDestination = Routes.Home) {
                 composable<Routes.Home> {}
-                composable<Routes.Contacts> {}
+                composable<Routes.ContactsIntro> {}
                 composable<Routes.Profile> {}
                 composable<Routes.ProfileIntro> {}
                 composable<Routes.PubkyChoice> {}
@@ -105,20 +105,20 @@ class ContentViewTest {
             Triple(false, false, Routes.ProfileIntro),
             Triple(false, true, Routes.PubkyChoice),
         )) {
-            navController.navigateTo(Routes.Contacts)
+            navController.navigateTo(Routes.ContactsIntro)
             val identity = MutableStateFlow<Boolean?>(null)
             repeat(2) {
                 launch { navController.navigateToProfile(identity, hasSeenIntro) { popUpTo(Routes.Home) } }
             }
             runCurrent()
-            assertTrue(navController.currentDestination?.hasRoute<Routes.Contacts>() == true)
+            assertTrue(navController.currentDestination?.hasRoute<Routes.ContactsIntro>() == true)
             identity.value = savedIdentity
             runCurrent()
             assertTrue(navController.currentDestination?.hasRoute(expected::class) == true)
             navController.popBackStack()
             assertTrue(navController.currentDestination?.hasRoute<Routes.Home>() == true)
         }
-        navController.navigateTo(Routes.Contacts)
+        navController.navigateTo(Routes.ContactsIntro)
         val identity = MutableStateFlow<Boolean?>(null)
         launch { navController.navigateToProfile(identity, true) { popUpTo(Routes.Home) } }
         runCurrent()

@@ -5,8 +5,6 @@ import org.junit.After
 import org.junit.Before
 import org.junit.Test
 import to.bitkit.utils.AppError
-import java.io.File
-import java.nio.file.Files
 import java.security.Provider
 import java.security.Security
 import kotlin.test.assertFailsWith
@@ -48,9 +46,6 @@ class AppTest {
 
     private class InjectionProbeApp : App() {
         var providerAtInjection: Provider? = null
-
-        // No base context here: onCreate() sets the log path from it before Hilt injects.
-        override fun getFilesDir(): File = Files.createTempDirectory("app-test").toFile()
 
         fun hiltInternalInject() {
             providerAtInjection = Security.getProvider(BC)
