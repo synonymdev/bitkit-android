@@ -40,6 +40,7 @@ import to.bitkit.ext.fromHex
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
+import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.AppError
@@ -60,7 +61,8 @@ class PaykitWalletService @Inject constructor(
     private val keychain: Keychain,
     private val json: Json,
     private val pubkyRepo: Lazy<PubkyRepo>,
-    @IoDispatcher ioDispatcher: CoroutineDispatcher,
+    private val lightningRepo: Lazy<LightningRepo>,
+    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
         private const val TAG = "PaykitWalletService"
@@ -272,7 +274,9 @@ class PaykitWalletService @Inject constructor(
     }
 
     @VisibleForTesting
-    internal suspend fun start(dispatchOrigin: String) {
+    internal suspend fun start(dispatchOrigin: String) = withContext(ioDispatcher) { startLocked(dispatchOrigin) }
+
+    private suspend fun startLocked(dispatchOrigin: String) {
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
         if (nativeWallet != null || isTearingDown) return
@@ -309,6 +313,11 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
+    /** A node start opens the wallet; an identity that becomes active after that (create, restore) opens it here. */
+    fun startIfNodeRunning() {
+        if (lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()) scope.launch { start() }
+    }
+
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {
         nativeWallet = wallet
@@ -325,8 +334,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** The identities this one keeps as contacts on its Dispatch allow list. */
-    suspend fun contacts(): List<String> =
-        openWallet().allowList().peers.filter { it.kept }.mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
+    suspend fun contacts(): List<String> {
+        val list = openWallet().allowList()
+        return list.peers
+            .filter { peer -> peer.kept && list.deny.none { it.contentEquals(peer.pubky) } }
+            .mapNotNull { PubkyPublicKeyFormat.fromBytes(it.pubky) }
+    }
 
     /** Adds contacts as 3.2.0 did: a peer an earlier delete blocked is unblocked, then kept and let connect first. */
     suspend fun keepContacts(publicKeys: List<String>) {
@@ -431,14 +444,21 @@ class PaykitWalletService @Inject constructor(
             ?.takeUnless { keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
     }.onFailure { Logger.warn("Failed to read the Pubky identity key for Paykit", it, context = TAG) }.getOrNull()
 
-    private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
-        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+    /** The marker of an enrollment this app can resume, or null once a stale one and the store it named are gone. */
+    @VisibleForTesting
+    internal suspend fun resumableEnrollment(stateStore: PaykitEnrollmentStateStore): PaykitEnrollmentState? {
         val loaded = stateStore.load()
         // An enrollment for other scopes, even half done, is dropped and Bitkit enrolls anew with its own.
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
         if (loaded != null && state == null) keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
         if (state == null && store.exists) store.delete()
+        return state
+    }
+
+    private suspend fun open(secretKeyHex: String, dispatchOrigin: String): NativeWallet {
+        val stateStore = KeychainPaykitEnrollmentStateStore(keychain, json)
+        val state = resumableEnrollment(stateStore)
 
         val host = WalletHost(
             store,

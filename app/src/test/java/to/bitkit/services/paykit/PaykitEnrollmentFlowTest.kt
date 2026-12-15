@@ -90,6 +90,19 @@ class PaykitEnrollmentFlowTest : BaseUnitTest() {
         assertEquals(listOf("wallet"), steps.closed)
     }
 
+    @Test
+    fun `bitkit asks once for every scope its paykit flows use`() {
+        val scopes = bitkitWalletScopes
+
+        assertTrue(scopes.pay && scopes.request && scopes.allowance && scopes.allowanceExecute)
+        assertTrue(scopes.contacts && scopes.manageContacts && scopes.recovery)
+        assertTrue(scopes.requestLabels.isEmpty() && scopes.extensions.isEmpty())
+        assertEquals(
+            "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery",
+            PaykitEnrollmentState.SCOPES,
+        )
+    }
+
     private class MemoryStateStore : PaykitEnrollmentStateStore {
         var state: PaykitEnrollmentState? = null
 

@@ -480,7 +480,10 @@ class PubkyRepo @Inject constructor(
     suspend fun restoreSessionIfNeeded() = withContext(ioDispatcher) {
         awaitInitialization()
         val restored = restoreSession()
-        if (restored) loadIdentityData()
+        if (restored) {
+            paykitWalletService.startIfNodeRunning()
+            loadIdentityData()
+        }
         restored
     }
 
@@ -494,6 +497,7 @@ class PubkyRepo @Inject constructor(
                 } ?: return@withLock
                 delay(DEFERRED_RESTORE_INTERVAL)
                 if (restoreSession(expectedGeneration = generation)) {
+                    paykitWalletService.startIfNodeRunning()
                     loadIdentityData()
                     return@withLock
                 }
@@ -512,6 +516,7 @@ class PubkyRepo @Inject constructor(
         scope.async {
             val restored = restoreSession()
             if (restored) {
+                paykitWalletService.startIfNodeRunning()
                 scope.launch { loadIdentityData() }
             }
         }.await()
@@ -1052,6 +1057,8 @@ class PubkyRepo @Inject constructor(
         }
 
         val (publicKey, tagError) = result.getOrElse { return Result.failure(it) }
+        // A node start opened no wallet for an identity that did not exist yet.
+        paykitWalletService.startIfNodeRunning()
         val signIn = currentSignIn()?.takeIf { it.publicKey == publicKey }
         if (signIn != null) {
             scope.launch {

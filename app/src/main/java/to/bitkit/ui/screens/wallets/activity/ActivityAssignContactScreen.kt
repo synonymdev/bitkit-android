@@ -67,6 +67,10 @@ class ActivityAssignContactViewModel @Inject constructor(
     private val activityRepo: ActivityRepo,
     private val pubkyRepo: PubkyRepo,
 ) : ViewModel() {
+    private companion object {
+        const val TAG = "ActivityAssignContactViewModel"
+    }
+
     private val _uiState = MutableStateFlow(ActivityAssignContactUiState())
     val uiState = _uiState.asStateFlow()
 
@@ -97,10 +101,15 @@ class ActivityAssignContactViewModel @Inject constructor(
     }
 
     fun assignContact(activityId: String, publicKey: String) {
-        if (_uiState.value.selectedContactKey != null) return
+        // Claimed before launching, so a second tap on another contact finds it taken.
+        var claimed = false
+        _uiState.update {
+            claimed = it.selectedContactKey == null
+            if (claimed) it.copy(selectedContactKey = publicKey) else it
+        }
+        if (!claimed) return
 
         viewModelScope.launch(bgDispatcher) {
-            _uiState.update { it.copy(selectedContactKey = publicKey) }
             activityRepo.setContact(
                 contactPublicKey = publicKey,
                 forPaymentId = activityId,
@@ -117,10 +126,6 @@ class ActivityAssignContactViewModel @Inject constructor(
                 )
             }
         }
-    }
-
-    private companion object {
-        const val TAG = "ActivityAssignContactViewModel"
     }
 }
 

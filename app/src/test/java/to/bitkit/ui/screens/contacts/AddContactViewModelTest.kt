@@ -6,6 +6,7 @@ import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.withContext
 import org.junit.Test
@@ -17,9 +18,11 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -140,19 +143,23 @@ class AddContactViewModelTest : BaseUnitTest() {
     @Test
     fun `failed save keeps the profile and shows an error`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
-        whenever(context.getString(R.string.common__error_body)).thenReturn("error")
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
         whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
             .thenReturn(Result.failure(IllegalStateException("closed")))
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
 
         sut.saveContact()
         advanceUntilIdle()
 
         assertEquals(profile, sut.uiState.value.fetchedProfile)
         assertFalse(sut.uiState.value.isLoading)
-        assertEquals("error", sut.uiState.value.error)
+        assertEquals(Toast.ToastType.ERROR, toasts.single().type)
+        assertEquals("Failed to save contact", toasts.single().title)
+        collectJob.cancel()
     }
 
     private fun createSut(publicKey: String = TEST_PUBLIC_KEY): AddContactViewModel {

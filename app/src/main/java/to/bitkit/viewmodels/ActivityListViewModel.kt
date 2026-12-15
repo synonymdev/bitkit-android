@@ -87,7 +87,9 @@ class ActivityListViewModel @Inject constructor(
     val contacts: StateFlow<ImmutableList<PubkyProfile>> =
         combine(
             pubkyRepo.contacts,
-            settingsStore.isPaykitEnabled.map { PaykitFeatureFlags.isUiEnabled(it) },
+            settingsStore.isPaykitEnabled.map {
+                PaykitFeatureFlags.isUiEnabled(it) && PaykitFeatureFlags.arePaymentsAvailable
+            },
         ) { contacts, isPaykitEnabled ->
             if (isPaykitEnabled) contacts.toImmutableList() else persistentListOf<PubkyProfile>()
         }.stateInScope(persistentListOf())

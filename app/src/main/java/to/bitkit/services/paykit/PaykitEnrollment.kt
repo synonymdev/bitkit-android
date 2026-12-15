@@ -34,7 +34,7 @@ class PaykitEnrollmentState(
 ) {
     companion object {
         /** The scopes [bitkitWalletScopes] asks for; a marker naming others or none is from an older enrollment. */
-        const val SCOPES = "pay,contacts,manageContacts"
+        const val SCOPES = "pay,request,allowance,allowanceExecute,contacts,manageContacts,recovery"
         private const val REFERENCE_BYTES = 16
         private const val AUTH_BYTES = 32
 
@@ -99,8 +99,20 @@ interface PaykitEnrollmentSteps<W> {
     suspend fun close(wallet: W)
 }
 
-/** What Bitkit asks of the wallet: paying, and keeping its contacts on the Dispatch allow list. */
-private val bitkitWalletScopes = WalletScopes(pay = true, contacts = true, manageContacts = true)
+/**
+ * Everything Bitkit's Paykit flows use, asked for once so no later flow re-enrolls: paying and requesting, Allowances
+ * and running them, keeping contacts on the Dispatch allow list, and recovery reports. No labelled selling or extension
+ * scopes.
+ */
+internal val bitkitWalletScopes = WalletScopes(
+    pay = true,
+    request = true,
+    allowance = true,
+    allowanceExecute = true,
+    contacts = true,
+    manageContacts = true,
+    recovery = true,
+)
 
 class PaykitSdkEnrollmentSteps(
     private val enrollment: WalletEnrollment,
