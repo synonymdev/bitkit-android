@@ -19,7 +19,6 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import to.bitkit.R
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
@@ -58,24 +57,11 @@ class PubkyChoiceViewModel @Inject constructor(
         viewModelScope.launch {
             pubkyRepo.adoptRingIdentity(pubky) { rowProfile(pubky) }
                 .onSuccess { hasProfile ->
-                    // Contacts open with Paykit payments: until then a signed-in profile goes to its own screen.
-                    val importsContacts = hasProfile && PaykitFeatureFlags.arePaymentsAvailable
-                    if (importsContacts) {
-                        pubkyRepo.prepareImport().onFailure {
-                            Logger.error("Failed to prepare contact import", it, context = TAG)
-                            ToastEventBus.send(
-                                type = Toast.ToastType.ERROR,
-                                title = context.getString(R.string.common__error),
-                                description = it.message,
-                            )
-                        }
-                    }
                     _uiState.update { it.copy(adoptingPubky = null) }
-                    val effect = when {
-                        !hasProfile -> PubkyChoiceEffect.NavigateToCreateProfile
-                        !importsContacts -> PubkyChoiceEffect.NavigateToProfile
-                        pubkyRepo.pendingImportContacts.value.isEmpty() -> PubkyChoiceEffect.NavigateToPayContacts
-                        else -> PubkyChoiceEffect.NavigateToContactImportOverview
+                    val effect = if (hasProfile) {
+                        PubkyChoiceEffect.NavigateToProfile
+                    } else {
+                        PubkyChoiceEffect.NavigateToCreateProfile
                     }
                     _effects.emit(effect)
                 }
@@ -150,6 +136,4 @@ data class RingIdentity(
 sealed interface PubkyChoiceEffect {
     data object NavigateToCreateProfile : PubkyChoiceEffect
     data object NavigateToProfile : PubkyChoiceEffect
-    data object NavigateToContactImportOverview : PubkyChoiceEffect
-    data object NavigateToPayContacts : PubkyChoiceEffect
 }

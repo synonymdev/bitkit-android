@@ -85,14 +85,15 @@ class ContactActivityViewModel @Inject constructor(
                 return@launch
             }
             pubkyRepo.fetchContactProfile(publicKey)
-                .onSuccess { profile -> _uiState.update { it.copy(profile = profile) } }
+                // The saved contact may have arrived meanwhile; it wins over this lookup.
+                .onSuccess { profile -> _uiState.update { it.copy(profile = it.profile ?: profile) } }
                 .onFailure {
                     Logger.warn(
                         "Failed to load contact profile for '${PubkyPublicKeyFormat.redacted(publicKey)}'",
                         it,
                         context = TAG,
                     )
-                    _uiState.update { it.copy(profile = PubkyProfile.placeholder(publicKey)) }
+                    _uiState.update { it.copy(profile = it.profile ?: PubkyProfile.placeholder(publicKey)) }
                 }
         }
     }

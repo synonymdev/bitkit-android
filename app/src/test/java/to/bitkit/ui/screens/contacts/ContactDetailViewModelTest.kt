@@ -63,6 +63,23 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second delete tap while deleting deletes once`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        val removal = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).doSuspendableAnswer { removal.await() }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.deleteContact()
+        sut.deleteContact()
+        removal.complete(Result.success(Unit))
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(1)).removeContact(TEST_PUBLIC_KEY)
+    }
+
+    @Test
     fun `failed contact deletion restores loading state and shows an error`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")

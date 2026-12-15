@@ -343,7 +343,9 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         )
         val wallet = runningWallet { whenever(it.allowList()).thenReturn(list) }
 
-        assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, CAROL)))
+        val carolUppercase = "pubky" + CAROL.removePrefix("pubky").uppercase()
+
+        assertEquals(listOf(CAROL), sut.importContacts(listOf(ALICE, BOB, CAROL, carolUppercase)))
 
         verify(wallet, times(1)).keepPeer(CAROL_BYTES)
         verify(wallet, times(1)).allowConnect(CAROL_BYTES)
@@ -380,20 +382,41 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `signer takeover is asked for and allowed only after the user's yes`() = test {
+    fun `signer takeover is asked for and allowed only in the start a yes triggers`() = test {
         assertFalse(sut.confirmSignerTakeover())
         assertTrue(sut.signerTakeoverNeeded.value)
 
-        sut.answerSignerTakeover(false)
+        sut.answerSignerTakeover(false) { error("a no starts nothing") }
         assertFalse(sut.signerTakeoverNeeded.value)
         assertFalse(sut.confirmSignerTakeover())
 
-        sut.answerSignerTakeover(true)
-        assertFalse(sut.signerTakeoverNeeded.value)
-        assertTrue(sut.confirmSignerTakeover())
-
-        sut.forgetIdentity()
+        var confirmedInStart = false
+        sut.answerSignerTakeover(true) { confirmedInStart = sut.confirmSignerTakeover() }
+        assertTrue(confirmedInStart)
         assertFalse(sut.confirmSignerTakeover())
+    }
+
+    @Test
+    fun `a wipe drops a pending takeover question`() = test {
+        sut.confirmSignerTakeover()
+        assertTrue(sut.signerTakeoverNeeded.value)
+
+        sut.wipe()
+
+        assertFalse(sut.signerTakeoverNeeded.value)
+    }
+
+    @Test
+    fun `a failed start or a stop voids the yes`() = test {
+        assertFailsWith<IllegalStateException> { sut.answerSignerTakeover(true) { error("offline") } }
+        assertFalse(sut.confirmSignerTakeover())
+
+        var confirmedAfterStop = true
+        sut.answerSignerTakeover(true) {
+            sut.shutdown()
+            confirmedAfterStop = sut.confirmSignerTakeover()
+        }
+        assertFalse(confirmedAfterStop)
     }
 
     private class MemoryStateStore(private val state: PaykitEnrollmentState?) : PaykitEnrollmentStateStore {

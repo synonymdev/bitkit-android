@@ -110,6 +110,7 @@
     <string name="contacts__my_profile">MÓJ PROFIL</string>
     <string name="contacts__nav_title">Kontakty</string>
     <string name="contacts__pubky">Pubky</string>
+    <string name="contacts__ring_unavailable">Kontakty nie są jeszcze dostępne dla profilu połączonego z Pubky Ring, który nie może jeszcze zatwierdzać płatności Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Użyj tego urządzenia</string>
     <string name="contacts__signer_takeover_text">Twój profil jest skonfigurowany do płatności na innym urządzeniu lub we wcześniejszej instalacji. Użyć go zamiast tego na tym urządzeniu? Tamto przestanie płacić i odbierać.</string>
     <string name="contacts__signer_takeover_title">Użyć tego urządzenia?</string>

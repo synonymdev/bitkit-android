@@ -8,6 +8,8 @@ import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
@@ -36,6 +38,7 @@ class ContactsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.displayName).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
     }
 
     @Test
@@ -79,5 +82,32 @@ class ContactsViewModelTest : BaseUnitTest() {
         val order = inOrder(paykitWalletService)
         order.verify(paykitWalletService).answerSignerTakeover(false)
         order.verify(paykitWalletService).answerSignerTakeover(true)
+    }
+
+    @Test
+    fun `refresh opens the wallet again so a declined or failed start can retry`() = test {
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        verify(paykitWalletService).launchStart()
+        verify(pubkyRepo).loadContacts()
+    }
+
+    @Test
+    fun `a pubky ring identity shows contacts as unavailable and starts nothing`() = test {
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        signerTakeoverNeeded.value = true
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isUnavailable)
+        assertFalse(sut.uiState.value.showSignerTakeover)
+        verify(paykitWalletService, never()).launchStart()
+        verify(pubkyRepo, never()).loadContacts()
     }
 }

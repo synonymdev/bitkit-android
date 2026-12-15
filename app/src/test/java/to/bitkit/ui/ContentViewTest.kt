@@ -43,6 +43,26 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalCoroutinesApi::class)
 class ContentViewTest {
     @Test
+    fun `a saved contact replaces add contact opened with another key form`() {
+        val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
+            navigatorProvider.addNavigator(ComposeNavigator())
+            graph = createGraph(startDestination = Routes.Home) {
+                composable<Routes.Home> {}
+                composable<Routes.AddContact> {}
+                composable<Routes.ContactDetail> {}
+            }
+        }
+        navController.navigateTo(Routes.AddContact("PUBKY-AS-TYPED"))
+
+        navController.navigateToSavedContact("pubky-canonical")
+
+        val shown = navController.currentBackStackEntry?.toRoute<Routes.ContactDetail>()
+        assertEquals("pubky-canonical", shown?.publicKey)
+        navController.popBackStack()
+        assertTrue(navController.currentDestination?.hasRoute<Routes.Home>() == true)
+    }
+
+    @Test
     fun `profile navigation waits for identity lookup and preserves disconnected identities`() = runTest {
         val navController = NavHostController(ApplicationProvider.getApplicationContext<Context>()).apply {
             navigatorProvider.addNavigator(ComposeNavigator())

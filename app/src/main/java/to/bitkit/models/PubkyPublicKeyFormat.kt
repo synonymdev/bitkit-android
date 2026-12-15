@@ -81,10 +81,11 @@ object PubkyPublicKeyFormat {
         return pubkyPrefix + rawKey
     }
 
+    /** Whether both name the same key, whatever case, prefix or unused final-symbol bits each was written with. */
     fun matches(lhs: String?, rhs: String?): Boolean {
-        val normalizedLhs = lhs?.let(::normalized) ?: return false
-        val normalizedRhs = rhs?.let(::normalized) ?: return false
-        return normalizedLhs == normalizedRhs
+        val canonicalLhs = lhs?.let(::canonicalized) ?: return false
+        val canonicalRhs = rhs?.let(::canonicalized) ?: return false
+        return canonicalLhs == canonicalRhs
     }
 
     fun display(input: String): String {

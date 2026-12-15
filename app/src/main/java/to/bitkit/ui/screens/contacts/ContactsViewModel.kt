@@ -26,6 +26,7 @@ class ContactsViewModel @Inject constructor(
 ) : ViewModel() {
 
     private val _searchText = MutableStateFlow("")
+    private val isRingAdopted = MutableStateFlow(false)
 
     private val myProfile: StateFlow<PubkyProfile?> = combine(
         pubkyRepo.profile,
@@ -66,20 +67,30 @@ class ContactsViewModel @Inject constructor(
             searchText = search,
             showSignerTakeover = isSignerTakeoverNeeded,
         )
+    }.combine(isRingAdopted) { state, isRing ->
+        state.copy(isUnavailable = isRing, showSignerTakeover = state.showSignerTakeover && !isRing)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
     fun onSearchTextChange(text: String) {
         _searchText.update { text.trim() }
     }
 
+    /**
+     * Opens the wallet again if a start was declined, cancelled or failed, then reloads. A Pubky Ring identity has no
+     * key here, so Paykit can't enroll it and its contacts stay unavailable.
+     */
     fun refresh() {
-        viewModelScope.launch { pubkyRepo.loadContacts() }
+        viewModelScope.launch {
+            val isRing = pubkyRepo.isRingAdoptedIdentity()
+            isRingAdopted.update { isRing }
+            if (isRing) return@launch
+            paykitWalletService.launchStart()
+            pubkyRepo.loadContacts()
+        }
     }
 
     /** Another device signs for this identity: only the user's yes moves signing, and so contacts, to this one. */
-    fun answerSignerTakeover(takeOver: Boolean) {
-        viewModelScope.launch { paykitWalletService.answerSignerTakeover(takeOver) }
-    }
+    fun answerSignerTakeover(takeOver: Boolean) = paykitWalletService.answerSignerTakeover(takeOver)
 }
 
 @Stable
@@ -90,6 +101,7 @@ data class ContactsUiState(
     val isLoading: Boolean = false,
     val searchText: String = "",
     val showSignerTakeover: Boolean = false,
+    val isUnavailable: Boolean = false,
 ) {
     val isEmpty: Boolean get() = contacts.isEmpty() && !isLoading
 }
