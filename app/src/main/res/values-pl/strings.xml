@@ -1010,6 +1010,9 @@
     <string name="usdt__error_balance">Za mało USDT na pokrycie kwoty i opłat.</string>
     <string name="usdt__error_balance_spending">Saldo wydatków jest za niskie, aby pokryć kwotę i opłaty.</string>
     <string name="usdt__error_bridge_amount">Kwota jest za mała, aby pokryć koszty mostu. Spróbuj większej kwoty.</string>
+    <string name="usdt__error_bridge_liquidity">Przelew tą trasą jest teraz niemożliwy. Spróbuj wybrać inną sieć lub spróbuj ponownie później.</string>
+    <string name="usdt__error_bridge_maximum">Kwota przekracza maksimum dla tej trasy. Spróbuj podać mniejszą kwotę.</string>
+    <string name="usdt__error_bridge_minimum">Kwota jest niższa od minimum dla tej trasy. Spróbuj podać większą kwotę.</string>
     <string name="usdt__error_clock">Ustaw automatyczną datę i godzinę na urządzeniu, a następnie spróbuj ponownie.</string>
     <string name="usdt__error_configuration">USDT jest obecnie niedostępne. Spróbuj ponownie później.</string>
     <string name="usdt__error_delegation">Ten adres używa inteligentnego konta innego portfela. Wyłącz tam tryb inteligentnego konta, zanim wyślesz środki z Bitkit.</string>

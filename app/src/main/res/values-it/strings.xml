@@ -958,7 +958,7 @@
     <string name="usdt__bridge_provider">Bridge</string>
     <string name="usdt__bridge_reference">Riferimento bridge</string>
     <string name="usdt__bridge_refunded_description">Gli USDT sono stati restituiti al tuo wallet. Vedi i dettagli per l\'importo rimborsato.</string>
-    <string name="usdt__bridge_refunded_description_spending">Il pagamento è stato rimborsato sul tuo saldo di spesa.</string>
+    <string name="usdt__bridge_refunded_description_spending">Il pagamento è stato rimborsato sul tuo conto di spesa.</string>
     <string name="usdt__bridge_submitted_description">Il tuo pagamento è in attesa. Puoi seguire la conferma e la consegna tra reti in Attività.</string>
     <string name="usdt__camera_permission_description">Consenti l\'accesso alla fotocamera per scansionare i codici QR di pagamento USDT.</string>
     <string name="usdt__confirmed">Confermato</string>
@@ -1005,8 +1005,11 @@
     <string name="usdt__error_amount">Inserisci un importo valido con al massimo 6 decimali.</string>
     <string name="usdt__error_backup">Impossibile eseguire il backup di questo pagamento. Lo stesso pagamento firmato verrà ritentato automaticamente quando il backup sarà disponibile. Chiudere questa schermata non lo annulla.</string>
     <string name="usdt__error_balance">USDT insufficienti per coprire importo e commissioni.</string>
-    <string name="usdt__error_balance_spending">Il saldo di spesa non basta a coprire l’importo e le commissioni.</string>
+    <string name="usdt__error_balance_spending">Il saldo del conto di spesa non basta a coprire l’importo e le commissioni.</string>
     <string name="usdt__error_bridge_amount">Importo troppo basso per coprire i costi del bridge. Prova con un importo maggiore.</string>
+    <string name="usdt__error_bridge_liquidity">Al momento non è possibile completare il trasferimento tramite questo percorso. Prova un’altra rete o riprova più tardi.</string>
+    <string name="usdt__error_bridge_maximum">L’importo supera il massimo per questo percorso. Prova con un importo minore.</string>
+    <string name="usdt__error_bridge_minimum">L’importo è inferiore al minimo per questo percorso. Prova con un importo maggiore.</string>
     <string name="usdt__error_clock">Imposta data e ora del dispositivo in automatico, poi riprova.</string>
     <string name="usdt__error_configuration">USDT non è al momento disponibile. Riprova più tardi.</string>
     <string name="usdt__error_delegation">Questo indirizzo usa lo smart account di un altro wallet. Disattiva lì la modalità smart account prima di inviare con Bitkit.</string>
@@ -1062,7 +1065,7 @@
     <string name="usdt__sent">Inviato</string>
     <string name="usdt__sent_title">USDT Inviati</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
-    <string name="usdt__spending_debit">Addebito sul saldo di spesa</string>
+    <string name="usdt__spending_debit">Addebito sul conto di spesa</string>
     <string name="usdt__submitted">Pagamento inviato</string>
     <string name="usdt__submitted_description">Il tuo pagamento è in elaborazione. Puoi seguirne lo stato in Attività.</string>
     <string name="usdt__to_address">Indirizzo destinazione</string>

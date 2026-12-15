@@ -1003,6 +1003,9 @@
     <string name="usdt__error_balance">Niet genoeg USDT voor het bedrag en de vergoedingen.</string>
     <string name="usdt__error_balance_spending">Uw bestedingssaldo is te laag voor het bedrag en de kosten.</string>
     <string name="usdt__error_bridge_amount">Bedrag te klein om de bridgekosten te dekken. Probeer een hoger bedrag.</string>
+    <string name="usdt__error_bridge_liquidity">De overdracht kan momenteel niet via deze route worden voltooid. Probeer een ander netwerk of probeer het later opnieuw.</string>
+    <string name="usdt__error_bridge_maximum">Het bedrag ligt boven het maximum voor deze route. Probeer een lager bedrag.</string>
+    <string name="usdt__error_bridge_minimum">Het bedrag ligt onder het minimum voor deze route. Probeer een hoger bedrag.</string>
     <string name="usdt__error_clock">Stel de datum en tijd van uw apparaat in op automatisch en probeer het opnieuw.</string>
     <string name="usdt__error_configuration">USDT is momenteel niet beschikbaar. Probeer het later opnieuw.</string>
     <string name="usdt__error_delegation">Dit adres gebruikt het smart account van een andere wallet. Schakel daar de smart-accountmodus uit voordat u met Bitkit verzendt.</string>

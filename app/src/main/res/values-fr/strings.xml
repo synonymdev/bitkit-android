@@ -1008,6 +1008,9 @@
     <string name="usdt__error_balance">USDT insuffisants pour couvrir le montant et les frais.</string>
     <string name="usdt__error_balance_spending">Le solde Dépenses est insuffisant pour couvrir le montant et les frais.</string>
     <string name="usdt__error_bridge_amount">Montant trop faible pour couvrir les coûts du pont. Essayez un montant plus élevé.</string>
+    <string name="usdt__error_bridge_liquidity">Le transfert ne peut pas aboutir par cet itinéraire pour le moment. Essayez un autre réseau ou réessayez plus tard.</string>
+    <string name="usdt__error_bridge_maximum">Le montant dépasse le maximum pour cet itinéraire. Essayez un montant moins élevé.</string>
+    <string name="usdt__error_bridge_minimum">Le montant est inférieur au minimum pour cet itinéraire. Essayez un montant plus élevé.</string>
     <string name="usdt__error_clock">Réglez la date et l\'heure de votre appareil en automatique, puis réessayez.</string>
     <string name="usdt__error_configuration">USDT est actuellement indisponible. Veuillez réessayer plus tard.</string>
     <string name="usdt__error_delegation">Cette adresse utilise le compte intelligent d\'un autre portefeuille. Désactivez-y le mode compte intelligent avant d\'envoyer avec Bitkit.</string>

@@ -960,7 +960,7 @@
     <string name="usdt__bridge_provider">Most</string>
     <string name="usdt__bridge_reference">Reference mostu</string>
     <string name="usdt__bridge_refunded_description">USDT byly vráceny do vaší peněženky. Vrácenou částku najdete v podrobnostech.</string>
-    <string name="usdt__bridge_refunded_description_spending">Vrácená částka byla připsána zpět na váš zůstatek na útraty.</string>
+    <string name="usdt__bridge_refunded_description_spending">Vrácená částka byla připsána zpět na váš disponibilní zůstatek.</string>
     <string name="usdt__bridge_submitted_description">Vaše platba čeká na vyřízení. Potvrzení a doručení mezi sítěmi můžete sledovat v Aktivitě.</string>
     <string name="usdt__camera_permission_description">Povolte přístup k fotoaparátu pro skenování platebních QR kódů USDT.</string>
     <string name="usdt__confirmed">Potvrzeno</string>
@@ -1007,8 +1007,11 @@
     <string name="usdt__error_amount">Zadejte platnou částku s nejvýše 6 desetinnými místy.</string>
     <string name="usdt__error_backup">Tuto platbu nelze zálohovat. Stejná podepsaná platba se automaticky zopakuje, jakmile bude zálohování dostupné. Zavřením této obrazovky ji nezrušíte.</string>
     <string name="usdt__error_balance">Nemáte dostatek USDT na pokrytí částky a poplatků.</string>
-    <string name="usdt__error_balance_spending">Zůstatek na útraty nestačí na pokrytí částky a poplatků.</string>
+    <string name="usdt__error_balance_spending">Disponibilní zůstatek nestačí na pokrytí částky a poplatků.</string>
     <string name="usdt__error_bridge_amount">Částka je příliš malá na pokrytí nákladů mostu. Zkuste vyšší částku.</string>
+    <string name="usdt__error_bridge_liquidity">Převod touto trasou teď nelze dokončit. Zkuste jinou síť nebo to zkuste později.</string>
+    <string name="usdt__error_bridge_maximum">Částka překračuje maximum pro tuto trasu. Zkuste nižší částku.</string>
+    <string name="usdt__error_bridge_minimum">Částka je nižší než minimum pro tuto trasu. Zkuste vyšší částku.</string>
     <string name="usdt__error_clock">Nastavte automatické datum a čas zařízení a zkuste to znovu.</string>
     <string name="usdt__error_configuration">USDT momentálně není k dispozici. Zkuste to prosím později.</string>
     <string name="usdt__error_delegation">Tato adresa používá chytrý účet jiné peněženky. Než budete odesílat pomocí Bitkit, vypněte v ní režim chytrého účtu.</string>
@@ -1064,7 +1067,7 @@
     <string name="usdt__sent">Odesláno</string>
     <string name="usdt__sent_title">Odeslané USDT</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
-    <string name="usdt__spending_debit">Částka k odepsání ze zůstatku na útraty</string>
+    <string name="usdt__spending_debit">Částka k odepsání z disponibilního zůstatku</string>
     <string name="usdt__submitted">Platba odeslána</string>
     <string name="usdt__submitted_description">Vaše platba se zpracovává. Její stav můžete sledovat v Aktivitě.</string>
     <string name="usdt__to_address">Na adresu</string>

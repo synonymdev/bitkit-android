@@ -989,6 +989,9 @@
     <string name="usdt__error_balance">Δεν υπάρχουν αρκετά USDT για την κάλυψη του ποσού και των τελών.</string>
     <string name="usdt__error_balance_spending">Το υπόλοιπο δαπανών δεν επαρκεί για το ποσό και τα τέλη.</string>
     <string name="usdt__error_bridge_amount">Το ποσό είναι πολύ μικρό για να καλύψει τα κόστη της γέφυρας. Δοκίμασε μεγαλύτερο ποσό.</string>
+    <string name="usdt__error_bridge_liquidity">Η μεταφορά μέσω αυτής της διαδρομής δεν μπορεί να ολοκληρωθεί αυτή τη στιγμή. Δοκίμασε άλλο δίκτυο ή προσπάθησε ξανά αργότερα.</string>
+    <string name="usdt__error_bridge_maximum">Το ποσό υπερβαίνει το μέγιστο όριο αυτής της διαδρομής. Δοκίμασε μικρότερο ποσό.</string>
+    <string name="usdt__error_bridge_minimum">Το ποσό είναι κάτω από το ελάχιστο όριο αυτής της διαδρομής. Δοκίμασε μεγαλύτερο ποσό.</string>
     <string name="usdt__error_clock">Ρύθμισε την ημερομηνία και την ώρα της συσκευής σου σε αυτόματη και δοκίμασε ξανά.</string>
     <string name="usdt__error_configuration">Το USDT δεν είναι διαθέσιμο αυτή τη στιγμή. Δοκίμασε ξανά αργότερα.</string>
     <string name="usdt__error_delegation">Αυτή η διεύθυνση χρησιμοποιεί τον έξυπνο λογαριασμό άλλου πορτοφολιού. Απενεργοποίησε εκεί τη λειτουργία έξυπνου λογαριασμού πριν στείλεις με το Bitkit.</string>

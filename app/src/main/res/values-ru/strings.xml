@@ -975,7 +975,7 @@
     <string name="usdt__bridge_provider">Мост</string>
     <string name="usdt__bridge_reference">ID операции моста</string>
     <string name="usdt__bridge_refunded_description">USDT возвращены в ваш кошелёк. Сумма возврата указана в деталях.</string>
-    <string name="usdt__bridge_refunded_description_spending">Платёж возвращён на ваш баланс для расходов.</string>
+    <string name="usdt__bridge_refunded_description_spending">Сумма платежа возвращена на ваш баланс расходов.</string>
     <string name="usdt__bridge_submitted_description">Ваш платёж в ожидании. Подтверждение и доставку между сетями можно отслеживать в Активности.</string>
     <string name="usdt__camera_permission_description">Разрешите доступ к камере, чтобы сканировать QR-коды платежей USDT.</string>
     <string name="usdt__confirmed">Подтверждено</string>
@@ -1022,8 +1022,11 @@
     <string name="usdt__error_amount">Введите корректную сумму, не более 6 знаков после запятой.</string>
     <string name="usdt__error_backup">Не удалось создать резервную копию этого платежа. Тот же подписанный платёж будет автоматически отправлен повторно, когда резервное копирование станет доступно. Закрытие этого экрана не отменяет платёж.</string>
     <string name="usdt__error_balance">Недостаточно USDT для оплаты суммы и комиссий.</string>
-    <string name="usdt__error_balance_spending">Баланса для расходов недостаточно для покрытия суммы и комиссий.</string>
+    <string name="usdt__error_balance_spending">Баланса расходов недостаточно для покрытия суммы и комиссий.</string>
     <string name="usdt__error_bridge_amount">Сумма слишком мала для покрытия расходов моста. Попробуйте сумму побольше.</string>
+    <string name="usdt__error_bridge_liquidity">Перевод по этому маршруту сейчас невозможен. Попробуйте выбрать другую сеть или повторите попытку позже.</string>
+    <string name="usdt__error_bridge_maximum">Сумма превышает максимум для этого маршрута. Попробуйте указать меньшую сумму.</string>
+    <string name="usdt__error_bridge_minimum">Сумма меньше минимальной для этого маршрута. Попробуйте указать большую сумму.</string>
     <string name="usdt__error_clock">Включите автоматическую установку даты и времени на устройстве и попробуйте ещё раз.</string>
     <string name="usdt__error_configuration">USDT сейчас недоступен. Попробуйте позже.</string>
     <string name="usdt__error_delegation">Этот адрес использует смарт-аккаунт другого кошелька. Отключите там режим смарт-аккаунта, прежде чем отправлять с Bitkit.</string>
@@ -1079,7 +1082,7 @@
     <string name="usdt__sent">Отправлено</string>
     <string name="usdt__sent_title">Отправлено USDT</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
-    <string name="usdt__spending_debit">Списание с баланса для расходов</string>
+    <string name="usdt__spending_debit">Списание с баланса расходов</string>
     <string name="usdt__submitted">Платёж отправлен</string>
     <string name="usdt__submitted_description">Ваш платёж обрабатывается. Отслеживать его статус можно в Активности.</string>
     <string name="usdt__to_address">На адрес</string>

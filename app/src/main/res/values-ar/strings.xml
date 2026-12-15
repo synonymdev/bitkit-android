@@ -988,6 +988,9 @@
     <string name="usdt__error_balance">رصيد USDT غير كافٍ لتغطية المبلغ والرسوم.</string>
     <string name="usdt__error_balance_spending">رصيد الإنفاق غير كافٍ لتغطية المبلغ والرسوم.</string>
     <string name="usdt__error_bridge_amount">المبلغ صغير جدًا لتغطية تكاليف الجسر. جرّب مبلغًا أكبر.</string>
+    <string name="usdt__error_bridge_liquidity">لا يمكن إكمال التحويل عبر هذا المسار حاليًا. جرّب شبكة أخرى أو أعد المحاولة لاحقًا.</string>
+    <string name="usdt__error_bridge_maximum">المبلغ يتجاوز الحد الأقصى لهذا المسار. جرّب مبلغًا أقل.</string>
+    <string name="usdt__error_bridge_minimum">المبلغ أقل من الحد الأدنى لهذا المسار. جرّب مبلغًا أكبر.</string>
     <string name="usdt__error_clock">اضبط تاريخ جهازك ووقته تلقائيًا، ثم حاول مرة أخرى.</string>
     <string name="usdt__error_configuration">USDT غير متاح حاليًا. يرجى المحاولة مرة أخرى لاحقًا.</string>
     <string name="usdt__error_delegation">يستخدم هذا العنوان الحساب الذكي لمحفظة أخرى. عطّل وضع الحساب الذكي فيها قبل الإرسال باستخدام Bitkit.</string>

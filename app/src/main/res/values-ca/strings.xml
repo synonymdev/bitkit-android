@@ -1005,6 +1005,9 @@
     <string name="usdt__error_balance">No tens prou USDT per cobrir l\'import i les tarifes.</string>
     <string name="usdt__error_balance_spending">El saldo de despesa no és suficient per cobrir l’import i les tarifes.</string>
     <string name="usdt__error_bridge_amount">L\'import és massa petit per cobrir els costos del pont. Prova amb un import més gran.</string>
+    <string name="usdt__error_bridge_liquidity">Ara mateix no es pot completar la transferència per aquesta ruta. Prova amb una altra xarxa o torna-ho a provar més tard.</string>
+    <string name="usdt__error_bridge_maximum">L’import supera el màxim d’aquesta ruta. Prova amb un import més petit.</string>
+    <string name="usdt__error_bridge_minimum">L’import és inferior al mínim d’aquesta ruta. Prova amb un import més gran.</string>
     <string name="usdt__error_clock">Configura la data i l\'hora del dispositiu en mode automàtic i torna-ho a provar.</string>
     <string name="usdt__error_configuration">USDT no està disponible ara mateix. Torna-ho a provar més tard.</string>
     <string name="usdt__error_delegation">Aquesta adreça utilitza el compte intel·ligent d\'una altra cartera. Desactiva-hi el mode de compte intel·ligent abans d\'enviar amb Bitkit.</string>

@@ -1220,6 +1220,9 @@
     <string name="usdt__error_balance">USDT insuficiente para cobrir o montante e as taxas.</string>
     <string name="usdt__error_balance_spending">O saldo de gastos é insuficiente para cobrir o montante e as taxas.</string>
     <string name="usdt__error_bridge_amount">Montante demasiado baixo para cobrir os custos da ponte. Tente um montante maior.</string>
+    <string name="usdt__error_bridge_liquidity">De momento, não é possível concluir a transferência por esta rota. Tente outra rede ou volte a tentar mais tarde.</string>
+    <string name="usdt__error_bridge_maximum">O montante é superior ao máximo para esta rota. Tente um montante mais baixo.</string>
+    <string name="usdt__error_bridge_minimum">O montante é inferior ao mínimo para esta rota. Tente um montante mais elevado.</string>
     <string name="usdt__error_clock">Defina a data e a hora do dispositivo como automáticas e tente novamente.</string>
     <string name="usdt__error_configuration">O USDT está indisponível de momento. Tente novamente mais tarde.</string>
     <string name="usdt__error_delegation">Este endereço usa a conta inteligente de outra carteira. Desative aí o modo de conta inteligente antes de enviar com a Bitkit.</string>
