@@ -72,6 +72,7 @@ import to.bitkit.ext.walletId
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.HwWalletBalance
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.PubkyContactLink
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
@@ -1516,7 +1517,7 @@ private fun NavGraphBuilder.contacts(
                 onAddContact = { navController.navigateTo(Routes.AddContact(it)) },
                 onScanQr = {
                     appViewModel.showScannerSheet(isPubkyScan = true) { scannedData ->
-                        navController.navigateTo(Routes.AddContact(scannedData))
+                        navController.navigateTo(Routes.AddContact(PubkyContactLink.publicKeyOrInput(scannedData)))
                     }
                 },
                 openAddContactSheet = route.showAddContactSheet,

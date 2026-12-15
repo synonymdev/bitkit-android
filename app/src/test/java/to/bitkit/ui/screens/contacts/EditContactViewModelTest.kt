@@ -240,6 +240,6 @@ class EditContactViewModelTest : BaseUnitTest() {
     )
 
     companion object {
-        private const val TEST_PUBLIC_KEY = "pubkytest-contact"
+        private const val TEST_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
     }
 }

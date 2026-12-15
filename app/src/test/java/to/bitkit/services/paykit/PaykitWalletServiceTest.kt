@@ -370,6 +370,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `deleting all contacts stops once the wallet it began on is stopped`() = test {
+        val list = allowList(
+            peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, true, null)),
+        )
+        var reads = 0
+        val wallet = runningWallet {
+            whenever(it.allowList()).doSuspendableAnswer {
+                // The second read is the first removal's: a sign-out stops the wallet right then.
+                if (++reads == 2) sut.shutdown()
+                list
+            }
+        }
+
+        assertFailsWith<PaykitWalletClosedError> { sut.deleteAllContacts() }
+
+        verify(wallet).removeKeptPeer(ALICE_BYTES)
+        verify(wallet, never()).removeKeptPeer(BOB_BYTES)
+    }
+
+    @Test
     fun `contact calls on a closed wallet fail as closed`() = test {
         assertFailsWith<PaykitWalletClosedError> { sut.contacts() }
         assertFailsWith<PaykitWalletClosedError> { sut.keepContacts(listOf(ALICE)) }
@@ -394,6 +414,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.answerSignerTakeover(true) { confirmedInStart = sut.confirmSignerTakeover() }
         assertTrue(confirmedInStart)
         assertFalse(sut.confirmSignerTakeover())
+    }
+
+    @Test
+    fun `a start that began before the answer does not ask again`() = test {
+        val answersAtStart = sut.takeoverAnswers.get()
+
+        sut.answerSignerTakeover(false) { error("a no starts nothing") }
+
+        assertFalse(sut.confirmSignerTakeover(answersAtStart))
+        assertFalse(sut.signerTakeoverNeeded.value)
+    }
+
+    @Test
+    fun `an opened wallet drops a pending takeover question`() = test {
+        sut.confirmSignerTakeover()
+        assertTrue(sut.signerTakeoverNeeded.value)
+
+        runningWallet()
+
+        assertFalse(sut.signerTakeoverNeeded.value)
     }
 
     @Test

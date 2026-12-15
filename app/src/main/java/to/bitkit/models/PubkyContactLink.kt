@@ -1,6 +1,7 @@
 package to.bitkit.models
 
 import android.net.Uri
+import androidx.core.net.toUri
 
 object PubkyContactLink {
     fun matches(uri: Uri): Boolean =
@@ -18,5 +19,11 @@ object PubkyContactLink {
             ?.takeIf { it.length <= PubkyPublicKeyFormat.maximumInputLength } ?: return null
 
         return PubkyPublicKeyFormat.canonicalized(key)
+    }
+
+    /** The key a contact link names, else [input] as given, for flows that take a key or a link. */
+    fun publicKeyOrInput(input: String): String {
+        val uri = input.trim().toUri()
+        return if (matches(uri)) publicKey(uri) ?: input else input
     }
 }

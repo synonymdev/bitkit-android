@@ -27,6 +27,13 @@ class PubkyContactLinkTest {
     }
 
     @Test
+    fun `takes the key from a contact link and passes anything else on as given`() {
+        assertEquals(key, PubkyContactLink.publicKeyOrInput("bitkit://contact?pubky=$nonCanonicalKey"))
+        assertEquals(nonCanonicalKey, PubkyContactLink.publicKeyOrInput(nonCanonicalKey))
+        assertEquals("bitkit://contact?pubky=", PubkyContactLink.publicKeyOrInput("bitkit://contact?pubky="))
+    }
+
+    @Test
     fun `rejects malformed links and non-key payloads`() {
         listOf(
             "https://contact?pubky=$key",

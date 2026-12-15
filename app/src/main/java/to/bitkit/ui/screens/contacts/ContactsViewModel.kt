@@ -77,14 +77,15 @@ class ContactsViewModel @Inject constructor(
 
     /**
      * Opens the wallet again if a start was declined, cancelled or failed, then reloads. A Pubky Ring identity has no
-     * key here, so Paykit can't enroll it and its contacts stay unavailable.
+     * key here, so Paykit can't enroll it and its contacts stay unavailable. While the takeover question is open, the
+     * user's answer starts the wallet, so no start runs before it.
      */
     fun refresh() {
         viewModelScope.launch {
             val isRing = pubkyRepo.isRingAdoptedIdentity()
             isRingAdopted.update { isRing }
             if (isRing) return@launch
-            paykitWalletService.launchStart()
+            if (!paykitWalletService.signerTakeoverNeeded.value) paykitWalletService.launchStart()
             pubkyRepo.loadContacts()
         }
     }

@@ -64,9 +64,10 @@ class ContactDetailViewModel @Inject constructor(
     }
 
     fun loadContact() {
+        contactLoad?.cancel()
         contactLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val cached = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+            val cached = pubkyRepo.contacts.value.matchingContact()
             if (cached != null) {
                 _uiState.update {
                     it.copy(
@@ -80,10 +81,12 @@ class ContactDetailViewModel @Inject constructor(
             }
             pubkyRepo.fetchContactProfile(publicKey)
                 .onSuccess { profile ->
+                    // The saved contact may have arrived meanwhile; it and its tags win over this lookup.
+                    val saved = pubkyRepo.contacts.value.matchingContact()
                     _uiState.update {
                         it.copy(
-                            profile = profile,
-                            tags = profile.tags.toImmutableList(),
+                            profile = saved ?: profile,
+                            tags = (saved ?: profile).tags.toImmutableList(),
                             isLoading = false,
                         )
                     }
@@ -102,7 +105,7 @@ class ContactDetailViewModel @Inject constructor(
     private fun observeContactUpdates() {
         viewModelScope.launch {
             pubkyRepo.contacts.collect { contacts ->
-                val updated = contacts.find { it.publicKey == publicKey } ?: return@collect
+                val updated = contacts.matchingContact() ?: return@collect
                 _uiState.update {
                     it.copy(
                         profile = updated,
@@ -186,7 +189,7 @@ class ContactDetailViewModel @Inject constructor(
                 pubkyRepo.resolvePendingContactProfile(publicKey)
                 if (!isTagChangeCurrent(signIn)) return@withLock
                 val state = _uiState.value
-                val profile = pubkyRepo.contacts.value.find { it.publicKey == publicKey }
+                val profile = pubkyRepo.contacts.value.matchingContact()
                     ?: state.profile
                     ?: return@withLock
                 val tags = transform(state.tags)
@@ -230,6 +233,10 @@ class ContactDetailViewModel @Inject constructor(
         }
         return isCurrent
     }
+
+    // Saved contacts carry the canonical key; a link or screen may pass another form of it.
+    private fun List<PubkyProfile>.matchingContact(): PubkyProfile? =
+        firstOrNull { PubkyPublicKeyFormat.matches(it.publicKey, publicKey) }
 }
 
 @Stable

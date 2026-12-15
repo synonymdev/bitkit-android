@@ -3133,6 +3133,80 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contacts wait no longer once the identity signs out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val wait = async { sut.awaitContactsAvailable() }
+        runCurrent()
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertFalse(wait.await())
+    }
+
+    @Test
+    fun `a sign-out during a contact refresh ends it as not loaded without cancelling the caller`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.contacts()).doSuspendableAnswer { awaitCancellation() }
+        val refresh = async { sut.refreshContacts() }
+        runCurrent()
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertFalse(refresh.await())
+    }
+
+    @Test
+    fun `a profile deletion that outlasts its sign-in leaves the next state alone`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer {
+            assertTrue(sut.signOut().isSuccess)
+        }
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verify(paykitWalletService, times(1)).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
+    fun `a background lookup of a removed contact never brings its old profile back`() = test {
+        authenticateForTesting()
+        stubContacts(VALID_CONTACT_KEY_A)
+        val oldRead = CompletableDeferred<SdkPubkyProfile?>()
+        stubProfileReads(
+            VALID_CONTACT_KEY_A,
+            { withContext(NonCancellable) { oldRead.await() } },
+            { createPubkyProfile(name = "Alice", bio = "New") },
+        )
+        sut.loadContacts()
+
+        sut.removeContact(VALID_CONTACT_KEY_A).getOrThrow()
+        sut.addContact(VALID_CONTACT_KEY_A).getOrThrow()
+        oldRead.complete(createPubkyProfile(name = "Alice", bio = "Old"))
+        advanceUntilIdle()
+        sut.loadContacts()
+
+        assertEquals(listOf("Alice" to "New"), sut.contacts.value.map { it.name to it.bio })
+    }
+
+    @Test
+    fun `contact profile overrides restored after the contacts loaded show at once`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        stubProfileReads(VALID_CONTACT_KEY_A, { awaitCancellation() })
+        walletOpen.value = true
+        sut.loadContacts()
+        assertEquals(listOf(placeholderName(VALID_CONTACT_KEY_A)), sut.contacts.value.map { it.name })
+
+        val restored = mapOf(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
+        stubContactOverrides(VALID_CONTACT_KEY_A to createProfileCopy("Alice"))
+        assertTrue(sut.restoreContactProfileOverrides(restored).isSuccess)
+
+        assertEquals(listOf("Alice"), sut.contacts.value.map { it.name })
+    }
+
+    @Test
     fun `an add whose lookup outlasts its sign-in saves nothing`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val lookup = CompletableDeferred<Unit>()

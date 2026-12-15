@@ -194,6 +194,7 @@ import to.bitkit.repositories.PendingPaymentResolution
 import to.bitkit.repositories.PreActivityMetadataRepo
 import to.bitkit.repositories.PubkyIdentityReadiness
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.QuickPayPaymentFailedError
 import to.bitkit.repositories.QuickPayRepo
 import to.bitkit.repositories.SamRockRepo
@@ -2252,11 +2253,22 @@ class AppViewModel @Inject constructor(
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
             if (!isContactLink) showPubkyAuthWaitToastIfRestoring()
             val timeout = if (isContactLink) PubkyService.AUTHORIZATION_TIMEOUT else PUBKY_AUTH_DEEPLINK_TIMEOUT
+            var waitedSignIn: PubkySignIn? = null
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
                 if (!isContactLink) awaitPubkyAuthIdentity()
+                waitedSignIn = pubkyRepo.currentSignIn()
                 awaitContactDataForDeeplink(isContactLink)
             } ?: false
+            if (!isInitializationReady && isContactLink) {
+                // The user signed out or switched identity meanwhile: the link was for the identity that left.
+                if (waitedSignIn?.let { pubkyRepo.isCurrent(it) } == false) {
+                    Logger.info("Dropped a contact link after the Pubky sign-in ended", context = TAG)
+                    return false
+                }
+                // Locked meanwhile: no toast over the lock screen; the scan waits for the unlock and tries again.
+                if (!_isAuthenticated.value) return true
+            }
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
                 if (!isContactLink) {
@@ -2281,15 +2293,17 @@ class AppViewModel @Inject constructor(
             }
         }
         if (isContactLink && PaykitFeatureFlags.arePaymentsAvailable && pubkyRepo.isRingAdoptedIdentity()) {
-            ToastEventBus.send(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.common__error),
-                description = context.getString(R.string.contacts__ring_unavailable),
-            )
+            showRingContactsUnavailableToast()
             return false
         }
         return isPaykitUiEnabledFromSettings() && walletRepo.walletExists()
     }
+
+    private suspend fun showRingContactsUnavailableToast() = ToastEventBus.send(
+        type = Toast.ToastType.ERROR,
+        title = context.getString(R.string.common__error),
+        description = context.getString(R.string.contacts__ring_unavailable),
+    )
 
     private suspend fun awaitPubkyAuthIdentity() {
         while (pubkyRepo.awaitIdentityReady() == PubkyIdentityReadiness.Unavailable) {
@@ -3158,6 +3172,11 @@ class AppViewModel @Inject constructor(
                 contacts = pubkyRepo.contacts.value,
                 isPaykitEnabled = PaykitFeatureFlags.arePaymentsAvailable,
             )
+            // A Pubky Ring identity's contacts stay unavailable here, so it can't add one.
+            if (route is Routes.AddContact && pubkyRepo.isRingAdoptedIdentity()) {
+                showRingContactsUnavailableToast()
+                return@withContext
+            }
             if (route != null) {
                 if (currentSheet.value is Sheet.Send) hideSheet()
                 mainScreenEffect(MainScreenEffect.Navigate(route))

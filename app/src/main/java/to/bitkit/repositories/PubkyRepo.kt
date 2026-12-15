@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -410,6 +411,14 @@ class PubkyRepo @Inject constructor(
 
         fun covers(other: ContactProfileRefresh): Boolean =
             job.isActive && owner == other.owner && keys.containsAll(other.keys)
+
+        /** Stops the lookup of a removed contact and drops its result. */
+        fun drop(publicKey: String) {
+            bulkLookups[publicKey]?.cancel()
+            pendingResults.remove(publicKey)
+            // No longer covered, so the next load looks the contact up again.
+            keys.remove(publicKey)
+        }
 
         fun takeOver(owner: String, publicKey: String, isShown: (SavedContact) -> Boolean): SavedContact? {
             if (this.owner != owner) return null
@@ -1231,6 +1240,10 @@ class PubkyRepo @Inject constructor(
     suspend fun deleteProfileWithSessionRetry(): Result<Unit> = withContext(ioDispatcher) {
         val initialResult = deleteProfile()
         if (initialResult.isSuccess) return@withContext initialResult
+        // Another identity is signed in now: a retry would delete its profile.
+        if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
+            return@withContext initialResult
+        }
 
         val refreshedSession = refreshSessionIfPossible().getOrDefault(false)
         if (!refreshedSession) return@withContext initialResult
@@ -1243,8 +1256,9 @@ class PubkyRepo @Inject constructor(
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
+            val signIn = currentSignIn()
             clearSessionContactProfiles()
-            deleteAllContacts()
+            deleteAllContacts(signIn)
             profileWriteMutex.withLock {
                 profileDeletionGeneration.incrementAndGet()
                 try {
@@ -1259,13 +1273,16 @@ class PubkyRepo @Inject constructor(
         signOut().getOrThrow()
     }
 
-    private suspend fun deleteAllContacts() {
+    private suspend fun deleteAllContacts(signIn: PubkySignIn?) {
         runSuspendCatching { paykitWalletService.deleteAllContacts() }
             .onFailure { Logger.warn("Failed to delete contacts", it, context = TAG) }
+        // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
+        signIn?.let(::requireCurrent)
         pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
         notifyBackupStateChanged()
         synchronized(contactsLock) {
-            cancelContactScreenLookups()
+            // Lookups started while the wallet deleted must not bring a profile back once a contact is added again.
+            clearSessionContactProfiles()
             updateContacts { emptyList() }
         }
         markContactsLoaded()
@@ -1613,12 +1630,23 @@ class PubkyRepo @Inject constructor(
 
     /**
      * Waits for the Paykit wallet, which holds the contacts, to open; the caller bounds the wait. False at once when
-     * the wallet waits for the user to take signing over, which only the contacts list asks.
+     * the wallet waits for the user to take signing over, which only the contacts list asks, or when the identity
+     * signed in at the start signs out or another takes its place.
      */
-    suspend fun awaitContactsAvailable(): Boolean =
-        combine(paykitWalletService.isOpen, paykitWalletService.signerTakeoverNeeded) { isOpen, isTakeoverNeeded ->
-            isOpen to isTakeoverNeeded
-        }.first { (isOpen, isTakeoverNeeded) -> isOpen || isTakeoverNeeded }.first
+    suspend fun awaitContactsAvailable(): Boolean {
+        val owner = _publicKey.value
+        return combine(
+            paykitWalletService.isOpen,
+            paykitWalletService.signerTakeoverNeeded,
+            _publicKey,
+        ) { isOpen, isTakeoverNeeded, publicKey ->
+            when {
+                publicKey != owner || isTakeoverNeeded -> false
+                isOpen -> true
+                else -> null
+            }
+        }.filterNotNull().first()
+    }
 
     suspend fun refreshContacts(): Boolean {
         val signIn = currentSignIn() ?: return false
@@ -1637,7 +1665,10 @@ class PubkyRepo @Inject constructor(
             pending
         }
         return try {
-            refresh.await()
+            // A sign-out or switch cancels the load; that ends it as not loaded, and only the caller's own cancellation
+            // cancels the caller.
+            refresh.join()
+            !refresh.isCancelled && refresh.await()
         } finally {
             synchronized(contactsLock) {
                 if (contactRefresh?.second === refresh && --contactRefreshWaiters == 0) {
@@ -1728,7 +1759,7 @@ class PubkyRepo @Inject constructor(
      */
     suspend fun resolvePendingContactProfile(publicKey: String) {
         val owner = _publicKey.value ?: return
-        val key = publicKey.ensurePubkyPrefix()
+        val key = PubkyPublicKeyFormat.canonicalized(publicKey) ?: return
         val lookup = synchronized(contactsLock) {
             contactProfileRefresh?.let { if (key in it.pendingResults) applyRefreshResults(it) }
             contactScreenLookups[key]?.takeUnless { it.isCompleted }
@@ -1841,7 +1872,7 @@ class PubkyRepo @Inject constructor(
             val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             paykitWalletService.deleteContact(prefixedKey)
             requireCurrent(signIn)
-            synchronized(contactsLock) { contactScreenLookups.remove(prefixedKey)?.cancel() }
+            forgetContactProfile(prefixedKey)
             removeContactProfileOverride(prefixedKey, signIn)
             synchronized(contactsLock) {
                 requireCurrent(signIn)
@@ -2310,6 +2341,10 @@ class PubkyRepo @Inject constructor(
                 )
             }
             notifyBackupStateChanged()
+            // The wallet can open, and its contacts load, before the overrides are back: a load under way reads them
+            // again, and one already done is redone.
+            synchronized(contactsLock) { contactsRevision++ }
+            if (paykitWalletService.isOpen.value) loadContactRecords()
         }
     }
 
@@ -2721,6 +2756,13 @@ class PubkyRepo @Inject constructor(
             sessionContactProfiles.clear()
             sessionContactProfilesOwner = null
         }
+    }
+
+    // A lookup under way for a removed contact must not bring its old profile back once it is added again.
+    private fun forgetContactProfile(publicKey: String) = synchronized(contactsLock) {
+        contactScreenLookups.remove(publicKey)?.cancel()
+        contactProfileRefresh?.drop(publicKey)
+        sessionContactProfiles.remove(publicKey)
     }
 
     private fun cancelContactScreenLookups() {
