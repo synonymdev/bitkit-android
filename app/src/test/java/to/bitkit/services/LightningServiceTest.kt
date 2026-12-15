@@ -35,6 +35,7 @@ import org.lightningdevkit.ldknode.KeychainKind
 import org.lightningdevkit.ldknode.LightningBalance
 import org.lightningdevkit.ldknode.LogRecord
 import org.lightningdevkit.ldknode.Network
+import org.lightningdevkit.ldknode.NetworkGraph
 import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
@@ -519,6 +520,71 @@ class LightningServiceTest : BaseUnitTest() {
         whenever(node.listOnchainWalletAccounts()).thenReturn(accounts)
 
         assertEquals(accounts, sut.listOnchainWalletAccounts())
+    }
+
+    @Test
+    fun `graph check passes without reading the graph when the node has no channel`() {
+        whenever(node.listChannels()).thenReturn(emptyList())
+
+        assertTrue(sut.aresRequiredPeersInNetworkGraph())
+
+        verify(node, never()).networkGraph()
+    }
+
+    @Test
+    fun `graph check fails on an empty graph with an RGS snapshot when the only channel is not usable`() {
+        whenever(node.listChannels()).thenReturn(listOf(createChannelDetails().copy(isUsable = false)))
+        stubEmptyGraphWithRgsSnapshot()
+
+        assertFalse(sut.aresRequiredPeersInNetworkGraph())
+    }
+
+    @Test
+    fun `graph check fails on an empty graph with an RGS snapshot when a channel is usable`() {
+        whenever(node.listChannels()).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+        stubEmptyGraphWithRgsSnapshot()
+
+        assertFalse(sut.aresRequiredPeersInNetworkGraph())
+    }
+
+    private fun stubEmptyGraphWithRgsSnapshot() {
+        val graph = mock<NetworkGraph> { on { listNodes() } doReturn emptyList() }
+        val status = mock<NodeStatus> { on { latestRgsSnapshotTimestamp } doReturn 1uL }
+        whenever(node.networkGraph()).thenReturn(graph)
+        whenever(node.status()).thenReturn(status)
+    }
+
+    @Test
+    fun `legacy routing data marker is kept per wallet storage and removed by a wipe`() = test {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        sut.node = null
+        assertFalse(sut.isLegacyRoutingDataCleared(0))
+
+        sut.markLegacyRoutingDataCleared(0)
+        sut.markLegacyRoutingDataCleared(0)
+
+        assertTrue(sut.isLegacyRoutingDataCleared(0))
+        assertFalse(sut.isLegacyRoutingDataCleared(1))
+        assertTrue(File(Env.ldkStoragePath(0), "legacy_routing_data_cleared").isFile)
+
+        sut.wipeStorage(0)
+
+        assertFalse(sut.isLegacyRoutingDataCleared(0))
+    }
+
+    @Test
+    fun `legacy routing data attempts are counted per wallet storage and reset by a wipe`() = test {
+        Env.initAppStoragePath(tempFolder.root.absolutePath)
+        sut.node = null
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(2, sut.recordLegacyRoutingDataAttempt(0))
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(1))
+        assertEquals(3, sut.recordLegacyRoutingDataAttempt(0))
+
+        sut.wipeStorage(0)
+
+        assertEquals(1, sut.recordLegacyRoutingDataAttempt(0))
     }
 
     @Test

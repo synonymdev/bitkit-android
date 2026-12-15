@@ -579,6 +579,7 @@ dependencies {
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.installations)
     implementation(libs.firebase.messaging)
     // Lifecycle
     implementation(libs.lifecycle.viewmodel.ktx)

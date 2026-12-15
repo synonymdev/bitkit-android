@@ -2097,6 +2097,65 @@ class HwWalletRepoTest : BaseUnitTest() {
         }
     }
 
+    /**
+     * A wired Jade connect queues the move of tags kept under the wallet's older id. A removal confirmed before
+     * that move runs must still keep the moved tags, rather than read its rows first and have the delete wipe
+     * the moved copy.
+     */
+    @Test
+    fun `removeDevice keeping backup data keeps the tags a queued tag move brings`() = test {
+        val kept = preActivityMetadata()
+        val moved = preActivityMetadata().copy(paymentId = "legacy-txid", txId = "legacy-txid")
+        var moveDone = false
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { jadeRepo.awaitTagMoves(HARDWARE_WALLET_ID) }.doSuspendableAnswer { moveDone = true }
+        whenever { activityRepo.getTagMetadataForWallet(HARDWARE_WALLET_ID) }
+            .doSuspendableAnswer { Result.success(if (moveDone) listOf(kept, moved) else listOf(kept)) }
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(preActivityMetadataRepo).upsertPreActivityMetadata(listOf(kept, moved))
+    }
+
+    @Test
+    fun `removeDevice keeping backup data reads again after a tag move queued during the read`() = test {
+        val kept = preActivityMetadata()
+        val moved = preActivityMetadata().copy(paymentId = "legacy-txid", txId = "legacy-txid")
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever(jadeRepo.queuedTagMoves(HARDWARE_WALLET_ID)).thenReturn(0, 1, 1, 1)
+        whenever { activityRepo.getTagMetadataForWallet(HARDWARE_WALLET_ID) }
+            .thenReturn(Result.success(listOf(kept)), Result.success(listOf(kept, moved)))
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = true)
+
+        assertTrue(result.isSuccess)
+        verify(preActivityMetadataRepo).upsertPreActivityMetadata(listOf(kept, moved))
+    }
+
+    /** Without keeping data, a queued move lands before the delete, so its tags go with the wallet. */
+    @Test
+    fun `removeDevice without keeping data deletes after a queued tag move`() = test {
+        val order = mutableListOf<String>()
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device), emptyList())
+        whenever { jadeRepo.awaitTagMoves(HARDWARE_WALLET_ID) }.doSuspendableAnswer { order += "move" }
+        whenever { activityRepo.deleteForWallet(HARDWARE_WALLET_ID) }.doSuspendableAnswer {
+            order += "delete"
+            Result.success(Unit)
+        }
+        whenever { trezorRepo.forgetDevice(any(), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(listOf("move", "delete"), order)
+    }
+
     @Test
     fun `removeDevice keeping backup data reports unreadable data without touching the wallet`() = test {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(device))

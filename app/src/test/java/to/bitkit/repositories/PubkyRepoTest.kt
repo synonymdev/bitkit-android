@@ -7159,6 +7159,173 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals("pubky://avatar", contact.imageUrl)
     }
 
+    @Test
+    fun `loadContacts should replace legacy placeholder label when profile is unavailable`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk)).thenReturn(null)
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals(VALID_CONTACT_KEY_A, contact.publicKey)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder label when paykit profile has blank name`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(
+                listOf(
+                    createContactRecord(
+                        VALID_CONTACT_KEY_A,
+                        label = "pubky…yw5xy",
+                        profile = createPaykitProfile(name = "", bio = "Bio", image = "pubky://avatar"),
+                    ),
+                ),
+            )
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals("Bio", contact.bio)
+        assertEquals("pubky://avatar", contact.imageUrl)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder label when refreshed profile has blank name`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk))
+            .thenReturn(
+                createResolution(
+                    VALID_CONTACT_KEY_A,
+                    paykitProfile = createPaykitProfile(name = "", bio = "Refreshed bio"),
+                ),
+            )
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.first()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals("Refreshed bio", contact.bio)
+    }
+
+    @Test
+    fun `loadContacts should keep label matching legacy placeholder for a different key`() = test {
+        authenticateForTesting()
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…1abcd")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk)).thenReturn(null)
+
+        sut.loadContacts()
+
+        assertEquals("pubky…1abcd", sut.contacts.value.first().name)
+    }
+
+    @Test
+    fun `loadContacts should replace legacy placeholder name in local override while keeping tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyStore.data).thenReturn(
+            flowOf(
+                PubkyStoreData(
+                    ownerPublicKey = VALID_SELF_KEY,
+                    contactProfileOverrides = mapOf(
+                        VALID_CONTACT_KEY_A to PubkyProfileData(
+                            name = "pubky…yw5xy",
+                            bio = "",
+                            tags = listOf("vip"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+
+        sut.loadContacts()
+
+        val contact = sut.contacts.value.single()
+        assertEquals("3rsd...w5xy", contact.name)
+        assertEquals(listOf("vip"), contact.tags)
+        assertEquals(VALID_CONTACT_KEY_A, contact.publicKey)
+    }
+
+    @Test
+    fun `loadContacts should keep custom and other-key names in local override with tags`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyStore.data).thenReturn(
+            flowOf(
+                PubkyStoreData(
+                    ownerPublicKey = VALID_SELF_KEY,
+                    contactProfileOverrides = mapOf(
+                        VALID_CONTACT_KEY_A to PubkyProfileData(
+                            name = "pubky…1abcd",
+                            bio = "",
+                            tags = listOf("vip"),
+                        ),
+                        VALID_CONTACT_KEY_B to PubkyProfileData(
+                            name = "Alice",
+                            bio = "",
+                            tags = listOf("work"),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        whenever(pubkyService.contactRecords()).thenReturn(
+            listOf(
+                createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…1abcd"),
+                createContactRecord(VALID_CONTACT_KEY_B, label = "Alice"),
+            ),
+        )
+
+        sut.loadContacts()
+
+        assertEquals(
+            listOf("Alice" to listOf("work"), "pubky…1abcd" to listOf("vip")),
+            sut.contacts.value.map { it.name to it.tags },
+        )
+    }
+
+    @Test
+    fun `updateContact should normalize legacy placeholder name before saving while keeping tags`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.contactRecords())
+            .thenReturn(listOf(createContactRecord(VALID_CONTACT_KEY_A, label = "pubky…yw5xy")))
+        whenever(pubkyService.resolveContactProfile(VALID_CONTACT_KEY_A, true, PaykitReadLane.Bulk)).thenReturn(null)
+        sut.loadContacts()
+
+        val signIn = checkNotNull(sut.currentSignIn())
+        val result = sut.updateContact(
+            signIn = signIn,
+            publicKey = VALID_CONTACT_KEY_A,
+            name = "pubky…yw5xy",
+            bio = "",
+            imageUrl = null,
+            links = emptyList(),
+            tags = listOf("vip"),
+        )
+
+        assertTrue(result.isSuccess)
+        verify(pubkyService).saveContact(
+            eq(VALID_CONTACT_KEY_A),
+            eq("3rsd...w5xy"),
+            eq(false),
+            eq(VALID_SELF_KEY),
+            any(),
+        )
+        val savedOverride = store.data.contactProfileOverrides[VALID_CONTACT_KEY_A]
+        assertEquals("3rsd...w5xy", savedOverride?.name)
+        assertEquals(listOf("vip"), savedOverride?.tags)
+        assertEquals(listOf("3rsd...w5xy" to listOf("vip")), sut.contacts.value.map { it.name to it.tags })
+    }
+
     private suspend fun authenticateForTesting(
         publicKey: String = "test_pk_12345",
         secret: String = "test_secret",

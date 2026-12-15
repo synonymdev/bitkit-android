@@ -1,7 +1,11 @@
 package to.bitkit.usecases
 
+import com.google.android.gms.tasks.Task
+import com.google.firebase.installations.FirebaseInstallations
 import com.google.firebase.messaging.FirebaseMessaging
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.data.AppDb
 import to.bitkit.data.CacheStore
 import to.bitkit.data.ProfileRemovalScope
@@ -36,6 +40,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
+import kotlin.time.Duration.Companion.seconds
 
 @Singleton
 class WipeWalletUseCase @Inject constructor(
@@ -56,6 +61,7 @@ class WipeWalletUseCase @Inject constructor(
     private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
     private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val firebaseMessaging: FirebaseMessaging,
+    private val firebaseInstallations: FirebaseInstallations,
     private val migrationService: MigrationService,
     private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
@@ -134,6 +140,16 @@ class WipeWalletUseCase @Inject constructor(
         step("remove Paykit published endpoints") { privatePaykitRepo.get().removePublishedEndpointsForCleanup(TAG) }
         step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
         step("unregister wake device") { wakeRepo.unregister() }
+        step("unregister from FCM") { firebaseMessaging.unregister().awaitWithinTimeout() }
+        step("delete Firebase installation") { firebaseInstallations.delete().awaitWithinTimeout() }
+    }
+
+    private suspend fun Task<Void>.awaitWithinTimeout() {
+        val finished = withTimeoutOrNull(FIREBASE_TIMEOUT) {
+            await()
+            true
+        }
+        checkNotNull(finished) { "Timed out waiting for Firebase" }
     }
 
     private suspend fun wipeLocal(
@@ -156,7 +172,6 @@ class WipeWalletUseCase @Inject constructor(
         privatePaykitAddressReservationRepo.clear()
         privatePaykitRepo.get().finishProfileRemoval(pause).getOrElse { return Result.failure(it) }
         pubkyRepo.finishProfileWipeLocally()
-        step("delete FCM token") { firebaseMessaging.deleteToken() }
         coreService.wipeData().getOrThrow()
         db.clearAllTables()
         settingsStore.reset()
@@ -179,6 +194,9 @@ class WipeWalletUseCase @Inject constructor(
 
     companion object {
         private const val TAG = "WipeWalletUseCase"
+
+        /** How long the wipe waits for each Firebase call before it moves on. */
+        private val FIREBASE_TIMEOUT = 10.seconds
     }
 }
 

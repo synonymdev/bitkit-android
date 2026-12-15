@@ -41,6 +41,9 @@ class VssBackupClientLdk @Inject constructor(
         )
     }
 
+    /** Whether the server that authorizes the client is set. Without it every setup fails. */
+    val isAuthConfigured: Boolean get() = Env.lnurlAuthServerUrl.isNotBlank()
+
     suspend fun setup(walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
         runCatching {
             coordinator.setup(VssClientCoordinator.Domain.LDK) {

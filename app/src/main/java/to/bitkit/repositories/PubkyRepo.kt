@@ -2153,9 +2153,11 @@ class PubkyRepo @Inject constructor(
                 publicKey = publicKey,
                 allowExisting = existingProfile != null,
             )
-            val profile = existingProfile?.copy(publicKey = prefixedKey)
-                ?: resolveContactProfile(prefixedKey, retry = true).getOrThrow()
-                ?: PubkyProfile.placeholder(prefixedKey)
+            val profile = (
+                existingProfile?.copy(publicKey = prefixedKey)
+                    ?: resolveContactProfile(prefixedKey, retry = true).getOrThrow()
+                    ?: PubkyProfile.placeholder(prefixedKey)
+                ).withNameFallback()
             pubkyService.saveContact(
                 prefixedKey,
                 profile.name,
@@ -2191,9 +2193,10 @@ class PubkyRepo @Inject constructor(
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             val prefixedKey = publicKey.ensurePubkyPrefix()
+            val resolvedName = PubkyProfile.resolveDisplayName(prefixedKey, name)
             val updatedProfile = PubkyProfile(
                 publicKey = prefixedKey,
-                name = name,
+                name = resolvedName,
                 bio = bio,
                 imageUrl = imageUrl,
                 links = links,
@@ -2205,7 +2208,7 @@ class PubkyRepo @Inject constructor(
             // sign-in installs can slip in between, not even one of the same identity.
             pubkyService.saveContact(
                 prefixedKey,
-                name,
+                resolvedName,
                 expectedIdentity = signIn.publicKey,
                 isStillCurrent = { isCurrent(signIn) },
             )
@@ -2288,7 +2291,9 @@ class PubkyRepo @Inject constructor(
             val signIn = requireNotNull(expectedSignIn) { "Not authenticated" }
             requireCurrent(signIn)
             val existing = _contacts.value.map { it.publicKey }.toMutableSet()
-            val imported = profiles.filter { existing.add(it.publicKey) }
+            val imported = profiles
+                .filter { existing.add(it.publicKey) }
+                .map { it.withNameFallback() }
             if (imported.isNotEmpty()) {
                 pubkyService.saveContacts(
                     updates = imported.map { ContactUpdate(it.publicKey, it.name) },
@@ -2355,8 +2360,9 @@ class PubkyRepo @Inject constructor(
                     }
                 }.awaitAll()
             }
-            val contacts = resolvedFollows.map { (key, profile) -> profile ?: PubkyProfile.placeholder(key) }
-                .sortedBy { it.name.lowercase() }
+            val contacts = resolvedFollows.map { (key, profile) ->
+                profile?.withNameFallback() ?: PubkyProfile.placeholder(key)
+            }.sortedBy { it.name.lowercase() }
 
             val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
                 ?: resolveContactProfile(pk, retry = true).getOrNull()
@@ -2862,7 +2868,8 @@ class PubkyRepo @Inject constructor(
     private fun savedContact(record: ContactRecord, overrides: Map<String, PubkyProfileData>): SavedContact {
         val prefixedKey = record.publicKey.ensurePubkyPrefix()
         overrides[prefixedKey]?.let {
-            return SavedContact(it.toPubkyProfile(prefixedKey), record.label, needsRefresh = false)
+            val profile = it.toPubkyProfile(prefixedKey).withNameFallback(record.label)
+            return SavedContact(profile, record.label, needsRefresh = false)
         }
         record.profile?.let {
             val profile = PubkyProfile.fromPaykitProfile(prefixedKey, it).withNameFallback(record.label)

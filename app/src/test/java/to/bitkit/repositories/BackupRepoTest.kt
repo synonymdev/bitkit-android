@@ -5590,6 +5590,19 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `full restore drops blank tags from the stored tag rows`() = test {
+        stubWalletBackup()
+        val blank = preActivityMetadata().copy(tags = listOf("coffee", " ", ""))
+        stubMetadataRestore(migratedMetadataJson = json.encodeToString(listOf(blank)))
+
+        sut.performFullRestoreFromLatestBackup().getOrThrow()
+
+        val metadataCaptor = argumentCaptor<List<PreActivityMetadata>>()
+        verifyBlocking(preActivityMetadataRepo) { upsertPreActivityMetadata(metadataCaptor.capture()) }
+        assertEquals(listOf(preActivityMetadata()), metadataCaptor.firstValue)
+    }
+
+    @Test
     fun `iOS metadata backup restores the Pubky profile session`() = test {
         stubWalletBackup()
         val envelope = iosFixture("metadata")
@@ -5907,6 +5920,61 @@ class BackupRepoTest : BaseUnitTest() {
                 MergedCopy.of(activityEnvelope(listOf(defaultTag())).toByteArray(), 3).digest,
                 cacheData.value.backupStatuses[BackupCategory.ACTIVITY]?.mergedDigest,
             )
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `the startup merge merges metadata past a stored activity copy it cannot read`() = test {
+        assertStartupMergeGoesPastActivities(Result.failure(VssMergeException.Read("unreadable")))
+    }
+
+    @Test
+    fun `the startup merge merges metadata past a stored activity copy it cannot decode`() = test {
+        assertStartupMergeGoesPastActivities(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.ACTIVITY.name,
+                    value = "not a backup".toByteArray(),
+                    version = 1,
+                )
+            )
+        )
+    }
+
+    @Test
+    fun `a stored tag row folded into a local row is held as the local row`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        val own = preActivityMetadata().copy(paymentId = "mine")
+        val folded = listOf(preActivityMetadata()).tagRowIds().single()
+        whenever { preActivityMetadataRepo.mergeStored(any()) }.thenReturn(
+            Result.success(
+                PreActivityMetadataMerge(
+                    rowsChanged = true,
+                    tagsApplied = false,
+                    folded = mapOf(folded to listOf(own).tagRowIds().single()),
+                )
+            )
+        )
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            assertEquals(listOf(own).tagRowIds(), heldTagRows())
         } finally {
             sut.stopObservingBackups()
         }
@@ -6539,7 +6607,11 @@ class BackupRepoTest : BaseUnitTest() {
 
     @Test
     fun `a merged write passes back the copy it last wrote`() = test {
-        stubActivityBackupReads()
+        // Each write backs up other bytes, so only the first write's digest matches what the second one is given.
+        // A write reads the snapshot twice: once to skip an unchanged upload, once to build it.
+        val coffee = Result.success(activitySnapshot(listOf(defaultTag())))
+        val rent = Result.success(activitySnapshot(listOf(defaultTag().copy(tags = listOf("rent")))))
+        whenever { activityRepo.getBackupSnapshot() }.thenReturn(coffee, coffee, rent, rent)
         // Saves statuses into the cache, so the second write reads what the first one saved.
         stubHeldTagRows(emptySet())
 
@@ -6550,9 +6622,11 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient, times(2)) {
             putMerged(eq(BackupCategory.ACTIVITY.name), seen.capture(), any(), any())
         }
+        val written = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient, times(2)) { putObject(eq(BackupCategory.ACTIVITY.name), written.capture()) }
+        assertFalse(written.firstValue.contentEquals(written.secondValue))
         assertEquals(MergedCopy(0), seen.firstValue)
-        assertEquals(1L, seen.secondValue.version)
-        assertNotNull(seen.secondValue.digest)
+        assertEquals(MergedCopy.of(written.firstValue, 1), seen.secondValue)
     }
 
     @Test
@@ -6943,6 +7017,37 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     private fun heldTagRows() = cacheData.value.backupStatuses[BackupCategory.METADATA]?.heldTagRowIds
+
+    /** Metadata merges past the stored activity copy [activityRead] gives, and the merge runs again later. */
+    private suspend fun TestScope.assertStartupMergeGoesPastActivities(activityRead: Result<VssItem?>) {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        whenever(vssBackupClient.getObject(BackupCategory.ACTIVITY.name)).thenReturn(activityRead)
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(
+                VssItem(
+                    key = BackupCategory.METADATA.name,
+                    value = metadataEnvelope(listOf(preActivityMetadata())).toByteArray(),
+                    version = 2,
+                )
+            )
+        )
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(preActivityMetadataRepo) { mergeStored(listOf(preActivityMetadata())) }
+            verifyBlocking(vssBackupClient) { mergeStored(eq(BackupCategory.METADATA.name), any(), any()) }
+            advanceTimeBy(STARTUP_MERGE_RETRY)
+            runCurrent()
+            verifyBlocking(vssBackupClient, times(2)) { mergeStored(eq(BackupCategory.METADATA.name), any(), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
 
     private fun stubStoredMetadataMerge() {
         whenever { preActivityMetadataRepo.migrateBackupPreActivityMetadataJson(any()) }.thenAnswer {
@@ -7361,6 +7466,10 @@ class BackupRepoTest : BaseUnitTest() {
         /** Core-owned slices as written before `walletId` existed. */
         const val LEGACY_ACTIVITIES_JSON = "[]"
         const val LEGACY_TAGS_JSON = """[{"activityId":"a1","tags":["coffee"]}]"""
+
+        /** The startup merge's first retry delay. */
+        val STARTUP_MERGE_RETRY = 10.seconds
+
         const val LEGACY_METADATA_JSON =
             """[{"paymentId":"p1","tags":["coffee"],"isReceive":true,"feeRate":1,""" +
                 """"isTransfer":false,"createdAt":1}]"""
