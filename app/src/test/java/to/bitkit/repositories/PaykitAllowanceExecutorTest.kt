@@ -239,6 +239,7 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
 
     private suspend fun stubPayer() {
         whenever(payer.resolve(any(), any())).thenReturn(Result.success(lightningPayment()))
+        whenever(payer.canPay(any())).thenReturn(true)
         whenever(payer.acceptOnThisInstall<AllowanceAssociationRecord>(any(), any())).doSuspendableAnswer {
             runCatching { it.getArgument<suspend () -> AllowanceAssociationRecord>(1).invoke() }
         }
@@ -502,6 +503,33 @@ class PaykitAllowanceExecutorTest : BaseUnitTest() {
         verify(payer, never()).acceptOnThisInstall<AllowanceAssociationRecord>(any(), any())
         verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
         verify(sdk, never()).reserveAutomaticPayment(any(), any(), any())
+    }
+
+    @Test
+    fun `request neither the channels nor Spark can fund stays manual without claim or acceptance`() = test {
+        whenever(payer.canPay(any())).thenReturn(false)
+        val request = fixtures.paymentRequest()
+
+        val result = sut.autoPay(request, listOf(fixtures.allowance()), identity)
+
+        assertEquals(PaykitAllowanceAutoPayResult.MANUAL, result)
+        verify(payer, never()).acceptOnThisInstall<AllowanceAssociationRecord>(any(), any())
+        verify(sdk, never()).claimPaymentRequestForExecution(any(), any())
+        verify(sdk, never()).acceptPaymentRequestAutomatically(any(), any(), any(), any())
+        verify(sdk, never()).reserveAutomaticPayment(any(), any(), any())
+    }
+
+    @Test
+    fun `request the wallet can fund is accepted after the funds check`() = test {
+        val request = fixtures.paymentRequest()
+
+        val result = sut.autoPay(request, listOf(fixtures.allowance()), identity)
+
+        assertEquals(PaykitAllowanceAutoPayResult.STARTED, result)
+        val order = inOrder(payer, sdk)
+        order.verify(payer).canPay(any())
+        order.verify(payer).acceptOnThisInstall<AllowanceAssociationRecord>(eq(request), any())
+        order.verify(sdk).acceptPaymentRequestAutomatically(any(), any(), any(), any())
     }
 
     @Test

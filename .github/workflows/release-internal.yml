@@ -143,6 +143,8 @@ jobs:
           mapfile -d '' symbol_paths < <(find app/build/outputs/native-debug-symbols/mainnetRelease -name 'native-debug-symbols-*.zip' -print0)
           test "${#apk_paths[@]}" -gt 0
           test "${#symbol_paths[@]}" -gt 0
+          mapping_path="app/build/outputs/mapping/mainnetRelease/mapping.txt"
+          test -s "$mapping_path"
 
           for apk_path in "${apk_paths[@]}"; do
             cp "$apk_path" "$artifact_dir/"
@@ -155,8 +157,9 @@ jobs:
           build_number="${apk_file#bitkit-mainnet-release-}"
           build_number="${build_number%%-*}"
           [[ "$build_number" =~ ^[0-9]+$ ]]
+          cp "$mapping_path" "$artifact_dir/mapping-$build_number.txt"
 
-          (cd "$artifact_dir" && sha256sum -- *.apk native-debug-symbols-*.zip > SHA256SUMS.txt)
+          (cd "$artifact_dir" && sha256sum -- *.apk native-debug-symbols-*.zip mapping-*.txt > SHA256SUMS.txt)
           echo "artifact_name=bitkit-release-internal-$build_number-$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           echo "artifact_dir=$artifact_dir" >> "$GITHUB_OUTPUT"
 

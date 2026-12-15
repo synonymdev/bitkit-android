@@ -32,6 +32,9 @@ import org.lightningdevkit.ldknode.Event
 import org.lightningdevkit.ldknode.Network
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.TransactionDetails
+import org.lightningdevkit.ldknode.WordCount
+import org.lightningdevkit.ldknode.generateEntropyMnemonic
+import org.mockito.Mockito.mockStatic
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
@@ -39,6 +42,7 @@ import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
@@ -1226,6 +1230,34 @@ class WalletRepoTest : BaseUnitTest() {
             assertTrue(state.walletExists)
             cancelAndIgnoreRemainingEvents()
         }
+    }
+
+    @Test
+    fun `createWallet notes the new wallet as free of legacy routing data once it is created`() = test {
+        whenever(keychain.saveString(any(), any())).thenReturn(Unit)
+
+        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
+            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
+            sut.createWallet(null)
+        }
+
+        assertTrue(result.isSuccess)
+        val inOrder = inOrder(keychain, lightningRepo)
+        inOrder.verify(keychain).saveString(Keychain.Key.BIP39_MNEMONIC.name, "new mnemonic")
+        inOrder.verify(lightningRepo).markLegacyRoutingDataCleared(0)
+    }
+
+    @Test
+    fun `createWallet does not note a wallet it failed to create`() = test {
+        whenever(keychain.saveString(any(), any())).thenThrow(IllegalStateException("keychain locked"))
+
+        val result = mockStatic(Class.forName("org.lightningdevkit.ldknode.Ldk_node_androidKt")).use {
+            it.`when`<String> { generateEntropyMnemonic(WordCount.WORDS12) }.thenReturn("new mnemonic")
+            sut.createWallet(null)
+        }
+
+        assertTrue(result.isFailure)
+        verify(lightningRepo, never()).markLegacyRoutingDataCleared(any())
     }
 
     @Test

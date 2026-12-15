@@ -1008,6 +1008,7 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
         )
+        var unreadable = false
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
@@ -1028,11 +1029,15 @@ class BackupRepo @Inject constructor(
                 // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
                 if (it is MergeSkipped) return true
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
-                // Metadata waits for its activities, so its tag rows find them.
-                return false
+                // A copy that can't be read or decoded stays so on every retry, so the other category merges without
+                // it; otherwise metadata waits for its activities, so its tag rows find them.
+                when (it) {
+                    is IllegalArgumentException, is VssMergeException.Read -> unreadable = true
+                    else -> return false
+                }
             }
         }
-        return true
+        return !unreadable
     }
 
     private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
@@ -1047,7 +1052,7 @@ class BackupRepo @Inject constructor(
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
         // Held only once their tags are written, so an activity backup a later write runs holds them. While the held
         // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
-        val storedRows = stored.tagRowIds()
+        val storedRows = stored.tagRowIds().mapTo(mutableSetOf()) { merged.folded[it] ?: it }
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
             it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
         }
@@ -1463,7 +1468,7 @@ class BackupRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to restore the earlier Spark exit addresses", it, context = TAG) }
         Logger.debug("Restored caches: ${jsonLogOf(parsed.cache.withoutPaymentDetails())}", TAG)
         onCacheRestored()
-        val persisted = preActivityMetadataRepo.upsertPreActivityMetadata(parsed.tagMetadata)
+        val persisted = preActivityMetadataRepo.upsertPreActivityMetadata(parsed.tagMetadata.withoutBlankTags())
             .onFailure { Logger.warn("Failed to restore pre-activity metadata", it, context = TAG) }
             .isSuccess
         val sessionRestored = pubkyRepo.restoreSessionBackupState(parsed.pubkySession)

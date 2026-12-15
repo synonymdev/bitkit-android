@@ -42,6 +42,9 @@ class VssBackupClientLdk @Inject constructor(
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
 
+    /** Whether the server that authorizes the client is set. Without it every setup fails. */
+    val isAuthConfigured: Boolean get() = Env.lnurlAuthServerUrl.isNotBlank()
+
     suspend fun setup(walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
         setupMutex.withLock {
             val gate = isSetup

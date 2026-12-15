@@ -175,7 +175,9 @@ release:
     set -eu
     symbols_dir="app/build/outputs/native-debug-symbols/mainnetRelease"
     rm -f "$symbols_dir"/native-debug-symbols*.zip
-    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:assembleMainnetRelease :app:bundleMainnetRelease
+    # Separate runs: a bundle build turns off ABI splits, which the APKs need (see app/build.gradle.kts).
+    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:assembleMainnetRelease
+    NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:bundleMainnetRelease
     NDK_VERSION={{ ndk_ver }} {{ gradle }} :app:syncNativeDebugSymbolArtifacts
     scripts/create-native-debug-symbols.sh
     symbols="$(find "$symbols_dir" -maxdepth 1 -name 'native-debug-symbols-*.zip' -type f | sort | tail -n 1)"
