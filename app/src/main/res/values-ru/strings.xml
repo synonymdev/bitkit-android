@@ -1503,7 +1503,7 @@
     <string name="hardware__passphrase_verify_address_text">Введите кодовую фразу этого кошелька, чтобы аппаратное устройство могло показать адрес получения для проверки.</string>
     <string name="hardware__qr_address_text">Отсканируйте этот адрес с помощью Jade. На экране устройства появится подтверждение, что адрес ему принадлежит.</string>
     <string name="hardware__qr_pair_text">На Jade последовательно откройте Options, Wallet и Export Xpub, затем отсканируйте QR-код с экрана. Если Jade сначала попросит разблокировать устройство, отсканируйте QR-код для разблокировки.</string>
-    <string name="hardware__qr_progress">Отсканировано: {percent}%</string>
+    <string name="hardware__qr_progress">Отсканировано: {percent} %</string>
     <string name="hardware__qr_save_error">Не удалось сохранить устройство Jade. Попробуйте ещё раз.</string>
     <string name="hardware__qr_scan_error">Это не первый аккаунт Native SegWit на вашем Jade. На устройстве последовательно откройте Options, Wallet и Export Xpub, затем попробуйте ещё раз.</string>
     <string name="hardware__qr_sign_error">Это не подписанная транзакция. Отсканируйте QR-код, который Jade покажет после подтверждения транзакции.</string>

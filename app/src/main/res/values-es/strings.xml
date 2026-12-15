@@ -955,7 +955,7 @@
     <string name="usdt__bridge_provider">Puente</string>
     <string name="usdt__bridge_reference">Referencia del puente</string>
     <string name="usdt__bridge_refunded_description">Los USDT se han devuelto a su monedero. Consulte los detalles para ver la cantidad reembolsada.</string>
-    <string name="usdt__bridge_refunded_description_spending">El pago se ha devuelto a su saldo de gasto.</string>
+    <string name="usdt__bridge_refunded_description_spending">El pago se ha devuelto a su saldo para gastos.</string>
     <string name="usdt__bridge_submitted_description">Su pago está pendiente. Puede seguir la confirmación y la entrega entre redes en Actividad.</string>
     <string name="usdt__camera_permission_description">Permita el acceso a la cámara para escanear códigos QR de pago USDT.</string>
     <string name="usdt__confirmed">Confirmado</string>
@@ -1002,7 +1002,7 @@
     <string name="usdt__error_amount">Introduzca una cantidad válida con hasta 6 decimales.</string>
     <string name="usdt__error_backup">No se pudo hacer una copia de seguridad de este pago. Se reintentará automáticamente el mismo pago firmado cuando la copia de seguridad esté disponible. Cerrar esta pantalla no lo cancela.</string>
     <string name="usdt__error_balance">No tiene suficientes USDT para cubrir la cantidad y las comisiones.</string>
-    <string name="usdt__error_balance_spending">El saldo de gasto no alcanza para cubrir la cantidad y las comisiones.</string>
+    <string name="usdt__error_balance_spending">El saldo para gastos no alcanza para cubrir la cantidad y las comisiones.</string>
     <string name="usdt__error_bridge_amount">Cantidad demasiado pequeña para cubrir los costes del puente. Pruebe con una cantidad mayor.</string>
     <string name="usdt__error_clock">Configure la fecha y la hora de su dispositivo en automático e inténtelo de nuevo.</string>
     <string name="usdt__error_configuration">USDT no está disponible en este momento. Inténtelo de nuevo más tarde.</string>
@@ -1059,7 +1059,7 @@
     <string name="usdt__sent">Enviado</string>
     <string name="usdt__sent_title">USDT enviados</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
-    <string name="usdt__spending_debit">Cargo al saldo de gasto</string>
+    <string name="usdt__spending_debit">Cargo al saldo para gastos</string>
     <string name="usdt__submitted">Pago enviado</string>
     <string name="usdt__submitted_description">Su pago se está procesando. Puede seguir su estado en Actividad.</string>
     <string name="usdt__to_address">Destino</string>

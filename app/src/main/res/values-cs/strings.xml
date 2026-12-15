@@ -960,7 +960,7 @@
     <string name="usdt__bridge_provider">Most</string>
     <string name="usdt__bridge_reference">Reference mostu</string>
     <string name="usdt__bridge_refunded_description">USDT byly vráceny do vaší peněženky. Vrácenou částku najdete v podrobnostech.</string>
-    <string name="usdt__bridge_refunded_description_spending">Platba byla vrácena do vašeho zůstatku na útraty.</string>
+    <string name="usdt__bridge_refunded_description_spending">Vrácená částka byla připsána zpět na váš zůstatek na útraty.</string>
     <string name="usdt__bridge_submitted_description">Vaše platba čeká na vyřízení. Potvrzení a doručení mezi sítěmi můžete sledovat v Aktivitě.</string>
     <string name="usdt__camera_permission_description">Povolte přístup k fotoaparátu pro skenování platebních QR kódů USDT.</string>
     <string name="usdt__confirmed">Potvrzeno</string>
@@ -1064,7 +1064,7 @@
     <string name="usdt__sent">Odesláno</string>
     <string name="usdt__sent_title">Odeslané USDT</string>
     <string name="usdt__settings_title">USDT (Tether)</string>
-    <string name="usdt__spending_debit">Odpočet ze zůstatku na útraty</string>
+    <string name="usdt__spending_debit">Částka k odepsání ze zůstatku na útraty</string>
     <string name="usdt__submitted">Platba odeslána</string>
     <string name="usdt__submitted_description">Vaše platba se zpracovává. Její stav můžete sledovat v Aktivitě.</string>
     <string name="usdt__to_address">Na adresu</string>
