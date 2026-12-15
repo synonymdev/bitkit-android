@@ -157,7 +157,6 @@ private fun Content(
                 onRemoveTag = onRemoveTag,
                 onClickSignOut = onClickSignOut,
                 onClickRetry = onClickRetry,
-                needsUpdate = uiState.needsUpdate,
             )
             topBar(Modifier.background(TopBarGradient))
             CopiedPopup(
@@ -178,7 +177,6 @@ private fun Content(
                 LoadingState()
             } else {
                 EmptyState(
-                    needsUpdate = uiState.needsUpdate,
                     onClickRetry = onClickRetry,
                     onClickSignOut = onClickSignOut,
                 )
@@ -243,7 +241,6 @@ private fun ProfileBody(
     onRemoveTag: (String) -> Unit,
     onClickSignOut: () -> Unit,
     onClickRetry: () -> Unit,
-    needsUpdate: Boolean,
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val isTablet = maxWidth >= TABLET_MIN_WIDTH
@@ -381,7 +378,6 @@ private fun ProfileBody(
 
             VerticalSpacer(16.dp)
             if (!canEdit) {
-                if (needsUpdate) UpdateRequiredHint()
                 SecondaryButton(
                     text = stringResource(R.string.profile__retry_load),
                     onClick = onClickRetry,
@@ -512,19 +508,7 @@ private fun LoadingState() {
 }
 
 @Composable
-private fun UpdateRequiredHint() {
-    BodyM(
-        text = stringResource(R.string.profile__update_required),
-        color = Colors.White64,
-        textAlign = TextAlign.Center,
-        modifier = Modifier.testTag("ProfileUpdateRequired")
-    )
-    VerticalSpacer(16.dp)
-}
-
-@Composable
 private fun EmptyState(
-    needsUpdate: Boolean,
     onClickRetry: () -> Unit,
     onClickSignOut: () -> Unit,
 ) {
@@ -537,7 +521,6 @@ private fun EmptyState(
     ) {
         BodyM(text = stringResource(R.string.profile__empty_state), color = Colors.White64)
         VerticalSpacer(16.dp)
-        if (needsUpdate) UpdateRequiredHint()
         SecondaryButton(
             text = stringResource(R.string.profile__retry_load),
             onClick = onClickRetry,

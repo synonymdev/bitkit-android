@@ -14,19 +14,13 @@ import to.bitkit.repositories.BackupRepo
 import to.bitkit.repositories.BlocktankRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.LightningRepo
-import to.bitkit.repositories.PaykitReceiptRepo
-import to.bitkit.repositories.PaykitUsdtPaymentRepo
-import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.repositories.WatchOnlyAccountRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.MigrationService
-import to.bitkit.services.PaykitSdkService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -48,15 +42,9 @@ class WipeWalletUseCase @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     private val lightningRepo: LightningRepo,
     private val pubkyRepo: PubkyRepo,
-    private val pubkySwapsRouteRepo: PubkySwapsRouteRepo,
-    private val privatePaykitRepo: Provider<PrivatePaykitRepo>,
-    private val privatePaykitAddressReservationRepo: PrivatePaykitAddressReservationRepo,
     private val firebaseMessaging: FirebaseMessaging,
     private val migrationService: MigrationService,
-    private val paykitSdkService: PaykitSdkService,
     private val usdtRepo: UsdtRepo,
-    private val paykitUsdtPaymentRepo: PaykitUsdtPaymentRepo,
-    private val paykitReceiptRepo: PaykitReceiptRepo,
     private val connectionRecovery: WalletConnectionRecovery,
     private val wakeRepo: WakeRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
@@ -74,12 +62,10 @@ class WipeWalletUseCase @Inject constructor(
         val result = try {
             runSuspendCatching {
                 connectionRecovery.withIdentityChange {
-                    paykitSdkService.withWalletWipe {
-                        stopNode().getOrThrow()
-                        cleanupRemote()
-                        wipeLocal(walletIndex, resetWalletState).getOrThrow()
-                        onSuccess()
-                    }
+                    stopNode().getOrThrow()
+                    cleanupRemote()
+                    wipeLocal(walletIndex, resetWalletState).getOrThrow()
+                    onSuccess()
                 }
             }
         } finally {
@@ -101,9 +87,6 @@ class WipeWalletUseCase @Inject constructor(
     }
 
     private suspend fun cleanupRemote() {
-        step("remove Paykit published endpoints") { privatePaykitRepo.get().removePublishedEndpointsForCleanup(TAG) }
-        step("remove Bitkit payment endpoints") { pubkyRepo.removeBitkitPaymentEndpoints() }
-        step("close Paykit SDK") { privatePaykitRepo.get().closeAndClear() }
         step("unregister wake device") { wakeRepo.unregister() }
         // The paired watch is told to unpair while the link keys exist. It keeps its own wallet: it is never erased
         // because the phone's wallet went.
@@ -112,15 +95,11 @@ class WipeWalletUseCase @Inject constructor(
 
     private suspend fun wipeLocal(walletIndex: Int, resetWalletState: () -> Unit): Result<Unit> {
         lightningRepo.wipeStorage(walletIndex).onFailure { return Result.failure(it) }
-        pubkySwapsRouteRepo.resetForWipe()
         step("clear post-migration sync flag") { migrationService.setNeedsPostMigrationSync(false) }
         step("clear migration data") { migrationService.cleanupAfterMigration() }
-        step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
         step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
-        if (keychainWiped) paykitUsdtPaymentRepo.resetForWipe()
-        step("reset Paykit receipts") { paykitReceiptRepo.resetForWipe() }
         step("delete FCM token") { firebaseMessaging.deleteToken() }
         step("wipe core data") { coreService.wipeData() }
         step("clear database") { db.clearAllTables() }

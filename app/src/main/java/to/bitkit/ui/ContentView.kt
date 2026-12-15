@@ -73,8 +73,6 @@ import to.bitkit.models.NodeLifecycleState
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.LightningState
-import to.bitkit.repositories.PaykitPaymentRequestId
-import to.bitkit.repositories.PaykitSubscriptionId
 import to.bitkit.ui.Routes.ExternalConnection
 import to.bitkit.ui.components.AuthCheckScreen
 import to.bitkit.ui.components.BottomSheetOverlayHost
@@ -94,30 +92,10 @@ import to.bitkit.ui.onboarding.WalletRestoreErrorView
 import to.bitkit.ui.onboarding.WalletRestoreSuccessView
 import to.bitkit.ui.scaffold.AppAlertDialog
 import to.bitkit.ui.screens.common.ComingSoonScreen
-import to.bitkit.ui.screens.contacts.AddContactScreen
-import to.bitkit.ui.screens.contacts.AddContactViewModel
-import to.bitkit.ui.screens.contacts.ContactActivityScreen
-import to.bitkit.ui.screens.contacts.ContactActivityViewModel
-import to.bitkit.ui.screens.contacts.ContactDetailScreen
-import to.bitkit.ui.screens.contacts.ContactDetailViewModel
-import to.bitkit.ui.screens.contacts.ContactImportOverviewScreen
-import to.bitkit.ui.screens.contacts.ContactImportOverviewViewModel
-import to.bitkit.ui.screens.contacts.ContactImportSelectScreen
-import to.bitkit.ui.screens.contacts.ContactImportSelectViewModel
-import to.bitkit.ui.screens.contacts.ContactsIntroScreen
-import to.bitkit.ui.screens.contacts.ContactsScreen
-import to.bitkit.ui.screens.contacts.ContactsViewModel
-import to.bitkit.ui.screens.contacts.EditContactScreen
-import to.bitkit.ui.screens.contacts.EditContactViewModel
-import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
-import to.bitkit.ui.screens.paymentrequests.IncomingPaymentRequestDetailsScreen
-import to.bitkit.ui.screens.paymentrequests.PaymentRequestsSheet
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
 import to.bitkit.ui.screens.profile.EditProfileViewModel
-import to.bitkit.ui.screens.profile.PayContactsScreen
-import to.bitkit.ui.screens.profile.PayContactsViewModel
 import to.bitkit.ui.screens.profile.ProfileIntroScreen
 import to.bitkit.ui.screens.profile.ProfileScreen
 import to.bitkit.ui.screens.profile.ProfileViewModel
@@ -135,11 +113,6 @@ import to.bitkit.ui.screens.settings.VssDebugScreen
 import to.bitkit.ui.screens.shop.ShopIntroScreen
 import to.bitkit.ui.screens.shop.shopDiscover.ShopDiscoverScreen
 import to.bitkit.ui.screens.shop.shopWebView.ShopWebViewScreen
-import to.bitkit.ui.screens.subscriptions.AllowanceSheet
-import to.bitkit.ui.screens.subscriptions.CreateSubscriptionSheet
-import to.bitkit.ui.screens.subscriptions.SubscriptionDetailScreen
-import to.bitkit.ui.screens.subscriptions.SubscriptionSheet
-import to.bitkit.ui.screens.subscriptions.SubscriptionsScreen
 import to.bitkit.ui.screens.transfer.FundingScreen
 import to.bitkit.ui.screens.transfer.SavingsAdvancedScreen
 import to.bitkit.ui.screens.transfer.SavingsAvailabilityScreen
@@ -166,13 +139,11 @@ import to.bitkit.ui.screens.wallets.HardwareWalletScreen
 import to.bitkit.ui.screens.wallets.HomeScreen
 import to.bitkit.ui.screens.wallets.SavingsWalletScreen
 import to.bitkit.ui.screens.wallets.SpendingWalletScreen
-import to.bitkit.ui.screens.wallets.activity.ActivityAssignContactScreen
 import to.bitkit.ui.screens.wallets.activity.ActivityDetailScreen
 import to.bitkit.ui.screens.wallets.activity.ActivityExploreScreen
 import to.bitkit.ui.screens.wallets.activity.AllActivityScreen
 import to.bitkit.ui.screens.wallets.activity.DateRangeSelectorSheet
 import to.bitkit.ui.screens.wallets.activity.TagSelectorSheet
-import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
@@ -223,7 +194,6 @@ import to.bitkit.ui.settings.support.SupportScreen
 import to.bitkit.ui.settings.transactionSpeed.CustomFeeSettingsScreen
 import to.bitkit.ui.settings.transactionSpeed.TransactionSpeedSettingsScreen
 import to.bitkit.ui.sheets.BTCPayConnectionSheet
-import to.bitkit.ui.sheets.BackgroundPaymentsIntroSheet
 import to.bitkit.ui.sheets.BackupRoute
 import to.bitkit.ui.sheets.BackupSheet
 import to.bitkit.ui.sheets.ChangePinSheet
@@ -255,7 +225,6 @@ import to.bitkit.ui.utils.composableWithDefaultTransitions
 import to.bitkit.ui.utils.deepLinkableComposable
 import to.bitkit.ui.utils.navigationWithDefaultTransitions
 import to.bitkit.ui.utils.rememberIs24HourFormat
-import to.bitkit.ui.utils.rememberRequestNotificationPermission
 import to.bitkit.utils.Logger
 import to.bitkit.viewmodels.ActivityListViewModel
 import to.bitkit.viewmodels.AppViewModel
@@ -321,11 +290,6 @@ fun ContentView(
     val keepActiveInBackground by settingsViewModel.keepBitkitActiveInBackground.collectAsStateWithLifecycle()
     val walletExists = walletUiState.walletExists
 
-    val requestNotificationPermission = rememberRequestNotificationPermission(
-        onPermissionResult = { granted -> settingsViewModel.setNotificationPreference(granted) },
-        onPreTiramisu = { navController.navigateTo(Routes.BackgroundPaymentsSettings) },
-    )
-
     // Effects on app entering fg (ON_START) / bg (ON_STOP)
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
@@ -341,14 +305,11 @@ fun ContentView(
                     appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
                     currencyViewModel.triggerRefresh()
                     appViewModel.checkAdoptedPubkySource()
-                    appViewModel.refreshPrivatePaykitEndpoints()
-                    appViewModel.startPaykitPaymentRequestPolling()
                     appViewModel.startSparkExitDriving()
                     appViewModel.startWakePresence()
                 }
 
                 Lifecycle.Event.ON_STOP -> {
-                    appViewModel.stopPaykitPaymentRequestPolling()
                     appViewModel.stopSparkExitDriving()
                     appViewModel.stopWakePresence()
                     val keptAliveByService = notificationsGranted &&
@@ -366,16 +327,11 @@ fun ContentView(
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
-            appViewModel.stopPaykitPaymentRequestPolling()
             appViewModel.stopWakePresence()
         }
     }
 
     LaunchedEffect(Unit) { walletViewModel.handleHideBalanceOnOpen() }
-
-    LaunchedEffect(notificationsGranted) {
-        appViewModel.synchronizeSubscriptionNotifications(notificationsGranted)
-    }
 
     val pendingScreenDeepLink by appViewModel.pendingScreenDeepLink.collectAsStateWithLifecycle()
 
@@ -568,16 +524,13 @@ fun ContentView(
         val hasSeenShopIntro by settingsViewModel.hasSeenShopIntro.collectAsStateWithLifecycle()
         val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
         val isPubkyProfileSetupPending by settingsViewModel.isPubkyProfileSetupPending.collectAsStateWithLifecycle()
-        val hasSeenContactsIntro by settingsViewModel.hasSeenContactsIntro.collectAsStateWithLifecycle()
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
-        val hasPubkyContacts by settingsViewModel.hasPubkyContacts.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
         val isUsdtIntro = (currentSheet as? Sheet.TimedSheet)?.type == TimedSheetType.USDT
         val isIntroUncovered = !LocalIsAppLocked.current && lifecycleState == Lifecycle.State.RESUMED
-        val isCreatingPaymentRequest by appViewModel.isCreatingPaymentRequest.collectAsStateWithLifecycle()
         val hwSendViewModel = hiltViewModel<HwSendViewModel>()
         val hwSendUiState by hwSendViewModel.uiState.collectAsStateWithLifecycle()
         var receiveBlocking by remember(currentSheet) { mutableStateOf(false) }
@@ -590,13 +543,7 @@ fun ContentView(
             is Sheet.PubkyAuth -> true
             else -> false
         }
-        val canDismissSheet = !receiveBlocking && (
-            currentSheet !is Sheet.Send ||
-                (hwSendUiState.canLeave && !appViewModel.isPaykitUsdtBusy)
-            )
-        val isAcceptingSubscription by appViewModel.isAcceptingSubscription.collectAsStateWithLifecycle()
-        val isRetryingInitialSubscriptionPayment by
-            appViewModel.isRetryingInitialSubscriptionPayment.collectAsStateWithLifecycle()
+        val canDismissSheet = !receiveBlocking && (currentSheet !is Sheet.Send || hwSendUiState.canLeave)
         var homeWalletPageRequest by remember { mutableIntStateOf(0) }
         var isSendConfirmLocked by remember { mutableStateOf(false) }
         var homeWidgetsPageRequest by remember { mutableIntStateOf(0) }
@@ -626,11 +573,7 @@ fun ContentView(
                 onVisible = {
                     if (!isUsdtIntro || isIntroUncovered) appViewModel.onSheetVisible(currentSheet)
                 },
-                dismissEnabled = !isCreatingPaymentRequest &&
-                    !isAcceptingSubscription &&
-                    !isRetryingInitialSubscriptionPayment &&
-                    !isSendConfirmLocked &&
-                    canDismissSheet,
+                dismissEnabled = !isSendConfirmLocked && canDismissSheet,
                 sheetDragHandle = { SheetDragHandle(topPadding = if (usesFlatSheetStyle) 8.dp else 12.dp) },
                 sheetHandlePlacement = when (currentSheet) {
                     is Sheet.Widgets -> SheetHandlePlacement.ContentOverlay
@@ -638,9 +581,6 @@ fun ContentView(
                 },
                 sheetContainerColor = when {
                     usesFlatSheetStyle || currentSheet is Sheet.Widgets -> Colors.Gray7
-                    // Meet the top of the subscription sheets' own gradient, so the grabber strip
-                    // does not sit a shade darker than the content right below it.
-                    currentSheet is Sheet.Subscription || currentSheet is Sheet.Allowance -> Colors.Gray6
                     else -> DefaultSheetContainerColor
                 },
                 sheets = {
@@ -653,7 +593,6 @@ fun ContentView(
                                     walletViewModel = walletViewModel,
                                     startDestination = sheet.route,
                                     hardwareWalletId = sheet.hardwareWalletId,
-                                    preparingRequest = sheet.preparingRequest,
                                     hwSendViewModel = hwSendViewModel,
                                     onConfirmLockChange = { isSendConfirmLocked = it },
                                 )
@@ -678,25 +617,6 @@ fun ContentView(
                                 )
                             }
                         }
-
-                        Sheet.PaymentRequests -> PaymentRequestsSheet(
-                            appViewModel = appViewModel,
-                            onNotNow = appViewModel::hideSheet,
-                            onSeeAll = {
-                                appViewModel.hideSheet()
-                                navController.navigateTo(Routes.Subscriptions(showPayments = true))
-                            },
-                            onDetails = {
-                                appViewModel.hideSheet()
-                                navController.navigateTo(it.toRoute())
-                            },
-                        )
-
-                        Sheet.CreateSubscription -> CreateSubscriptionSheet(appViewModel)
-
-                        is Sheet.Subscription -> SubscriptionSheet(appViewModel, sheet.route)
-
-                        is Sheet.Allowance -> AllowanceSheet(appViewModel, sheet.route)
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
                         is Sheet.ActivityTagSelector -> TagSelectorSheet()
@@ -763,20 +683,6 @@ fun ContentView(
                                     BackupSheet(
                                         sheet = Sheet.Backup(BackupRoute.Intro),
                                         onDismiss = { appViewModel.dismissTimedSheet() }
-                                    )
-                                }
-
-                                TimedSheetType.NOTIFICATIONS -> {
-                                    BackgroundPaymentsIntroSheet(
-                                        onLater = {
-                                            appViewModel.dismissTimedSheet()
-                                            settingsViewModel.setBgPaymentsIntroSeen(true)
-                                        },
-                                        onEnable = {
-                                            appViewModel.dismissTimedSheet()
-                                            settingsViewModel.setBgPaymentsIntroSeen(true)
-                                            requestNotificationPermission()
-                                        },
                                     )
                                 }
 
@@ -924,15 +830,7 @@ fun ContentView(
                 rootNavController = navController,
                 hasSeenWidgetsIntro = hasSeenWidgetsIntro,
                 hasSeenShopIntro = hasSeenShopIntro,
-                onBeforeNavigate = { destination ->
-                    if (shouldDiscardPendingImport(navController.currentDestination, destination)) {
-                        appViewModel.discardPendingPubkyImport()
-                    }
-                },
                 hasSeenProfileIntro = hasSeenProfileIntro,
-                hasSeenContactsIntro = hasSeenContactsIntro,
-                hasContacts = hasPubkyContacts,
-                isProfileAuthenticated = isProfileAuthenticated,
                 profileIdentityExists = settingsViewModel.pubkyIdentityExists,
                 isPaykitEnabled = isPaykitEnabled,
                 showWidgets = showWidgets,
@@ -943,11 +841,6 @@ fun ContentView(
             )
 
             BottomSheetOverlayHost(state = bottomSheetOverlayState)
-
-            val hasOverlaySheet = bottomSheetOverlayState.entries.isNotEmpty() || drawerState.isOpen
-            LaunchedEffect(hasOverlaySheet) {
-                appViewModel.setPaymentRequestOverlayVisible(hasOverlaySheet)
-            }
         }
     }
 }
@@ -1009,66 +902,8 @@ private fun RootNavHost(
             activityListViewModel = activityListViewModel,
             navController = navController,
         )
-        composableWithDefaultTransitions<Routes.Subscriptions> { backStackEntry ->
-            PaykitRouteGuard(settingsViewModel, navController) {
-                val route = backStackEntry.toRoute<Routes.Subscriptions>()
-                val isAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
-                val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
-                val scope = rememberCoroutineScope()
-                SubscriptionsScreen(
-                    appViewModel = appViewModel,
-                    onBack = { navController.popBackStack() },
-                    onRequestPayment = appViewModel::showPaymentRequestRecipient,
-                    onAddContact = {
-                        when {
-                            isAuthenticated -> navController.navigateTo(Routes.Contacts(showAddContactSheet = true))
-                            else -> scope.launch {
-                                navController.navigateToProfile(
-                                    settingsViewModel.pubkyIdentityExists,
-                                    hasSeenProfileIntro,
-                                )
-                            }
-                        }
-                    },
-                    onCreateSubscription = appViewModel::showSubscriptionCreator,
-                    onDetails = {
-                        navController.navigateTo(
-                            Routes.SubscriptionDetail(
-                                paymentRequestId = it.paymentRequestId,
-                                counterparty = it.counterparty,
-                            )
-                        )
-                    },
-                    onPaymentRequestDetails = { navController.navigateTo(it.toRoute()) },
-                    showPayments = route.showPayments,
-                )
-            }
-        }
-        composableWithDefaultTransitions<Routes.SubscriptionDetail> { backStackEntry ->
-            PaykitRouteGuard(settingsViewModel, navController) {
-                val route = backStackEntry.toRoute<Routes.SubscriptionDetail>()
-                SubscriptionDetailScreen(
-                    appViewModel = appViewModel,
-                    id = PaykitSubscriptionId(
-                        paymentRequestId = route.paymentRequestId,
-                        counterparty = route.counterparty,
-                    ),
-                    onBack = { navController.popBackStack() },
-                )
-            }
-        }
-        composableWithDefaultTransitions<Routes.PaymentRequestDetails> { backStackEntry ->
-            PaykitRouteGuard(settingsViewModel, navController) {
-                val route = backStackEntry.toRoute<Routes.PaymentRequestDetails>()
-                IncomingPaymentRequestDetailsScreen(
-                    appViewModel = appViewModel,
-                    id = route.toId(),
-                    onBack = { navController.popBackStack() },
-                )
-            }
-        }
         settings(navController, settingsViewModel)
-        contacts(navController, settingsViewModel, appViewModel)
+        contacts(navController)
         profile(navController, settingsViewModel)
         shop(navController, settingsViewModel, appViewModel)
         generalSettingsSubScreens(navController, appViewModel, settingsViewModel)
@@ -1084,7 +919,7 @@ private fun RootNavHost(
             walletViewModel,
             transferViewModel,
         )
-        activityItem(activityListViewModel, navController, settingsViewModel)
+        activityItem(activityListViewModel, navController)
         authCheck(navController)
         logs(navController)
         suggestions(navController)
@@ -1599,174 +1434,12 @@ private fun PaykitRouteGuard(
     }
 }
 
-private fun NavGraphBuilder.contacts(
-    navController: NavHostController,
-    settingsViewModel: SettingsViewModel,
-    appViewModel: AppViewModel,
-) {
-    deepLinkableComposable<Routes.Contacts> { backStackEntry ->
-        PaykitRouteGuard(
-            settingsViewModel = settingsViewModel,
-            navController = navController,
-            redirectWhenDisabled = false,
-            disabledContent = {
-                ComingSoonScreen(
-                    onWalletOverviewClick = { navController.navigateToHome() },
-                    onBackClick = { navController.popBackStack() }
-                )
-            },
-        ) {
-            val route = backStackEntry.toRoute<Routes.Contacts>()
-            val viewModel: ContactsViewModel = hiltViewModel()
-            ContactsScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onClickMyProfile = { navController.navigateTo(Routes.Profile) },
-                onClickContact = { navController.navigateTo(Routes.ContactDetail(it)) },
-                onAddContact = { navController.navigateTo(Routes.AddContact(it)) },
-                onScanQr = {
-                    appViewModel.showScannerSheet(isPubkyScan = true) { scannedData ->
-                        navController.navigateTo(Routes.AddContact(scannedData))
-                    }
-                },
-                openAddContactSheet = route.showAddContactSheet,
-            )
-        }
-    }
-    deepLinkableComposable<Routes.ContactsIntro> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val isAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
-            val hasSeenProfileIntro by settingsViewModel.hasSeenProfileIntro.collectAsStateWithLifecycle()
-            val scope = rememberCoroutineScope()
-            ContactsIntroScreen(
-                onContinue = {
-                    settingsViewModel.setHasSeenContactsIntro(true)
-                    when {
-                        isAuthenticated -> navController.navigateTo(
-                            Routes.Contacts(showAddContactSheet = true)
-                        ) { popUpTo(Routes.Home) }
-
-                        else -> scope.launch {
-                            navController.navigateToProfile(
-                                settingsViewModel.pubkyIdentityExists,
-                                hasSeenProfileIntro,
-                            ) { popUpTo(Routes.Home) }
-                        }
-                    }
-                },
-                onBackClick = { navController.popBackStack() },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.ContactDetail> { backStackEntry ->
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val route = backStackEntry.toRoute<Routes.ContactDetail>()
-            val viewModel: ContactDetailViewModel = hiltViewModel()
-            ContactDetailScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onPayContact = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
-                    appViewModel.openContactPayment(
-                        paymentRequest,
-                        publicKey,
-                        privatePaymentContext,
-                        endpoints = endpoints
-                    )
-                },
-                onActivityClick = { navController.navigateTo(Routes.ContactActivity(it)) },
-                onRequestPayment = {
-                    appViewModel.showSheet(
-                        Sheet.Receive(
-                            route = ReceiveRoute.PaymentRequestAmount(
-                                publicKey = it.publicKey,
-                            )
-                        )
-                    )
-                },
-                showDeleteAction = route.showDeleteAction,
-                onContactDeleted = {
-                    navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
-                },
-                onEditContact = { navController.navigateTo(Routes.EditContact(it)) },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.ContactActivity> {
-        val listViewModel = activityListViewModel
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: ContactActivityViewModel = hiltViewModel()
-            ContactActivityScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onActivityItemClick = {
-                    navController.navToActivityDetail(
-                        listViewModel?.resolvePublishedRbfActivity(it) ?: it
-                    )
-                },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.AddContact> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: AddContactViewModel = hiltViewModel()
-            AddContactScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onContactSaved = { publicKey ->
-                    navController.navigateTo(
-                        Routes.ContactDetail(publicKey, showDeleteAction = true)
-                    ) {
-                        popUpTo(Routes.AddContact(publicKey)) { inclusive = true }
-                    }
-                },
-                onPayContact = { paymentRequest, publicKey, privatePaymentContext, endpoints ->
-                    navController.popBackStack()
-                    appViewModel.openContactPayment(
-                        paymentRequest,
-                        publicKey,
-                        privatePaymentContext,
-                        endpoints = endpoints,
-                    )
-                },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.EditContact> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: EditContactViewModel = hiltViewModel()
-            EditContactScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onContactDeleted = {
-                    navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
-                },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.ContactImportOverview> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: ContactImportOverviewViewModel = hiltViewModel()
-            ContactImportOverviewScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onNavigateToSelect = { navController.navigateTo(Routes.ContactImportSelect) },
-                onImportComplete = {
-                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
-                },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.ContactImportSelect> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: ContactImportSelectViewModel = hiltViewModel()
-            ContactImportSelectScreen(
-                viewModel = viewModel,
-                onBackClick = { navController.popBackStack() },
-                onImportComplete = {
-                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
-                },
-            )
-        }
+private fun NavGraphBuilder.contacts(navController: NavHostController) {
+    deepLinkableComposable<Routes.Contacts> {
+        ComingSoonScreen(
+            onWalletOverviewClick = { navController.navigateToHome() },
+            onBackClick = { navController.popBackStack() }
+        )
     }
 }
 
@@ -1811,12 +1484,6 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
-                onNavigateToContactImportOverview = {
-                    navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
-                },
-                onNavigateToPayContacts = {
-                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
-                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -1829,8 +1496,8 @@ private fun NavGraphBuilder.profile(
             val viewModel: CreateProfileViewModel = hiltViewModel()
             CreateProfileScreen(
                 viewModel = viewModel,
-                onNavigateToPayContacts = {
-                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                onNavigateToProfile = {
+                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
                 onBackClick = { navController.popBackStack() },
             )
@@ -1851,18 +1518,6 @@ private fun NavGraphBuilder.profile(
                     }
                     navController.navigateTo(nextRoute) { popUpTo(Routes.Home) }
                 },
-            )
-        }
-    }
-    deepLinkableComposable<Routes.PayContacts> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val viewModel: PayContactsViewModel = hiltViewModel()
-            PayContactsScreen(
-                viewModel = viewModel,
-                onContinue = {
-                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
-                },
-                onBackClick = { navController.popBackStack() },
             )
         }
     }
@@ -2154,7 +1809,6 @@ private fun NavGraphBuilder.sparkExit(navController: NavHostController) {
 private fun NavGraphBuilder.activityItem(
     activityListViewModel: ActivityListViewModel,
     navController: NavHostController,
-    settingsViewModel: SettingsViewModel,
 ) {
     deepLinkableComposable<Routes.ActivityDetail> {
         val route = it.toRoute<Routes.ActivityDetail>()
@@ -2162,22 +1816,12 @@ private fun NavGraphBuilder.activityItem(
             listViewModel = activityListViewModel,
             route = route,
             onExploreClick = { id -> navController.navigateToActivityExplore(id, route.walletId) },
-            onAssignContactClick = { id -> navController.navigateTo(Routes.ActivityAssignContact(id)) },
             onChannelClick = { channelId ->
                 navController.navigateTo(Routes.ChannelDetail(channelId))
             },
             onBackClick = { navController.popBackStack() },
             onCloseClick = { navController.navigateToHome() },
         )
-    }
-    deepLinkableComposable<Routes.ActivityAssignContact> {
-        PaykitRouteGuard(settingsViewModel, navController) {
-            val route = it.toRoute<Routes.ActivityAssignContact>()
-            ActivityAssignContactScreen(
-                activityId = route.id,
-                onBackClick = { navController.popBackStack() },
-            )
-        }
     }
     deepLinkableComposable<Routes.ActivityExplore> {
         ActivityExploreScreen(
@@ -2359,13 +2003,11 @@ fun profileDestination(identityExists: Boolean?, hasSeenIntro: Boolean): Routes.
 suspend fun NavController.navigateToProfile(
     identityExists: Flow<Boolean?>,
     hasSeenIntro: Boolean,
-    onBeforeNavigate: (Routes.DeepLinkable) -> Unit = {},
     builder: NavOptionsBuilder.() -> Unit = {},
 ) {
     val origin = currentBackStackEntry
     val destination = requireNotNull(profileDestination(identityExists.filterNotNull().first(), hasSeenIntro))
     if (currentBackStackEntry != origin) return
-    onBeforeNavigate(destination)
     navigateTo(destination, builder)
 }
 
@@ -2489,18 +2131,6 @@ fun NavController.navigateToTagsSettings() = navigateTo(Routes.TagsSettings)
 fun NavController.navigateToLanguageSettings() = navigateTo(Routes.LanguageSettings)
 
 // endregion
-
-private fun PaykitPaymentRequestId.toRoute() = Routes.PaymentRequestDetails(
-    paymentRequestId = paymentRequestId,
-    counterparty = counterparty,
-    billingPeriodStartsAt = billingPeriodStartsAt,
-)
-
-private fun Routes.PaymentRequestDetails.toId() = PaykitPaymentRequestId(
-    paymentRequestId = paymentRequestId,
-    counterparty = counterparty,
-    billingPeriodStartsAt = billingPeriodStartsAt,
-)
 
 @Stable
 sealed interface Routes {
@@ -2731,9 +2361,6 @@ sealed interface Routes {
     data class ActivityDetail(val id: String, val walletId: String? = null) : Routes.DeepLinkable
 
     @Serializable
-    data class ActivityAssignContact(val id: String) : Routes.DeepLinkable
-
-    @Serializable
     data class ActivityExplore(val id: String, val walletId: String? = null) : Routes.DeepLinkable
 
     @Serializable
@@ -2761,16 +2388,10 @@ sealed interface Routes {
     data object LanguageSettings : Routes.DeepLinkable
 
     @Serializable
-    data class Contacts(val showAddContactSheet: Boolean = false) : Routes.DeepLinkable
+    data object Contacts : Routes.DeepLinkable
 
     @Serializable
     data object ContactsIntro : Routes.DeepLinkable
-
-    @Serializable
-    data class ContactDetail(
-        val publicKey: String,
-        val showDeleteAction: Boolean = false,
-    ) : Routes.DeepLinkable
 
     @Serializable
     data class ContactActivity(val publicKey: String) : Routes.DeepLinkable
@@ -2789,21 +2410,6 @@ sealed interface Routes {
 
     @Serializable
     data object EditProfile : Routes.DeepLinkable
-
-    @Serializable
-    data object PayContacts : Routes.DeepLinkable
-
-    @Serializable
-    data class AddContact(val publicKey: String) : Routes.DeepLinkable
-
-    @Serializable
-    data class EditContact(val publicKey: String) : Routes.DeepLinkable
-
-    @Serializable
-    data object ContactImportOverview : Routes.DeepLinkable
-
-    @Serializable
-    data object ContactImportSelect : Routes.DeepLinkable
 
     @Serializable
     data object ShopIntro : Routes.DeepLinkable
@@ -2834,22 +2440,6 @@ sealed interface Routes {
 
     @Serializable
     data object AllActivity : Routes.DeepLinkable
-
-    @Serializable
-    data class Subscriptions(val showPayments: Boolean = false) : Routes.InternalOnly
-
-    @Serializable
-    data class SubscriptionDetail(
-        val paymentRequestId: String,
-        val counterparty: String,
-    ) : Routes.InternalOnly
-
-    @Serializable
-    data class PaymentRequestDetails(
-        val paymentRequestId: String,
-        val counterparty: String,
-        val billingPeriodStartsAt: String? = null,
-    ) : Routes.InternalOnly
 
     @Serializable
     data object Trezor : Routes.DeepLinkable

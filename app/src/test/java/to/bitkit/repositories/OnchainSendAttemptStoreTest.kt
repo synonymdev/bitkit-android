@@ -5,7 +5,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.serialization.json.Json
 import org.junit.Rule
 import org.junit.Test
@@ -105,38 +104,6 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         assertEquals(pending.candidateMiningFees, restored.candidateMiningFees)
         reopened.restoreActive(restored)
         assertEquals(accepted.candidateMiningFees, reopened.current()?.candidateMiningFees)
-    }
-
-    @Test
-    fun `backup proof capture blocks receipt retention until the snapshot is complete`() = test {
-        var saved: String? = null
-        val keychain = mock<Keychain>()
-        whenever(keychain.loadString(key, 0)).thenAnswer { saved }
-        whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
-        val attempt = store.admitForTest()
-        val captureEntered = CompletableDeferred<Unit>()
-        val finishCapture = CompletableDeferred<Unit>()
-        val snapshot = async {
-            store.backupSnapshot(0) {
-                captureEntered.complete(Unit)
-                finishCapture.await()
-                emptyList()
-            }
-        }
-        captureEntered.await()
-        val receipt = OnchainPreparedReceipt(
-            "ab".repeat(32),
-            listOf(OnchainSendInput("11".repeat(32), 0u)),
-            attempt.address,
-            attempt.amountSats,
-        )
-        val retain = async { store.retainPreparedReceipt(attempt.attemptId, 0, receipt, false) }
-        runCurrent()
-        assertEquals(false, retain.isCompleted)
-        finishCapture.complete(Unit)
-        assertNull(snapshot.await().first?.txid)
-        assertEquals(receipt.txid, retain.await().txid)
     }
 
     @Test
@@ -333,32 +300,6 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `restart releases unsigned ordinary sends and transfers but keeps live preparation`() = test {
-        for (isTransfer in listOf(false, true)) {
-            var saved: String? = null
-            val keychain = mock<Keychain>()
-            whenever(keychain.loadString(key, 0)).thenAnswer { saved }
-            whenever(keychain.upsertString(eq(key), any(), eq(0))).doSuspendableAnswer { saved = it.getArgument(1) }
-            whenever(keychain.delete(key, 0)).doSuspendableAnswer { saved = null }
-            val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
-            val original = store.admit(
-                walletId = WalletScope.default,
-                requestId = null, orderId = if (isTransfer) "original-order" else null,
-                address = "bcrt1qrecipient", amountSats = 1_000uL, isMaxAmount = false,
-                feeRateSatsPerVByte = 1uL, isTransfer = isTransfer, channelId = null,
-                tags = emptyList(), beforeSendAttempt = {},
-            )
-            assertEquals(original, store.current(), "Current process must retain its live preparation")
-            val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
-            val snapshot = reopened.backupSnapshot(0) { emptyList() }
-            assertNull(snapshot.first, "An unsigned abandoned attempt must not stall wallet backup")
-            assertNull(reopened.current(), "An unsigned crash guard cannot represent a dispatched transaction")
-            assertNull(saved)
-            reopened.admitForTest()
-        }
-    }
-
-    @Test
     fun `restart never releases legacy empty guards or recorded candidates`() = test {
         var saved: String? = null
         val keychain = mock<Keychain>()
@@ -451,39 +392,6 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         assertEquals(successor, accepted.txid)
         assertNull(store.observeExactTransaction(first, isConfirmed = false))
         assertEquals(successor, store.current()?.txid)
-    }
-
-    @Test
-    fun `restored exact candidate with contact observes without resend and acknowledges`() = test {
-        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
-        val backup = lenientJson
-            .decodeFromString<to.bitkit.models.WalletBackupV1>(bytes.decodeToString())
-        val state = requireNotNull(backup.paykitPaymentState)
-        val wire = requireNotNull(state.activeOnchainAttempt)
-        wire.validateProofs(state.pendingProofs, "wallet0")
-        val original = wire.restored("regtest", wire.wallet.binding, "wallet0", 2)
-        val values = mutableMapOf<Int, String>()
-        val keychain = mock<Keychain>()
-        val service = mock<to.bitkit.services.LightningService>()
-        whenever(service.currentWalletIndex).thenReturn(2)
-        whenever(keychain.loadString(eq(key), any())).thenAnswer { values[it.getArgument(1)] }
-        whenever(keychain.upsertString(eq(key), any(), any())).doSuspendableAnswer {
-            values[it.getArgument(2)] = it.getArgument(1)
-        }
-        val store = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
-        store.restoreActive(original)
-        assertFailsWith<OnchainSendBlockedError> { store.admitForTest() }
-        assertNull(store.observeExactTransaction("00".repeat(32)))
-        val observed = store.observeExactTransaction(requireNotNull(wire.txid))
-        assertEquals(OnchainSendEvidence.Observed, observed?.evidence)
-        assertEquals(wire.candidateTxids, observed?.candidateTxids)
-        val reopened = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
-        assertEquals(observed, reopened.current())
-        assertFailsWith<OnchainSendBlockedError> { reopened.admitForTest() }
-        val other = original.copy(attemptId = "00000000-0000-4000-8000-000000000009")
-        assertFailsWith<IllegalStateException> { reopened.restoreActive(other) }
-        store.markLocalFollowupComplete(original.attemptId, 2)
-        assertEquals(observed?.copy(localFollowupComplete = true), reopened.current())
     }
 
     @Test

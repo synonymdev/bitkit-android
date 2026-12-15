@@ -35,7 +35,6 @@ class EditInvoiceScreenTest {
                     onClickAddTag = {},
                     onTextChanged = {},
                     onClickTag = {},
-                    showPaymentRequestButton = true,
                 )
             }
         }

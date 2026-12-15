@@ -27,7 +27,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.R
-import to.bitkit.ext.isPaykitNonWebProfileLinkRejected
+import to.bitkit.ext.isPubkyNonWebProfileLinkRejected
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.PROFILE_NAME_MAX_LENGTH
 import to.bitkit.models.PubkyAppLinkError
@@ -38,7 +38,6 @@ import to.bitkit.models.pubkyAppLinkError
 import to.bitkit.models.singleLine
 import to.bitkit.models.takeCodePoints
 import to.bitkit.models.toPubkyAppLinkUrl
-import to.bitkit.repositories.PrivatePaykitRepo
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyProfileChangedError
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
@@ -52,7 +51,6 @@ import javax.inject.Inject
 class EditProfileViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
-    private val privatePaykitRepo: PrivatePaykitRepo,
 ) : ViewModel() {
     companion object {
         private const val TAG = "EditProfileViewModel"
@@ -281,10 +279,8 @@ class EditProfileViewModel @Inject constructor(
                 val result = runSuspendCatching {
                     withContext(NonCancellable) {
                         if (!pubkyRepo.forgetUnrestoredIdentity().getOrThrow()) {
-                            privatePaykitRepo.removePublishedEndpointsForCleanup(TAG).getOrThrow()
                             pubkyRepo.signOut().getOrThrow()
                         }
-                        privatePaykitRepo.closeAndClear()
                     }
                 }
                 if (result.isSuccess) {
@@ -312,11 +308,8 @@ class EditProfileViewModel @Inject constructor(
             )
         }
         try {
-            privatePaykitRepo.beginProfileDeletion()
-            privatePaykitRepo.removePublishedEndpointsForCleanup(TAG, deferAppSync = true)
             val result = pubkyRepo.deleteProfileWithSessionRetry()
             if (result.isSuccess) {
-                privatePaykitRepo.closeAndClear()
                 ToastEventBus.send(
                     type = Toast.ToastType.SUCCESS,
                     title = context.getString(_uiState.value.removal.successToast),
@@ -328,7 +321,6 @@ class EditProfileViewModel @Inject constructor(
                 _uiState.update { it.copy(showDeleteFailureDialog = true) }
             }
         } finally {
-            withContext(NonCancellable) { privatePaykitRepo.endProfileDeletion() }
             _uiState.update { it.copy(isDeleting = false) }
         }
     }
@@ -421,7 +413,7 @@ sealed interface EditProfileEffect {
 }
 
 private fun Throwable.rejectedLink(links: List<ProfileEditLink>): ProfileEditLink? {
-    if (!isPaykitNonWebProfileLinkRejected()) return null
+    if (!isPubkyNonWebProfileLinkRejected()) return null
     return links.firstOrNull { !(it.url.toPubkyAppLinkUrl() ?: it.url).isSocialV1WebUri() }
 }
 

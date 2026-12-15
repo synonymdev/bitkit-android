@@ -12,7 +12,7 @@ import coil3.request.CachePolicy
 import coil3.request.Options
 import coil3.size.Size
 import coil3.toUri
-import com.synonym.paykit.PaykitException
+import com.synonym.bitkitcore.PubkyException
 import okio.FileSystem
 import okio.Path.Companion.toOkioPath
 import org.junit.Rule
@@ -298,53 +298,6 @@ class PubkyImageFetcherTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a remembered permanent failure skips the network until the image cache is cleared`() = test {
-        listOf(
-            PermanentFailureCase("missing file", PubkyFileNotFoundError()),
-            PermanentFailureCase("missing blob", PubkyFileNotFoundError(), descriptor = true),
-            PermanentFailureCase("oversize blob", oversizeError(), descriptor = true),
-            PermanentFailureCase("profile not found", PaykitException.NotFound("not_found", "fetch Pubky file")),
-        ).forEachCase({ it.name }) { case ->
-            reset(pubkyService)
-            val epoch = PubkyImageCacheEpoch()
-            val failures = PubkyImageFailureCache(epoch, clock)
-            val failingUri = if (case.descriptor) BLOB_URI else IMAGE_URI
-            if (case.descriptor) {
-                whenever(pubkyService.fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)).thenReturn(DESCRIPTOR_BYTES)
-            }
-            whenever(pubkyService.fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES))
-                .thenAnswer { throw AppError(case.error) }
-            runCatching { createFetcher(epoch = epoch, failures = failures).fetch() }
-            nowMillis += 1.hours.inWholeMilliseconds
-
-            assertFailsWith<PubkyImageRecentlyFailedError>(case.name) {
-                createFetcher(epoch = epoch, failures = failures).fetch()
-            }
-            verify(pubkyService, description(case.name)).fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES)
-
-            epoch.advance()
-            runCatching { createFetcher(epoch = epoch, failures = failures).fetch() }
-            verify(pubkyService, times(2).description(case.name)).fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES)
-        }
-    }
-
-    @Test
-    fun `a transient failure is fetched again once its window has passed`() = test {
-        whenever(pubkyService.fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES))
-            .thenAnswer { throw AppError(PaykitException.Transport("transport_error", "fetch Pubky file")) }
-            .thenReturn(IMAGE_BYTES)
-        assertFailsWith<AppError> { createFetcher(failures = failures).fetch() }
-        nowMillis += PUBKY_IMAGE_TRANSIENT_FAILURE_TTL.inWholeMilliseconds - 1
-
-        assertFailsWith<PubkyImageRecentlyFailedError> { createFetcher(failures = failures).fetch() }
-        verify(pubkyService).fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)
-        nowMillis += 1
-
-        assertContentEquals(IMAGE_BYTES, createFetcher(failures = failures).fetch().bytes())
-        verify(pubkyService, times(2)).fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)
-    }
-
-    @Test
     fun `a failure is not remembered when the image cache is cleared during its fetch or the fetch is cancelled`() =
         test {
             listOf<Pair<String, () -> Throwable>>(
@@ -365,11 +318,6 @@ class PubkyImageFetcherTest : BaseUnitTest() {
                 verify(pubkyService, times(2).description(name)).fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)
             }
         }
-
-    private fun oversizeError() = PaykitException.Protocol(
-        "protocol_error",
-        "fetch Pubky file: resource exceeds maximum size of $PUBKY_IMAGE_MAX_BYTES bytes",
-    )
 
     private fun createFetcher(
         diskCache: DiskCache? = null,
@@ -406,6 +354,40 @@ class PubkyImageFetcherTest : BaseUnitTest() {
         val cached: ByteArray? = null,
         val clearsCache: Boolean = false,
         val stored: Map<String, ByteArray?>,
+    )
+
+    @Test
+    fun `a remembered permanent failure skips the network until the image cache is cleared`() = test {
+        listOf(
+            PermanentFailureCase("missing file", PubkyFileNotFoundError()),
+            PermanentFailureCase("missing blob", PubkyFileNotFoundError(), descriptor = true),
+            PermanentFailureCase("oversize blob", oversizeError(), descriptor = true),
+        ).forEachCase({ it.name }) { case ->
+            reset(pubkyService)
+            val epoch = PubkyImageCacheEpoch()
+            val failures = PubkyImageFailureCache(epoch, clock)
+            val failingUri = if (case.descriptor) BLOB_URI else IMAGE_URI
+            if (case.descriptor) {
+                whenever(pubkyService.fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)).thenReturn(DESCRIPTOR_BYTES)
+            }
+            whenever(pubkyService.fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES))
+                .thenAnswer { throw AppError(case.error) }
+            runCatching { createFetcher(epoch = epoch, failures = failures).fetch() }
+            nowMillis += 1.hours.inWholeMilliseconds
+
+            assertFailsWith<PubkyImageRecentlyFailedError>(case.name) {
+                createFetcher(epoch = epoch, failures = failures).fetch()
+            }
+            verify(pubkyService, description(case.name)).fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES)
+
+            epoch.advance()
+            runCatching { createFetcher(epoch = epoch, failures = failures).fetch() }
+            verify(pubkyService, times(2).description(case.name)).fetchFile(failingUri, PUBKY_IMAGE_MAX_BYTES)
+        }
+    }
+
+    private fun oversizeError() = PubkyException.InvalidInput(
+        "fetch Pubky file: resource exceeds maximum size of $PUBKY_IMAGE_MAX_BYTES bytes",
     )
 }
 

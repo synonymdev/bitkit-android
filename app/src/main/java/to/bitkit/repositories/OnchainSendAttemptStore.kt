@@ -19,7 +19,6 @@ import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.ActiveOnchainAttemptBackup
-import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.models.WalletScope
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
@@ -65,6 +64,14 @@ data class OnchainPreparedReceipt(
     val amountSats: ULong,
     val feeRateSatsPerVByte: ULong? = null,
     val miningFeeSats: ULong? = null,
+)
+
+/** A Paykit v0.1 payment request an on-chain send paid; attempts saved by earlier builds still carry it. */
+@Serializable
+data class PaykitPaymentRequestId(
+    val paymentRequestId: String,
+    val counterparty: String,
+    val billingPeriodStartsAt: String? = null,
 )
 
 @Serializable
@@ -655,17 +662,15 @@ class OnchainSendAttemptStore @Inject constructor(
         mutex.withLock { loadWithRetainedAccepted(walletIndex)?.takeIf { it.blocksNextSend } }
     }
 
-    // Admission and receipt retention take this mutex before the proof mutex. Capture both
-    // under the same ordering so a pre-dispatch backup cannot mix an empty guard with a sent proof.
-    suspend fun backupSnapshot(
-        walletIndex: Int,
-        captureProofs: suspend () -> List<PaykitPaymentStateBackup.Proof>,
-    ): Pair<OnchainSendAttempt?, List<PaykitPaymentStateBackup.Proof>> = withContext(ioDispatcher) {
-        mutex.withLock {
-            val attempt = releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(walletIndex))
-            attempt?.takeIf { it.blocksNextSend } to captureProofs()
+    // Admission and receipt retention take this mutex, so a capture under it cannot miss a guarded follow-up's write.
+    suspend fun backupSnapshot(walletIndex: Int, capture: suspend () -> Unit): OnchainSendAttempt? =
+        withContext(ioDispatcher) {
+            mutex.withLock {
+                val attempt = releaseInterruptedUnsubmittedPreparation(loadWithRetainedAccepted(walletIndex))
+                capture()
+                attempt?.takeIf { it.blocksNextSend }
+            }
         }
-    }
 
     suspend fun restoreActive(attempt: OnchainSendAttempt) = withContext(ioDispatcher + NonCancellable) {
         mutex.withLock {

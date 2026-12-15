@@ -7,7 +7,6 @@ import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendEvidence
 import to.bitkit.repositories.OnchainSendInput
 import to.bitkit.repositories.OnchainTransferContext
-import to.bitkit.repositories.PaykitPaymentProofKind
 import to.bitkit.repositories.PaykitPaymentRequestId
 
 /** Shared v1: one active operation; integer strings avoid cross-platform precision loss. */
@@ -138,21 +137,6 @@ data class ActiveOnchainAttemptBackup(
             transferContext = transferContext,
             backupFollowup = followup, restoredFromBackup = true,
         )
-    }
-
-    fun validateProofs(proofs: List<PaykitPaymentStateBackup.Proof>, defaultWalletId: String) {
-        val originalRequest = requestId ?: return
-        val proof = proofs.single { it.requestId == originalRequest && it.identity == payerIdentity }
-        check(proof.kind == PaykitPaymentProofKind.Onchain.type && proof.paymentStarted)
-        check(proof.onchainWalletId == null || proof.onchainWalletId == defaultWalletId)
-        check(proof.onchainAddress == address && proof.onchainAmountSats?.toString() == amountSats)
-        check(proof.paymentIdentifier == null || proof.paymentIdentifier in candidateTxids)
-        check(
-            proof.proofData == null || (proof.proofData == proof.paymentIdentifier && proof.proofData in candidateTxids)
-        )
-        if (proof.onchainAcceptanceVerified) {
-            check(status == "accepted" && txid != null && proof.paymentIdentifier == txid && proof.proofData == txid)
-        }
     }
 
     companion object {

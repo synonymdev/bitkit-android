@@ -27,21 +27,6 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
     }
 
     @Test
-    fun `shared iOS candidate fee golden preserves exact map and older winner fee`() {
-        val bytes = requireNotNull(javaClass.getResourceAsStream("/candidate-fee-rates-golden.json")).readBytes()
-        val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
-        assertEquals("8487f073ee55b9049aeed241819055138c82af8a596104bc2eada95b6ce96aa7", hash)
-        val backup = lenientJson.decodeFromString<WalletBackupV1>(bytes.decodeToString())
-        val state = requireNotNull(backup.paykitPaymentState)
-        val wire = requireNotNull(state.activeOnchainAttempt)
-        wire.validateProofs(state.pendingProofs, "wallet0")
-        val attempt = wire.restored("regtest", wire.wallet.binding, "wallet0", 0)
-        assertEquals(4uL, attempt.winningFeeRateSatsPerVByte)
-        assertEquals(2uL, attempt.copy(txid = attempt.candidateTxids.first()).winningFeeRateSatsPerVByte)
-        assertEquals(wire, ActiveOnchainAttemptBackup.from(attempt, "regtest", wire.wallet.binding))
-    }
-
-    @Test
     fun `candidate fee wire survives restore and rejects foreign candidates or invalid UInt32 rates`() {
         val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt)
         val winner = requireNotNull(wire.txid)
@@ -292,65 +277,6 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
         assertFailsWith<IllegalArgumentException> {
             wire.restored("regtest", binding, "wallet0", 0)
         }
-    }
-
-    @Test
-    fun `same golden bytes preserve original proof and remap only validated guard`() {
-        val state = requireNotNull(golden().paykitPaymentState)
-        val wire = requireNotNull(state.activeOnchainAttempt)
-        wire.validateProofs(state.pendingProofs, "wallet0")
-        val restored = wire.restored("regtest", binding, "destination-wallet", 2)
-        assertEquals(2, restored.walletIndex)
-        assertEquals("destination-wallet", restored.walletId)
-        assertEquals(wire.payerIdentity, restored.payerIdentity)
-        assertEquals(wire.requestId, restored.requestId)
-        assertEquals(wire.candidateTxids, restored.candidateTxids)
-        assertEquals(UInt.MAX_VALUE, restored.originalInputs?.single()?.vout)
-        assertEquals("123", restored.backupFollowup?.feeSats)
-        val precise = wire.copy(followup = wire.followup?.copy(createdAtMillis = "1791234000123"))
-        assertEquals(
-            "1791234000123",
-            precise.restored("regtest", binding, "wallet0", 0).backupFollowup?.createdAtMillis
-        )
-        assertEquals(wire.followup?.contact, restored.backupFollowup?.contact)
-        assertFalse(restored.localFollowupComplete)
-        assertEquals(OnchainSendEvidence.Unknown, restored.evidence)
-        assertNull(state.pendingProofs.single().onchainWalletId)
-        WalletScope.pushTestOverride("destination-wallet").use {
-            assertEquals("destination-wallet", state.pendingProofs.single().restored().onchainWalletId)
-            val rebuilt = ActiveOnchainAttemptBackup.from(restored, "regtest", binding)
-            assertEquals(wire.copy(wallet = wire.wallet.copy(sourceIndex = "2")), rebuilt)
-            assertEquals(rebuilt, json.decodeFromString<ActiveOnchainAttemptBackup>(json.encodeToString(rebuilt)))
-        }
-    }
-
-    @Test
-    fun `wrong wallet network payer hardware proof or foreign candidate fail closed`() {
-        val state = requireNotNull(golden().paykitPaymentState)
-        val wire = requireNotNull(state.activeOnchainAttempt)
-        assertFailsWith<IllegalArgumentException> { wire.restored("bitcoin", binding, "wallet0", 0) }
-        assertFailsWith<IllegalArgumentException> { wire.restored("regtest", "00".repeat(32), "wallet0", 0) }
-        assertFailsWith<IllegalArgumentException> { wire.copy(version = 2).restored("regtest", binding, "wallet0", 0) }
-        assertFailsWith<IllegalArgumentException> {
-            wire.copy(
-                amountSats = "01234"
-            ).restored("regtest", binding, "wallet0", 0)
-        }
-        assertFailsWith<IllegalArgumentException> {
-            wire.copy(
-                txid = "00".repeat(32)
-            ).restored("regtest", binding, "wallet0", 0)
-        }
-        val proof = state.pendingProofs.single()
-        val invalid = listOf(
-            proof.copy(identity = "foreign-payer"),
-            proof.copy(onchainWalletId = "hardware-wallet"),
-            proof.copy(paymentIdentifier = "00".repeat(32), onchainAcceptanceVerified = true),
-            proof.copy(onchainAmountSats = 1235uL),
-            proof.copy(proofData = "00".repeat(32)),
-            proof.copy(onchainAcceptanceVerified = true, proofData = proof.paymentIdentifier),
-        )
-        invalid.forEach { assertFailsWith<Exception> { wire.validateProofs(listOf(it), "wallet0") } }
     }
 
     @Test

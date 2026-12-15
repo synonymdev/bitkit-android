@@ -1,23 +1,13 @@
 package to.bitkit.ui.screens.settings
 
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
@@ -25,14 +15,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
 import to.bitkit.R
 import to.bitkit.env.Env
-import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.Toast
 import to.bitkit.ui.Routes
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.appViewModel
 import to.bitkit.ui.components.settings.SectionHeader
 import to.bitkit.ui.components.settings.SettingsButtonRow
-import to.bitkit.ui.components.settings.SettingsButtonValue
 import to.bitkit.ui.components.settings.SettingsSwitchRow
 import to.bitkit.ui.components.settings.SettingsTextButtonRow
 import to.bitkit.ui.navigateTo
@@ -41,7 +29,6 @@ import to.bitkit.ui.scaffold.DrawerNavIcon
 import to.bitkit.ui.scaffold.ScreenColumn
 import to.bitkit.ui.settingsViewModel
 import to.bitkit.ui.shared.util.shareZipFile
-import to.bitkit.utils.SubscriptionClockOffset
 import to.bitkit.viewmodels.DevSettingsViewModel
 
 @Composable
@@ -53,12 +40,8 @@ fun DevSettingsScreen(
     val activity = activityListViewModel ?: return
     val settings = settingsViewModel ?: return
     val context = LocalContext.current
-    val isPaykitEnabled by settings.isPaykitEnabled.collectAsStateWithLifecycle()
-    val areAllowancesEnabled by settings.areAllowancesEnabled.collectAsStateWithLifecycle()
     val disableAllToasts by settings.disableAllToasts.collectAsStateWithLifecycle()
-    val subscriptionClockOffsetDays by settings.subscriptionClockOffsetDays.collectAsStateWithLifecycle()
     val wakeState by viewModel.wakeState.collectAsStateWithLifecycle()
-    var showPaykitWarning by remember { mutableStateOf(false) }
 
     ScreenColumn {
         AppTopBar(
@@ -85,39 +68,6 @@ fun DevSettingsScreen(
 
             SectionHeader("RECOVERY")
             SettingsButtonRow("Legacy Close Recovery") { navController.navigateTo(Routes.LegacyRnRecovery) }
-
-            if (PaykitFeatureFlags.isUiAvailable) {
-                SectionHeader("PAYKIT")
-                SettingsSwitchRow(
-                    title = "Enable Paykit UI",
-                    isChecked = isPaykitEnabled,
-                    onClick = {
-                        if (isPaykitEnabled) {
-                            settings.setIsPaykitEnabled(false)
-                            app.toast(
-                                type = Toast.ToastType.SUCCESS,
-                                title = "Paykit UI disabled",
-                                testTag = "PaykitUiDisabledToast",
-                            )
-                        } else {
-                            showPaykitWarning = true
-                        }
-                    },
-                    switchTestTag = "PaykitUiToggle",
-                )
-                SettingsSwitchRow(
-                    title = "Enable Allowances",
-                    isChecked = areAllowancesEnabled,
-                    onClick = { settings.setAreAllowancesEnabled(!areAllowancesEnabled) },
-                    switchTestTag = "AllowancesToggle",
-                )
-                if (SubscriptionClockOffset.isAvailable) {
-                    SubscriptionClockOffsetRow(
-                        offsetDays = subscriptionClockOffsetDays,
-                        onSelect = settings::setSubscriptionClockOffsetDays,
-                    )
-                }
-            }
 
             if (Env.isDebug) {
                 SectionHeader("WAKE")
@@ -247,69 +197,4 @@ fun DevSettingsScreen(
             )
         }
     }
-
-    if (showPaykitWarning && PaykitFeatureFlags.isUiAvailable) {
-        AlertDialog(
-            onDismissRequest = { showPaykitWarning = false },
-            title = { Text("Enable Paykit UI?") },
-            text = {
-                Text(
-                    "Paykit features are experimental and may not work reliably."
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        settings.setIsPaykitEnabled(true)
-                        showPaykitWarning = false
-                        app.toast(
-                            type = Toast.ToastType.SUCCESS,
-                            title = "Paykit UI enabled",
-                            testTag = "PaykitUiEnabledToast",
-                        )
-                    },
-                ) {
-                    Text("Enable")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showPaykitWarning = false }) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
 }
-
-@Composable
-private fun SubscriptionClockOffsetRow(
-    offsetDays: Int,
-    onSelect: (Int) -> Unit,
-) {
-    var expanded by remember { mutableStateOf(false) }
-    Box {
-        SettingsButtonRow(
-            title = "Subscription clock offset (days)",
-            value = SettingsButtonValue.StringValue(subscriptionClockOffsetLabel(offsetDays)),
-            onClick = { expanded = true },
-            modifier = Modifier.testTag("SubscriptionClockOffset")
-        )
-        DropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            SubscriptionClockOffset.OFFSET_DAYS_PRESETS.forEach { days ->
-                DropdownMenuItem(
-                    text = { Text(subscriptionClockOffsetLabel(days)) },
-                    onClick = {
-                        expanded = false
-                        onSelect(days)
-                    },
-                    modifier = Modifier.testTag("SubscriptionClockOffset-$days")
-                )
-            }
-        }
-    }
-}
-
-private fun subscriptionClockOffsetLabel(days: Int) = if (days == 0) "Off" else "$days"

@@ -4,7 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.Stable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.synonym.paykit.PubkyAuthCompanionClaimApprovalException
+import com.synonym.bitkitcore.PubkyCompanionClaimException
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.collections.immutable.ImmutableList
@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.Endpoint
 import to.bitkit.models.PubkyAuthClaim
 import to.bitkit.models.PubkyAuthPermission
 import to.bitkit.models.PubkyAuthRequest
@@ -27,7 +28,6 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
-import to.bitkit.repositories.Endpoint
 import to.bitkit.repositories.PubkyAlreadySignedInError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
@@ -611,7 +611,7 @@ private class InFlightAuthorization(
 private fun Throwable.isPostDeliveryAuthorizationFailure(): Boolean {
     var current: Throwable? = this
     while (current != null) {
-        if (current is PubkyAuthCompanionClaimApprovalException.AuthorizationFailure) return true
+        if (current is PubkyCompanionClaimException.AuthorizationFailure) return true
         current = current.cause
     }
     return false

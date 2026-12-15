@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.IcJitEntry
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonElement
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
@@ -20,13 +21,21 @@ data class WalletBackupV1(
     val version: Int = 1,
     val createdAt: Long,
     val transfers: List<TransferEntity>,
-    val privatePaykitHighestReservedReceiveIndexByAddressType: Map<String, Int>? = null,
-    val publicPaykitLegacyAddresses: List<String>? = null,
-    val paykitSdkBackupState: String? = null,
     val watchOnlyAccounts: List<WatchOnlyAccountRecord>? = null,
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
+)
+
+/**
+ * The on-chain send guard, which rides in the Paykit v0.1 payment state. The v0.1 subscriptions and proofs stay empty,
+ * written so a reader that still requires them can read the backup.
+ */
+@Serializable
+data class PaykitPaymentStateBackup(
+    val subscriptions: Map<String, JsonElement>,
+    val pendingProofs: List<JsonElement>,
+    val activeOnchainAttempt: ActiveOnchainAttemptBackup? = null,
 )
 
 @Serializable

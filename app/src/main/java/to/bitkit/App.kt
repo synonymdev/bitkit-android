@@ -21,11 +21,10 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.services.BluetoothInit
-import to.bitkit.services.RustlsInit
 import to.bitkit.services.PubkyAuthHandlerRegistrar
+import to.bitkit.services.RustlsInit
 import to.bitkit.utils.Crypto
 import to.bitkit.utils.Logger
-import to.bitkit.utils.SubscriptionClockOffsetSync
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 
@@ -42,9 +41,6 @@ internal open class App : Application(), Configuration.Provider {
 
     @Inject
     lateinit var pubkyAuthHandlerRegistrar: PubkyAuthHandlerRegistrar
-
-    @Inject
-    lateinit var subscriptionClockOffsetSync: SubscriptionClockOffsetSync
 
     @Inject
     lateinit var sparkExitWork: SparkExitWork
@@ -76,7 +72,6 @@ internal open class App : Application(), Configuration.Provider {
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
         BluetoothInit.ensureInitialized()
         pubkyAuthHandlerRegistrar.start()
-        subscriptionClockOffsetSync.start()
         observeAppForeground()
         if (Env.isWatchLinkEnabled) watchLinkRepo.get()
     }

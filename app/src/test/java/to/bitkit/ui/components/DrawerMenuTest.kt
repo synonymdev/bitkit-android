@@ -40,7 +40,6 @@ class DrawerMenuTest {
                             rootNavController = rememberNavController(),
                             hasSeenWidgetsIntro = true,
                             hasSeenShopIntro = true,
-                            onBeforeNavigate = {},
                             showWidgets = true,
                             profileIdentityExists = flowOf(true),
                             isPaykitEnabled = true,
@@ -51,7 +50,6 @@ class DrawerMenuTest {
             }
         }
 
-        composeRule.onNodeWithTag("DrawerSubscriptions").assertIsDisplayed()
         composeRule.onNodeWithTag("DrawerAppStatus").assertIsNotDisplayed()
         composeRule.onNodeWithTag("DrawerSettings").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithTag("DrawerAppStatus").performScrollTo().assertIsDisplayed()

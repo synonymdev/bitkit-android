@@ -29,7 +29,6 @@ import org.junit.Rule
 import org.junit.Test
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.repositories.WidgetsRepo
@@ -61,8 +60,6 @@ class SendConfirmNavigationTest {
     @Inject lateinit var widgetsStore: WidgetsStore
 
     @Inject lateinit var pubkyRepo: PubkyRepo
-
-    @Inject lateinit var contactPaymentSettingsRepo: ContactPaymentSettingsRepo
 
     @Inject lateinit var widgetsRepo: WidgetsRepo
 
@@ -96,7 +93,6 @@ class SendConfirmNavigationTest {
                     context,
                     settingsStore,
                     pubkyRepo,
-                    contactPaymentSettingsRepo,
                     widgetsStore,
                     widgetsRepo,
                     usdtPreferences
@@ -114,7 +110,6 @@ class SendConfirmNavigationTest {
                                 savedStateHandle = entry.savedStateHandle,
                                 uiState = state.value,
                                 isNodeRunning = true,
-                                canAutoStart = false,
                                 canGoBack = false,
                                 onBack = {},
                                 onEvent = { event ->

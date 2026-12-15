@@ -21,7 +21,6 @@ import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
-import to.bitkit.repositories.ContactPaymentSettingsRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
@@ -42,9 +41,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val contactPaymentSettingsRepo: ContactPaymentSettingsRepo = mock()
     private val isAuthenticated = MutableStateFlow(false)
-    private val pendingImportContacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
 
     private lateinit var sut: PubkyChoiceViewModel
 
@@ -53,9 +50,7 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.profile__auth_error_title)).thenReturn("Authorization Failed")
         whenever(context.getString(R.string.common__error)).thenReturn("Error")
         whenever(pubkyRepo.isAuthenticated).thenReturn(isAuthenticated)
-        whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
         whenever { pubkyRepo.ringIdentities() }.thenReturn(Result.success(persistentListOf()))
-        whenever { pubkyRepo.prepareImport() }.thenReturn(Result.success(Unit))
         whenever { pubkyRepo.fetchDisplayProfile(any()) }.thenReturn(Result.success(null))
     }
 
@@ -63,7 +58,6 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
         sut = PubkyChoiceViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            contactPaymentSettingsRepo = contactPaymentSettingsRepo,
         )
     }
 
@@ -256,68 +250,6 @@ class PubkyChoiceViewModelTest : BaseUnitTest() {
 
         assertFalse(sut.uiState.value.isLoading)
         assertTrue(sut.uiState.value.identities.isEmpty())
-    }
-
-    @Test
-    fun `onIdentityClick continues to contact import when the adopted identity has follows`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
-        pendingImportContacts.value = listOf(PubkyProfile.placeholder("pubky$RING_PUBKY"))
-        createSut()
-        val effects = mutableListOf<PubkyChoiceEffect>()
-        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
-
-        sut.onIdentityClick(RING_PUBKY)
-        advanceUntilIdle()
-
-        assertEquals(PubkyChoiceEffect.NavigateToContactImportOverview, effects.single())
-        assertFalse(sut.uiState.value.navigateToProfile)
-        assertNull(sut.uiState.value.adoptingPubky)
-        effectsJob.cancel()
-    }
-
-    @Test
-    fun `onIdentityClick enables payments and continues to pay contacts without follows`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
-        createSut()
-        val effects = mutableListOf<PubkyChoiceEffect>()
-        val toasts = mutableListOf<Toast>()
-        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
-        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
-
-        sut.onIdentityClick(RING_PUBKY)
-        advanceUntilIdle()
-
-        assertEquals(PubkyChoiceEffect.NavigateToPayContacts, effects.single())
-        verify(contactPaymentSettingsRepo).enableForNewProfile()
-        assertFalse(sut.uiState.value.navigateToProfile)
-        assertNull(sut.uiState.value.adoptingPubky)
-        assertTrue(toasts.isEmpty())
-        effectsJob.cancel()
-        toastJob.cancel()
-    }
-
-    @Test
-    fun `onIdentityClick toasts, enables payments and continues when follows lookup fails`() = test {
-        whenever(pubkyRepo.adoptRingIdentity(eq(RING_PUBKY), any())).thenReturn(Result.success(true))
-        whenever(pubkyRepo.prepareImport()).thenReturn(Result.failure(PubkyChoiceTestAppError("follows failed")))
-        createSut()
-        val effects = mutableListOf<PubkyChoiceEffect>()
-        val toasts = mutableListOf<Toast>()
-        val effectsJob = launch { sut.effects.collect { effects.add(it) } }
-        val toastJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
-
-        sut.onIdentityClick(RING_PUBKY)
-        advanceUntilIdle()
-
-        assertEquals(PubkyChoiceEffect.NavigateToPayContacts, effects.single())
-        verify(contactPaymentSettingsRepo).enableForNewProfile()
-        assertNull(sut.uiState.value.adoptingPubky)
-        val toast = toasts.single()
-        assertEquals(Toast.ToastType.ERROR, toast.type)
-        assertEquals("Error", toast.title)
-        assertEquals("follows failed", toast.description)
-        effectsJob.cancel()
-        toastJob.cancel()
     }
 
     @Test

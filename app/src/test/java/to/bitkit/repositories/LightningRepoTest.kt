@@ -2,11 +2,6 @@ package to.bitkit.repositories
 
 import androidx.datastore.core.DataStore
 import app.cash.turbine.test
-import breez_sdk_spark.Bolt11InvoiceDetails
-import breez_sdk_spark.FeePolicy
-import breez_sdk_spark.Payment
-import breez_sdk_spark.PrepareSendPaymentResponse
-import breez_sdk_spark.SendPaymentMethod
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.FeeRates
@@ -94,8 +89,6 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
-import to.bitkit.data.WatchLinkData
-import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
@@ -118,7 +111,6 @@ import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.SparkError
-import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
@@ -128,7 +120,6 @@ import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
 import java.io.IOException
-import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
@@ -369,136 +360,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         startNodeForTesting()
         return requireNotNull(capturedHandler)
-    }
-
-    private suspend fun receiveWalletForSettlementTest(): WalletRepo {
-        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
-        whenever(coreService.isAddressUsed(any())).thenReturn(false)
-        whenever { cacheStore.update(any()) }.thenReturn(Unit)
-        val hardware = mock<HwWalletRepo>()
-        whenever(hardware.wallets).thenReturn(MutableStateFlow(persistentListOf()))
-        val reservations = mock<PrivatePaykitAddressReservationRepo>()
-        whenever { reservations.nextReusableReceiveAddress() }.thenReturn(Result.success("new-address"))
-        whenever { reservations.isUnavailableForReusableReceive(any()) }.thenReturn(false)
-        return WalletRepo(
-            bgDispatcher = testDispatcher,
-            keychain = keychain,
-            coreService = coreService,
-            settingsStore = settingsStore,
-            lightningRepo = sut,
-            cacheStore = cacheStore,
-            preActivityMetadataRepo = preActivityMetadataRepo,
-            deriveBalanceStateUseCase = mock(),
-            wipeWalletUseCase = mock(),
-            privatePaykitAddressReservationRepo = reservations,
-            transferRepo = mock(),
-            activityRepo = mock(),
-            hwWalletRepo = hardware,
-            connectionRecovery = connectionRecoveryFixture(settingsStore),
-            sparkRepo = sparkRepo,
-            sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
-            backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
-            invoiceParser = { null },
-        )
-    }
-
-    @Test
-    fun `produced lightning settlement survives a captured unpublished receive cache snapshot`() = test {
-        val eventHandler = startNodeAndCaptureEvents()
-        var cached = AppCacheData(
-            onchainAddress = "cached-address",
-            bolt11 = "cached-invoice",
-            bolt11PaymentHash = "010203",
-            bip21 = "bitcoin:cached-address?lightning=cached-invoice",
-        )
-        val snapshotCaptured = CompletableDeferred<Unit>()
-        val releaseSnapshot = CompletableDeferred<Unit>()
-        var cacheReads = 0
-        whenever(cacheStore.data).thenReturn(
-            flow {
-                val snapshot = cached
-                if (cacheReads++ == 0) {
-                    snapshotCaptured.complete(Unit)
-                    releaseSnapshot.await()
-                }
-                emit(snapshot)
-            }
-        )
-        whenever(cacheStore.invalidateReceiveLightningInvoice("cached-invoice")).doSuspendableAnswer {
-            cached = cached.invalidateReceiveLightningInvoice()
-            true
-        }
-        whenever(coreService.activity).thenReturn(mock())
-        val wallet = receiveWalletForSettlementTest()
-        val actionablePaidUris = mutableListOf<String>()
-        wallet.walletState.onEach {
-            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-invoice")) {
-                actionablePaidUris.add(it.bip21)
-            }
-        }.launchIn(backgroundScope)
-        testScheduler.runCurrent()
-        wallet.loadFromCache()
-        snapshotCaptured.await()
-
-        eventHandler(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
-        eventHandler(Event.PaymentReceived("received", "010203", 1000uL, emptyList()))
-        assertEquals("", cached.bolt11)
-        releaseSnapshot.complete(Unit)
-        testScheduler.runCurrent()
-
-        assertEquals("", wallet.walletState.value.bolt11)
-        assertFalse(wallet.walletState.value.bip21.contains("cached-invoice"))
-        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
-        assertTrue(actionablePaidUris.isEmpty())
-        verify(cacheStore).invalidateReceiveLightningInvoice("cached-invoice")
-    }
-
-    @Test
-    fun `produced address settlement survives a captured unpublished receive cache snapshot`() = test {
-        val eventHandler = startNodeAndCaptureEvents()
-        var cached = AppCacheData(onchainAddress = "cached-address", bip21 = "bitcoin:cached-address")
-        val snapshotCaptured = CompletableDeferred<Unit>()
-        val releaseSnapshot = CompletableDeferred<Unit>()
-        var cacheReads = 0
-        whenever(cacheStore.data).thenReturn(
-            flow {
-                val snapshot = cached
-                if (cacheReads++ == 0) {
-                    snapshotCaptured.complete(Unit)
-                    releaseSnapshot.await()
-                }
-                emit(snapshot)
-            }
-        )
-        whenever(cacheStore.invalidateReceiveOnchainAddress("cached-address")).doSuspendableAnswer {
-            cached = cached.invalidateReceiveOnchainAddress()
-            true
-        }
-        val details = mock<TransactionDetails>()
-        val output = mock<TxOutput>()
-        whenever(output.scriptpubkeyAddress).thenReturn("cached-address")
-        whenever(details.outputs).thenReturn(listOf(output))
-        val wallet = receiveWalletForSettlementTest()
-        val actionablePaidUris = mutableListOf<String>()
-        wallet.walletState.onEach {
-            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-address")) {
-                actionablePaidUris.add(it.bip21)
-            }
-        }.launchIn(backgroundScope)
-        testScheduler.runCurrent()
-        wallet.loadFromCache()
-        snapshotCaptured.await()
-
-        eventHandler(Event.OnchainTransactionReceived("txid", details))
-        assertEquals("", cached.onchainAddress)
-        releaseSnapshot.complete(Unit)
-        testScheduler.runCurrent()
-
-        assertEquals("new-address", wallet.walletState.value.onchainAddress)
-        assertFalse(wallet.walletState.value.bip21.contains("cached-address"))
-        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
-        assertTrue(actionablePaidUris.isEmpty())
-        verify(cacheStore).invalidateReceiveOnchainAddress("cached-address")
     }
 
     private fun lnurlPayData() = LnurlPayData(
@@ -3897,68 +3758,6 @@ class LightningRepoTest : BaseUnitTest() {
 
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
         assertIs<PaymentPendingException>(retry.exceptionOrNull())
-    }
-
-    @Test
-    fun `an invoice spark is still sending is not sent again through the node`() = test {
-        val sparkService = mock<SparkService>()
-        whenever(sparkService.isSupported).thenReturn(true)
-        whenever(sparkService.isConnected).thenReturn(true)
-        whenever(sparkService.sendKey(any(), any())).thenReturn("key")
-        val details = mock<Bolt11InvoiceDetails> { on { paymentHash } doReturn "hash" }
-        val prepared = PrepareSendPaymentResponse(
-            paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 1uL),
-            amount = BigInteger.valueOf(1_000),
-            tokenIdentifier = null,
-            conversionEstimate = null,
-            feePolicy = FeePolicy.FEES_EXCLUDED,
-        )
-        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
-        whenever(sparkService.listPayments()).thenReturn(emptyList())
-        val sending = CompletableDeferred<Payment>()
-        whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { sending.await() }
-        val spark = SparkRepo(
-            bgDispatcher = testDispatcher,
-            sparkService = sparkService,
-            activityRepo = { mock() },
-            cacheStore = cacheStore,
-            contactResolver = { mock() },
-            pendingPaymentRepo = PendingPaymentRepo(),
-            clock = Clock.System,
-            coreService = { coreService },
-            settingsStore = settingsStore,
-            payoutChain = mock(),
-            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
-        )
-        sut = LightningRepo(
-            bgDispatcher = testDispatcher,
-            lightningService = lightningService,
-            settingsStore = settingsStore,
-            coreService = coreService,
-            keychain = keychain,
-            lnurlService = lnurlService,
-            cacheStore = cacheStore,
-            preActivityMetadataRepo = preActivityMetadataRepo,
-            onchainSendAttemptStore = onchainSendAttemptStore,
-            connectivityRepo = connectivityRepo,
-            vssBackupClientLdk = vssBackupClientLdk,
-            urlValidator = urlValidator,
-            electrumProbeService = electrumProbeService,
-            sparkRepo = spark,
-            watchOnlyAccountsWork = watchOnlyAccountsWork,
-            nodeStopWork = nodeStopWork,
-        )
-        startNodeForTesting()
-        val first = async { spark.payInvoice("bolt11", 1_000uL) }
-        runCurrent()
-        verify(sparkService).send(eq(prepared), any())
-        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
-
-        val retry = sut.payInvoice("bolt11", 1_000uL)
-
-        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
-        assertIs<PaymentPendingException>(retry.exceptionOrNull())
-        first.cancel()
     }
 
     @Test
@@ -8780,5 +8579,132 @@ class LightningRepoTest : BaseUnitTest() {
         assertTrue(isOnchainSyncAfter(1_800_000_001uL, 1_800_000_000uL))
         // The requested sync's own success counts even when it finished in the same second.
         assertTrue(isOnchainSyncAfter(1_800_000_000uL, 1_800_000_000uL, requestedSyncSucceeded = true))
+    }
+
+    private suspend fun receiveWalletForSettlementTest(): WalletRepo {
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(coreService.isAddressUsed(any())).thenReturn(false)
+        whenever { cacheStore.update(any()) }.thenReturn(Unit)
+        val hardware = mock<HwWalletRepo>()
+        whenever(hardware.wallets).thenReturn(MutableStateFlow(persistentListOf()))
+        whenever(lightningService.newAddress()).thenReturn("new-address")
+        return WalletRepo(
+            bgDispatcher = testDispatcher,
+            keychain = keychain,
+            coreService = coreService,
+            settingsStore = settingsStore,
+            lightningRepo = sut,
+            cacheStore = cacheStore,
+            preActivityMetadataRepo = preActivityMetadataRepo,
+            deriveBalanceStateUseCase = mock(),
+            wipeWalletUseCase = mock(),
+            transferRepo = mock(),
+            activityRepo = mock(),
+            hwWalletRepo = hardware,
+            connectionRecovery = connectionRecoveryFixture(settingsStore),
+            sparkRepo = sparkRepo,
+            sparkExitRepo = mock { on { state } doReturn MutableStateFlow(SparkExitState()) },
+            backupRepo = mock { on { restoreInProgress } doReturn MutableStateFlow(false) },
+            invoiceParser = { null },
+        )
+    }
+
+    @Test
+    fun `produced lightning settlement survives a captured unpublished receive cache snapshot`() = test {
+        val eventHandler = startNodeAndCaptureEvents()
+        var cached = AppCacheData(
+            onchainAddress = "cached-address",
+            bolt11 = "cached-invoice",
+            bolt11PaymentHash = "010203",
+            bip21 = "bitcoin:cached-address?lightning=cached-invoice",
+        )
+        val snapshotCaptured = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        var cacheReads = 0
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                val snapshot = cached
+                if (cacheReads++ == 0) {
+                    snapshotCaptured.complete(Unit)
+                    releaseSnapshot.await()
+                }
+                emit(snapshot)
+            }
+        )
+        whenever(cacheStore.invalidateReceiveLightningInvoice("cached-invoice")).doSuspendableAnswer {
+            cached = cached.invalidateReceiveLightningInvoice()
+            true
+        }
+        whenever(coreService.activity).thenReturn(mock())
+        val wallet = receiveWalletForSettlementTest()
+        val actionablePaidUris = mutableListOf<String>()
+        wallet.walletState.onEach {
+            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-invoice")) {
+                actionablePaidUris.add(it.bip21)
+            }
+        }.launchIn(backgroundScope)
+        testScheduler.runCurrent()
+        wallet.loadFromCache()
+        snapshotCaptured.await()
+
+        eventHandler(Event.PaymentSuccessful("payment", "hash", "preimage", 10uL))
+        eventHandler(Event.PaymentReceived("received", "010203", 1000uL, emptyList()))
+        assertEquals("", cached.bolt11)
+        releaseSnapshot.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals("", wallet.walletState.value.bolt11)
+        assertFalse(wallet.walletState.value.bip21.contains("cached-invoice"))
+        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
+        assertTrue(actionablePaidUris.isEmpty())
+        verify(cacheStore).invalidateReceiveLightningInvoice("cached-invoice")
+    }
+
+    @Test
+    fun `produced address settlement survives a captured unpublished receive cache snapshot`() = test {
+        val eventHandler = startNodeAndCaptureEvents()
+        var cached = AppCacheData(onchainAddress = "cached-address", bip21 = "bitcoin:cached-address")
+        val snapshotCaptured = CompletableDeferred<Unit>()
+        val releaseSnapshot = CompletableDeferred<Unit>()
+        var cacheReads = 0
+        whenever(cacheStore.data).thenReturn(
+            flow {
+                val snapshot = cached
+                if (cacheReads++ == 0) {
+                    snapshotCaptured.complete(Unit)
+                    releaseSnapshot.await()
+                }
+                emit(snapshot)
+            }
+        )
+        whenever(cacheStore.invalidateReceiveOnchainAddress("cached-address")).doSuspendableAnswer {
+            cached = cached.invalidateReceiveOnchainAddress()
+            true
+        }
+        val details = mock<TransactionDetails>()
+        val output = mock<TxOutput>()
+        whenever(output.scriptpubkeyAddress).thenReturn("cached-address")
+        whenever(details.outputs).thenReturn(listOf(output))
+        val wallet = receiveWalletForSettlementTest()
+        val actionablePaidUris = mutableListOf<String>()
+        wallet.walletState.onEach {
+            if (!it.isReceiveInvoiceUpdating && it.bip21.contains("cached-address")) {
+                actionablePaidUris.add(it.bip21)
+            }
+        }.launchIn(backgroundScope)
+        testScheduler.runCurrent()
+        wallet.loadFromCache()
+        snapshotCaptured.await()
+
+        eventHandler(Event.OnchainTransactionReceived("txid", details))
+        assertEquals("", cached.onchainAddress)
+        releaseSnapshot.complete(Unit)
+        testScheduler.runCurrent()
+
+        assertEquals("new-address", wallet.walletState.value.onchainAddress)
+        assertFalse(wallet.walletState.value.bip21.contains("cached-address"))
+        assertFalse(wallet.walletState.value.isReceiveInvoiceUpdating)
+        assertTrue(actionablePaidUris.isEmpty())
+        verify(cacheStore).invalidateReceiveOnchainAddress("cached-address")
     }
 }

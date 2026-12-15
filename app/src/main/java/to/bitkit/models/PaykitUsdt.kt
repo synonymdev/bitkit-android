@@ -7,9 +7,6 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
-import to.bitkit.repositories.Endpoint
-import to.bitkit.repositories.MethodId
-import to.bitkit.repositories.PublicPaykitError
 
 object PaykitUsdt {
     /** Arbitrum One's chain identifier. */
@@ -45,7 +42,7 @@ object PaykitUsdt {
             .toString()
         return Endpoint(
             methodId = MethodId.UsdtArbitrum,
-            value = address(payload) ?: throw PublicPaykitError.InvalidPayload,
+            value = requireNotNull(address(payload)) { "Invalid USDT address" },
             rawPayload = payload,
         )
     }
