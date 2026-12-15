@@ -3243,6 +3243,30 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion begun signed out never refreshes the session into a sign-in`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("session")
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("Expired") }
+
+        val result = sut.deleteProfileWithSessionRetry()
+
+        assertTrue(result.isFailure)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `a sign-out meant for nobody signed in leaves one signed in meanwhile alone`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        val result = sut.signOut(whileSignedOut = true)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { signOut() }
+    }
+
+    @Test
     fun `a removal begun after a sign-out reports the sign-out, not a failure`() = test {
         assertEquals(PubkyContactError.SignInChanged, sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull())
     }

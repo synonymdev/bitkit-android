@@ -2202,6 +2202,31 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `contact deeplink that waits while the app locks shows nothing over the lock and tries again after unlock`() =
+        test {
+            enablePaykitUi()
+            advanceUntilIdle()
+            sut.setIsAuthenticated(true)
+            val initialized = CompletableDeferred<Unit>()
+            whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
+            whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(true)
+            whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+
+            sut.handleDeeplinkIntent(Intent(Intent.ACTION_VIEW, "bitkit://contact?pubky=$testPublicKey".toUri()))
+            runCurrent()
+            settingsData.value = SettingsData(isPinEnabled = true)
+            sut.resetIsAuthenticatedState()
+            initialized.complete(Unit)
+            runCurrent()
+
+            verify(toastManager, never()).enqueue(any())
+            sut.setIsAuthenticated(true)
+            runCurrent()
+
+            verify(pubkyRepo, times(2)).awaitInitialization()
+        }
+
+    @Test
     fun `manual address input rejects pubky when Paykit UI is disabled`() = test {
         sut.setSendEvent(SendEvent.AddressChange(testPublicKey))
         advanceUntilIdle()

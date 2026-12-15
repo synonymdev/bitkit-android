@@ -1246,9 +1246,11 @@ class PubkyRepo @Inject constructor(
             return@withContext initialResult
         }
 
-        val hasEnded = { signIn != null && !isCurrent(signIn) }
+        val hasEnded = { !isStillOn(signIn) }
         // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
         if (hasEnded()) return@withContext Result.failure(PubkyContactError.SignInChanged)
+        // Begun signed out: a refresh would sign the stored identity in, which this deletion never started on.
+        if (signIn == null) return@withContext initialResult
         val refreshedSession = refreshSessionIfPossible().getOrDefault(false)
         if (!refreshedSession) return@withContext initialResult
         // A refresh that signed another identity in leaves it alone.
@@ -1287,16 +1289,19 @@ class PubkyRepo @Inject constructor(
             }
             profileWriteGeneration.incrementAndGet()
         }
-        whileSignedIn(signIn) { signOut(signIn).getOrThrow() }
+        // Checked again under the sign-out's lock, so a sign-in made just before it is left alone.
+        whileSignedIn(signIn) { signOut(signIn, whileSignedOut = signIn == null).getOrThrow() }
     }.recoverCatching {
-        if (signIn != null && !isCurrent(signIn)) throw PubkyContactError.SignInChanged
+        if (!isStillOn(signIn)) throw PubkyContactError.SignInChanged
         throw it
     }
 
+    private fun isStillOn(signIn: PubkySignIn?): Boolean =
+        // Without a sign-in, one made since is another identity's.
+        if (signIn == null) currentSignIn() == null else isCurrent(signIn)
+
     private suspend fun <T> whileSignedIn(signIn: PubkySignIn?, step: suspend () -> T): T {
-        // Without a sign-in, a sign-in made since is another identity's.
-        if (signIn == null && currentSignIn() != null) throw PubkyContactError.SignInChanged
-        if (signIn != null) requireCurrent(signIn)
+        if (!isStillOn(signIn)) throw PubkyContactError.SignInChanged
         return step()
     }
 
@@ -1336,7 +1341,7 @@ class PubkyRepo @Inject constructor(
             requireCurrent(signIn)
             if (current != null) withPubkyAppScope { pubkyService.deletePubkyProfile(current, publicKey) }
         }
-        if (isCurrent(signIn)) ownProfileRevision = null
+        synchronized(profileStateLock) { if (isCurrent(signIn)) ownProfileRevision = null }
     }
 
     private suspend fun writeProfile(
@@ -1830,7 +1835,8 @@ class PubkyRepo @Inject constructor(
         existingProfile: PubkyProfile? = null,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+            // Signed out before the add began: that is the sign-out's, as for a removal.
+            val signIn = currentSignIn() ?: throw PubkyContactError.SignInChanged
             val prefixedKey = requireCanonicalAddableContactPublicKey(
                 publicKey = publicKey,
                 allowExisting = existingProfile != null,
@@ -2421,10 +2427,19 @@ class PubkyRepo @Inject constructor(
 
     // region Sign out
 
-    /** Signs out; given [signIn], only while it is current, else fails with [PubkyContactError.SignInChanged]. */
-    suspend fun signOut(signIn: PubkySignIn? = null): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
+    /**
+     * Signs out [signIn], or whoever is signed in without one. With [whileSignedOut] it stops, checked under the lock,
+     * once anyone signed in, as a profile deletion begun signed out must not sign out the identity signed in since.
+     */
+    suspend fun signOut(
+        signIn: PubkySignIn? = null,
+        whileSignedOut: Boolean = false,
+    ): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
         withInitializedLock {
             if (signIn != null && !isCurrent(signIn)) return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
+            if (whileSignedOut && _publicKey.value != null) {
+                return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
+            }
             // Before the session it writes through is revoked.
             runSuspendCatching { paykitWalletService.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
