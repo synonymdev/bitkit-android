@@ -18,6 +18,7 @@
     <action>After ending the subscription, explicitly confirm removal again and verify acknowledged cleanup succeeds</action>
     <action>Open Edit Profile and confirm deletion with the cleanup fault enabled</action>
     <action>Verify failure options appear without a success notification or onboarding navigation</action>
+    <action>With the homeserver refused before cleanup starts, confirm deletion and verify an error toast instead of failure options: Edit Profile stays open, nothing is deleted or withdrawn, and confirming deletion again once the homeserver answers proceeds</action>
     <action>Verify a failed private withdrawal is followed by no contact or profile deletion</action>
     <action>Verify unknown contact removal keeps local contact data and prevents profile deletion</action>
     <action>Verify partial contact removal preserves contacts and overrides not acknowledged as removed</action>
