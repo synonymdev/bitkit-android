@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.ComposeResult
 import com.synonym.bitkitcore.JadeException
 import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.PaymentType
+import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.TransactionDetails
 import com.synonym.bitkitcore.TrezorFeatures
 import com.synonym.bitkitcore.WatcherEvent
@@ -1131,12 +1132,21 @@ class HwWalletRepo @Inject constructor(
                 val keptWalletId = targets.firstNotNullOfOrNull {
                     runCatching { jadeFundingWalletId(it.xpubs, it.vendor) }.getOrNull()
                 } ?: walletId
-                val keptTagMetadata = when {
-                    keepBackupData -> activityRepo.getTagMetadataForWallet(walletId)
-                        .getOrElse { throw HwBackupDataUnreadableError(it) }
-                        .map { it.copy(walletId = keptWalletId) }
-                    else -> emptyList()
-                }
+                var keptTagMetadata: List<PreActivityMetadata>
+                do {
+                    // A tag move a wired connect queued for this wallet lands first, so its tags follow the
+                    // keep-or-drop choice: read into the kept rows, or taken by the delete. Run after the delete
+                    // instead, it would be wiped with the wallet or write dropped tags back. A move queued while
+                    // the rows are read reads them again.
+                    jadeRepo.awaitTagMoves(walletId)
+                    val queuedMoves = jadeRepo.queuedTagMoves(walletId)
+                    keptTagMetadata = when {
+                        keepBackupData -> activityRepo.getTagMetadataForWallet(walletId)
+                            .getOrElse { throw HwBackupDataUnreadableError(it) }
+                            .map { it.copy(walletId = keptWalletId) }
+                        else -> emptyList()
+                    }
+                } while (jadeRepo.queuedTagMoves(walletId) != queuedMoves)
                 activeWatchers.toList()
                     .filter { it.toWalletId() == walletId }
                     .forEach {
