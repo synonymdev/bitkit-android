@@ -1238,49 +1238,78 @@ class PubkyRepo @Inject constructor(
     }
 
     suspend fun deleteProfileWithSessionRetry(): Result<Unit> = withContext(ioDispatcher) {
-        val initialResult = deleteProfile()
+        val signIn = currentSignIn()
+        val initialResult = deleteProfile(signIn)
         if (initialResult.isSuccess) return@withContext initialResult
         // Another identity is signed in now: a retry would delete its profile.
         if (initialResult.exceptionOrNull()?.hasCause(PubkyContactError.SignInChanged) == true) {
             return@withContext initialResult
         }
 
+        val hasEnded = { signIn != null && !isCurrent(signIn) }
+        // A refresh after the sign-in ended would sign it back in or refresh the next identity's session.
+        if (hasEnded()) return@withContext Result.failure(PubkyContactError.SignInChanged)
         val refreshedSession = refreshSessionIfPossible().getOrDefault(false)
         if (!refreshedSession) return@withContext initialResult
+        // A refresh that signed another identity in leaves it alone.
+        if (hasEnded()) return@withContext Result.failure(PubkyContactError.SignInChanged)
 
-        deleteProfile()
+        deleteProfile(signIn ?: currentSignIn())
     }
 
-    suspend fun deleteProfile(): Result<Unit> = runSuspendCatching {
+    /**
+     * Deletes the profile of [signIn] and signs it out. Once that sign-in ends, each later step is skipped and it
+     * fails with [PubkyContactError.SignInChanged], so the next identity keeps its profile and stays signed in.
+     * Without a sign-in it only deletes the wallet's contacts and signs out.
+     */
+    suspend fun deleteProfile(signIn: PubkySignIn? = currentSignIn()): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
             requireNotNull(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)) {
                 "No session available"
             }
-            val signIn = currentSignIn()
             clearSessionContactProfiles()
+            if (signIn == null) {
+                // No sign-in yet, as while restoration waits: the sign-out below clears the local state.
+                deleteWalletContacts()
+                return@withContext
+            }
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
+                requireCurrent(signIn)
                 profileDeletionGeneration.incrementAndGet()
                 try {
-                    if (!isRingAdoptedIdentity()) deletePubkyAppProfile()
-                    _publicKey.value?.let { pubkyService.deleteBitkitProfileCopy(it) }
+                    if (!isRingAdoptedIdentity()) deletePubkyAppProfile(signIn)
+                    requireCurrent(signIn)
+                    pubkyService.deleteBitkitProfileCopy(signIn.publicKey)
                 } finally {
                     profileDeletionGeneration.incrementAndGet()
                 }
             }
             profileWriteGeneration.incrementAndGet()
         }
-        signOut().getOrThrow()
+        signOut(signIn).getOrThrow()
+    }.recoverCatching {
+        if (signIn != null && !isCurrent(signIn)) throw PubkyContactError.SignInChanged
+        throw it
     }
 
-    private suspend fun deleteAllContacts(signIn: PubkySignIn?) {
+    private suspend fun deleteWalletContacts() {
         runSuspendCatching { paykitWalletService.deleteAllContacts() }
             .onFailure { Logger.warn("Failed to delete contacts", it, context = TAG) }
+    }
+
+    private suspend fun deleteAllContacts(signIn: PubkySignIn) {
+        deleteWalletContacts()
         // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
-        signIn?.let(::requireCurrent)
-        pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
+        requireCurrent(signIn)
+        pubkyStore.update { data ->
+            // Checked as the store applies the write, as for an upsert.
+            if (!isCurrent(signIn)) return@update data
+            data.copy(contactProfileOverrides = emptyMap())
+        }
         notifyBackupStateChanged()
         synchronized(contactsLock) {
+            requireCurrent(signIn)
             // Lookups started while the wallet deleted must not bring a profile back once a contact is added again.
             clearSessionContactProfiles()
             updateContacts { emptyList() }
@@ -1289,13 +1318,15 @@ class PubkyRepo @Inject constructor(
         Logger.info("Deleted all contacts", context = TAG)
     }
 
-    private suspend fun deletePubkyAppProfile() {
-        val publicKey = _publicKey.value ?: return
+    private suspend fun deletePubkyAppProfile(signIn: PubkySignIn) {
+        val publicKey = signIn.publicKey
         val known = ownProfileRevision
         val revision = known ?: pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision ?: return
+        requireCurrent(signIn)
         runSuspendCatching { withPubkyAppScope { pubkyService.deletePubkyProfile(revision, publicKey) } }.getOrElse {
             if (known == null || !it.isPubkyConcurrentUpdate()) throw it
             val current = pubkyService.fetchPubkyProfileWithRevision(publicKey)?.revision
+            requireCurrent(signIn)
             if (current != null) withPubkyAppScope { pubkyService.deletePubkyProfile(current, publicKey) }
         }
         ownProfileRevision = null
@@ -1634,7 +1665,7 @@ class PubkyRepo @Inject constructor(
      * signed in at the start signs out or another takes its place.
      */
     suspend fun awaitContactsAvailable(): Boolean {
-        val owner = _publicKey.value
+        val owner = _publicKey.value ?: return false
         return combine(
             paykitWalletService.isOpen,
             paykitWalletService.signerTakeoverNeeded,
@@ -2382,8 +2413,10 @@ class PubkyRepo @Inject constructor(
 
     // region Sign out
 
-    suspend fun signOut(): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
+    /** Signs out; given [signIn], only while it is current, else fails with [PubkyContactError.SignInChanged]. */
+    suspend fun signOut(signIn: PubkySignIn? = null): Result<Unit> = withContext(NonCancellable + ioDispatcher) {
         withInitializedLock {
+            if (signIn != null && !isCurrent(signIn)) return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
             // Before the session it writes through is revoked.
             runSuspendCatching { paykitWalletService.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }

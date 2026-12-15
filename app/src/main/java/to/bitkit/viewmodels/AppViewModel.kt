@@ -2189,7 +2189,7 @@ class AppViewModel @Inject constructor(
             scanMutex.withLock {
                 try {
                     if (!canPrepareSend(walletGeneration)) return@withLock
-                    if (!awaitPubkyDeeplinkInitialization(source, data, allowPubkyAuth)) return@withLock
+                    if (!awaitPubkyDeeplinkInitialization(deferrable)) return@withLock
                     if (!canPrepareSend(walletGeneration)) return@withLock
                     if (deferLockedScan(deferrable)) return@withLock
                     if (startDelay > Duration.ZERO) delay(startDelay)
@@ -2236,12 +2236,10 @@ class AppViewModel @Inject constructor(
 
     private fun hasActiveUsdtSend(): Boolean = usdtRepo.isSendPresented
 
-    private suspend fun awaitPubkyDeeplinkInitialization(
-        source: ScanSource,
-        data: String,
-        allowPubkyAuth: Boolean,
-    ): Boolean {
-        if (source != ScanSource.DEEPLINK) return true
+    private suspend fun awaitPubkyDeeplinkInitialization(scan: DeferredScan): Boolean {
+        if (scan.source != ScanSource.DEEPLINK) return true
+        val data = scan.data
+        val allowPubkyAuth = scan.allowPubkyAuth
         val uri = data.toUri()
         val isContactLink = PubkyContactLink.matches(uri)
         if (isContactLink) {
@@ -2253,6 +2251,8 @@ class AppViewModel @Inject constructor(
         if (!PubkyAuthRequest.isSignupUrl(data) || PubkyAuthRequest.isGrantSignupUrl(data)) {
             if (!isContactLink) showPubkyAuthWaitToastIfRestoring()
             val timeout = if (isContactLink) PubkyService.AUTHORIZATION_TIMEOUT else PUBKY_AUTH_DEEPLINK_TIMEOUT
+            // Locked before the wait starts: it waits for the unlock instead, so nothing waits behind the lock.
+            if (isContactLink && deferLockedScan(scan)) return false
             var waitedSignIn: PubkySignIn? = null
             val isInitializationReady = withTimeoutOrNull(timeout) {
                 pubkyRepo.awaitInitialization()
@@ -2260,15 +2260,15 @@ class AppViewModel @Inject constructor(
                 waitedSignIn = pubkyRepo.currentSignIn()
                 awaitContactDataForDeeplink(isContactLink)
             } ?: false
-            if (!isInitializationReady && isContactLink) {
-                // The user signed out or switched identity meanwhile: the link was for the identity that left.
-                if (waitedSignIn?.let { pubkyRepo.isCurrent(it) } == false) {
-                    Logger.info("Dropped a contact link after the Pubky sign-in ended", context = TAG)
-                    return false
-                }
-                // Locked meanwhile: no toast over the lock screen; the scan waits for the unlock and tries again.
-                if (!_isAuthenticated.value) return true
+            // The user signed out or switched identity meanwhile, even once the wait ended: the link was for the
+            // identity that left.
+            if (isContactLink && waitedSignIn?.let { pubkyRepo.isCurrent(it) } == false) {
+                Logger.info("Dropped a contact link after the Pubky sign-in ended", context = TAG)
+                return false
             }
+            // Locked meanwhile: no toast over the lock screen; the scan is deferred here, so it waits for the unlock
+            // and tries again.
+            if (!isInitializationReady && isContactLink && deferLockedScan(scan)) return false
             if (!isInitializationReady) {
                 Logger.warn("Failed to initialize Pubky deeplink", context = TAG)
                 if (!isContactLink) {

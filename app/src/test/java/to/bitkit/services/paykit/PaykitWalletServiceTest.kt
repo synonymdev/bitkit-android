@@ -427,6 +427,18 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a no counts once, so a start that begins right after it can still ask`() = test {
+        sut.confirmSignerTakeover()
+
+        sut.answerSignerTakeover(false)
+        val answersAtStart = sut.takeoverAnswers.get()
+
+        assertEquals(1L, answersAtStart)
+        assertFalse(sut.confirmSignerTakeover(answersAtStart))
+        assertTrue(sut.signerTakeoverNeeded.value)
+    }
+
+    @Test
     fun `an opened wallet drops a pending takeover question`() = test {
         sut.confirmSignerTakeover()
         assertTrue(sut.signerTakeoverNeeded.value)

@@ -3112,6 +3112,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `contacts become available only once the wallet opens`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         val wait = async { sut.awaitContactsAvailable() }
         runCurrent()
         assertFalse(wait.isCompleted)
@@ -3124,12 +3125,20 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `contacts wait no longer once the wallet waits for a signer takeover`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         val wait = async { sut.awaitContactsAvailable() }
         runCurrent()
 
         signerTakeoverNeeded.value = true
 
         assertFalse(wait.await())
+    }
+
+    @Test
+    fun `contacts wait not at all without a signed-in identity`() = test {
+        walletOpen.value = true
+
+        assertFalse(sut.awaitContactsAvailable())
     }
 
     @Test
@@ -3166,6 +3175,62 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
         verify(paykitWalletService, times(1)).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
+    fun `a profile deletion leaves another identity signed in after the contacts deletion alone`() = test {
+        listOf<Pair<String, suspend () -> Unit>>(
+            "during the contacts deletion" to {
+                whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer { switchToContactB() }
+            },
+            "during the profile deletion, which then fails" to {
+                whenever(pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY))).doSuspendableAnswer {
+                    switchToContactB()
+                    throw TestAppError("Expired")
+                }
+            },
+            "during the profile copy deletion" to {
+                whenever(pubkyService.deleteBitkitProfileCopy(VALID_SELF_KEY)).doSuspendableAnswer {
+                    switchToContactB()
+                }
+            },
+        ).forEachCase({ it.first }) { (name, stubSwitch) ->
+            resetForCase()
+            whenever(paykitWalletService.deleteAllContacts()).thenReturn(Unit)
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            // A session retry could refresh: it must not run for the next identity.
+            whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+            stubSwitch()
+
+            val result = sut.deleteProfileWithSessionRetry()
+
+            assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull(), name)
+            assertEquals(VALID_CONTACT_KEY_B, sut.publicKey.value, name)
+            // Counted from the switch on: nothing more for either identity.
+            verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+            verifyBlocking(pubkyService, never()) { deleteBitkitProfileCopy(any()) }
+            verifyBlocking(pubkyService, never()) { signIn(any()) }
+            verifyBlocking(pubkyService, never()) { signOut() }
+        }
+    }
+
+    @Test
+    fun `a profile deletion stopped by a sign-in switch keeps the next identity's contact overrides`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer { store.gateNextUpdate = true }
+        val deletion = async { sut.deleteProfile() }
+        store.gatedUpdateStarted.await()
+
+        switchToContactB()
+        val nextOverrides = mapOf(VALID_CONTACT_KEY_A to PubkyProfileData(name = "Alice", bio = "", tags = emptyList()))
+        store.data = store.data.copy(contactProfileOverrides = nextOverrides)
+        store.releaseGatedUpdate.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, deletion.await().exceptionOrNull())
+        assertEquals(nextOverrides, store.data.contactProfileOverrides)
+        assertEquals(VALID_CONTACT_KEY_B, sut.publicKey.value)
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
     }
 
@@ -4152,6 +4217,12 @@ class PubkyRepoTest : BaseUnitTest() {
         stubContacts()
 
         sut.initialize()
+    }
+
+    private suspend fun switchToContactB() {
+        assertTrue(sut.signOut().isSuccess)
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_B, secret = "next_secret")
+        clearInvocations(pubkyService)
     }
 
     private fun stubContacts(vararg publicKeys: String) {
