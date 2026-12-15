@@ -6,6 +6,7 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.encodeToJsonElement
 import to.bitkit.ext.ellipsisMiddle
@@ -140,8 +141,10 @@ data class PubkyProfileData(
             if (document.version != BITKIT_PROFILE_COPY_VERSION || document.kind != BITKIT_PROFILE_COPY_KIND) {
                 throw BitkitProfileCopyUnsupportedError()
             }
-            val extra = document.extra?.let { runCatching { copyJson.decodeFromJsonElement<PubkyProfileData>(it) } }
-                ?.getOrNull()
+            // A field left out or null reads as empty; an `extra` that is not Bitkit's fields fails the read, so the
+            // copy counts as unread and is never written back without its tags.
+            val extra = document.extra?.takeUnless { it is JsonNull }
+                ?.let { copyJson.decodeFromJsonElement<BitkitProfileCopyExtra>(it) }
             return PubkyProfileData(
                 name = document.displayName ?: extra?.name.orEmpty(),
                 bio = extra?.bio.orEmpty(),
@@ -189,6 +192,15 @@ private data class BitkitProfileCopy(
     @SerialName("display_name") val displayName: String? = null,
     @SerialName("image_uri") val imageUri: String? = null,
     val extra: JsonElement? = null,
+)
+
+@Serializable
+private data class BitkitProfileCopyExtra(
+    val name: String? = null,
+    val bio: String? = null,
+    val image: String? = null,
+    val links: List<PubkyProfileDataLink>? = null,
+    val tags: List<String>? = null,
 )
 
 class BitkitProfileCopyUnsupportedError : AppError("Unsupported Bitkit profile copy")

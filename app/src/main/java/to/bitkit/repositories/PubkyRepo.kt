@@ -1289,7 +1289,6 @@ class PubkyRepo @Inject constructor(
         if (!hadPubkyAppProfile) {
             pubkyStore.update { it.copy(pubkyAppProfileOwners = it.pubkyAppProfileOwners + publicKey) }
         }
-        if (snapshot !== fetched) ownProfileRevision = snapshot.revision
         val avatarPending = pendingAvatar != null && snapshot.profile.image == null && (migrating || retryingAvatar)
         val profile = PubkyProfile.fromPubkyProfile(publicKey, snapshot.profile).let {
             it.copy(tags = paykitData?.tags.orEmpty(), imageUrl = if (avatarPending) pendingAvatar else it.imageUrl)
@@ -1371,13 +1370,17 @@ class PubkyRepo @Inject constructor(
         generation: Long,
         saveEpoch: Long,
     ) {
-        runSuspendCatching {
-            profileWrite(generation) {
-                // Checked under the write lock, so a save that starts after it writes its copy after this one.
-                if (profileSavesRunning.get() != 0 || profileSaveEpoch.get() != saveEpoch) return@profileWrite
-                pubkyService.publishBitkitProfileCopy(profile.toProfileData(), publicKey)
-            }
-        }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
+        // After any copy write an earlier save left running, so that older write never lands over this one.
+        copyWriteOrder.withLock {
+            pendingCopyWrite?.join()
+            runSuspendCatching {
+                profileWrite(generation) {
+                    // Checked under the write lock, so a save that starts after it writes its copy after this one.
+                    if (profileSavesRunning.get() != 0 || profileSaveEpoch.get() != saveEpoch) return@profileWrite
+                    pubkyService.publishBitkitProfileCopy(profile.toProfileData(), publicKey)
+                }
+            }.onFailure { Logger.warn("Failed to update Bitkit profile copy", it, context = TAG) }
+        }
     }
 
     /** Runs a write of a load or save that started at [generation], refused once a profile deletion began since. */
@@ -1690,6 +1693,7 @@ class PubkyRepo @Inject constructor(
             ensureServiceInitialized()
 
             initializeMutex.withLock {
+                stopPaykitWallet()
                 runSuspendCatching { pubkyService.clearSessionAccess() }
                     .onFailure {
                         Logger.warn(

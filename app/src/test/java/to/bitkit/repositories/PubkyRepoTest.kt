@@ -634,6 +634,17 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.isAuthenticated.value)
     }
 
+    @Test
+    fun `restoreSessionBackupState stops the Paykit wallet before it switches identity`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        sut.restoreSessionBackupState(null).getOrThrow()
+
+        val order = inOrder(paykitWalletService, pubkyService)
+        order.verify(paykitWalletService).forgetIdentity()
+        order.verify(pubkyService).clearSessionAccess()
+    }
+
     private fun stubSavedSessionRestore(): SavedSessionRestore {
         val restore = SavedSessionRestore()
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")

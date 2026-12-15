@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.flowOf
 import org.junit.Test
 import org.mockito.Mockito.mockStatic
 import org.mockito.invocation.InvocationOnMock
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -18,10 +19,14 @@ import to.bitkit.data.PubkyStore
 import to.bitkit.data.PubkyStoreData
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.models.PubkyAuthRequestError
+import to.bitkit.models.PubkyProfileData
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class PubkyServiceTest : BaseUnitTest() {
     companion object {
@@ -31,11 +36,19 @@ class PubkyServiceTest : BaseUnitTest() {
         /** The JVM class holding bitkit-core's top-level functions, which Kotlin cannot name. */
         private const val CORE_FUNCTIONS_CLASS = "com.synonym.bitkitcore.Bitkitcore_androidKt"
         private const val REVOKE = "pubkyRevokeGrantSession"
+        private const val OTHER_KEY = "pubky8pinxras6zsc3sbqsn3qf55pibmzu3hehk7ojynbcg3mzr7xq9oh"
+        private const val DISPATCH_CAPABILITIES =
+            "/pub/pubky-dispatch/v1/:rw,/priv/pubky-dispatch/v1/signer-backup.json:rw"
     }
 
     private val keychain = mock<Keychain>()
     private val pubkyStore = mock<PubkyStore>()
     private val sut = PubkyService(keychain = keychain, pubkyStore = pubkyStore)
+    private val coreCalls = mutableListOf<String>()
+    private val sessionGets = mutableListOf<List<Any?>>()
+    private val publicReads = mutableListOf<Any?>()
+    private val puts = mutableListOf<ByteArray>()
+    private var signInCapabilities = ""
 
     @Test
     fun `sign-out keeps the session when the revocation fails so a retry revokes it`() = test {
@@ -67,6 +80,68 @@ class PubkyServiceTest : BaseUnitTest() {
         }.use { repeat(4) { sut.republishIdentityIfNeeded(PUBLIC_KEY) } }
 
         assertEquals(3, calls)
+    }
+
+    @Test
+    fun `ensureDispatchSession keeps a session that already has the dispatch paths`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
+
+        val replaced = onPubkyQueue { sut.ensureDispatchSession("secret") }
+
+        assertFalse(replaced)
+        assertTrue("pubkyGrantSignIn" !in coreCalls)
+    }
+
+    @Test
+    fun `ensureDispatchSession replaces a session without the dispatch paths by one sign-in`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val extended = grantSession(secret = "extended-secret", capabilities = DISPATCH_CAPABILITIES)
+
+        val replaced = onPubkyQueue(signIn = extended) { sut.ensureDispatchSession("secret") }
+
+        assertTrue(replaced)
+        assertEquals(1, coreCalls.count { it == "pubkyGrantSignIn" })
+        assertEquals("extended-secret", sut.sessionSecret(PUBLIC_KEY))
+        assertTrue(signInCapabilities.split(',').containsAll(DISPATCH_CAPABILITIES.split(',')))
+        assertTrue("/pub/paykit/:rw" in signInCapabilities.split(','))
+    }
+
+    @Test
+    fun `ensureDispatchSession refuses a key of another identity`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+
+        assertFailsWith<AppError> { onPubkyQueue(keyOwner = OTHER_KEY) { sut.ensureDispatchSession("secret") } }
+
+        assertTrue("pubkyGrantSignIn" !in coreCalls)
+        assertEquals("session-secret", sut.sessionSecret(PUBLIC_KEY))
+    }
+
+    @Test
+    fun `the profile copy is read through the own session and publicly for others`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val copy = PubkyProfileData(name = "Alice", bio = "", tags = listOf("friend"))
+
+        val own = onPubkyQueue(file = copy.toBitkitProfileCopy()) { sut.fetchBitkitProfileCopy(PUBLIC_KEY) }
+        val other = onPubkyQueue(file = null) { sut.fetchBitkitProfileCopy(OTHER_KEY) }
+
+        assertEquals(copy, own)
+        assertNull(other)
+        assertEquals(listOf("session-secret", "/pub/paykit/profile.json"), sessionGets.single())
+        assertEquals("pubky://${OTHER_KEY.removePrefix("pubky")}/pub/paykit/profile.json", publicReads.single())
+    }
+
+    @Test
+    fun `the profile copy is written and deleted only for the signed-in identity`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val copy = PubkyProfileData(name = "Alice", bio = "", tags = listOf("friend"))
+
+        onPubkyQueue { sut.publishBitkitProfileCopy(copy, PUBLIC_KEY) }
+        onPubkyQueue(file = null) { sut.deleteBitkitProfileCopy(PUBLIC_KEY) }
+        onPubkyQueue(file = copy.toBitkitProfileCopy()) { sut.deleteBitkitProfileCopy(PUBLIC_KEY) }
+        assertFailsWith<AppError> { onPubkyQueue { sut.publishBitkitProfileCopy(copy, OTHER_KEY) } }
+
+        assertEquals(copy, PubkyProfileData.fromBitkitProfileCopy(puts.single()))
+        assertEquals(1, coreCalls.count { it == "pubkySessionDelete" })
     }
 
     @Test
@@ -107,4 +182,37 @@ class PubkyServiceTest : BaseUnitTest() {
     /** bitkit-core's functions are static on the JVM; [answer] stands in for each one called on this thread. */
     private fun mockCoreFunctions(answer: (InvocationOnMock) -> Any?) =
         mockStatic(Class.forName(CORE_FUNCTIONS_CLASS), Answer { answer(it) })
+
+    private suspend fun signInWith(capabilities: String) {
+        whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
+        sut.activateRegisteredIdentity(grantSession("session-secret", capabilities), "secret")
+    }
+
+    private fun grantSession(secret: String, capabilities: String) = mock<PubkyGrantSession> {
+        on { sessionSecret } doReturn secret
+        on { publicKey } doReturn PUBLIC_KEY
+        on { this.capabilities } doReturn capabilities
+    }
+
+    /** Runs [block] on the queue [PubkyService] uses, with bitkit-core answering as a homeserver holding [file]. */
+    private suspend fun <T> onPubkyQueue(
+        keyOwner: String = PUBLIC_KEY,
+        signIn: PubkyGrantSession? = null,
+        file: ByteArray? = null,
+        block: suspend () -> T,
+    ): T = ServiceQueue.PUBKY.background {
+        mockCoreFunctions {
+            val name = it.method.name.substringBefore('-')
+            coreCalls += name
+            when (name) {
+                "pubkyPublicKeyFromSecret" -> keyOwner
+                "pubkyAppProfileSessionCapabilities" -> "/pub/pubky.app/:rw"
+                "pubkyGrantSignIn" -> signIn.also { _ -> signInCapabilities = it.arguments[2] as String }
+                "pubkySessionGet" -> file.also { _ -> sessionGets += listOf(it.arguments[0], it.arguments[1]) }
+                "fetchPubkyFileBounded" -> file.also { _ -> publicReads += it.arguments[0] }
+                "pubkySessionPut" -> puts.add(it.arguments[2] as ByteArray).let { _ -> null }
+                else -> null
+            }
+        }.use { block() }
+    }
 }

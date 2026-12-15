@@ -160,4 +160,20 @@ class PubkyProfileTest {
         val blankName = Json.parseToJsonElement(data.copy(name = " ").toBitkitProfileCopy().decodeToString())
         assertNull(blankName.jsonObject["display_name"])
     }
+
+    @Test
+    fun `reads a profile copy whose fields are missing or null as empty`() {
+        val json = """{"version":1,"kind":"paykit.profile","extra":{"name":null,"links":null,"tags":null}}"""
+
+        val profile = PubkyProfileData.fromBitkitProfileCopy(json.encodeToByteArray())
+
+        assertEquals(PubkyProfileData(name = "", bio = ""), profile)
+    }
+
+    @Test
+    fun `fails to read a profile copy whose extra is not a profile`() {
+        val json = """{"version":1,"kind":"paykit.profile","extra":{"tags":"friend"}}"""
+
+        assertFailsWith<IllegalArgumentException> { PubkyProfileData.fromBitkitProfileCopy(json.encodeToByteArray()) }
+    }
 }
