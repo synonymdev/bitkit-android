@@ -235,13 +235,17 @@ class PaykitWalletAllowances internal constructor(
             Logger.warn("Failed to read allowances: '${PaykitWalletService.describe(it)}'", context = TAG)
             return
         }
+        var isResumed = false
         views.filter { needsResume(it) && synchronized(lock) { it.record.toHex() !in notResumed } }.forEach { view ->
-            runSuspendCatching { wallet.resumeAllowanceExecutor(view.record) }.onFailure {
+            runSuspendCatching { wallet.resumeAllowanceExecutor(view.record) }.onSuccess {
+                isResumed = true
+            }.onFailure {
                 if (isNotResumed(it)) synchronized(lock) { notResumed.add(view.record.toHex()) }
                 Logger.warn("Failed to resume allowance executor: '${PaykitWalletService.describe(it)}'", context = TAG)
             }
         }
-        notifyChanged()
+        // A resume changed the wallet, even on a quiet pass; else the receive's events counted for the backup already.
+        if (isResumed) notifyChanged() else reload()
     }
 
     // The alarm last shown, so one checked after each receive is shown once until it changes or clears.

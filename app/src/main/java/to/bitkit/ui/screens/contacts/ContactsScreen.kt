@@ -82,6 +82,8 @@ fun ContactsScreen(
         openAddContactSheet = openAddContactSheet,
     )
 
+    PaykitRestoreDialogs()
+
     if (uiState.showSignerTakeover) {
         AppAlertDialog(
             title = stringResource(R.string.contacts__signer_takeover_title),

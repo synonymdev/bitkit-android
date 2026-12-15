@@ -55,6 +55,8 @@ class ContactsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
+        whenever(paykitWalletService.restoreDeviceNeeded).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.isBackupNamingKeyRefused).thenReturn(MutableStateFlow(false))
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
         whenever(pubkyRepo.pendingImportContacts).thenReturn(pendingImportContacts)
         whenever(context.getString(R.string.common__error)).thenReturn("Error")

@@ -155,8 +155,16 @@ class PaykitWalletRequests internal constructor(
     // The refusals each acceptance made here took, by request.
     private val acceptances = ConcurrentHashMap<String, List<PaymentRefusal>>()
 
-    /** Emits when a request or a payment changed, so screens that show them reload. */
+    /** Emits when a request or a payment changed, or the lists must read again, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
+
+    private val _dataChanges = MutableSharedFlow<Unit>(
+        extraBufferCapacity = 1,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+
+    /** Emits only when a request or a payment changed, never when the lists just read again: the backup follows it. */
+    val dataChanges: SharedFlow<Unit> = _dataChanges.asSharedFlow()
 
     // region Payer
 
@@ -557,11 +565,20 @@ class PaykitWalletRequests internal constructor(
         if (hasEvents) notifyChanged()
     }
 
+    /** The strongest outcome handled per attempt, for the wallet backup. */
+    suspend fun outcomeLedger(): Map<String, PaykitOutcomeRank> = outcomesMutex.withLock { ledger.load() }
+
+    /** Puts a backup's ledger back before its wallet is restored, so outcomes the restore brings back act once. */
+    suspend fun restoreOutcomeLedger(ranks: Map<String, PaykitOutcomeRank>) = outcomesMutex.withLock {
+        ledger.save(ranks)
+    }
+
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
     suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {
         // A wallet closed meanwhile, as for a sign-out or wipe, may have its store deleted: nothing of it is written.
         if (outcomes.isEmpty() || wallet() !== wallet) return@withLock
         val payments = wallet.payments()
+        var isRanked = false
         val handler = PaykitPaymentOutcomes(
             ledger = ledger,
             apply = { outcome ->
@@ -570,9 +587,14 @@ class PaykitWalletRequests internal constructor(
                 effects()?.apply(outcome, payments.firstOrNull { it.attemptId == attemptId }, attempt)
             },
             acknowledge = { wallet.acknowledgePaymentOutcome(it) },
+            onRanked = { isRanked = true },
         )
-        handler.handle(outcomes)
-        notifyChanged()
+        // Only a new rank counts, kept even when an acknowledgement after it fails; a failed one alone changes nothing.
+        try {
+            handler.handle(outcomes)
+        } finally {
+            if (isRanked) notifyChanged()
+        }
     }
 
     /** Runs a store reset between outcome handlings, so none writes the deleted store's files back after it. */
@@ -683,8 +705,14 @@ class PaykitWalletRequests internal constructor(
         else -> PaykitRecordReadOwed.isRecordReadOwed(error)
     }
 
-    /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */
+    /** A request or a payment changed: the lists reload, and the next backup takes it. */
     fun notifyChanged() {
+        _dataChanges.tryEmit(Unit)
+        reloadLists()
+    }
+
+    // The lists read again, as when the wallet opens and its requests become readable; nothing changed to back up.
+    private fun reloadLists() {
         _changes.tryEmit(Unit)
     }
 
@@ -697,13 +725,13 @@ class PaykitWalletRequests internal constructor(
     fun onSynced() {
         if (isSynced) return
         isSynced = true
-        notifyChanged()
+        reloadLists()
     }
 
     /** The wallet opened, closed or lost its store: its requests are read again before they count as synced. */
     fun onReset() {
         isSynced = false
-        notifyChanged()
+        reloadLists()
     }
 
     /** The identity went: the acceptances made for it go too, and screens reload. */

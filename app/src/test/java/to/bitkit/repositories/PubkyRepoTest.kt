@@ -165,6 +165,8 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.openToken).thenReturn(walletOpenToken)
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
+        whenever(paykitWalletService.restoreDeviceNeeded).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.isBackupNamingKeyRefused).thenReturn(MutableStateFlow(false))
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
@@ -1956,6 +1958,26 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `adoptRingIdentity keeps the wallet backup until the adoption commits`() = test {
+        val ringPubky = stubRingCredential()
+        var isRelayDown = true
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
+            if (isRelayDown) throw TestAppError("Relay unavailable")
+        }
+        whenever(pubkyService.hasIdentityRecord(ringPubky)).thenReturn(true)
+
+        assertTrue(sut.adoptRingIdentity(ringPubky).isFailure)
+        verifyBlocking(paykitWalletService) { forgetIdentity(keepsBackup = true) }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity(keepsBackup = false) }
+        verifyBlocking(paykitWalletService, never()) { forgetBackupUnlessOf(any()) }
+
+        isRelayDown = false
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
+        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
+        verifyBlocking(paykitWalletService) { forgetBackupUnlessOf(VALID_SELF_KEY) }
+    }
+
+    @Test
     fun `adoptRingIdentity should clear profile setup pending when the pubky has a profile`() = test {
         profileSetupPending.value = true
         val ringPubky = stubRingCredential()
@@ -3056,7 +3078,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { forgetIdentity(keepsBackup = true) }
         verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
@@ -3076,7 +3098,7 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { signOut() }
         // The identity may still be live on another device, so its Paykit v0.1 endpoints stay.
         verifyBlocking(pubkyService, never()) { removeLegacyPaymentEndpoints(any()) }
-        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(paykitWalletService) { forgetIdentity(keepsBackup = true) }
         assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
@@ -6555,7 +6577,7 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Ring signup clears credentials when pending setup persistence and rollback fail`() = test {
+    fun `Ring signup keeps the wallet backup when pending setup persistence and rollback fail`() = test {
         stubSignupKeys()
         whenever(pubkyService.registerIdentity("secret", "homeserver", "invite"))
             .thenReturn(mock<PubkyGrantSession>())
@@ -6573,6 +6595,9 @@ class PubkyRepoTest : BaseUnitTest() {
         assertNull(sut.publicKey.value)
         assertFalse(sut.isAuthenticated.value)
         assertFalse(profileSetupPending.value)
+        // A backup restore that waits for this identity keeps its wallet backup.
+        verifyBlocking(paykitWalletService) { forgetIdentity(keepsBackup = true) }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity(keepsBackup = false) }
     }
 
     @Test
@@ -6671,6 +6696,28 @@ class PubkyRepoTest : BaseUnitTest() {
         verifyBlocking(pubkyService) { signUp("test-secret", "test-homeserver", "test-code") }
         verifyBlocking(pubkyService) { signOut() }
         verifyBlocking(pubkyService) { clearSessionAccess() }
+    }
+
+    @Test
+    fun `an abandoned sign-up stops Paykit but keeps the restore waiting for its identity`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn("test mnemonic")
+        whenever(pubkyService.secretKeyFromMnemonic("test mnemonic")).thenReturn("test-secret")
+        whenever(pubkyService.publicKeyFromSecret("test-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.signUp("test-secret", "test-homeserver", "test-code")).thenReturn(Unit)
+        whenever(
+            pubkyService.publishPubkyProfile(any(), anyOrNull(), any())
+        ).thenAnswer { throw TestAppError("Publish failed") }
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("Server error") }
+        whenever(pubkyService.clearSessionAccess()).thenAnswer { throw TestAppError("Keychain error") }
+
+        val result = sut.createIdentity("Test", "", emptyList(), emptyList(), null)
+        httpClient.close()
+
+        assertTrue(result.isFailure)
+        verifyBlocking(paykitWalletService) { forgetIdentity(keepsBackup = true) }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity(keepsBackup = false) }
     }
 
     @Test

@@ -16,6 +16,7 @@ import to.bitkit.data.SettingsData
 import to.bitkit.data.WatchOnlyAccountAllocationState
 import to.bitkit.data.WidgetsData
 import to.bitkit.data.entities.TransferEntity
+import to.bitkit.services.paykit.PaykitOutcomeRank
 
 @Serializable
 data class WalletBackupV1(
@@ -30,6 +31,20 @@ data class WalletBackupV1(
     val watchOnlyAccountAllocationState: WatchOnlyAccountAllocationState? = null,
     val usdtWallet: String? = null,
     val paykitPaymentState: PaykitPaymentStateBackup? = null,
+    val paykitWallet: PaykitWalletBackup? = null,
+)
+
+/** Paykit v0.2's wallet as a backup holds it: its App ID, the SDK's own backup and the outcomes the host handled. */
+@Serializable
+data class PaykitWalletBackup(
+    /** The installation's App ID, in hex, which the restore needs beside the bytes. */
+    val appId: String,
+    /** The SDK's backup, in base64. */
+    val state: String,
+    /** The strongest outcome handled per attempt, so outcomes the restore brings back are acted on once. */
+    val outcomes: Map<String, PaykitOutcomeRank> = emptyMap(),
+    /** The Pubky identity the wallet belongs to, so another identity never restores it; null in older backups. */
+    val identity: String? = null,
 )
 
 /**

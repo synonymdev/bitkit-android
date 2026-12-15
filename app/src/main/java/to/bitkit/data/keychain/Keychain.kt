@@ -57,6 +57,7 @@ class Keychain @Inject constructor(
         Key.PAYKIT_LEGACY_BACKUP.name,
         Key.PAYKIT_PENDING_BACKUP_RESTORE.name,
         Key.USDT_PENDING_BACKUP_RESTORE.name,
+        Key.PAYKIT_WALLET_BACKUP.name,
     )
 
     private fun encrypt(key: String, value: ByteArray, prefs: Preferences): String {
@@ -298,6 +299,8 @@ class Keychain @Inject constructor(
         PAYKIT_RECOVERY_BACKUP,
         PAYKIT_LEGACY_BACKUP,
         PAYKIT_PENDING_BACKUP_RESTORE,
+        PAYKIT_WALLET_BACKUP,
+        PAYKIT_WALLET_BACKUP_NONE_STORED,
         PAYKIT_PENDING_PUBLIC_ADDRESS_RESTORE,
         USDT_PENDING_BACKUP_RESTORE,
         PAYKIT_PENDING_PAYMENT_PROOFS,

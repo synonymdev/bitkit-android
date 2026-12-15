@@ -103,7 +103,7 @@ fun PaymentRequestSheet(
     uiState.confirmation?.let {
         AppAlertDialog(
             title = stringResource(R.string.wallet__payment_request_confirm_title),
-            text = stringResource(PaymentRequestDisplay.confirmationRes(it.reason)),
+            text = PaymentRequestDisplay.confirmationText(it.reason),
             confirmText = stringResource(R.string.wallet__payment_request_pay),
             dismissText = stringResource(R.string.common__cancel),
             onConfirm = viewModel::confirmPay,

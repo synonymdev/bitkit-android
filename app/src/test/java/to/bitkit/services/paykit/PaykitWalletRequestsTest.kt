@@ -37,8 +37,10 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -537,6 +539,50 @@ class PaykitWalletRequestsTest {
         order.verify(wallet).acceptSubscription(any(), isNull())
         order.verify(wallet).payPeriod(any(), argThat { this == period }, any())
         assertEquals(PaykitPayResult.Outcome(outcome), result)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `an outcome already handled whose acknowledgement fails counts as no change`() = runTest {
+        val sut = createSut()
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        whenever(wallet.payments()).thenReturn(emptyList())
+        sut.handleOutcomes(listOf(outcome), wallet)
+        whenever(wallet.acknowledgePaymentOutcome(outcome))
+            .thenAnswer { throw WalletException.RetryLater(failure("offline")) }
+        val change = async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(100) { sut.dataChanges.first() } }
+        runCurrent()
+
+        assertFailsWith<WalletException.RetryLater> { sut.handleOutcomes(listOf(outcome), wallet) }
+
+        assertNull(change.await())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a reset reaches the screens without counting as a data change`() = runTest {
+        val sut = createSut()
+        val update = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+        val change = async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(100) { sut.dataChanges.first() } }
+        runCurrent()
+
+        sut.onReset()
+
+        assertEquals(Unit, update.await())
+        assertNull(change.await())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a quiet pass counts as no data change`() = runTest {
+        val sut = createSut()
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        val change = async(start = CoroutineStart.UNDISPATCHED) { withTimeoutOrNull(100) { sut.dataChanges.first() } }
+        runCurrent()
+
+        sut.followOrders(wallet)
+
+        assertNull(change.await())
     }
 
     @Test
