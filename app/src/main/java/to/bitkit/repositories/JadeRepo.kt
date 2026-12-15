@@ -94,6 +94,8 @@ class JadeRepo @Inject constructor(
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
+        private const val DROP_ATTEMPTS = 3
+        private val DROP_RETRY_DELAY = 2.seconds
         private const val TAG = "JadeRepo"
         private const val TRANSPORT_RESTORED_MAX_ATTEMPTS = 4
         private val TRANSPORT_RESTORED_RECONNECT_DELAY = 2.seconds
@@ -561,6 +563,7 @@ class JadeRepo @Inject constructor(
         walletKey: String? = null,
         pendingName: PendingNameUpdate? = null,
         droppedJadeWalletId: String? = null,
+        droppedNameIds: Set<String> = emptySet(),
     ): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
             // Saved under the lock and disconnected after it, so the device I/O never holds up another writer.
@@ -576,7 +579,7 @@ class JadeRepo @Inject constructor(
                 val updated = knownDevices.filterNot(isForgotten)
                 val connected = _state.value.connected
                 // A removal whose entries or dropped mark were not stored must fail, so the user can retry it.
-                val saved = saveKnownDevices(updated, pendingName, droppedJadeWalletId)
+                val saved = saveKnownDevices(updated, pendingName, droppedJadeWalletId, droppedNameIds)
                 check(saved) { "Failed to forget Jade '$deviceId'" }
                 _state.update { it.copy(knownDevices = updated.toImmutableList()) }
                 connected != null && knownDevices.filter(isForgotten).any { it.id == connected.id }
@@ -992,6 +995,42 @@ class JadeRepo @Inject constructor(
         }
     }
 
+    /**
+     * Drops the tags and names kept under the older ids of [walletId], removed without keeping its data. The mark stays
+     * until all of it is gone: what still fails after a few tries runs again on the next wired connect. Once done, a
+     * later choice to keep that data is honoured.
+     */
+    private suspend fun dropLegacyData(
+        xpubs: Map<String, String>,
+        walletId: String,
+        taggedIds: List<String>,
+        held: Set<String>,
+    ) {
+        var tagsLeft = taggedIds
+        repeat(DROP_ATTEMPTS) { attempt ->
+            if (attempt > 0) delay(DROP_RETRY_DELAY * attempt)
+            // A wipe or an earlier connect meanwhile settled this wallet's mark: nothing is left to drop.
+            val marked = runSuspendCatching { hwWalletStore.loadDroppedJadeWalletIds() }.getOrNull()
+            if (marked != null && walletId !in marked) return
+            tagsLeft = tagsLeft.filterNot { activityRepo.get().deleteForWallet(it).isSuccess }
+            val namesLeft = runSuspendCatching {
+                val named = hwWalletStore.loadPendingNames().keys - held
+                legacyJadeWalletIds(
+                    xpubs,
+                    walletId = walletId,
+                    keptWalletIds = named,
+                    derive = jadeService::deriveWalletId,
+                ).filterNot { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) }.isSuccess }
+            }.getOrElse { listOf(walletId) }
+            if (tagsLeft.isEmpty() && namesLeft.isEmpty()) {
+                runSuspendCatching { hwWalletStore.clearDroppedJadeWalletId(walletId) }
+                    .onFailure { Logger.warn("Failed to clear the dropped mark of '$walletId'", it, context = TAG) }
+                return
+            }
+        }
+        Logger.warn("Failed to drop the data kept under the older ids of '$walletId'", context = TAG)
+    }
+
     /** The native segwit id of [xpubs] when the user removed that wallet without keeping its data. */
     private suspend fun droppedWalletId(xpubs: Map<String, String>): String? =
         jadeFundingWalletId(xpubs, HwWalletVendor.BLOCKSTREAM, jadeService::deriveWalletId)
@@ -999,7 +1038,8 @@ class JadeRepo @Inject constructor(
 
     /** Moves tags kept under the older ids onto [toWalletId], or deletes them when [dropTags]. */
     private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String, dropTags: Boolean = false) {
-        val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())
+        val tagRows = preActivityMetadataRepo.getAllPreActivityMetadata()
+        val tagged = tagRows.getOrDefault(emptyList())
             .map { it.walletId }
             .toSet()
         // An id another pairing still holds keeps its tags, activities and proofs: they belong to that pairing.
@@ -1012,7 +1052,8 @@ class JadeRepo @Inject constructor(
             derive = jadeService::deriveWalletId,
         ).filterNot { it in held }
         if (dropTags) {
-            legacyIds.forEach { activityRepo.get().deleteForWallet(it) }
+            // Unread tags drop on the next wired connect: an empty read would clear the mark while they are kept.
+            if (tagRows.isSuccess) dropLegacyData(xpubs, toWalletId, legacyIds, held)
         } else {
             val tagsApplied = legacyIds.map {
                 preActivityMetadataRepo.moveWalletMetadata(
@@ -1162,9 +1203,10 @@ class JadeRepo @Inject constructor(
         devices: List<KnownDevice>,
         pendingName: PendingNameUpdate? = null,
         droppedJadeWalletId: String? = null,
+        droppedNameIds: Set<String> = emptySet(),
     ): Boolean =
         runSuspendCatching {
-            if (droppedJadeWalletId == null) {
+            if (droppedJadeWalletId == null && droppedNameIds.isEmpty()) {
                 hwWalletStore.saveKnownDevices(devices, pendingName, vendor = HwWalletVendor.BLOCKSTREAM)
             } else {
                 hwWalletStore.saveKnownDevicesMarkingDropped(
@@ -1172,6 +1214,7 @@ class JadeRepo @Inject constructor(
                     pendingName,
                     HwWalletVendor.BLOCKSTREAM,
                     droppedJadeWalletId,
+                    droppedNameIds,
                 )
             }
         }.onFailure { Logger.error("Failed to save known Jade devices", it, context = TAG) }.isSuccess

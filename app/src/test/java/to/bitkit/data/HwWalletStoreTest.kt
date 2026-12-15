@@ -60,4 +60,36 @@ class HwWalletStoreTest : BaseUnitTest() {
         assertTrue(sut.loadKnownDevices().isEmpty())
         assertEquals(setOf("jade:paired"), sut.loadDroppedJadeWalletIds())
     }
+
+    @Test
+    fun `forgetting a jade drops the names kept under its older ids in the same write`() = test {
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.setPendingName("jade:all", "Savings")
+        sut.setPendingName("other", "Spending")
+
+        sut.saveKnownDevicesMarkingDropped(
+            emptyList(),
+            null,
+            HwWalletVendor.BLOCKSTREAM,
+            "jade:paired",
+            droppedNameIds = setOf("jade:all"),
+        )
+
+        assertEquals(mapOf("other" to "Spending"), sut.loadPendingNames())
+    }
+
+    @Test
+    fun `clearing a dropped mark leaves the others`() = test {
+        sut.saveKnownDevicesMarkingDropped(emptyList(), null, HwWalletVendor.BLOCKSTREAM, "jade:one")
+        sut.saveKnownDevicesMarkingDropped(emptyList(), null, HwWalletVendor.BLOCKSTREAM, "jade:two")
+
+        sut.saveKnownDevices(listOf(jade), vendor = HwWalletVendor.BLOCKSTREAM)
+        sut.restoreDroppedJadeWalletIds(listOf("jade:paired"))
+
+        sut.clearDroppedJadeWalletId("jade:one")
+        sut.clearDroppedJadeWalletId("jade:paired")
+
+        assertEquals(setOf("jade:two"), sut.loadDroppedJadeWalletIds())
+        assertEquals(setOf("jade:two"), sut.loadBackedUpDroppedJadeWalletIds())
+    }
 }

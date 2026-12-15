@@ -1200,19 +1200,13 @@ class HwWalletRepo @Inject constructor(
                             walletKey = device.walletKey,
                             pendingName = pendingName,
                             droppedJadeWalletId = keptWalletId.takeUnless { keepBackupData },
+                            // Names kept under its older ids go in the same write, so a failed one leaves the removal
+                            // to retry: a name still pending there would come back on a wired re-add, or stay in
+                            // backups, after the user chose what to keep.
+                            droppedNameIds = olderJadeIds.toSet() +
+                                setOfNotNull(walletId.takeIf { it != keptWalletId }),
                         )
                     }.exceptionOrNull()
-                }
-                if (keptWalletId != walletId) {
-                    // A name still pending under the older id would come back on a wired re-add, or stay
-                    // in backups, after the user chose what to keep.
-                    hwWalletStore.setPendingName(walletId, name = null)
-                }
-                // Only once the entries are forgotten: a store write before that publishes a list still holding
-                // this wallet, and a reconcile reading it restarts its watcher.
-                olderJadeIds.forEach { olderId ->
-                    runSuspendCatching { hwWalletStore.setPendingName(olderId, name = null) }
-                        .onFailure { Logger.warn("Failed to drop the name kept under '$olderId'", it, context = TAG) }
                 }
                 val remaining = hwWalletStore.loadKnownDevices()
                 failures.firstOrNull()?.let { throw it }

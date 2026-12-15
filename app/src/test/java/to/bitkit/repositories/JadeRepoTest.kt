@@ -724,7 +724,7 @@ class JadeRepoTest : BaseUnitTest() {
     fun `forgetting a jade whose dropped mark cannot be stored fails`() = test {
         whenever { hwWalletStore.loadKnownDevices(HwWalletVendor.BLOCKSTREAM) }.thenReturn(listOf(knownUsb))
         whenever {
-            hwWalletStore.saveKnownDevicesMarkingDropped(any(), anyOrNull(), anyOrNull(), eq(WALLET_ID))
+            hwWalletStore.saveKnownDevicesMarkingDropped(any(), anyOrNull(), anyOrNull(), eq(WALLET_ID), any())
         }.doSuspendableAnswer { throw IllegalStateException("store unavailable") }
         val sut = createRepo()
 
@@ -803,9 +803,69 @@ class JadeRepoTest : BaseUnitTest() {
         val wired = captor.firstValue.single { it.transportType == TransportType.USB }
         assertEquals(WALLET_ID, wired.walletId)
         assertEquals(null, wired.customLabel)
-        verify(hwWalletStore).setPendingName(LEGACY_WALLET_ID, null)
+        verify(hwWalletStore, atLeastOnce()).setPendingName(LEGACY_WALLET_ID, null)
         verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
         verify(preActivityMetadataRepo, never()).moveWalletMetadata(any(), any())
+        verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
+    }
+
+    @Test
+    fun `a wired connect keeps the dropped mark while the older data cannot be deleted`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.failure(AppError("core unavailable")))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, times(3)).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
+    fun `a wired connect keeps the dropped mark when the tags cannot be read`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { preActivityMetadataRepo.getAllPreActivityMetadata() }
+            .thenReturn(Result.failure(AppError("core unavailable")))
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, never()).deleteForWallet(any())
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
+    fun `a wired connect clears the dropped mark once a retried delete succeeds`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }
+            .thenReturn(Result.failure(AppError("core unavailable")), Result.success(Unit))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo, times(2)).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore).clearDroppedJadeWalletId(WALLET_ID)
     }
 
     @Test

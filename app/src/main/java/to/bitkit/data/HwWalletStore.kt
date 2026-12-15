@@ -52,21 +52,22 @@ class HwWalletStore @Inject constructor(
     /**
      * [saveKnownDevices] that also marks [droppedJadeWalletId], a Jade wallet removed without keeping its data, in the
      * same write that forgets its entries: a removal that loses the mark then fails instead of reporting success.
-     * Never cleared but by [reset]: data a later removal keeps goes under this same id, which pairing still adopts,
-     * and a wired connect that failed to drop the older data tries again on the next one.
+     * [droppedNameIds] are names kept under the wallet's other ids, dropped in that same write. The mark stays until a
+     * wired connect has dropped the older data ([clearDroppedJadeWalletId]): one that failed tries again on the next.
      */
     suspend fun saveKnownDevicesMarkingDropped(
         devices: List<KnownDevice>,
         pendingName: PendingNameUpdate?,
         vendor: HwWalletVendor?,
         droppedJadeWalletId: String?,
+        droppedNameIds: Set<String> = emptySet(),
     ) = withContext(ioDispatcher) {
         val dropped = listOfNotNull(droppedJadeWalletId?.takeIf { it.isNotBlank() })
         store.updateData { data ->
             val kept = if (vendor == null) emptyList() else data.knownDevices.filter { it.vendor != vendor }
             data.copy(
                 knownDevices = kept + devices,
-                pendingNames = pendingName?.applyTo(data.pendingNames) ?: data.pendingNames,
+                pendingNames = (pendingName?.applyTo(data.pendingNames) ?: data.pendingNames) - droppedNameIds,
                 droppedJadeWalletIds = data.droppedJadeWalletIds + dropped,
             )
         }
@@ -92,6 +93,18 @@ class HwWalletStore @Inject constructor(
 
     suspend fun loadDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
         store.data.first().droppedJadeWalletIds
+    }
+
+    /** Forgets the mark of [walletId] once its wired connect dropped what was kept under its older ids. */
+    suspend fun clearDroppedJadeWalletId(walletId: String) = withContext(ioDispatcher) {
+        // Its held copy goes too, so backups stop carrying it.
+        store.updateData {
+            it.copy(
+                droppedJadeWalletIds = it.droppedJadeWalletIds - walletId,
+                pairedDroppedJadeWalletIds = it.pairedDroppedJadeWalletIds - walletId,
+            )
+        }
+        Unit
     }
 
     suspend fun loadBackedUpDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
