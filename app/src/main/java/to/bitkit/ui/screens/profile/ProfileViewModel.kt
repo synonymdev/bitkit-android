@@ -29,6 +29,7 @@ import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
@@ -240,6 +241,10 @@ class ProfileViewModel @Inject constructor(
                 ).onSuccess {
                     onSuccess()
                 }.onFailure {
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped updating profile tags after the Pubky sign-in ended", context = TAG)
+                        return@onFailure
+                    }
                     Logger.error("Failed to update profile tags", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,

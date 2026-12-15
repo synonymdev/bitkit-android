@@ -109,9 +109,10 @@ class WipeWalletUseCase @Inject constructor(
         step("clear post-migration sync flag") { migrationService.setNeedsPostMigrationSync(false) }
         step("clear migration data") { migrationService.cleanupAfterMigration() }
         step("clear Paykit address reservations") { privatePaykitAddressReservationRepo.clear() }
+        // The Pubky sign-in ends first, so a contact write the closing wallet fails reports the wipe, not an error.
+        step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         step("wipe Paykit wallet") { paykitWalletService.wipe() }
         step("delete Paykit v0.1 files") { PAYKIT_LEGACY_FILES.forEach { context.dataStoreFile(it).delete() } }
-        step("wipe Pubky local state") { pubkyRepo.wipeLocalState() }
         val keychainWiped = step("wipe USDT and keychain") { usdtRepo.wipe { keychain.wipe() } }
         backupRepo.reset()
         step("delete FCM token") { firebaseMessaging.deleteToken() }

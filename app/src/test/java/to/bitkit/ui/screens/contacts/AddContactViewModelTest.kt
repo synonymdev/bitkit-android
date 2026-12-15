@@ -162,6 +162,28 @@ class AddContactViewModelTest : BaseUnitTest() {
         collectJob.cancel()
     }
 
+    @Test
+    fun `a save a sign-out stops ends quietly`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.effects.test {
+            sut.saveContact()
+            advanceUntilIdle()
+
+            assertFalse(sut.uiState.value.isLoading)
+            assertTrue(toasts.isEmpty())
+            expectNoEvents()
+        }
+        collectJob.cancel()
+    }
+
     private fun createSut(publicKey: String = TEST_PUBLIC_KEY): AddContactViewModel {
         return AddContactViewModel(
             context = context,

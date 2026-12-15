@@ -5,9 +5,11 @@ import app.cash.turbine.test
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
@@ -20,10 +22,13 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.PubkyCachedProfile
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
+import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -295,6 +300,24 @@ class ProfileViewModelTest : BaseUnitTest() {
             assertFalse(awaitItem().showAddTagSheet)
         }
         verify(pubkyRepo, never()).saveProfile(any(), any(), any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a tag update a sign-out stops ends quietly`() = test {
+        val sut = createSut(createProfile(tags = listOf("Founder", "Bitcoin")))
+        // After createSut, whose own stub saves.
+        whenever(pubkyRepo.saveProfile(any(), any(), any(), any(), anyOrNull(), any()))
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.removeTag("Founder")
+        advanceUntilIdle()
+
+        assertTrue(toasts.isEmpty())
+        verify(pubkyRepo).saveProfile(any(), any(), any(), any(), anyOrNull(), any())
+        collectJob.cancel()
     }
 
     @Test

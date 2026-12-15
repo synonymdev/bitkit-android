@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -646,13 +647,113 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `refreshSessionIfPossible should return false when local secret key is missing`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(null)
 
-        val result = sut.refreshSessionIfPossible()
+        val result = sut.refreshSessionIfPossible(checkNotNull(sut.currentSignIn()))
 
         assertEquals(false, result.getOrNull())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+    }
+
+    @Test
+    fun `a sign-out starting during a session refresh ends the refresh as the sign-out's`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val ending = checkNotNull(sut.currentSignIn())
+        val held = Held()
+        whenever(pubkyService.signIn("local_secret")).doSuspendableAnswer {
+            held.started.complete(Unit)
+            held.release.await()
+        }
+
+        val refresh = async { sut.refreshSessionIfPossible(ending) }
+        held.started.await()
+        val signOut = async { sut.signOut() }
+        advanceUntilIdle()
+        held.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, refresh.await().exceptionOrNull())
+        assertTrue(signOut.await().isSuccess)
         assertNull(sut.publicKey.value)
-        assertFalse(sut.isAuthenticated.value)
+    }
+
+    @Test
+    fun `a session refresh waiting on a sign-out leaves the ended sign-in signed out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        val ending = checkNotNull(sut.currentSignIn())
+        val revocation = holdRevocation()
+        val signOut = async { sut.signOut() }
+        revocation.started.await()
+
+        val refresh = async { sut.refreshSessionIfPossible(ending) }
+        advanceUntilIdle()
+        revocation.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, refresh.await().exceptionOrNull())
+        assertTrue(signOut.await().isSuccess)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        assertNull(sut.publicKey.value)
+    }
+
+    @Test
+    fun `a save refreshing its session while a pending sign-up waits on the save both finish`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        whenever(pubkyService.signIn("local_secret")).thenReturn(Unit)
+        whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        profileSetupPending.value = true
+        // The save holds the profile write lock while its first publish waits, then fails on the session.
+        val held = Held()
+        var publishes = 0
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
+            val update = it.getArgument<PubkyProfileUpdate>(0)
+            if (++publishes == 1) {
+                held.started.complete(Unit)
+                held.release.await()
+                throw AppError(PubkyException.Identity("Session expired"))
+            }
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = update.name ?: "Old"))
+        }
+        val save = async { saveNewProfile() }
+        held.started.await()
+        // The sign-up holds the initialize lock and waits for the save's profile write lock.
+        val signUp = async { sut.createIdentity("Signup", "", emptyList(), emptyList(), null) }
+        advanceUntilIdle()
+
+        held.release.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(save.isCompleted)
+        assertTrue(signUp.isCompleted)
+        assertTrue(save.await().isSuccess)
+        verifyBlocking(pubkyService) { signIn("local_secret") }
+    }
+
+    @Test
+    fun `an avatar upload a sign-out ends reports the sign-out without refreshing the session`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
+        val ending = checkNotNull(sut.currentSignIn())
+        // The sign-out is revoking the session when the upload fails on it, so the sign-in has not ended yet.
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
+        whenever { pubkyService.uploadPubkyAppAvatar(any(), any(), any()) }.doSuspendableAnswer {
+            signOut.start()
+            revocation.started.await()
+            throw AppError(PubkyException.Identity("Session revoked"))
+        }
+
+        val upload = async { sut.uploadAvatar(byteArrayOf(1), signIn = ending) }
+        advanceUntilIdle()
+        revocation.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, upload.await().exceptionOrNull())
+        assertTrue(signOut.await().isSuccess)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
     }
 
     @Test
@@ -688,6 +789,32 @@ class PubkyRepoTest : BaseUnitTest() {
         reset(pubkyService, keychain, sharedPubkyClient, imageLoader, pubkyStore, settingsStore)
         profileSetupPending.value = false
         setUp()
+    }
+
+    private class Held {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+    }
+
+    /** Holds the next sign-out's revocation, which runs after it closed the wallet, until released. */
+    private fun holdRevocation(): Held {
+        val held = Held()
+        whenever { pubkyService.signOut() }.doSuspendableAnswer {
+            held.started.complete(Unit)
+            held.release.await()
+        }
+        return held
+    }
+
+    /** Holds the next own-profile publish until released, then answers it with [answer]. */
+    private fun holdProfilePublish(answer: suspend () -> PubkyProfileSnapshot): Held {
+        val held = Held()
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
+            held.started.complete(Unit)
+            held.release.await()
+            answer()
+        }
+        return held
     }
 
     private suspend fun saveNewProfile() =
@@ -1971,11 +2098,12 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `refreshSessionIfPossible should refresh session when local secret key exists`() = test {
         val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
         whenever(pubkyService.signIn(secretKey)).thenReturn(Unit)
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
 
-        val result = sut.refreshSessionIfPossible()
+        val result = sut.refreshSessionIfPossible(checkNotNull(sut.currentSignIn()))
 
         assertEquals(true, result.getOrNull())
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
@@ -1983,28 +2111,31 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-out during a session refresh leaves the app signed out`() = test {
+    fun `a sign-out started during a refresh waits for it and ends signed out`() = test {
         val secretKey = "local_secret"
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(secretKey)
         whenever(pubkyService.publicKeyFromSecret(secretKey)).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
-        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
         val signingIn = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         whenever(pubkyService.signIn(secretKey)).doSuspendableAnswer {
             signingIn.complete(Unit)
             release.await()
         }
-        val refresh = async { sut.refreshSessionIfPossible() }
+        val refresh = async { sut.refreshSessionIfPossible(checkNotNull(sut.currentSignIn())) }
         signingIn.await()
 
-        assertTrue(sut.signOut().isSuccess)
+        // The sign-out waits for the refresh under way, then ends the session it refreshed.
+        val signOut = async { sut.signOut() }
+        runCurrent()
+        verifyBlocking(pubkyService, never()) { signOut() }
         release.complete(Unit)
 
         assertTrue(refresh.await().isFailure)
+        assertTrue(signOut.await().isSuccess)
         assertNull(sut.publicKey.value)
         assertNull(sut.signIn.value)
-        // The session the refresh wrote back after the sign-out is revoked too.
-        verifyBlocking(pubkyService, times(2)) { signOut() }
+        verifyBlocking(pubkyService) { signOut() }
     }
 
     @Test
@@ -2232,7 +2363,7 @@ class PubkyRepoTest : BaseUnitTest() {
         assertEquals(second, sut.currentSignIn())
 
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("ring_secret")
-        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
+        assertEquals(true, sut.refreshSessionIfPossible(second).getOrNull())
         assertEquals(second, sut.signIn.value)
 
         assertTrue(sut.signOut().isSuccess)
@@ -2247,7 +2378,7 @@ class PubkyRepoTest : BaseUnitTest() {
         authenticateForTesting(publicKey = currentPublicKey, secret = session, profileName = "Alice")
         whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
 
-        val result = sut.uploadAvatar(byteArrayOf(1, 2, 3))
+        val result = sut.uploadAvatar(byteArrayOf(1, 2, 3), signIn = sut.currentSignIn())
 
         assertTrue(result.isFailure)
         verifyBlocking(pubkyService, never()) { uploadPubkyAppAvatar(any(), any(), any()) }
@@ -3347,16 +3478,124 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an add begun after a sign-out reports the sign-out, not a failure`() = test {
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+
+        val result = sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verify(paykitWalletService, never()).keepContacts(any())
+    }
+
+    @Test
+    fun `an add the sign-out closes the wallet under reports the sign-out, not a failure`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        // The sign-out has closed the wallet and is still revoking the session, so the sign-in has not ended yet.
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
+        whenever { paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A)) }.doSuspendableAnswer {
+            signOut.start()
+            revocation.started.await()
+            throw PaykitWalletClosedError()
+        }
+
+        val result = sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice)
+        revocation.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(signOut.await().isSuccess)
+    }
+
+    @Test
     fun `a removal the sign-out closes the wallet under reports the sign-out, not a failure`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
         assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
         whenever { paykitWalletService.deleteContact(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
-            assertTrue(sut.signOut().isSuccess)
+            signOut.start()
+            revocation.started.await()
             throw PaykitWalletClosedError()
         }
 
-        assertEquals(PubkyContactError.SignInChanged, sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull())
+        val result = sut.removeContact(VALID_CONTACT_KEY_A)
+        revocation.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertTrue(signOut.await().isSuccess)
+    }
+
+    @Test
+    fun `an import the sign-out closes the wallet under reports nothing`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        val revocation = holdRevocation()
+        val signOut = async(start = CoroutineStart.LAZY) { sut.signOut() }
+        whenever { paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A)) }.doSuspendableAnswer {
+            signOut.start()
+            revocation.started.await()
+            throw PaykitWalletClosedError()
+        }
+
+        val result = sut.importContacts(listOf(alice))
+        revocation.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertNull(sut.contactImportFailure.value)
+        assertTrue(signOut.await().isSuccess)
+    }
+
+    @Test
+    fun `an import begun signed out reports the sign-out, not a failure`() = test {
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+
+        val result = sut.importContacts(listOf(alice))
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertNull(sut.contactImportFailure.value)
+    }
+
+    @Test
+    fun `an add the wipe closes the wallet under reports the sign-out, not a failure`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        // The wipe has closed the wallet and has not yet ended the sign-in.
+        val teardown = Held()
+        whenever { settingsStore.setPubkyProfileSetupPending(false) }.doSuspendableAnswer {
+            teardown.started.complete(Unit)
+            teardown.release.await()
+        }
+        val wipe = async(start = CoroutineStart.LAZY) { sut.wipeLocalState() }
+        whenever { paykitWalletService.keepContacts(listOf(VALID_CONTACT_KEY_A)) }.doSuspendableAnswer {
+            wipe.start()
+            teardown.started.await()
+            throw PaykitWalletClosedError()
+        }
+
+        val result = sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice)
+        teardown.release.complete(Unit)
+        wipe.await()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+    }
+
+    @Test
+    fun `an add whose lookup fails after its sign-in ended reports the sign-out`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val lookup = CompletableDeferred<Unit>()
+        whenever { pubkyService.fetchPubkyProfileWithRevision(VALID_CONTACT_KEY_A) }.doSuspendableAnswer {
+            lookup.await()
+            throw TestAppError("Network error")
+        }
+        val add = async { sut.addContact(VALID_CONTACT_KEY_A) }
+        runCurrent()
+
+        assertTrue(sut.signOut().isSuccess)
+        lookup.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, add.await().exceptionOrNull())
     }
 
     @Test
@@ -4043,7 +4282,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
         val signIn = checkNotNull(sut.currentSignIn())
 
-        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
+        assertEquals(true, sut.refreshSessionIfPossible(signIn).getOrNull())
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
 
         assertTrue(result.isSuccess)
@@ -4069,6 +4308,65 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
         assertEquals(emptyMap(), store.data.contactProfileOverrides)
+    }
+
+    @Test
+    fun `a sign-up cancelled after its profile is published leaves no profile revision`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        val copyWrite = CompletableDeferred<Unit>()
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).doSuspendableAnswer {
+            copyWrite.complete(Unit)
+            awaitCancellation()
+        }
+
+        try {
+            val creation = async { sut.createIdentity("Test", "", emptyList(), listOf("tag"), null) }
+            copyWrite.await()
+            creation.cancelAndJoin()
+
+            verifyBlocking(pubkyService) { publishPubkyProfile(any(), anyOrNull(), any()) }
+            assertNull(sut.profileEditBase().revision)
+        } finally {
+            httpClient.close()
+        }
+    }
+
+    @Test
+    fun `a sign-up retried after an identity error publishes its sign-in only once it commits`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        profileSetupPending.value = true
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local-secret")
+        whenever(pubkyService.publicKeyFromSecret("local-secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
+        whenever(pubkyService.publishBitkitProfileCopy(any(), any())).thenReturn(Unit)
+        val held = Held()
+        var publishes = 0
+        whenever { pubkyService.publishPubkyProfile(any(), anyOrNull(), any()) }.doSuspendableAnswer {
+            if (++publishes == 1) throw AppError(PubkyException.Identity("Session expired"))
+            held.started.complete(Unit)
+            held.release.await()
+            createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "Test"))
+        }
+
+        try {
+            val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), null) }
+            held.started.await()
+
+            verifyBlocking(pubkyService, atLeastOnce()) { signIn("local-secret") }
+            assertNull(sut.publicKey.value)
+            assertNull(sut.currentSignIn())
+
+            held.release.complete(Unit)
+            assertTrue(creation.await().isSuccess)
+            assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        } finally {
+            held.release.complete(Unit)
+            httpClient.close()
+        }
     }
 
     @Test
@@ -4732,6 +5030,39 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a cancelled sign-up discards its session once a refresh under way finishes`() = test {
+        val httpClient = identityHttpClient()
+        sut = createSut(httpClient)
+        stubSignupKeys()
+        val publishing = CompletableDeferred<Unit>()
+        whenever(pubkyService.publishPubkyProfile(any(), anyOrNull(), any())).doSuspendableAnswer {
+            publishing.complete(Unit)
+            awaitCancellation()
+        }
+        val refreshLock = PubkyRepo::class.java.getDeclaredField("sessionRefreshMutex")
+            .apply { isAccessible = true }
+            .get(sut) as Mutex
+
+        try {
+            val creation = async { sut.createIdentity("Test", "", emptyList(), emptyList(), null) }
+            publishing.await()
+            refreshLock.lock()
+            creation.cancel()
+            advanceUntilIdle()
+            verifyBlocking(pubkyService, never()) { signOut() }
+
+            refreshLock.unlock()
+            creation.join()
+
+            assertTrue(creation.isCancelled)
+            verifyBlocking(pubkyService) { signOut() }
+        } finally {
+            if (refreshLock.isLocked) refreshLock.unlock()
+            httpClient.close()
+        }
+    }
+
+    @Test
     fun `createIdentity signs up when a Ring session has no local key`() = test {
         val httpClient = identityHttpClient()
         sut = createSut(httpClient)
@@ -4962,6 +5293,85 @@ class PubkyRepoTest : BaseUnitTest() {
         val error = assertIs<PubkyProfileTagsNotSavedError>(result.exceptionOrNull())
         assertEquals("revision", error.base.revision)
         verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), any()) }
+    }
+
+    @Test
+    fun `a profile save that outlasts its sign-in leaves the next session's revision alone`() = test {
+        val store = stubGatedPubkyStore()
+        val publish = holdProfilePublish { createSnapshot(VALID_SELF_KEY, createPubkyProfile(name = "New")) }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        val save = async { saveNewProfile() }
+        publish.started.await()
+
+        switchToContactB()
+        advanceUntilIdle()
+        publish.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, save.await().exceptionOrNull())
+        assertEquals("revision-Test", sut.profileEditBase().revision)
+        assertFalse(VALID_SELF_KEY in store.data.pubkyAppProfileOwners)
+        verifyBlocking(pubkyService, never()) { publishBitkitProfileCopy(any(), eq(VALID_SELF_KEY)) }
+    }
+
+    @Test
+    fun `a profile save begun signed out reports the sign-out`() = test {
+        assertEquals(PubkyContactError.SignInChanged, saveNewProfile().exceptionOrNull())
+    }
+
+    @Test
+    fun `a profile save overtaken in pubky app after its sign-in ended leaves the next session alone`() = test {
+        val publish = holdProfilePublish { throw PubkyException.ConcurrentUpdate("Pubky profile changed") }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        val save = async { saveNewProfile() }
+        publish.started.await()
+
+        switchToContactB()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+        publish.release.complete(Unit)
+        val result = save.await()
+        advanceUntilIdle()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals("revision-Test", sut.profileEditBase().revision)
+        verifyBlocking(pubkyService, never()) { fetchPubkyProfileWithRevision(any()) }
+    }
+
+    @Test
+    fun `a profile save refused for its session after its sign-in ended refreshes no session`() = test {
+        val publish = holdProfilePublish { throw AppError(PubkyException.Identity("Missing capabilities")) }
+        authenticateForTesting(publicKey = VALID_SELF_KEY, profileName = "Old")
+        val save = async { saveNewProfile() }
+        publish.started.await()
+
+        switchToContactB()
+        advanceUntilIdle()
+        clearInvocations(pubkyService)
+        publish.release.complete(Unit)
+
+        assertEquals(PubkyContactError.SignInChanged, save.await().exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
+        verifyBlocking(pubkyService, never()) { publishPubkyProfile(any(), anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `an avatar upload begun signed out reports the sign-out`() = test {
+        assertEquals(PubkyContactError.SignInChanged, sut.uploadAvatar(byteArrayOf(1)).exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { uploadPubkyAppAvatar(any(), any(), any()) }
+    }
+
+    @Test
+    fun `restored contact overrides begun signed out leave an identity signed in meanwhile alone`() = test {
+        val store = stubGatedPubkyStore()
+        store.gateNextUpdate = true
+        val restore = async { sut.restoreContactProfileOverrides(mapOf(VALID_CONTACT_KEY_A to createProfileCopy("A"))) }
+        store.gatedUpdateStarted.await()
+
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        store.releaseGatedUpdate.complete(Unit)
+
+        assertTrue(restore.await().isSuccess)
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
     }
 
     @Test
@@ -5509,7 +5919,7 @@ class PubkyRepoTest : BaseUnitTest() {
 
         authenticateForTesting(publicKey = currentPublicKey, secret = session, profileName = "Alice")
 
-        val result = sut.uploadAvatar(byteArrayOf(1, 2, 3))
+        val result = sut.uploadAvatar(byteArrayOf(1, 2, 3), signIn = sut.currentSignIn())
 
         assertTrue(result.isSuccess)
         assertEquals("pubky://avatar", result.getOrNull())

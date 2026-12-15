@@ -105,8 +105,12 @@ class AddContactViewModel @Inject constructor(
                     _effects.emit(AddContactEffect.ContactSaved(profile.publicKey))
                 }
                 .onFailure {
-                    Logger.error("Failed to save contact", it, context = TAG)
                     _uiState.update { state -> state.copy(isLoading = false) }
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped saving a contact after a sign-out", context = TAG)
+                        return@onFailure
+                    }
+                    Logger.error("Failed to save contact", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),

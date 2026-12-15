@@ -208,9 +208,13 @@ class EditProfileViewModel @Inject constructor(
             val state = _uiState.value
 
             val imageUrl = if (state.newAvatarBytes != null) {
-                pubkyRepo.uploadAvatar(state.newAvatarBytes).getOrElse {
-                    Logger.error("Failed to upload avatar", it, context = TAG)
+                pubkyRepo.uploadAvatar(state.newAvatarBytes, signIn = editBase.signIn).getOrElse {
                     _uiState.update { it.copy(isSaving = false) }
+                    if (it == PubkyContactError.SignInChanged) {
+                        Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
+                        return@launch
+                    }
+                    Logger.error("Failed to upload avatar", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.profile__edit_save_error),
@@ -238,6 +242,11 @@ class EditProfileViewModel @Inject constructor(
                 )
                 _effects.emit(EditProfileEffect.SaveSuccess)
             }.onFailure {
+                if (it == PubkyContactError.SignInChanged) {
+                    Logger.info("Stopped saving the profile after the Pubky sign-in ended", context = TAG)
+                    _uiState.update { state -> state.copy(isSaving = false) }
+                    return@onFailure
+                }
                 Logger.error("Failed to save profile", it, context = TAG)
                 val rejectedLink = it.rejectedLink(state.links)
                 _uiState.update { it.copy(isSaving = false, rejectedLink = rejectedLink) }
