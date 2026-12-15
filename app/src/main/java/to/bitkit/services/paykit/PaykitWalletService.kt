@@ -234,6 +234,10 @@ class PaykitWalletService @Inject constructor(
     // Moved on first by every stop (shutdown, sign-out, wipe), so a start that began before it never opens after it.
     private val generation = AtomicLong(0L)
 
+    // Set while a wallet reset removes the identity's state, so no start signs in or opens before it is all gone.
+    @Volatile
+    private var isTearingDown = false
+
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
     var nativeWallet: NativeWallet? = null
@@ -248,17 +252,18 @@ class PaykitWalletService @Inject constructor(
 
     @VisibleForTesting
     internal suspend fun start(dispatchOrigin: String) {
-        if (nativeWallet != null) return
+        if (nativeWallet != null || isTearingDown) return
         val startedAt = generation.get()
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
-        pubkyRepo.get().ensureDispatchSession(secretKeyHex).onFailure {
+        val isCurrent = { !isTearingDown && generation.get() == startedAt }
+        pubkyRepo.get().ensureDispatchSession(secretKeyHex, isCurrent).onFailure {
             Logger.warn("Failed to extend the Pubky session for Paykit", it, context = TAG)
             return
         }
         mutex.withLock {
             // A stop, sign-out or switch since this start began wins: the wallet stays closed.
-            if (generation.get() != startedAt || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) {
+            if (!isCurrent() || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) {
                 return@withLock
             }
             runSuspendCatching { open(secretKeyHex, dispatchOrigin) }
@@ -286,6 +291,17 @@ class PaykitWalletService @Inject constructor(
     suspend fun wipe() = stop {
         shutdownLocked()
         store.delete()
+    }
+
+    /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
+    suspend fun <T> tearingDown(block: suspend () -> T): T {
+        generation.incrementAndGet()
+        mutex.withLock { isTearingDown = true }
+        return try {
+            block()
+        } finally {
+            isTearingDown = false
+        }
     }
 
     private suspend fun <T> stop(block: suspend () -> T): T {

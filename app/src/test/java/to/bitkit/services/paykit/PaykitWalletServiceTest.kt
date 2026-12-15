@@ -12,6 +12,7 @@ import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -23,6 +24,7 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
@@ -47,7 +49,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     @Test
     fun `a wipe while the dispatch session is extended keeps the wallet closed`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
-        whenever(pubkyRepo.ensureDispatchSession(SECRET_KEY)).doSuspendableAnswer {
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
             sut.wipe()
             Result.success(Unit)
         }
@@ -61,13 +63,50 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start during a wallet reset signs in to nothing and leaves the wallet closed`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        var isSessionCurrent: Boolean? = null
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            isSessionCurrent = it.getArgument<() -> Boolean>(1)()
+            Result.success(Unit)
+        }
+
+        sut.tearingDown {
+            sut.wipe()
+            sut.start(DISPATCH_ORIGIN)
+        }
+
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        assertNull(sut.nativeWallet)
+        assertNull(isSessionCurrent)
+    }
+
+    @Test
+    fun `a reset that begins while the session is extended stops the sign-in and the open`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        var isSessionCurrent: Boolean? = null
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            sut.tearingDown { isSessionCurrent = it.getArgument<() -> Boolean>(1)() }
+            Result.success(Unit)
+        }
+
+        sut.start(DISPATCH_ORIGIN)
+
+        assertEquals(false, isSessionCurrent)
+        verify(store, never()).exists
+        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `a key that cannot be read leaves the wallet closed without failing`() = test {
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name))
             .thenAnswer { throw KeychainError.FailedToLoad(Keychain.Key.PUBKY_SECRET_KEY.name) }
 
         sut.start(DISPATCH_ORIGIN)
 
-        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any()) }
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
         assertNull(sut.nativeWallet)
     }
 

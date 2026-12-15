@@ -292,9 +292,16 @@ class PubkyRepo @Inject constructor(
         initializationReady.await()
     }
 
-    /** Gives the signed-in identity's session the Paykit Dispatch paths, for Paykit self-enrollment. */
-    suspend fun ensureDispatchSession(secretKeyHex: String): Result<Unit> = withContext(ioDispatcher) {
+    /**
+     * Gives the signed-in identity's session the Paykit Dispatch paths, for Paykit self-enrollment. Signs in only while
+     * [isCurrent] holds, checked under the lock every sign-out and reset clears the identity under.
+     */
+    suspend fun ensureDispatchSession(
+        secretKeyHex: String,
+        isCurrent: () -> Boolean,
+    ): Result<Unit> = withContext(ioDispatcher) {
         initializeMutex.withLock {
+            if (!isCurrent()) return@withLock Result.success(Unit)
             runSuspendCatching {
                 // The session is in the backup, so a replaced one is backed up again.
                 if (pubkyService.ensureDispatchSession(secretKeyHex)) notifyBackupStateChanged()

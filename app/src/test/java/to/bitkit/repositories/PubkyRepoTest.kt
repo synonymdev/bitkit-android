@@ -1024,10 +1024,17 @@ class PubkyRepoTest : BaseUnitTest() {
         val version = sut.backupStateVersion.value
         whenever(pubkyService.ensureDispatchSession("secret")).thenReturn(false, true)
 
-        assertTrue(sut.ensureDispatchSession("secret").isSuccess)
+        assertTrue(sut.ensureDispatchSession("secret") { true }.isSuccess)
         assertEquals(version, sut.backupStateVersion.value)
-        assertTrue(sut.ensureDispatchSession("secret").isSuccess)
+        assertTrue(sut.ensureDispatchSession("secret") { true }.isSuccess)
         assertEquals(version + 1, sut.backupStateVersion.value)
+    }
+
+    @Test
+    fun `ensureDispatchSession signs in nothing once its start is no longer current`() = test {
+        assertTrue(sut.ensureDispatchSession("secret") { false }.isSuccess)
+
+        verifyBlocking(pubkyService, never()) { ensureDispatchSession(any()) }
     }
 
     @Test

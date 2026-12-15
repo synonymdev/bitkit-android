@@ -68,7 +68,8 @@ class WipeWalletUseCase @Inject constructor(
                 connectionRecovery.withIdentityChange {
                     stopNode().getOrThrow()
                     cleanupRemote()
-                    wipeLocal(walletIndex, resetWalletState).getOrThrow()
+                    // Until the keychain wipe, a Paykit start could still sign in and open on the old identity.
+                    paykitWalletService.tearingDown { wipeLocal(walletIndex, resetWalletState) }.getOrThrow()
                     onSuccess()
                 }
             }

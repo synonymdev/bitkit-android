@@ -83,6 +83,9 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             it.getArgument<suspend () -> Unit>(0).invoke()
             Result.success(Unit)
         }
+        whenever { paykitWalletService.tearingDown<Any?>(any()) }.doSuspendableAnswer {
+            it.getArgument<suspend () -> Any?>(0).invoke()
+        }
         whenever { lightningRepo.wipeStorage(0) }.thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(MutableStateFlow(LightningState()))
         whenever { wakeRepo.unregister() }.thenReturn(Result.success(Unit))
@@ -149,6 +152,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(lightningRepo).stop()
         inOrder.verify(wakeRepo).unregister()
         inOrder.verify(watchLinkRepo).forget()
+        inOrder.verify(paykitWalletService).tearingDown<Any?>(any())
         inOrder.verify(lightningRepo).wipeStorage(0)
         inOrder.verify(migrationService).setNeedsPostMigrationSync(false)
         inOrder.verify(migrationService).cleanupAfterMigration()
