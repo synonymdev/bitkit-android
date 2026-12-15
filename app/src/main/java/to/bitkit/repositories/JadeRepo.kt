@@ -117,6 +117,11 @@ class JadeRepo @Inject constructor(
 
     private val scope = appScope(ioDispatcher, TAG)
     private var isSetup = CompletableDeferred<Unit>()
+
+    /** The last kept-tag move queued per wallet id, which removing that wallet waits for ([awaitTagMoves]). */
+    private val tagMoves = mutableMapOf<String, Job>()
+    private val tagMoveCounts = mutableMapOf<String, Int>()
+    private val tagMovesLock = Any()
     private val setupMutex = Mutex()
 
     /**
@@ -925,8 +930,9 @@ class JadeRepo @Inject constructor(
         // Only once the entry carrying the adopted name is stored: until then the kept copy is the only one.
         if (saved) {
             legacyNameIds.forEach { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) } }
-            // Off the connect path, which must not wait on Core or outlive a disconnect.
-            scope.launch { moveLegacyTags(xpubs, toWalletId = resolvedWalletId) }
+            // Off the connect path, which must not wait on Core or outlive a disconnect. Queued per wallet, so a
+            // removal of this wallet waits for it instead of racing it.
+            queueTagMove(resolvedWalletId) { moveLegacyTags(xpubs, toWalletId = resolvedWalletId) }
         }
         known
     }
@@ -941,6 +947,27 @@ class JadeRepo @Inject constructor(
             _state.update { it.copy(knownDevices = updated.toImmutableList()) }
             refreshed
         }
+
+    private fun queueTagMove(walletId: String, move: suspend () -> Unit) = synchronized(tagMovesLock) {
+        val previous = tagMoves[walletId]
+        tagMoveCounts[walletId] = (tagMoveCounts[walletId] ?: 0) + 1
+        tagMoves[walletId] = scope.launch {
+            previous?.join()
+            move()
+        }
+    }
+
+    /** How many kept-tag moves were ever queued for [walletId], so a caller can tell whether another arrived. */
+    fun queuedTagMoves(walletId: String): Int = synchronized(tagMovesLock) { tagMoveCounts[walletId] ?: 0 }
+
+    /** Waits for the kept-tag moves queued for [walletId], including any queued while waiting. */
+    suspend fun awaitTagMoves(walletId: String) {
+        while (true) {
+            val tail = synchronized(tagMovesLock) { tagMoves[walletId] } ?: return
+            tail.join()
+            if (synchronized(tagMovesLock) { tagMoves[walletId] } === tail) return
+        }
+    }
 
     private suspend fun moveLegacyTags(xpubs: Map<String, String>, toWalletId: String) {
         val tagged = preActivityMetadataRepo.getAllPreActivityMetadata().getOrDefault(emptyList())

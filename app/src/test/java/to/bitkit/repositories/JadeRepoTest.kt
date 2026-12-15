@@ -15,10 +15,12 @@ import com.synonym.bitkitcore.JadeVersionInfo
 import com.synonym.bitkitcore.PreActivityMetadata
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.Network
@@ -818,6 +820,58 @@ class JadeRepoTest : BaseUnitTest() {
             verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
             verify(activityRepo).notifyPaymentActivityChanged()
         }
+    }
+
+    @Test
+    fun `a wired connect queues the tag move where removing the wallet waits for it`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        val moveGate = CompletableDeferred<Unit>()
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }.doSuspendableAnswer {
+            moveGate.await()
+            Result.success(false)
+        }
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        val waiting = async { sut.awaitTagMoves(WALLET_ID) }
+        runCurrent()
+
+        assertEquals(1, sut.queuedTagMoves(WALLET_ID))
+        assertFalse(waiting.isCompleted, "a removal waits while the move runs")
+        moveGate.complete(Unit)
+        waiting.await()
+        verify(preActivityMetadataRepo).moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID)
+    }
+
+    @Test
+    fun `tag moves of one wallet run in order and a removal waits for every one queued`() = test {
+        stubWiredConnectAfterQrAdd(taggedWalletId = LEGACY_WALLET_ID)
+        val firstGate = CompletableDeferred<Unit>()
+        val order = mutableListOf<String>()
+        var calls = 0
+        whenever { preActivityMetadataRepo.moveWalletMetadata(LEGACY_WALLET_ID, WALLET_ID) }.doSuspendableAnswer {
+            val call = ++calls
+            if (call == 1) firstGate.await()
+            order += "move$call"
+            Result.success(false)
+        }
+        val sut = createRepo()
+        sut.scan()
+        sut.connect(USB_PATH).getOrThrow()
+        sut.disconnect().getOrThrow()
+        sut.scan()
+        sut.connect(USB_PATH).getOrThrow()
+
+        val waiting = async { sut.awaitTagMoves(WALLET_ID) }
+        runCurrent()
+
+        assertEquals(2, sut.queuedTagMoves(WALLET_ID))
+        assertTrue(order.isEmpty(), "the second move waits for the first")
+        assertFalse(waiting.isCompleted)
+        firstGate.complete(Unit)
+        waiting.await()
+        assertEquals(listOf("move1", "move2"), order)
     }
 
     @Test
