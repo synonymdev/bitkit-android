@@ -18,12 +18,14 @@ import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import to.bitkit.async.appScope
 import to.bitkit.data.keychain.Keychain
@@ -271,7 +273,15 @@ class PaykitWalletService @Inject constructor(
                 .onFailure { Logger.error("Failed to open Paykit wallet: '${describe(it)}'", context = TAG) }
                 .getOrNull() ?: return@withLock
             // A reset that began during the open finds the wallet closed, never running.
-            if (isCurrent()) return@withLock runWallet(wallet)
+            runIfCurrent(wallet, isCurrent())
+        }
+    }
+
+    /** Runs a wallet just opened, or shuts it down when a stop overtook the open, even if the start is cancelled. */
+    @VisibleForTesting
+    internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean) {
+        if (isCurrent) return runWallet(wallet)
+        withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down stale Paykit wallet: '${describe(it)}'", context = TAG) }
         }

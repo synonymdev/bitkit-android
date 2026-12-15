@@ -6,10 +6,13 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
@@ -119,6 +122,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.start(DISPATCH_ORIGIN)
 
         verifyBlocking(pubkyRepo) { ensureDispatchSession(eq(SECRET_KEY), any()) }
+    }
+
+    @Test
+    fun `a wallet a stop overtook while it opened is shut down, even by a cancelled start, and never runs`() = test {
+        var isClosed = false
+        val wallet = mock<NativeWallet>()
+        whenever(wallet.shutdown()).doSuspendableAnswer {
+            yield()
+            isClosed = true
+        }
+
+        launch {
+            currentCoroutineContext().cancel()
+            sut.runIfCurrent(wallet, isCurrent = false)
+        }.join()
+
+        assertTrue(isClosed)
+        assertNull(sut.nativeWallet)
     }
 
     @Test
