@@ -9,6 +9,7 @@ import com.synonym.bitkitcore.CompletedTransaction
 import com.synonym.bitkitcore.ComposeAccount
 import com.synonym.bitkitcore.ComposeOutput
 import com.synonym.bitkitcore.ComposeResult
+import com.synonym.bitkitcore.EventListener
 import com.synonym.bitkitcore.JadeTransportKind
 import com.synonym.bitkitcore.OnchainActivity
 import com.synonym.bitkitcore.PaymentType
@@ -26,6 +27,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -140,7 +142,11 @@ class HwWalletRepoTest : BaseUnitTest() {
         whenever { hwWalletStore.loadKnownDevices() }.thenAnswer { storeData.value.knownDevices }
         whenever(settingsStore.data).thenReturn(settingsData)
         whenever(trezorRepo.state).thenReturn(trezorState)
-        whenever(trezorRepo.watcherEvents).thenReturn(watcherEvents)
+        val eventSource = mock<EventListener>()
+        whenever(trezorRepo.sourcedWatcherEvents).thenReturn(
+            watcherEvents.map { (watcherId, event) -> SourcedWatcherEvent(watcherId, event, eventSource) }
+        )
+        whenever(trezorRepo.isCurrent(any())).thenReturn(true)
         whenever(trezorRepo.deriveWalletId(any())).thenAnswer { invocation ->
             val xpubs = invocation.getArgument<Map<String, String>>(0)
             "derived-${xpubs.values.sorted().joinToString()}"
@@ -454,6 +460,18 @@ class HwWalletRepoTest : BaseUnitTest() {
             activities = event.activities,
             transactionDetails = event.transactionDetails,
         )
+    }
+
+    @Test
+    fun `a watcher event from a replaced watcher is dropped under the watcher lock`() = test {
+        val event = transactionsChanged(total = 0uL)
+        whenever(trezorRepo.isCurrent(any())).thenReturn(false)
+        val sut = createRepo()
+
+        watcherEvents.emit("hardware-wallet|nativeSegwit" to event)
+
+        verify(activityRepo, never()).persistHwSnapshot(any(), any(), any())
+        assertTrue(sut.activities.value.isEmpty())
     }
 
     @Test
@@ -2211,6 +2229,21 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         assertTrue(result.isSuccess)
         assertEquals(listOf("move", "delete"), order)
+    }
+
+    @Test
+    fun `removeDevice fails and keeps the jade paired when the older data cannot be deleted`() = test {
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice))
+        whenever(jadeRepo.olderWalletIds(jadeDevice.xpubs, JADE_WALLET_ID)).thenReturn(listOf("jade:all"))
+        whenever { activityRepo.deleteForWallet(JADE_WALLET_ID) }.thenReturn(Result.success(Unit))
+        whenever { activityRepo.deleteForWallet("jade:all") }.thenReturn(Result.failure(AppError("core unavailable")))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isFailure)
+        verify(activityRepo, never()).deleteForWallet(JADE_WALLET_ID)
+        verify(jadeRepo, never()).forgetDevice(any(), anyOrNull(), anyOrNull(), anyOrNull())
     }
 
     @Test

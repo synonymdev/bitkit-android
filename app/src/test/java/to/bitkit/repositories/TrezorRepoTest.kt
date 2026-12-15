@@ -270,6 +270,24 @@ class TrezorRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an event read before its watcher is replaced is no longer current`() = test {
+        sut = createSut()
+        val events = mutableListOf<SourcedWatcherEvent>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.sourcedWatcherEvents.toList(events) }
+        sut.startWatcher("w1", "zOld", Network.REGTEST, walletId = "wallet").getOrThrow()
+        val listener = argumentCaptor<EventListener>()
+        verify(trezorService).startWatcher(any(), listener.capture())
+
+        listener.firstValue.onEvent("w1", WatcherEvent.Reconnected)
+        advanceUntilIdle()
+        val read = events.single()
+        assertTrue(sut.isCurrent(read))
+        sut.startWatcher("w1", "zNew", Network.REGTEST, walletId = "wallet").getOrThrow()
+
+        assertFalse(sut.isCurrent(read))
+    }
+
+    @Test
     fun `initialize should load known devices on success`() = test {
         val knownDevice = mockKnownDevice()
         whenever(hwWalletStore.loadKnownDevices(HwWalletVendor.TREZOR)).thenReturn(listOf(knownDevice))

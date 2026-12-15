@@ -46,6 +46,7 @@ import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.synonym.bitkitcore.UrDecoder
+import com.synonym.bitkitcore.UrException
 import com.synonym.bitkitcore.UrPayload
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Dispatchers
@@ -171,8 +172,17 @@ fun UrFrameScanner(
                 val frames = scanned.text.orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
                 // A stray code that is no UR frame leaves the progress of the one being read.
                 for (frame in frames.filter { it.startsWith("ur:", ignoreCase = true) }) {
-                    // The decoder starts another code's frames afresh, and keeps its progress past one it refuses.
+                    // The decoder starts another code's frames afresh, and keeps its progress past one it refuses. It
+                    // refuses a new code's frames as too large while it holds many frames of a longer one: that code
+                    // starts afresh here instead.
                     val status = runCatching { decoder.receive(frame) }
+                        .recoverCatching { error ->
+                            if (error !is UrException.TooLarge) throw error
+                            // Tried on a fresh decoder first: a stray frame leaves the scan in progress.
+                            UrDecoder().use { it.receive(frame) }
+                            decoder.reset()
+                            decoder.receive(frame)
+                        }
                         .onFailure { Logger.debug("Dropped a UR frame the decoder refused", context = TAG) }
                         .getOrNull() ?: continue
                     progress = status.progress

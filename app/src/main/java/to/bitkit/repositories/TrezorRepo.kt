@@ -151,16 +151,24 @@ class TrezorRepo @Inject constructor(
         observeTransportRestored()
     }
 
-    private val _watcherEvents =
-        MutableSharedFlow<Triple<String, WatcherEvent, EventListener>>(extraBufferCapacity = 64)
+    private val _watcherEvents = MutableSharedFlow<SourcedWatcherEvent>(extraBufferCapacity = 64)
 
     /**
      * Events of each watcher's latest start. Checked again as they are read: an event a replaced watcher queued
      * before its replacement started waits in the buffer, and is dropped here instead of read after it.
      */
     val watcherEvents: Flow<Pair<String, WatcherEvent>> = _watcherEvents
-        .filter { (watcherId, _, listener) -> watcherListeners[watcherId] === listener }
-        .map { (watcherId, event) -> watcherId to event }
+        .filter(::isCurrent)
+        .map { it.watcherId to it.event }
+
+    /**
+     * [watcherEvents] with the watcher start each came from, for a reader that replaces watchers under a lock: it
+     * checks [isCurrent] again under that lock, since an event read before a replacement may only be handled after it.
+     */
+    val sourcedWatcherEvents: Flow<SourcedWatcherEvent> = _watcherEvents.filter(::isCurrent)
+
+    /** Whether [event] comes from its watcher's latest start. */
+    fun isCurrent(event: SourcedWatcherEvent): Boolean = watcherListeners[event.watcherId] === event.source
 
     /** The listener of each watcher's latest start, by watcher id. */
     private val watcherListeners = ConcurrentHashMap<String, EventListener>()
@@ -173,7 +181,7 @@ class TrezorRepo @Inject constructor(
         override fun onEvent(watcherId: String, event: WatcherEvent) {
             if (watcherListeners[watcherId] !== this) return
             TrezorDebugLog.log(WATCHER_TAG, "[$watcherId] ${event::class.simpleName}")
-            _watcherEvents.tryEmit(Triple(watcherId, event, this))
+            _watcherEvents.tryEmit(SourcedWatcherEvent(watcherId, event, this))
         }
     }.also { watcherListeners[watcherId] = it }
 
@@ -1642,3 +1650,6 @@ private fun TransportType.toCoreTransportType(): TrezorTransportType = when (thi
     TransportType.USB -> TrezorTransportType.USB
     TransportType.QR -> throw AppError("A device added by QR code has no link to connect over")
 }
+
+/** A watcher's event, with the start of that watcher it came from. */
+class SourcedWatcherEvent(val watcherId: String, val event: WatcherEvent, internal val source: EventListener)

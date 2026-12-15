@@ -1160,16 +1160,19 @@ class HwWalletRepo @Inject constructor(
                             throw AppError("Failed to stop hardware wallet watcher '$it'")
                         }
                     }
-                activityRepo.deleteForWallet(walletId).getOrThrow()
                 // A Jade added by QR code leaves a name and tags an older version kept under its all-accounts id
                 // there: that id is reached only by a wired connect. Keeping nothing drops them too, or they would
-                // stay in backups and come back on the next wired pairing.
+                // stay in backups and come back on the next wired pairing. Deleted before the wallet's own data, so
+                // a failure stops the removal with the wallet and its pairing untouched, ready to retry.
                 val olderJadeIds = if (keepBackupData) {
                     emptyList()
                 } else {
                     olderJadeWalletIds(targets, walletId, knownDevices)
                 }
-                olderJadeIds.forEach { activityRepo.deleteForWallet(it) }
+                olderJadeIds.forEach { activityRepo.deleteForWallet(it).getOrThrow() }
+                activityRepo.deleteForWallet(walletId).getOrThrow()
+                // The wallet's activities are gone: a restarted watcher's same snapshot is stored again.
+                lastPersistedHwSnapshots -= walletId
                 // Written back only now: the deletion above drops the wallet's stored tag metadata
                 // along with its activities. Core re-attaches these once the watcher recreates them,
                 // so re-pairing the device brings the tags back.
@@ -1179,7 +1182,6 @@ class HwWalletRepo @Inject constructor(
                     preActivityMetadataRepo.upsertPreActivityMetadata(keptTagMetadata)
                 }
                 trackedWalletIds -= walletId
-                lastPersistedHwSnapshots -= walletId
                 // The name is stored in the same write that forgets the entries carrying it, so the
                 // store never publishes a device list still holding this wallet. A separate write would,
                 // and a reconcile reading it restarts the watcher of the wallet being removed.
@@ -1329,9 +1331,14 @@ class HwWalletRepo @Inject constructor(
 
     private fun observeWatcherEvents() {
         scope.launch {
-            trezorRepo.watcherEvents.collect { (watcherId, event) ->
+            trezorRepo.sourcedWatcherEvents.collect { sourced ->
+                val watcherId = sourced.watcherId
+                val event = sourced.event
                 if (event !is WatcherEvent.TransactionsChanged) return@collect
                 val outcome = watcherMutex.withLock {
+                    // Checked under the lock that replaces watchers: an event the old one sent may be read before a
+                    // key change restarts its watcher under the same id, and handled only after.
+                    if (!trezorRepo.isCurrent(sourced)) return@withLock null
                     val walletId = activeWatcherWalletIds[watcherId] ?: return@withLock null
                     val activities = event.activities
                         .filter { it.walletId() == walletId }
