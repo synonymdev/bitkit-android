@@ -15,8 +15,9 @@ import javax.inject.Singleton
 
 /**
  * Public payments are always on while a Pubky profile exists, and Settings has no toggle for them, as in 3.2.0.
- * Run each time the Paykit wallet opens: it turns public payments on when they are off. A failure is logged and tried
- * again at the next open. Private payments need no setting on v0.2: the Dispatch allow list holds them.
+ * Run at each feed pass: it turns public payments on when they are off, and waits while a backup restore runs, which
+ * turns them off until it ends. A failure is logged and tried again at the next pass. Private payments need no
+ * setting on v0.2: the Dispatch allow list holds them.
  */
 @Singleton
 class KeepContactPaymentsOnUseCase @Inject constructor(
@@ -34,8 +35,11 @@ class KeepContactPaymentsOnUseCase @Inject constructor(
         val state = ContactPaymentsState(
             walletExists = walletRepo.walletExists(),
             isWiping = backupRepo.isWiping.value,
+            isRestoring = backupRepo.isRestoreInProgress(),
             isPaykitUiEnabled = PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first()),
-            isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.first(),
+            // A profile this wallet deleted is set up again before anything is shared.
+            isProfileSetupPending = settingsStore.isPubkyProfileSetupPending.first() ||
+                settingsStore.deletedPubkyProfile.first() != null,
             isPublicOn = settingsStore.data.first().sharesPublicPaykitEndpoints,
         )
         if (!decideContactPayments(state).enablePublic) return@withContext
@@ -48,6 +52,7 @@ class KeepContactPaymentsOnUseCase @Inject constructor(
 internal data class ContactPaymentsState(
     val walletExists: Boolean,
     val isWiping: Boolean,
+    val isRestoring: Boolean,
     val isPaykitUiEnabled: Boolean,
     val isProfileSetupPending: Boolean,
     val isPublicOn: Boolean,
@@ -56,6 +61,7 @@ internal data class ContactPaymentsState(
 internal data class ContactPaymentsDecision(val enablePublic: Boolean)
 
 internal fun decideContactPayments(state: ContactPaymentsState): ContactPaymentsDecision {
-    val canRun = state.walletExists && !state.isWiping && state.isPaykitUiEnabled && !state.isProfileSetupPending
+    val canRun = state.walletExists && !state.isWiping && !state.isRestoring && state.isPaykitUiEnabled &&
+        !state.isProfileSetupPending
     return ContactPaymentsDecision(enablePublic = canRun && !state.isPublicOn)
 }

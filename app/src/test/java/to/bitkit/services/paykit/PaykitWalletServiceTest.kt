@@ -42,6 +42,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
+import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
@@ -498,6 +499,32 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-out cancelled during the withdrawal still closes the wallet and forgets the enrollment`() = test {
+        val withdrawing = CompletableDeferred<Unit>()
+        whenever { publicEndpoints.withdraw(any()) }.doSuspendableAnswer {
+            withdrawing.complete(Unit)
+            awaitCancellation()
+        }
+        val wallet = runningWallet()
+
+        val signOut = launch { sut.forgetIdentity() }
+        withdrawing.await()
+        signOut.cancelAndJoin()
+
+        verifyBlocking(wallet) { shutdown() }
+        verify(keychain).delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a sign-out with no wallet open still drops the stored public invoice`() = test {
+        sut.forgetIdentity()
+
+        verify(publicEndpoints).forgetOffer()
+        verify(publicEndpoints, never()).withdraw(any())
+    }
+
+    @Test
     fun `contacts are the kept peers of the allow list`() = test {
         val list = allowList(
             peers = listOf(AllowedPeer(ALICE_BYTES, kept = true, reply = null), AllowedPeer(BOB_BYTES, false, null)),
@@ -879,6 +906,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         override suspend fun delete() {
             state = null
         }
+    }
+
+    @Test
+    fun `the feed waits for the receipt watch's start clear before its first pass`() = test {
+        val released = CompletableDeferred<Unit>()
+        whenever(publicEndpoints.watchReceipts(any())).doSuspendableAnswer {
+            released.await()
+            it.getArgument<() -> Unit>(0)()
+            awaitCancellation()
+        }
+
+        val wallet = runningWallet()
+
+        verify(wallet, after(200).never()).resumePayments()
+        released.complete(Unit)
+        verify(wallet, timeout(1_000)).resumePayments()
+        sut.shutdown()
     }
 
     @Test

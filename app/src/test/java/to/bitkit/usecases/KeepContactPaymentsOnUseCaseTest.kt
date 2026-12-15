@@ -24,10 +24,12 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     private val backupRepo = mock<BackupRepo>()
     private val settings = MutableStateFlow(SettingsData())
     private val isProfileSetupPending = MutableStateFlow(false)
+    private val deletedProfile = MutableStateFlow<String?>(null)
 
     private val readyState = ContactPaymentsState(
         walletExists = true,
         isWiping = false,
+        isRestoring = false,
         isPaykitUiEnabled = true,
         isProfileSetupPending = false,
         isPublicOn = false,
@@ -46,6 +48,7 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
         whenever(settingsStore.data).thenReturn(settings)
         whenever(settingsStore.isPaykitEnabled).thenReturn(MutableStateFlow(true))
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(isProfileSetupPending)
+        whenever(settingsStore.deletedPubkyProfile).thenReturn(deletedProfile)
         whenever(walletRepo.walletExists()).thenReturn(true)
         whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
         whenever { publicPaykitRepo.setPublicEnabled(any()) }.thenReturn(Result.success(Unit))
@@ -69,6 +72,7 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
         listOf(
             readyState.copy(walletExists = false),
             readyState.copy(isWiping = true),
+            readyState.copy(isRestoring = true),
             readyState.copy(isPaykitUiEnabled = false),
             readyState.copy(isProfileSetupPending = true),
         ).forEach { assertEquals(ContactPaymentsDecision(enablePublic = false), decideContactPayments(it)) }
@@ -84,6 +88,15 @@ class KeepContactPaymentsOnUseCaseTest : BaseUnitTest() {
     @Test
     fun `waits while the profile is being set up`() = test {
         isProfileSetupPending.value = true
+
+        sut()
+
+        verify(publicPaykitRepo, never()).setPublicEnabled(any())
+    }
+
+    @Test
+    fun `waits while the profile this wallet deleted is not set up again`() = test {
+        deletedProfile.value = "pubky"
 
         sut()
 

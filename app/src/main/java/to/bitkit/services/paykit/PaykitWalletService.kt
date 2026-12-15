@@ -18,6 +18,7 @@ import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletHost
 import com.synonym.paykit.WalletNoticeKind
 import dagger.Lazy
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
@@ -460,9 +461,15 @@ class PaykitWalletService @Inject constructor(
         _isOpen.update { true }
         // Lists that failed while the wallet was closed read it now.
         requests.get().onReset()
-        publicEndpoints.get().requestSync()
+        publicEndpoints.get().resume()
         feedJob = scope.launch {
-            launch { runSuspendCatching { publicEndpoints.get().watchReceipts() } }
+            val watching = CompletableDeferred<Unit>()
+            launch {
+                runSuspendCatching { publicEndpoints.get().watchReceipts { watching.complete(Unit) } }
+                watching.complete(Unit)
+            }
+            // The watch's start clear goes first, so the first pass never republishes an invoice from before it.
+            watching.await()
             runFeed(wallet)
         }
     }
@@ -588,8 +595,15 @@ class PaykitWalletService @Inject constructor(
         if (nativeWallet !== wallet) throw PaykitWalletClosedError()
     }
 
-    /** Withdraws every public endpoint, as deleting the profile does in 3.2.0. */
-    suspend fun withdrawPublicEndpoints() = publicEndpoints.get().withdraw(openWallet())
+    /** Withdraws the public endpoints before a profile deletion, as in 3.2.0, bounded like a teardown's withdrawal. */
+    suspend fun withdrawPublicEndpoints() {
+        val wallet = openWallet()
+        withTimeoutOrNull(WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) }
+            ?: Logger.warn("Gave up withdrawing public endpoints", context = TAG)
+    }
+
+    /** A profile deletion that failed after withdrawing leaves the profile in place: its endpoints publish again. */
+    fun resumePublicEndpoints() = publicEndpoints.get().resume()
 
     private fun openWallet(): NativeWallet = nativeWallet ?: throw PaykitWalletClosedError()
 
@@ -604,31 +618,43 @@ class PaykitWalletService @Inject constructor(
         requireNotNull(PubkyPublicKeyFormat.toBytes(publicKey)) { "Invalid Pubky public key" }
 
     /** Ends the feed and releases the store's writer, so another handle can open it. */
-    suspend fun shutdown() = stop {
-        withdrawLocked()
-        shutdownLocked()
-    }
+    suspend fun shutdown() = stop { closeLocked() }
 
     /**
      * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
      * signed in.
      */
     suspend fun forgetIdentity() = stop {
-        withdrawLocked()
-        shutdownLocked()
-        synchronized(takeoverLock) { takeoverConsents.clear() }
-        _signerTakeoverNeeded.update { false }
-        keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
-        deleteStore()
+        closeLocked {
+            synchronized(takeoverLock) { takeoverConsents.clear() }
+            _signerTakeoverNeeded.update { false }
+            keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+            deleteStore()
+        }
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
-        withdrawLocked()
-        shutdownLocked()
-        synchronized(takeoverLock) { takeoverConsents.clear() }
-        _signerTakeoverNeeded.update { false }
-        deleteStore()
+        closeLocked {
+            synchronized(takeoverLock) { takeoverConsents.clear() }
+            _signerTakeoverNeeded.update { false }
+            deleteStore()
+        }
+    }
+
+    // Withdraws the public endpoints, then closes the wallet and runs [cleanup] even when the caller is cancelled
+    // during the withdrawal, so the store's writer is released and the identity's state goes.
+    private suspend fun closeLocked(cleanup: suspend () -> Unit = {}) {
+        // Stops a feed pass first, so a sync under way leaves the publishing to the withdrawal.
+        feedJob?.cancel()
+        try {
+            withdrawLocked()
+        } finally {
+            withContext(NonCancellable) {
+                shutdownLocked()
+                cleanup()
+            }
+        }
     }
 
     private suspend fun deleteStore() = requests.get().betweenOutcomes {
@@ -660,7 +686,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun withdrawLocked() {
-        val wallet = nativeWallet ?: return
+        val wallet = nativeWallet ?: return publicEndpoints.get().forgetOffer()
         runSuspendCatching { withTimeoutOrNull(WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) } }
             .onSuccess { if (it == null) Logger.warn("Gave up withdrawing public endpoints", context = TAG) }
             .onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
@@ -794,7 +820,6 @@ class PaykitWalletService @Inject constructor(
                 if (it is WalletException.Closed) return
                 Logger.warn("Failed to resume Paykit payments: '${describe(it)}'", context = TAG)
             }
-        runSuspendCatching { keepContactPaymentsOn.get()() }
         while (currentCoroutineContext().isActive) {
             runSuspendCatching { readFeedOnce(wallet) }
                 .onSuccess { shouldWait -> if (shouldWait) delay(RETRY_DELAY) }
@@ -813,6 +838,8 @@ class PaykitWalletService @Inject constructor(
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
         requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         handleNotices(wallet)
+        runSuspendCatching { keepContactPaymentsOn.get()() }
+            .onFailure { Logger.warn("Failed to keep contact payments on: '${describe(it)}'", context = TAG) }
         publicEndpoints.get().syncIfOwed(wallet)
         // Read whole since the open: the requests it brought can now be presented. A read with more to come, or
         // stopped at an event, lists only part of them, which would trim the shown ones it hasn't reached yet.
