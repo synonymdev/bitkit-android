@@ -171,8 +171,9 @@ val bitkitAndroidTestAnnotation = bitkitAndroidTestAnnotationName?.let {
     "$androidTestAnnotationPackage.$it"
 }
 
+// Instrumentation also selects the E2E backend. Only external Appium builds request R8.
 val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
-    providers.environmentVariable("E2E_MINIFY").orElse("true").get().toBooleanStrict()
+    providers.environmentVariable("E2E_MINIFY").orElse("false").get().toBooleanStrict()
 
 android {
     namespace = "to.bitkit"

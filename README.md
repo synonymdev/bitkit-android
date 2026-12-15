@@ -203,12 +203,15 @@ Release builds are minified with R8, so Java and Kotlin stack traces from them a
 
 ### Build for E2E Testing
 
-With `E2E=true`, the phone debug build uses release R8 optimization, obfuscation, keep rules and resource shrinking.
+The Appium workflows, `just e2e` and the shared APK helper set `E2E=true E2E_MINIFY=true` by default.
+This applies release R8 optimization, obfuscation, keep rules and resource shrinking to the phone debug build.
 It retains the debug sources, fixtures, signing key, x86_64 support and debuggable manifest for `adb run-as`.
 Use only on test devices. Ordinary debug builds omit R8. For troubleshooting, use `E2E_MINIFY=false just e2e`
 or choose `debug_apk` on a manual workflow run. Save `app/build/outputs/mapping/devDebug/mapping.txt`
 with its APK before rebuilding. CI uploads it separately. Migration only rebuilds the destination app.
 
+The separate Android instrumentation suite runs in-process and calls app internals through Hilt.
+It keeps the normal debug build. Setting `E2E=true` alone selects the test backend without shrinking.
 By default, E2E uses a local Electrum override.
 
 ```sh

@@ -246,7 +246,7 @@ deps:
     scripts/update-verification-metadata.sh
 
 e2e mode="" value="" task=":app:assembleDevDebug":
-    {{ if mode == "" { "E2E=true " + gradle + " " + task } else if mode == "network" { "E2E=true E2E_BACKEND=network " + gradle + " " + if value == "" { task } else { value } } else { "E2E=true " + gradle + " " + mode } }}
+    E2E_MINIFY="${E2E_MINIFY:-true}" {{ if mode == "" { "E2E=true " + gradle + " " + task } else if mode == "network" { "E2E=true E2E_BACKEND=network " + gradle + " " + if value == "" { task } else { value } } else { "E2E=true " + gradle + " " + mode } }}
 
 changelog target="all":
     ./scripts/preview-changelog.sh --target {{ target }}
