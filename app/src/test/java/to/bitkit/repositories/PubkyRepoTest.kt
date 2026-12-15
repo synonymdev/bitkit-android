@@ -3216,6 +3216,38 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion for an ended sign-in deletes nothing of the identity signed in now`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val ended = assertNotNull(sut.currentSignIn())
+        switchToContactB()
+
+        val result = sut.deleteProfile(ended)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(VALID_CONTACT_KEY_B, sut.publicKey.value)
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        verifyBlocking(pubkyService, never()) { signOut() }
+    }
+
+    @Test
+    fun `a profile deletion begun signed out leaves an identity signed in since alone`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        val result = sut.deleteProfile(signIn = null)
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verify(paykitWalletService, never()).deleteAllContacts()
+        verifyBlocking(pubkyService, never()) { signOut() }
+    }
+
+    @Test
+    fun `a removal begun after a sign-out reports the sign-out, not a failure`() = test {
+        assertEquals(PubkyContactError.SignInChanged, sut.removeContact(VALID_CONTACT_KEY_A).exceptionOrNull())
+    }
+
+    @Test
     fun `a profile deletion stopped by a sign-in switch keeps the next identity's contact overrides`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)

@@ -116,11 +116,11 @@ fun AddContactSheet(
             validationMessage = validationMessage,
             isSubmitEnabled = validationResult is AddContactValidationResult.Valid,
             onPublicKeyChange = {
-                publicKeyInput = PubkyPublicKeyFormat.bounded(PubkyContactLink.publicKeyOrInput(it))
+                publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
             },
             onPaste = {
                 context.getClipboardText()?.trim()?.let {
-                    publicKeyInput = PubkyPublicKeyFormat.bounded(PubkyContactLink.publicKeyOrInput(it))
+                    publicKeyInput = PubkyContactLink.boundedKeyOrLink(it)
                 }
             },
             onScanQr = onScanQr,

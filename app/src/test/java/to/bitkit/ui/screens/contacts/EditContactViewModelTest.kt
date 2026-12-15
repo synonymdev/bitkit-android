@@ -20,6 +20,7 @@ import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
 import to.bitkit.models.Toast
+import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
@@ -201,6 +202,24 @@ class EditContactViewModelTest : BaseUnitTest() {
         assertFalse(sut.uiState.value.isSaving)
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         assertEquals("Failed to save contact", toasts.single().title)
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a deletion a sign-out stops ends quietly and frees the form`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.deleteContact()
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isDeleting)
+        assertTrue(toasts.isEmpty())
         collectJob.cancel()
     }
 
