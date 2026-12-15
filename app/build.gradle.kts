@@ -56,6 +56,8 @@ val envFlag = extra["bitkitEnvFlag"] as (String, Boolean) -> Provider<String>
 @Suppress("UNCHECKED_CAST")
 val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<String, Pair<String, Provider<String>>>
 
+val isBuildingBundle = gradle.startParameter.taskNames.any { it.substringAfterLast(':').startsWith("bundle") }
+
 // Android resource qualifier format for androidResources.localeFilters
 val androidLocales = listOf(
     "en", "ar", "b+es+419", "ca", "cs", "de", "el", "es", "es-rES", "fr", "it", "nl", "pl", "pt", "pt-rBR", "ru"
@@ -239,8 +241,8 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -276,7 +278,9 @@ android {
     }
     splits {
         abi {
-            isEnable = true
+            // AGP cannot shrink resources for an app bundle while it also builds split APKs
+            // (https://issuetracker.google.com/402800800), and a bundle is split by Play anyway.
+            isEnable = !isBuildingBundle
             reset()
             // Only architectures supported by native libs (ldk-node, bitkit-core)
             // x86 not supported; x86_64 only for debug/emulator

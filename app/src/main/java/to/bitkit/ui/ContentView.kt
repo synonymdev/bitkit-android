@@ -865,7 +865,9 @@ fun ContentView(
                         onHomeCalculatorInputActiveChanged = { isHomeCalculatorInputActive = it },
                     )
 
-                    val currentRoute = navBackStackEntry?.destination?.route
+                    val currentDestination = navBackStackEntry?.destination
+                    val currentRoute = currentDestination?.route
+                    val isOnHome = currentDestination?.hasRoute<Routes.Home>() == true
                     LaunchedEffect(
                         isPaykitEnabled,
                         isPubkyProfileSetupPending,
@@ -874,7 +876,7 @@ fun ContentView(
                         currentRoute,
                     ) {
                         val canNavigate = currentSheet == null &&
-                            currentRoute != Routes.CreateProfile::class.qualifiedName
+                            currentDestination?.hasRoute<Routes.CreateProfile>() != true
                         if (pubkyProfileSetupNavigation.shouldNavigate(
                                 isEnabled = isPaykitEnabled,
                                 isPending = isPubkyProfileSetupPending,
@@ -889,17 +891,17 @@ fun ContentView(
                         ?.takeIf { it.destination.hasRoute<Routes.HardwareWallet>() }
                         ?.toRoute<Routes.HardwareWallet>()
                         ?.walletId
-                    val showTabBar = currentRoute in listOf(
-                        Routes.Home::class.qualifiedName,
-                        Routes.AllActivity::class.qualifiedName,
-                        Routes.Savings::class.qualifiedName,
-                        Routes.Spending::class.qualifiedName,
-                    ) || navBackStackEntry?.destination?.hasRoute<Routes.HardwareWallet>() == true
-                    val hideTabBarForCalculator =
-                        currentRoute == Routes.Home::class.qualifiedName && isHomeCalculatorInputActive
+                    val showTabBar = currentDestination != null && (
+                        isOnHome ||
+                            currentDestination.hasRoute<Routes.AllActivity>() ||
+                            currentDestination.hasRoute<Routes.Savings>() ||
+                            currentDestination.hasRoute<Routes.Spending>() ||
+                            currentDestination.hasRoute<Routes.HardwareWallet>()
+                        )
+                    val hideTabBarForCalculator = isOnHome && isHomeCalculatorInputActive
 
-                    LaunchedEffect(currentRoute) {
-                        if (currentRoute != Routes.Home::class.qualifiedName) {
+                    LaunchedEffect(isOnHome) {
+                        if (!isOnHome) {
                             isHomeCalculatorInputActive = false
                         }
                     }

@@ -978,9 +978,9 @@ prompt) and the prompt to pair a watch that has it (Pair prompt).
   filtered to the `wear` scheme and the `/bitkit/v1` path prefix. It handles each event to its end on its own
   thread, so a command also lands while the app is closed. The phone's only writes the link's store and starts
   neither the Lightning node nor Spark.
-- **Release build.** The watch's release build shrinks resources, and nothing in the code refers to the
-  capability array, so `res/raw/keep.xml` keeps it; without that rule the capability would vanish from release
-  builds only. The phone's release build does not shrink resources.
+- **Release build.** Both apps' release builds shrink resources, and nothing in the code refers to the
+  capability array, so each app's `res/raw/keep.xml` keeps it; without that rule the capability would vanish from
+  release builds only.
 - **Opening the watch app.** The phone opens the watch's Pair screen with a `bitkitwear://pair` link through
   `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. This is the only way to the
   watch's Pair screen: the watch has no button that starts a pairing, the phone always starts it. The link opens the
