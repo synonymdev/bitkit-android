@@ -10829,6 +10829,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val grantSignupAuthUrl = "pubkyauth://signup_grant?hs=homeserver&st=invite&cid=shop.pubky.app"
 
     @Test
+    fun `app resume and connectivity restoration republish the Pubky identity`() = test {
+        pubkyPublicKey.value = testPublicKey
+        clearInvocations(pubkyRepo)
+
+        sut.onAppResumed()
+        advanceUntilIdle()
+        verify(pubkyRepo).republishIdentityIfNeeded()
+
+        connectivityState.value = ConnectivityState.DISCONNECTED
+        advanceUntilIdle()
+        connectivityState.value = ConnectivityState.CONNECTED
+        advanceUntilIdle()
+        verify(pubkyRepo, times(2)).republishIdentityIfNeeded()
+        verify(pubkyRepo).retryDeferredSessionRestoration()
+    }
+
+    @Test
     fun `app resume and connectivity restoration retry the saved Pubky session`() = test {
         clearInvocations(pubkyRepo)
         connectivityState.value = ConnectivityState.DISCONNECTED

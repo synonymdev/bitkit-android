@@ -6122,13 +6122,24 @@ class AppViewModel @Inject constructor(
             isOnline
                 .drop(1)
                 .filter { it == ConnectivityState.CONNECTED }
-                .collect { pubkyRepo.restoreSessionIfNeeded() }
+                .collect {
+                    pubkyRepo.restoreSessionIfNeeded()
+                    if (walletRepo.walletExists()) pubkyRepo.retryDeferredSessionRestoration()
+                    republishPubkyIdentity()
+                }
         }
+    }
+
+    private suspend fun republishPubkyIdentity() {
+        if (pubkyRepo.publicKey.value == null || !walletRepo.walletExists()) return
+        pubkyRepo.republishIdentityIfNeeded()
     }
 
     fun onAppResumed() {
         viewModelScope.launch {
-            if (isOnline.value == ConnectivityState.CONNECTED) pubkyRepo.restoreSessionIfNeeded()
+            if (isOnline.value != ConnectivityState.CONNECTED) return@launch
+            pubkyRepo.restoreSessionIfNeeded()
+            republishPubkyIdentity()
         }
     }
 
