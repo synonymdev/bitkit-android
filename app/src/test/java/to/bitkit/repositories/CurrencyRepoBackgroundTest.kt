@@ -4,6 +4,8 @@ import android.app.Activity
 import android.util.Log
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestCoroutineScheduler
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -39,6 +41,8 @@ class CurrencyRepoBackgroundTest : BaseUnitTest() {
     private val nodeServiceFgState = NodeServiceFgState()
     private val currentActivity = CurrentActivity()
 
+    private val pollScheduler = TestCoroutineScheduler()
+
     @Before
     fun setUp() {
         App.currentActivity = currentActivity
@@ -55,7 +59,7 @@ class CurrencyRepoBackgroundTest : BaseUnitTest() {
     fun `rates keep polling with no started activity`() = test {
         createSut()
 
-        testScheduler.advanceTimeBy(Env.fxRateRefreshInterval + 1_000)
+        pollScheduler.advanceTimeBy(Env.fxRateRefreshInterval + 1_000)
 
         verifyBlocking(currencyService, atLeast(2)) { fetchLatestRates() }
     }
@@ -85,13 +89,16 @@ class CurrencyRepoBackgroundTest : BaseUnitTest() {
         assertEquals(setOf(Log.ERROR), refreshFailureLevels())
     }
 
-    private fun refreshFailureLevels() = ShadowLog.getLogsForTag("APP")
-        .filter { "Currency rates refresh failed" in it.msg }
-        .map { it.type }
-        .toSet()
+    private fun refreshFailureLevels(): Set<Int> {
+        pollScheduler.runCurrent()
+        return ShadowLog.getLogsForTag("APP")
+            .filter { "Currency rates refresh failed" in it.msg }
+            .map { it.type }
+            .toSet()
+    }
 
     private fun createSut() = CurrencyRepo(
-        bgDispatcher = testDispatcher,
+        bgDispatcher = StandardTestDispatcher(pollScheduler),
         currencyService = currencyService,
         settingsStore = settingsStore,
         cacheStore = cacheStore,
