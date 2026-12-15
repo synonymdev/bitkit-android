@@ -253,8 +253,9 @@ class PaykitWalletService @Inject constructor(
     /** Enrollment found another signer for this identity and waits for the user's yes to take signing over. */
     val signerTakeoverNeeded: StateFlow<Boolean> = _signerTakeoverNeeded.asStateFlow()
 
+    // The generation the user's yes was given in: it holds only for the start it triggers, and a stop voids it.
     @Volatile
-    private var signerTakeoverConfirmed = false
+    private var signerTakeoverYes: Long? = null
 
     /** The open wallet, for hosts that call it directly (paykit-wake). */
     @Volatile
@@ -303,10 +304,7 @@ class PaykitWalletService @Inject constructor(
     /** Runs a wallet just opened, or shuts it down when a stop overtook the open, even if the start is cancelled. */
     @VisibleForTesting
     internal suspend fun runIfCurrent(wallet: NativeWallet, isCurrent: Boolean) {
-        if (isCurrent) {
-            signerTakeoverConfirmed = false
-            return runWallet(wallet)
-        }
+        if (isCurrent) return runWallet(wallet)
         withContext(NonCancellable) {
             runSuspendCatching { wallet.shutdown() }
                 .onFailure { Logger.warn("Failed to shut down stale Paykit wallet: '${describe(it)}'", context = TAG) }
@@ -315,7 +313,12 @@ class PaykitWalletService @Inject constructor(
 
     /** A node start opens the wallet; an identity that becomes active after that (create, restore) opens it here. */
     fun startIfNodeRunning() {
-        if (lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()) scope.launch { start() }
+        if (lightningRepo.get().lightningState.value.nodeLifecycleState.isRunning()) launchStart()
+    }
+
+    /** Opens the wallet in the background unless it is open, so a declined, cancelled or failed start can retry. */
+    fun launchStart() {
+        scope.launch { start() }
     }
 
     @VisibleForTesting
@@ -325,12 +328,23 @@ class PaykitWalletService @Inject constructor(
         feedJob = scope.launch { runFeed(wallet) }
     }
 
-    /** The user's answer to [signerTakeoverNeeded]: only a yes lets the next start restore the signer here. */
-    suspend fun answerSignerTakeover(takeOver: Boolean) {
+    /** The user's answer to [signerTakeoverNeeded]: a yes lets only the start it triggers restore the signer here. */
+    fun answerSignerTakeover(takeOver: Boolean) {
+        _signerTakeoverNeeded.update { false }
+        // On the service's scope: leaving the screen that asked must not stop the takeover.
+        scope.launch { answerSignerTakeover(takeOver) { start() } }
+    }
+
+    @VisibleForTesting
+    internal suspend fun answerSignerTakeover(takeOver: Boolean, start: suspend () -> Unit) {
         _signerTakeoverNeeded.update { false }
         if (!takeOver) return
-        signerTakeoverConfirmed = true
-        start()
+        signerTakeoverYes = generation.get()
+        try {
+            start()
+        } finally {
+            signerTakeoverYes = null
+        }
     }
 
     /** The identities this one keeps as contacts on its Dispatch allow list. */
@@ -345,7 +359,7 @@ class PaykitWalletService @Inject constructor(
     suspend fun keepContacts(publicKeys: List<String>) {
         val wallet = openWallet()
         val denied = wallet.allowList().deny
-        publicKeys.map(::peer).forEach { peer ->
+        distinctPeers(publicKeys).forEach { peer ->
             if (denied.any { it.contentEquals(peer) }) wallet.unblock(peer)
             wallet.keepPeer(peer)
             wallet.allowConnect(peer)
@@ -357,11 +371,16 @@ class PaykitWalletService @Inject constructor(
         val wallet = openWallet()
         val list = wallet.allowList()
         val known = (list.peers.filter { it.kept }.map { it.pubky } + list.deny).map { it.toList() }.toSet()
-        return publicKeys.distinct().filter { peer(it).toList() !in known }.onEach {
-            wallet.keepPeer(peer(it))
-            wallet.allowConnect(peer(it))
+        return distinctPeers(publicKeys).filter { it.toList() !in known }.mapNotNull { peer ->
+            wallet.keepPeer(peer)
+            wallet.allowConnect(peer)
+            PubkyPublicKeyFormat.fromBytes(peer)
         }
     }
+
+    // One entry per identity, whatever encodings of its key the input holds.
+    private fun distinctPeers(publicKeys: List<String>): List<ByteArray> =
+        publicKeys.map(::peer).distinctBy { it.toList() }
 
     /** Deletes a contact as 3.2.0 did: both reasons it was admitted go, and it is blocked. */
     suspend fun deleteContact(publicKey: String) = removePeer(openWallet(), peer(publicKey))
@@ -392,7 +411,7 @@ class PaykitWalletService @Inject constructor(
     /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
     suspend fun forgetIdentity() = stop {
         shutdownLocked()
-        signerTakeoverConfirmed = false
+        signerTakeoverYes = null
         _signerTakeoverNeeded.update { false }
         keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
     }
@@ -400,6 +419,8 @@ class PaykitWalletService @Inject constructor(
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         shutdownLocked()
+        signerTakeoverYes = null
+        _signerTakeoverNeeded.update { false }
         store.delete()
     }
 
@@ -486,8 +507,9 @@ class PaykitWalletService @Inject constructor(
     // Never waits for the user under the lock: a no stops this start, and the user's yes starts again.
     @VisibleForTesting
     internal fun confirmSignerTakeover(): Boolean {
-        if (!signerTakeoverConfirmed) _signerTakeoverNeeded.update { true }
-        return signerTakeoverConfirmed
+        val confirmed = signerTakeoverYes == generation.get()
+        if (!confirmed) _signerTakeoverNeeded.update { true }
+        return confirmed
     }
 
     private suspend fun runFeed(wallet: NativeWallet) {

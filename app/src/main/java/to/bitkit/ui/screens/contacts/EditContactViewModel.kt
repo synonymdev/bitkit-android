@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
+import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.ui.components.ProfileEditLink
@@ -45,6 +46,7 @@ class EditContactViewModel @Inject constructor(
     private val publicKey: String = checkNotNull(
         savedStateHandle["publicKey"],
     ) { "publicKey not found in SavedStateHandle" }
+    private val redactedPublicKey = PubkyPublicKeyFormat.redacted(publicKey)
 
     private val _uiState = MutableStateFlow(EditContactUiState(publicKey = publicKey))
     val uiState: StateFlow<EditContactUiState> = _uiState.asStateFlow()
@@ -82,7 +84,7 @@ class EditContactViewModel @Inject constructor(
                 return@launch
             }
 
-            Logger.warn("Failed to find contact '$publicKey' after refresh", context = TAG)
+            Logger.warn("Failed to find contact '$redactedPublicKey' after refresh", context = TAG)
             _uiState.update {
                 it.copy(
                     isLoading = false,
@@ -227,7 +229,7 @@ class EditContactViewModel @Inject constructor(
                 _effects.emit(EditContactEffect.SaveSuccess)
             }.onFailure {
                 if (pubkyRepo.isCurrent(signIn)) {
-                    Logger.error("Failed to save contact '$publicKey'", it, context = TAG)
+                    Logger.error("Failed to save contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),
@@ -259,7 +261,7 @@ class EditContactViewModel @Inject constructor(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__delete_error),
                     )
-                    Logger.error("Failed to delete contact '$publicKey'", it, context = TAG)
+                    Logger.error("Failed to delete contact '$redactedPublicKey'", it, context = TAG)
                     _uiState.update { it.copy(isDeleting = false) }
                 }
         }

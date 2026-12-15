@@ -473,7 +473,10 @@ class PubkyRepo @Inject constructor(
 
     suspend fun initialize() = withContext(ioDispatcher) {
         val restored = initializeMutex.withLock { initializeSession() }
-        if (restored) loadIdentityData()
+        if (restored) {
+            paykitWalletService.startIfNodeRunning()
+            loadIdentityData()
+        }
         checkAdoptedSource()
     }
 
@@ -1608,6 +1611,15 @@ class PubkyRepo @Inject constructor(
         Logger.warn("Failed to import Shop contacts", it, context = TAG)
     }
 
+    /**
+     * Waits for the Paykit wallet, which holds the contacts, to open; the caller bounds the wait. False at once when
+     * the wallet waits for the user to take signing over, which only the contacts list asks.
+     */
+    suspend fun awaitContactsAvailable(): Boolean =
+        combine(paykitWalletService.isOpen, paykitWalletService.signerTakeoverNeeded) { isOpen, isTakeoverNeeded ->
+            isOpen to isTakeoverNeeded
+        }.first { (isOpen, isTakeoverNeeded) -> isOpen || isTakeoverNeeded }.first
+
     suspend fun refreshContacts(): Boolean {
         val signIn = currentSignIn() ?: return false
         val refresh = synchronized(contactsLock) {
@@ -1743,11 +1755,13 @@ class PubkyRepo @Inject constructor(
             }
     }
 
+    /** Saves a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
     suspend fun addContact(
         publicKey: String,
         existingProfile: PubkyProfile? = null,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
+            val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
             val prefixedKey = requireCanonicalAddableContactPublicKey(
                 publicKey = publicKey,
                 allowExisting = existingProfile != null,
@@ -1757,15 +1771,23 @@ class PubkyRepo @Inject constructor(
                     ?: resolveContactProfile(prefixedKey, retry = true).getOrThrow()
                     ?: PubkyProfile.placeholder(prefixedKey)
                 ).withNameFallback()
+            // The open wallet belongs to whoever is signed in now, so it must still be this sign-in.
+            requireCurrent(signIn)
             paykitWalletService.keepContacts(listOf(prefixedKey))
-            _publicKey.value?.let { cacheSessionContactProfiles(it, listOf(profile)) }
-            updateContacts { current ->
-                (current.filter { it.publicKey != prefixedKey } + profile)
-                    .sortedBy { it.name.lowercase() }
+            synchronized(contactsLock) {
+                requireCurrent(signIn)
+                cacheSessionContactProfiles(signIn.publicKey, listOf(profile))
+                updateContacts { current ->
+                    (current.filter { it.publicKey != prefixedKey } + profile)
+                        .sortedBy { it.name.lowercase() }
+                }
             }
             markContactsLoaded()
             Logger.info("Added contact '${redacted(prefixedKey)}'", context = TAG)
         }
+    }.recoverCatching {
+        if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
+        throw it
     }
 
     /**
@@ -1784,7 +1806,7 @@ class PubkyRepo @Inject constructor(
         tags: List<String>,
     ): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val prefixedKey = publicKey.ensurePubkyPrefix()
+            val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             val resolvedName = PubkyProfile.resolveDisplayName(prefixedKey, name)
             val updatedProfile = PubkyProfile(
                 publicKey = prefixedKey,
@@ -1812,16 +1834,25 @@ class PubkyRepo @Inject constructor(
         throw it
     }
 
+    /** Deletes a contact for the sign-in current when it starts; once it ends, fails with `SignInChanged`. */
     suspend fun removeContact(publicKey: String): Result<Unit> = runSuspendCatching {
         withContext(ioDispatcher) {
-            val prefixedKey = publicKey.ensurePubkyPrefix()
+            val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+            val prefixedKey = PubkyPublicKeyFormat.canonicalized(publicKey) ?: throw PubkyContactError.InvalidFormat
             paykitWalletService.deleteContact(prefixedKey)
+            requireCurrent(signIn)
             synchronized(contactsLock) { contactScreenLookups.remove(prefixedKey)?.cancel() }
-            removeContactProfileOverride(prefixedKey)
-            updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+            removeContactProfileOverride(prefixedKey, signIn)
+            synchronized(contactsLock) {
+                requireCurrent(signIn)
+                updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+            }
             markContactsLoaded()
             Logger.info("Removed contact '${redacted(prefixedKey)}'", context = TAG)
         }
+    }.recoverCatching {
+        if (it.hasCause(PubkyContactError.SignInChanged)) throw PubkyContactError.SignInChanged
+        throw it
     }
 
     /**
@@ -1894,15 +1925,15 @@ class PubkyRepo @Inject constructor(
         val pk = requireNotNull(_publicKey.value) { "Not authenticated" }
         withContext(ioDispatcher) {
             val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
-            val contactKeys = pubkyService.getContacts(pk).filterNot {
-                (canonicalOwnKey != null && PubkyPublicKeyFormat.canonicalized(it) == canonicalOwnKey) ||
-                    PubkyModerationBot.matches(it)
-            }
+            // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
+            val contactKeys = pubkyService.getContacts(pk)
+                .mapNotNull { PubkyPublicKeyFormat.canonicalized(it) }
+                .distinct()
+                .filterNot { it == canonicalOwnKey || PubkyModerationBot.matches(it) }
             Logger.debug("Discovered '${contactKeys.size}' contacts for import", context = TAG)
 
             val resolvedFollows = coroutineScope {
-                contactKeys.map { contactPk ->
-                    val prefixedKey = contactPk.ensurePubkyPrefix()
+                contactKeys.map { prefixedKey ->
                     async {
                         prefixedKey to runCatching {
                             withTimeout(IMPORT_FOLLOW_LOOKUP_TIMEOUT) { resolveProfileOnce(prefixedKey) }
@@ -2080,6 +2111,7 @@ class PubkyRepo @Inject constructor(
                         }
                     }
                 }
+                paykitWalletService.startIfNodeRunning()
                 notifyBackupStateChanged()
             }
         }
@@ -2254,6 +2286,8 @@ class PubkyRepo @Inject constructor(
                         keychain.upsertString(Keychain.Key.PUBKY_SECRET_KEY.name, secretKeyHex)
                         pubkyService.signIn(secretKeyHex)
                         startSignIn(pubkyService.publicKeyFromSecret(secretKeyHex).ensurePubkyPrefix())
+                        // The node can run already: it started before this restore stopped the wallet.
+                        paykitWalletService.startIfNodeRunning()
                     }
 
                     PubkySessionBackupKind.ExternalSession -> Unit
@@ -2728,12 +2762,13 @@ class PubkyRepo @Inject constructor(
         if (!isCurrent(signIn)) throw PubkyContactError.SignInChanged
     }
 
-    private suspend fun removeContactProfileOverride(publicKey: String) {
+    private suspend fun removeContactProfileOverride(publicKey: String, signIn: PubkySignIn) {
         val prefixedKey = publicKey.ensurePubkyPrefix()
-        val ownerPublicKey = requireNotNull(_publicKey.value) { "Pubky identity unavailable" }
         pubkyStore.update { data ->
+            // Checked as the store applies the write, as for an upsert.
+            if (!isCurrent(signIn)) return@update data
             data.copy(
-                ownerPublicKey = ownerPublicKey,
+                ownerPublicKey = signIn.publicKey,
                 contactProfileOverrides = data.contactProfileOverrides - prefixedKey,
             )
         }
@@ -2751,7 +2786,7 @@ class PubkyRepo @Inject constructor(
 
     private fun contactValidationError(prefixedKey: String?, allowExisting: Boolean = false): PubkyContactError? {
         if (prefixedKey == null) return PubkyContactError.InvalidFormat
-        if (_publicKey.value == prefixedKey) return PubkyContactError.CannotAddSelf
+        if (PubkyPublicKeyFormat.matches(_publicKey.value, prefixedKey)) return PubkyContactError.CannotAddSelf
         if (!allowExisting && _contacts.value.any { PubkyPublicKeyFormat.matches(it.publicKey, prefixedKey) }) {
             return PubkyContactError.AlreadyExists
         }

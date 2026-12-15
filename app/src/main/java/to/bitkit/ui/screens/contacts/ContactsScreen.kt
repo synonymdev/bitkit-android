@@ -117,6 +117,7 @@ private fun Content(
                 HorizontalSpacer(8.dp)
                 ActionButton(
                     onClick = { showAddContactSheet = true },
+                    enabled = !uiState.isUnavailable,
                     iconRes = R.drawable.ic_plus,
                     modifier = Modifier.testTag("ContactsAddButton")
                 )
@@ -125,6 +126,13 @@ private fun Content(
         }
 
         when {
+            uiState.isUnavailable -> BodyM(
+                text = stringResource(R.string.contacts__ring_unavailable),
+                color = Colors.White64,
+                modifier = Modifier
+                    .padding(16.dp)
+                    .testTag("ContactsUnavailable"),
+            )
             uiState.isLoading && uiState.contacts.isEmpty() -> LoadingState()
             uiState.isEmpty && uiState.searchText.isBlank() -> EmptyState(
                 myProfile = uiState.myProfile,

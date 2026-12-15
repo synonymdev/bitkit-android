@@ -140,8 +140,9 @@ class ContactDetailViewModel @Inject constructor(
     }
 
     fun deleteContact() {
+        if (_uiState.value.isLoading) return
+        _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
         viewModelScope.launch {
-            _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
             pubkyRepo.removeContact(publicKey)
                 .onSuccess {
                     ToastEventBus.send(

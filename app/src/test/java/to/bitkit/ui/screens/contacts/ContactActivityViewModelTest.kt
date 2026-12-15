@@ -64,4 +64,31 @@ class ContactActivityViewModelTest : BaseUnitTest() {
 
         assertEquals(listOf(fresh), sut.uiState.value.activities?.toList())
     }
+
+    @Test
+    fun `a profile lookup that fails after the saved contact arrived keeps the contact`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        val lookup = CompletableDeferred<Unit>()
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(activityRepo.activitiesChanged).thenReturn(MutableStateFlow(0L))
+        whenever { activityRepo.contactActivities(CONTACT) }.thenReturn(Result.success(emptyList()))
+        whenever { pubkyRepo.fetchContactProfile(CONTACT) }.doSuspendableAnswer {
+            lookup.await()
+            Result.failure(IllegalStateException("offline"))
+        }
+        val sut = ContactActivityViewModel(
+            context = mock<Context>(),
+            activityRepo = activityRepo,
+            pubkyRepo = pubkyRepo,
+            savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
+        )
+        advanceUntilIdle()
+
+        contacts.value = listOf(PubkyProfile.placeholder(CONTACT).copy(name = "Alice"))
+        advanceUntilIdle()
+        lookup.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("Alice", sut.uiState.value.profile?.name)
+    }
 }

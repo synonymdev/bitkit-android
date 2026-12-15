@@ -1584,13 +1584,7 @@ private fun NavGraphBuilder.contacts(
             AddContactScreen(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
-                onContactSaved = { publicKey ->
-                    navController.navigateTo(
-                        Routes.ContactDetail(publicKey, showDeleteAction = true)
-                    ) {
-                        popUpTo(Routes.AddContact(publicKey)) { inclusive = true }
-                    }
-                },
+                onContactSaved = { publicKey -> navController.navigateToSavedContact(publicKey) },
             )
         }
     }
@@ -1686,12 +1680,6 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
-                onNavigateToContactImportOverview = {
-                    navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
-                },
-                onNavigateToPayContacts = {
-                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
-                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -2181,6 +2169,13 @@ private fun NavGraphBuilder.widgets(
 // endregion
 
 // region events
+/** Replaces Add Contact, whatever key form it was opened with, by the saved contact. */
+fun NavController.navigateToSavedContact(publicKey: String) {
+    navigateTo(Routes.ContactDetail(publicKey, showDeleteAction = true)) {
+        popUpTo<Routes.AddContact> { inclusive = true }
+    }
+}
+
 fun NavController.navigateToHome() {
     val popped = popBackStack<Routes.Home>(inclusive = false)
     if (!popped) {

@@ -6,7 +6,10 @@ import kotlin.test.assertEquals
 
 class ContactImportFlowTest {
     private companion object {
-        const val VALID_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        const val VALID_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xy"
+
+        // The same key with unused bits set in its last symbol.
+        const val NON_CANONICAL_PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
     }
 
     @Test
@@ -52,6 +55,26 @@ class ContactImportFlowTest {
         assertEquals(
             AddContactValidationResult.Valid(normalizedKey = VALID_PUBLIC_KEY),
             resolveAddContactValidation(input = rawKey, ownPublicKey = null),
+        )
+    }
+
+    @Test
+    fun `resolveAddContactValidation matches another encoding of the own key or a saved contact`() {
+        assertEquals(
+            AddContactValidationResult.OwnKey,
+            resolveAddContactValidation(input = NON_CANONICAL_PUBLIC_KEY, ownPublicKey = VALID_PUBLIC_KEY),
+        )
+        assertEquals(
+            AddContactValidationResult.ExistingContact(normalizedKey = VALID_PUBLIC_KEY),
+            resolveAddContactValidation(
+                input = NON_CANONICAL_PUBLIC_KEY,
+                ownPublicKey = null,
+                contacts = listOf(PubkyProfile.placeholder(VALID_PUBLIC_KEY)),
+            ),
+        )
+        assertEquals(
+            AddContactValidationResult.Valid(normalizedKey = VALID_PUBLIC_KEY),
+            resolveAddContactValidation(input = NON_CANONICAL_PUBLIC_KEY, ownPublicKey = null),
         )
     }
 }

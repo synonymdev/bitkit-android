@@ -2280,6 +2280,14 @@ class AppViewModel @Inject constructor(
                 return false
             }
         }
+        if (isContactLink && PaykitFeatureFlags.arePaymentsAvailable && pubkyRepo.isRingAdoptedIdentity()) {
+            ToastEventBus.send(
+                type = Toast.ToastType.ERROR,
+                title = context.getString(R.string.common__error),
+                description = context.getString(R.string.contacts__ring_unavailable),
+            )
+            return false
+        }
         return isPaykitUiEnabledFromSettings() && walletRepo.walletExists()
     }
 
@@ -2297,7 +2305,10 @@ class AppViewModel @Inject constructor(
 
     private suspend fun awaitContactDataForDeeplink(isContactLink: Boolean): Boolean {
         if (!isContactLink || pubkyRepo.publicKey.value == null || !PaykitFeatureFlags.arePaymentsAvailable) return true
-        return pubkyRepo.refreshContacts()
+        // A Pubky Ring identity's wallet never opens here; the caller explains that instead of waiting.
+        if (pubkyRepo.isRingAdoptedIdentity()) return true
+        // On a cold start the link arrives before the wallet opens after the node; the link's timeout bounds this.
+        return pubkyRepo.awaitContactsAvailable() && pubkyRepo.refreshContacts()
     }
 
     private suspend fun isPaykitUiEnabledFromSettings() =

@@ -67,8 +67,6 @@ private const val KEYRING_ALPHA = 0.9f
 fun PubkyChoiceScreen(
     viewModel: PubkyChoiceViewModel,
     onNavigateToCreateProfile: () -> Unit,
-    onNavigateToContactImportOverview: () -> Unit,
-    onNavigateToPayContacts: () -> Unit,
     onNavigateToProfile: () -> Unit,
     onBackClick: () -> Unit,
 ) {
@@ -79,8 +77,6 @@ fun PubkyChoiceScreen(
             when (it) {
                 PubkyChoiceEffect.NavigateToCreateProfile -> onNavigateToCreateProfile()
                 PubkyChoiceEffect.NavigateToProfile -> onNavigateToProfile()
-                PubkyChoiceEffect.NavigateToContactImportOverview -> onNavigateToContactImportOverview()
-                PubkyChoiceEffect.NavigateToPayContacts -> onNavigateToPayContacts()
             }
         }
     }

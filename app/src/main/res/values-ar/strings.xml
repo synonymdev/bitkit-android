@@ -110,6 +110,7 @@
     <string name="contacts__my_profile">ملفي الشخصي</string>
     <string name="contacts__nav_title">جهات الاتصال</string>
     <string name="contacts__pubky">Pubky</string>
+    <string name="contacts__ring_unavailable">جهات الاتصال غير متاحة بعد لملف شخصي مرتبط من Pubky Ring، إذ لا يمكنه الموافقة على مدفوعات Bitkit بعد.</string>
     <string name="contacts__signer_takeover_confirm">استخدام هذا الجهاز</string>
     <string name="contacts__signer_takeover_text">ملفك الشخصي مُعَدّ للمدفوعات على جهاز آخر أو تثبيت سابق. هل تريد استخدامه على هذا الجهاز بدلاً من ذلك؟ سيتوقف الآخر عن الدفع والاستلام.</string>
     <string name="contacts__signer_takeover_title">استخدام هذا الجهاز؟</string>
