@@ -60,8 +60,10 @@ import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
+import to.bitkit.usecases.KeepContactPaymentsOnUseCase
 import to.bitkit.utils.AppError
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -88,6 +90,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val publicEndpoints = mock<PublicPaykitRepo>()
     private val requests = mock<PaykitWalletRequests> {
         onBlocking { betweenOutcomes<Any?>(any()) } doSuspendableAnswer { it.getArgument<() -> Any?>(0)() }
     }
@@ -1007,6 +1010,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
         paymentChecks = Lazy { paymentChecks },
         usdtContacts = Lazy { usdtContacts },
+        publicEndpoints = Lazy { publicEndpoints },
+        keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         ioDispatcher = ioDispatcher,
     )
 }

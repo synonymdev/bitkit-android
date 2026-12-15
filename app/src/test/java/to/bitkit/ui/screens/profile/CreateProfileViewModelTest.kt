@@ -18,6 +18,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.ProfileEditBase
 import to.bitkit.repositories.PubkyProfileTagsNotSavedError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PublicPaykitRepo
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.AppError
@@ -28,6 +29,7 @@ import kotlin.test.assertTrue
 class CreateProfileViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val publicPaykitRepo: PublicPaykitRepo = mock()
 
     private lateinit var sut: CreateProfileViewModel
 
@@ -40,10 +42,12 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         whenever { pubkyRepo.deriveKeys() }.thenReturn(Result.success("pubkyalice" to "secret"))
         whenever { pubkyRepo.hasStoredSecretKey() }.thenReturn(false)
         whenever { pubkyRepo.fetchRemoteProfile(any()) }.thenReturn(Result.success(null))
+        whenever { publicPaykitRepo.enableForNewProfile() }.thenReturn(Result.success(Unit))
 
         sut = CreateProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            publicPaykitRepo = publicPaykitRepo,
         )
     }
 
@@ -64,6 +68,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
 
         assertEquals(1, effects.size)
         assertEquals(CreateProfileEffect.CreateSuccess, effects.single())
+        verify(publicPaykitRepo).enableForNewProfile()
         assertTrue(toasts.isEmpty())
 
         effectsJob.cancel()
@@ -100,6 +105,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut = CreateProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            publicPaykitRepo = publicPaykitRepo,
         )
 
         sut.onNameChange("Alice")
@@ -117,6 +123,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut = CreateProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            publicPaykitRepo = publicPaykitRepo,
         )
 
         sut.onNameChange("Alice")
@@ -135,6 +142,7 @@ class CreateProfileViewModelTest : BaseUnitTest() {
         sut = CreateProfileViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            publicPaykitRepo = publicPaykitRepo,
         )
 
         sut.onNameChange("Alice")

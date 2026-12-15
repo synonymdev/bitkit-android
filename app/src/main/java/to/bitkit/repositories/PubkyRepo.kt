@@ -613,9 +613,7 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun removeLegacyPaymentEndpointsIfPendingOrThrow(signIn: PubkySignIn) {
         val publicKey = signIn.publicKey
-        if (pubkyStore.data.first().legacyPaykitEndpointsRemoved.any { PubkyPublicKeyFormat.matches(it, publicKey) }) {
-            return
-        }
+        if (pubkyStore.data.first().hasRemovedLegacyPaykitEndpoints(publicKey)) return
         // An ended sign-in, or a Ring adoption that may still roll back, leaves them for the next launch.
         if (!canRemoveLegacyEndpointsFor(signIn)) return
         val removed = deleteLegacyPaymentEndpoints(publicKey).getOrDefault(false)
@@ -1458,6 +1456,10 @@ class PubkyRepo @Inject constructor(
                 "No session available"
             }
             whileSignedIn(signIn) { clearSessionContactProfiles() }
+            whileSignedIn(signIn) {
+                runSuspendCatching { paykitWalletService.withdrawPublicEndpoints() }
+                    .onFailure { Logger.warn("Failed to withdraw public endpoints", it, context = TAG) }
+            }
             deleteAllContacts(signIn)
             profileWriteMutex.withLock {
                 whileSignedIn(signIn) { moveProfileDeletionGeneration(signIn) }
