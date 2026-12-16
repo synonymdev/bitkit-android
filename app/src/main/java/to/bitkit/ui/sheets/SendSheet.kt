@@ -109,6 +109,7 @@ import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
 import to.bitkit.viewmodels.WalletViewModel
+import to.bitkit.viewmodels.awaitsSavingsSync
 import kotlin.time.Duration.Companion.seconds
 
 private const val HARDWARE_SEND_FALLBACK_SATS_PER_VBYTE = 3uL
@@ -188,6 +189,17 @@ internal fun waitsForNode(
     if (!isNodeRunning) return true
     return hasAnyChannels && !hasUsableChannels
 }
+
+/**
+ * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
+ * A contact payment stays on Confirm, where the payer can pick another funding source; its swipe waits instead.
+ */
+internal fun waitsForSavingsSync(
+    isConfirmStep: Boolean,
+    awaitsSavingsSync: Boolean,
+    isContactPayment: Boolean,
+): Boolean =
+    isConfirmStep && awaitsSavingsSync && !isContactPayment
 
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
@@ -288,7 +300,7 @@ fun SendSheet(
     var routingCacheResetAttempted by rememberSaveable(startDestination) { mutableStateOf(false) }
 
     val hasAnyChannels = lightningState.channels.isNotEmpty()
-    val syncNodeVariant = if (hasAnyChannels) SyncNodeVariant.LIGHTNING else SyncNodeVariant.BITCOIN
+    val awaitsSavingsSync = sendUiState.awaitsSavingsSync(lightningState.hasSyncedSavings)
     val sparkState by walletViewModel.sparkState.collectAsStateWithLifecycle()
     val invoiceSats = sendUiState.decodedInvoice?.amountSatoshis
     val sparkCanPay = sparkCanPayInvoice(
@@ -318,24 +330,34 @@ fun SendSheet(
         if (isAmountStep) appViewModel.onAmountShown()
         onDispose {}
     }
+    val isConfirmStep = entry?.destination?.hasRoute<SendRoute.Confirm>() ?: (startDestination == SendRoute.Confirm)
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
-    val shouldShowSyncOverlay = run {
-        if (preparingRequest != null || sendUiState.paykitUsesUsdt) return@run false
-        if (sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)) return@run false
-        waitsForNode(
-            isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
-            hasAnyChannels = hasAnyChannels,
-            hasUsableChannels = lightningState.channels.any { it.isUsable },
-            sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
-        )
+    val isOverlayExempt = preparingRequest != null || sendUiState.paykitUsesUsdt ||
+        sendUiState.hardwareWalletId != null || isPastSubmission(isPastReview, isSendSwipeRunning)
+    val isWaitingForSavingsSync = !isOverlayExempt && waitsForSavingsSync(
+        isConfirmStep = isConfirmStep,
+        awaitsSavingsSync = awaitsSavingsSync,
+        isContactPayment = sendUiState.contactPaymentProfile != null,
+    )
+    val isWaitingForNodeOverlay = !isOverlayExempt && waitsForNode(
+        isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
+        hasAnyChannels = hasAnyChannels,
+        hasUsableChannels = lightningState.channels.any { it.isUsable },
+        sparkCanPay = sparkCanPay || isAmountStep && sparkTakesAmount || sparkTakesWithdraw,
+    )
+    val shouldShowSyncOverlay = isWaitingForSavingsSync || isWaitingForNodeOverlay
+    val syncNodeVariant = if (hasAnyChannels && !isWaitingForSavingsSync) {
+        SyncNodeVariant.LIGHTNING
+    } else {
+        SyncNodeVariant.BITCOIN
     }
 
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val isWaitingForUsableChannel = pollsChannels(
         isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
         isPastSubmission = isPastSubmission(isPastReview, isSendSwipeRunning),
-        shouldShowSyncOverlay = shouldShowSyncOverlay,
+        shouldShowSyncOverlay = isWaitingForNodeOverlay,
         hasAnyChannels = hasAnyChannels,
         hasUsableChannels = lightningState.channels.any { it.isUsable },
     )
@@ -739,7 +761,8 @@ fun SendSheet(
                             sparkCanPay = sparkCanPay,
                             isSubmitted = isSendSwipeRunning,
                         ),
-                        canAutoStart = !isOffline && !shouldShowSyncOverlay,
+                        canAutoStart = !isOffline && !shouldShowSyncOverlay && !awaitsSavingsSync,
+                        isAwaitingSavingsSync = awaitsSavingsSync,
                         syncNodeVariant = syncNodeVariant,
                         canGoBack = navController.previousBackStackEntry != null,
                         onBack = {
@@ -923,6 +946,7 @@ fun SendSheet(
                     key(request.id) {
                         SendQuickPayScreen(
                             quickPayData = request.data,
+                            replaysOpenPayment = request.replaysOpenPayment,
                             isRequestActive = quickPayRequest?.id == request.id,
                             canPayWithoutNode = sparkCanPayQuickPay(request.data, sparkState),
                             canStart = { appViewModel.canStartQuickPay(request) },

@@ -13507,6 +13507,24 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a rescan of an open QuickPay payment replays it without waiting for the node`() = test {
+        val bolt11 = "lnbcrt1quickpayopennowait"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
+        assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
+        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+    }
+
+    @Test
     fun `a suppressed scan of an open QuickPay payment that spending cannot cover shows the shortfall`() = test {
         val bolt11 = "lnbcrt1quickpayopensuppressed"
         enableQuickPay()
@@ -13550,6 +13568,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(bolt11)
         advanceUntilIdle()
         val first = assertNotNull(sut.quickPayData.value)
+        assertFalse(first.replaysOpenPayment)
 
         sut.onScanResult(bolt11)
         advanceUntilIdle()

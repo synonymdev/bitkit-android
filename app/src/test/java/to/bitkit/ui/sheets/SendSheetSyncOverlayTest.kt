@@ -7,6 +7,8 @@ import to.bitkit.viewmodels.LnurlParams
 import to.bitkit.viewmodels.QuickPayData
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
+import to.bitkit.viewmodels.SendUiState
+import to.bitkit.viewmodels.awaitsSavingsSync
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
@@ -21,6 +23,26 @@ class SendSheetSyncOverlayTest {
         assertTrue(forwardsAmountEvent(quote, isAmountActive = true))
         assertFalse(forwardsAmountEvent(quote, isAmountActive = false))
         assertTrue(forwardsAmountEvent(SendEvent.AmountContinue, isAmountActive = false))
+    }
+
+    @Test
+    fun `a savings send waits for the first on-chain sync`() {
+        val savings = SendUiState(payMethod = SendMethod.ONCHAIN)
+
+        assertTrue(savings.awaitsSavingsSync(hasSyncedSavings = false))
+        assertFalse(savings.awaitsSavingsSync(hasSyncedSavings = true))
+        assertFalse(savings.copy(payMethod = SendMethod.LIGHTNING).awaitsSavingsSync(hasSyncedSavings = false))
+        assertFalse(savings.copy(hardwareWalletId = "jade").awaitsSavingsSync(hasSyncedSavings = false))
+        assertFalse(savings.copy(isPreparedFeeReview = true).awaitsSavingsSync(hasSyncedSavings = false))
+        assertFalse(savings.copy(paykitUsesUsdt = true).awaitsSavingsSync(hasSyncedSavings = false))
+    }
+
+    @Test
+    fun `savings confirm shows the overlay until the first sync, except for a contact payment`() {
+        assertTrue(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = true, isContactPayment = false))
+        assertFalse(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = false, isContactPayment = false))
+        assertFalse(waitsForSavingsSync(isConfirmStep = false, awaitsSavingsSync = true, isContactPayment = false))
+        assertFalse(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = true, isContactPayment = true))
     }
 
     @Test

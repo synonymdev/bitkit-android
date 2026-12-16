@@ -4177,6 +4177,10 @@ data class LightningState(
      */
     val isSyncHealthy: Boolean
         get() = lastSyncError == null && lastSuccessfulSyncAt != null
+
+    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
+    val hasSyncedSavings: Boolean
+        get() = nodeLifecycleState.isRunning() && lastSuccessfulSyncAt != null
 }
 
 data class ProbeDispatch(

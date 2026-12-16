@@ -146,6 +146,7 @@ fun SendConfirmScreen(
     onNavigateToPin: () -> Unit,
     isSwipeRunning: Boolean = false,
     onLockChange: (Boolean) -> Unit = {},
+    isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
 ) {
@@ -223,6 +224,7 @@ fun SendConfirmScreen(
         showBiometrics = showBiometrics,
         canGoBack = canGoBack,
         isLocked = isLocked,
+        isAwaitingSavingsSync = isAwaitingSavingsSync,
         syncNodeVariant = syncNodeVariant,
         initialShowDetails = uiState.isInitialSubscriptionPayment && !uiState.shouldAutomaticallyPay,
         autoPayContent = autoPayContent,
@@ -305,6 +307,7 @@ internal fun SendConfirmContent(
     canGoBack: Boolean = true,
     isLocked: Boolean = false,
     initialShowDetails: Boolean = false,
+    isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
     onBack: () -> Unit = {},
@@ -364,6 +367,7 @@ internal fun SendConfirmContent(
                     preparingRequest = preparingRequest,
                     preparingContact = preparingContact,
                     initialShowDetails = initialShowDetails,
+                    isAwaitingSavingsSync = isAwaitingSavingsSync,
                     // The payment's inputs stay as swiped while the swipe runs
                     onEvent = { if (!isLocked) onEvent(it) },
                     onClickAddTag = { if (!isLocked) onClickAddTag() },
@@ -422,6 +426,7 @@ private fun ContentRunning(
     preparingRequest: PaykitPaymentRequest? = null,
     preparingContact: PubkyProfile? = null,
     initialShowDetails: Boolean = false,
+    isAwaitingSavingsSync: Boolean = false,
     onEvent: (SendEvent) -> Unit = {},
     onClickAddTag: () -> Unit = {},
     onClickTag: (String) -> Unit = {},
@@ -587,7 +592,8 @@ private fun ContentRunning(
             ),
             color = accentColor,
             // an onchain refresh can lower a max amount, so the amount is not final until it settles
-            enabled = !isPreparing && uiState.canSwipeToPay(),
+            // Its fee waits for the first Savings sync, so there is nothing to approve yet
+            enabled = !isPreparing && !isAwaitingSavingsSync && uiState.canSwipeToPay(),
             loading = isPreparing || isLoading,
             confirmed = !isPreparing && isLoading,
             progress = swipeProgress,

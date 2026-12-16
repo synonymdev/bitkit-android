@@ -899,6 +899,14 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
+            // The Savings fee estimated before the first sync is a placeholder, since the wallet had no coins yet
+            lightningRepo.lightningState.map { it.hasSyncedSavings }.distinctUntilChanged().filter { it }.collect {
+                if (_currentSheet.value is Sheet.Send && !_sendUiState.value.isPreparedFeeReview) {
+                    refreshOnchainSendIfNeeded()
+                }
+            }
+        }
+        viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
                 updateCanSwitchWallet()
                 if (isPaykitEnabled.value) {
@@ -6796,11 +6804,7 @@ class AppViewModel @Inject constructor(
         return maximumAvailableOnchainSats(walletRepo.balanceState.value.maxSendOnchainSats, null)
     }
 
-    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
-    private fun hasSyncedSavings(): Boolean {
-        val state = lightningRepo.lightningState.value
-        return state.nodeLifecycleState.isRunning() && state.lastSuccessfulSyncAt != null
-    }
+    private fun hasSyncedSavings(): Boolean = lightningRepo.lightningState.value.hasSyncedSavings
 
     private fun maximumAvailableOnchainSats(selectedMax: ULong, hardwareWalletId: String?): ULong =
         if (hardwareWalletId == null) maxOf(selectedMax, maximumHardwareFundingBalanceSats()) else selectedMax
@@ -6961,14 +6965,26 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
         } ?: invoice.amountSatoshis
 
-        // Checked before QuickPay, which pays without review. An open QuickPay payment of this invoice already holds
-        // its share of the balance, so it may reopen without it.
+        // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
+        // channels, so it skips the wait.
+        val hasOpenQuickPay = invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
+        requireCurrentPaymentPreparation(walletGeneration)
+        if (hasOpenQuickPay) {
+            val quickPayHandled = handleQuickPayIfApplicable(
+                amountSats = amount,
+                invoice = invoice,
+                fromMainScanner = fromMainScanner,
+                suppressQuickPay = suppressQuickPay,
+                walletGeneration = walletGeneration,
+            )
+            if (quickPayHandled) return
+        }
+
+        // Checked before QuickPay, which pays without review
         waitForUsableChannels(walletGeneration, amount.coerceAtLeast(1u))
         val canSend = lightningRepo.canSend(amount)
-        val canReopenQuickPay = !canSend &&
-            invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
         requireCurrentPaymentPreparation(walletGeneration)
-        if (canSend || canReopenQuickPay) {
+        if (canSend && !hasOpenQuickPay) {
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = amount,
                 invoice = invoice,
@@ -7285,6 +7301,7 @@ class AppViewModel @Inject constructor(
                 id = quickPayRequestIds.incrementAndGet(),
                 data = quickPayData,
                 lockGeneration = scanLockGeneration ?: lockGeneration,
+                replaysOpenPayment = open,
             )
         }
 
@@ -11542,6 +11559,15 @@ data class RetainedSendCheck(
 )
 
 /** Shows the fee of the signed bytes that will go out, and stops it being edited. */
+/**
+ * Whether this Savings send waits for the node's first on-chain sync: before it the wallet has no coins, so the fee
+ * estimate falls back to a placeholder. A hardware wallet pays from its own coins, a prepared fee review was estimated
+ * already, and a USDT payment leaves Savings out.
+ */
+internal fun SendUiState.awaitsSavingsSync(hasSyncedSavings: Boolean): Boolean =
+    payMethod == SendMethod.ONCHAIN && hardwareWalletId == null && !isPreparedFeeReview && !paykitUsesUsdt &&
+        !hasSyncedSavings
+
 internal fun SendUiState.withLockedRetainedFee(feeRate: ULong, miningFeeSats: ULong): SendUiState = copy(
     isRetainedHardwarePayment = true,
     isAmountInputValid = true,
@@ -11832,6 +11858,11 @@ data class QuickPayRequest(
     val data: QuickPayData,
     /** The wallet's lock count when the scan behind this request started. */
     val lockGeneration: Long,
+    /**
+     * A rescan of a payment QuickPay already tracks: it shows that payment's status without waiting for the node, and
+     * never sends a new payment should the tracked one end first.
+     */
+    val replaysOpenPayment: Boolean = false,
 )
 // endregion
 
