@@ -207,6 +207,7 @@ class LightningRepo @Inject constructor(
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
+    private val successfulSyncs = AtomicLong(0)
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
@@ -1212,6 +1213,7 @@ class LightningRepo @Inject constructor(
                         lastSuccessfulSyncAt = System.currentTimeMillis(),
                     )
                 }
+                successfulSyncs.incrementAndGet()
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
@@ -1240,7 +1242,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val requestedAt = nowMillis()
+        val syncsBefore = successfulSyncs.get()
         while (true) {
             val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
             if (run == SyncRun.Synced) return Result.success(Unit)
@@ -1248,7 +1250,7 @@ class LightningRepo @Inject constructor(
             // proceeds only once a sync that ended after its request succeeded, else syncs itself.
             syncMutex.withLock { }
             val state = _lightningState.value
-            if (state.lastSyncError == null && (state.lastSuccessfulSyncAt ?: 0L) > requestedAt) {
+            if (state.lastSyncError == null && successfulSyncs.get() > syncsBefore) {
                 // A sync requested while this send held the lock still runs
                 if (syncPending.getAndSet(false)) syncAsync()
                 return Result.success(Unit)
