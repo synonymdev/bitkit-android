@@ -1488,15 +1488,21 @@ class PubkyRepo @Inject constructor(
         } finally {
             synchronized(profileDeletions) { profileDeletions -= signIn }
         }
-    }.recoverCatching {
-        // The deletion's own sign-out ends the sign-in even when it fails: its error is kept for the caller.
-        if (it is SignOutFailure) throw it
-        // Ended, or failed while a teardown cleared the session: that is the teardown's.
-        if (!isStillOn(signIn) || teardowns.get() > 0) throw PubkyContactError.SignInChanged
-        // A profile that stays publishes its public endpoints again.
-        if (!isProfileDeleted.get() && signIn != null) markDeletion(DeletionMark.Kept(signIn))
-        throw it
-    }
+    }.fold(
+        onSuccess = { Result.success(it) },
+        onFailure = { error ->
+            // The deletion's own sign-out ends the sign-in even when it fails: its error is kept for the caller.
+            if (error is SignOutFailure) return@fold Result.failure(error)
+            // Ended, or failed while a teardown cleared the session: that is the teardown's.
+            if (!isStillOn(signIn) || teardowns.get() > 0) return@fold Result.failure(PubkyContactError.SignInChanged)
+            // A profile that stays publishes its public endpoints again; a cancellation here still cancels.
+            if (!isProfileDeleted.get() && signIn != null) {
+                runSuspendCatching { markDeletion(DeletionMark.Kept(signIn)) }
+                    .onFailure { Logger.warn("Failed to resume public endpoints of a kept profile", it, context = TAG) }
+            }
+            Result.failure(error)
+        },
+    )
 
     private class SignOutFailure(val error: Throwable) : AppError(error.message, error)
 

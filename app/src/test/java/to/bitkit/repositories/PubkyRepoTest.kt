@@ -1258,6 +1258,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a profile deletion cancelled while it publishes the endpoints again ends cancelled`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever { pubkyService.deletePubkyProfile(any(), eq(VALID_SELF_KEY)) }.thenAnswer {
+            throw AppError("delete failed")
+        }
+        var resumes = 0
+        whenever(paykitWalletService.resumePublicEndpoints()).thenAnswer {
+            if (resumes++ == 0) throw CancellationException("cancelled")
+        }
+
+        assertFailsWith<CancellationException> { sut.deleteProfile() }
+
+        verify(paykitWalletService, times(2)).resumePublicEndpoints()
+    }
+
+    @Test
     fun `a live profile loaded after this wallet deleted one shares its endpoints again`() = test {
         authenticateForTesting()
         val pk = checkNotNull(sut.publicKey.value)
