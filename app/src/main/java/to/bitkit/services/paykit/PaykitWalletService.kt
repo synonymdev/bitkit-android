@@ -25,6 +25,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -91,6 +92,8 @@ class PaykitWalletService @Inject constructor(
     private val keepContactPaymentsOn: Lazy<KeepContactPaymentsOnUseCase>,
     private val backupStore: PaykitWalletBackupStore,
     private val restore: Lazy<PaykitWalletRestore>,
+    private val push: Lazy<PaykitPush>,
+    private val receipts: Lazy<PaykitReceipts>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -550,6 +553,10 @@ class PaykitWalletService @Inject constructor(
                 watching.complete(Unit)
             }
             launch {
+                runSuspendCatching { push.get().follow(wallet) }
+                    .onFailure { Logger.warn("Failed to follow Paykit push registration", it, context = TAG) }
+            }
+            launch {
                 runSuspendCatching { reminders.get().followNotifications { requests.get().recurringRequests() } }
                     .onFailure { Logger.warn("Failed to follow the notification setting", it, context = TAG) }
             }
@@ -845,6 +852,8 @@ class PaykitWalletService @Inject constructor(
 
     /** The identity's subscription reminders and the allowance state kept in memory go with it. */
     private suspend fun forgetIdentityState() {
+        push.get().forget()
+        requests.get().resetCreditQuestions()
         reminders.get().removeAll()
         allowances.get().reset()
         requests.get().reset()
@@ -874,6 +883,7 @@ class PaykitWalletService @Inject constructor(
         requests.get().onReset()
         paymentChecks.get().reload()
         usdtContacts.get().reload()
+        receipts.get().reload()
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
@@ -904,11 +914,23 @@ class PaykitWalletService @Inject constructor(
         _isBackupNamingKeyRefused.update { false }
     }
 
+    // Push stops with the endpoints at every teardown, each the identity leaving this device: both run at once under
+    // one deadline, so together they fit the wipe's bound.
     private suspend fun withdrawLocked() {
         val wallet = nativeWallet ?: return publicEndpoints.get().forgetOffer()
-        runSuspendCatching { withTimeoutOrNull(WITHDRAW_TIMEOUT) { publicEndpoints.get().withdraw(wallet) } }
-            .onSuccess { if (it == null) Logger.warn("Gave up withdrawing public endpoints", context = TAG) }
-            .onFailure { Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG) }
+        withTimeoutOrNull(WITHDRAW_TIMEOUT) {
+            coroutineScope {
+                launch {
+                    runSuspendCatching { publicEndpoints.get().withdraw(wallet) }.onFailure {
+                        Logger.warn("Failed to withdraw public endpoints: '${describe(it)}'", context = TAG)
+                    }
+                }
+                launch {
+                    runSuspendCatching { push.get().unregister(wallet) }
+                        .onFailure { Logger.warn("Failed to unregister Paykit push: '${describe(it)}'", context = TAG) }
+                }
+            }
+        } ?: Logger.warn("Gave up withdrawing public endpoints and push", context = TAG)
     }
 
     private suspend fun shutdownLocked() {
@@ -969,6 +991,7 @@ class PaykitWalletService @Inject constructor(
         usdt = usdtRail.get().takeIf { Env.isUsdtEnabled },
         journal = requests.get().journal,
         isUsdtEnabled = requests.get().isUsdtEnabled,
+        onVerified = receipts.get()::noteVerified,
     )
 
     private fun host(method: PaymentMethod) = WalletHost(
@@ -1141,6 +1164,7 @@ class PaykitWalletService @Inject constructor(
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         if (report.events.isNotEmpty()) markBackupChanged()
+        push.get().afterReceive(report.events)
         val pending = wallet.unacknowledgedEvents()
         raiseConflicts(pending)
         lastHandledId(pending)?.let { wallet.acknowledgeEvents(it) }

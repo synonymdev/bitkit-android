@@ -573,6 +573,10 @@
     <string name="other__camera_scan_qr">Escanear QR</string>
     <string name="other__update_nav_title">Atualização disponível</string>
     <string name="other__update_title">Atualizar\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Creditar</string>
+    <string name="paykit__credit_maybe_credited_text">Outro dos seus dispositivos pode já ter creditado este pagamento. Creditá-lo também aqui pode contá-lo duas vezes.</string>
+    <string name="paykit__credit_title">Creditar este pagamento?</string>
+    <string name="paykit__credit_unmarked_text">A Bitkit não consegue marcar este pagamento como creditado, por isso pode ser contado duas vezes mais tarde.</string>
     <string name="paykit__held_list_confirm">Usar</string>
     <string name="paykit__held_list_text">A lista de pagamentos de um contacto pode já ter sido esgotada ou retirada, porque falta a esta carteira histórico de pagamentos anterior. Usar mesmo assim?</string>
     <string name="paykit__held_list_title">Usar lista de pagamentos?</string>
@@ -1135,6 +1139,9 @@
     </plurals>
     <string name="wallet__payment_requests_section">PEDIDOS DE PAGAMENTO</string>
     <string name="wallet__payment_restored_invoice">A Bitkit não consegue confirmar que esta fatura não foi paga antes de restaurar a sua carteira. Peça uma nova fatura.</string>
+    <string name="wallet__receipt_failed">Falha ao enviar o recibo</string>
+    <string name="wallet__receipt_sending">A enviar recibo</string>
+    <string name="wallet__receipt_sent">Recibo enviado</string>
     <string name="wallet__receive_scan_or_tap">Leia ou aproxime para pagar</string>
     <string name="wallet__send">Enviar</string>
     <string name="wallet__receive">Receber</string>

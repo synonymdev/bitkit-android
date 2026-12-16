@@ -605,6 +605,10 @@
     <string name="other__update_nav_title">Aktualizace k dispozici</string>
     <string name="other__update_text">Aktualizujte prosím Bitkit na nejnovější verzi pro nové funkce a opravy chyb!</string>
     <string name="other__update_title">Aktualizovat\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Připsat</string>
+    <string name="paykit__credit_maybe_credited_text">Jiné z tvých zařízení už možná tuto platbu připsalo. Připsání i zde by ji mohlo započítat dvakrát.</string>
+    <string name="paykit__credit_title">Připsat tuto platbu?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit nemůže tuto platbu označit jako připsanou, takže by mohla být později započítána dvakrát.</string>
     <string name="paykit__held_list_confirm">Použít</string>
     <string name="paykit__held_list_text">Platební seznam kontaktu už mohl být vyčerpán nebo stažen, protože této peněžence chybí dřívější historie plateb. Přesto použít?</string>
     <string name="paykit__held_list_title">Použít platební seznam?</string>
@@ -1372,6 +1376,9 @@
     <string name="wallet__payment_requests_section">ŽÁDOSTI O PLATBU</string>
     <string name="wallet__payment_restored_invoice">Bitkit nemůže potvrdit, že tato faktura nebyla zaplacena před obnovením vaší peněženky. Požádejte prosím o novou fakturu.</string>
     <string name="wallet__peer_disconnected">Peer odpojen.</string>
+    <string name="wallet__receipt_failed">Odeslání potvrzení selhalo</string>
+    <string name="wallet__receipt_sending">Odesílání potvrzení</string>
+    <string name="wallet__receipt_sent">Potvrzení odesláno</string>
     <string name="wallet__receive">Přijmout</string>
     <string name="wallet__receive_bitcoin">Přijmout bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">bitcoinová faktura</string>

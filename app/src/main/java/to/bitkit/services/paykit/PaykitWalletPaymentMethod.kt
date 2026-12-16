@@ -153,6 +153,7 @@ class PaykitWalletPaymentMethod(
     private val lightningWait: Duration = LIGHTNING_WAIT,
     private val lightningPoll: Duration = LIGHTNING_POLL,
     private val isUsdtEnabled: suspend () -> Boolean = { true },
+    private val onVerified: (attemptId: String, activityId: String) -> Unit = { _, _ -> },
 ) : PaymentMethod {
     companion object {
         private const val TAG = "PaykitPaymentMethod"
@@ -582,6 +583,7 @@ class PaykitWalletPaymentMethod(
                     return null
                 }
                 runSuspendCatching { rails.receivedLightning(hash, msats) }.getOrNull()
+                    ?.also { onVerified(proof.attemptId, hash) }
             }
 
             PaykitMethodAttempt.Rail.ONCHAIN if parsed.type == PaykitBitcoin.Proof.ONCHAIN_TYPE -> {
@@ -589,6 +591,7 @@ class PaykitWalletPaymentMethod(
                 val address = proof.payload
                 val sats = PaykitBitcoin.satsRoundedUp(proof.amount) ?: return null
                 runSuspendCatching { rails.receivedOnchain(parsed.data, address, sats) }.getOrNull()
+                    ?.also { onVerified(proof.attemptId, parsed.data) }
             }
 
             else -> null
@@ -599,12 +602,15 @@ class PaykitWalletPaymentMethod(
     private suspend fun verifyUsdt(proof: MethodProof): ULong? {
         val usdt = usdt ?: return null
         val parsed = PaykitUsdtProfile.Proof.parse(proof.proofJson) ?: return null
+        val logIndex = parsed.logIndex ?: return null
         val units = PaykitUsdtProfile.units(proof.amount) ?: return null
         val own = runSuspendCatching { usdt.ownAddress().lowercase() }.getOrNull() ?: return null
         val payload = proof.payload
         if (payload != null && PaykitUsdtProfile.address(payload) != own) return null
         val verified = runSuspendCatching { usdt.verify(own, proof.attemptId, parsed) }.getOrNull() ?: return null
         if (verified.recipient.lowercase() != own || verified.units < units) return null
+        // Keyed as bitkit-core names the incoming transfer, so its activity and its received sheet both find it.
+        onVerified(proof.attemptId, "${parsed.transactionHash}:$logIndex")
         return (verified.timestampSeconds * MS_PER_SECOND).toULong()
     }
 

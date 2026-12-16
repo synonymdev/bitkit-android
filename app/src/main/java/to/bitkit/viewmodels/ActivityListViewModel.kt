@@ -47,6 +47,8 @@ import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
+import to.bitkit.services.paykit.PaykitReceiptStatus
+import to.bitkit.services.paykit.PaykitReceipts
 import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.ui.screens.wallets.activity.components.ActivityTab
 import to.bitkit.utils.Logger
@@ -61,6 +63,7 @@ class ActivityListViewModel @Inject constructor(
     settingsStore: SettingsStore,
     paykitPaymentChecks: PaykitPaymentChecks,
     paykitUsdtContacts: PaykitUsdtContacts,
+    paykitReceipts: PaykitReceipts,
 ) : ViewModel() {
     private val _filteredActivities = MutableStateFlow<ImmutableList<Activity>?>(null)
     val filteredActivities = _filteredActivities.asStateFlow()
@@ -117,6 +120,12 @@ class ActivityListViewModel @Inject constructor(
     val usdtContacts: StateFlow<ImmutableMap<String, String>> =
         combine(paykitUsdtContacts.contacts, arePaykitPaymentsOn) { contacts, isOn ->
             if (isOn) contacts.toImmutableMap() else persistentMapOf()
+        }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
+
+    /** The receipt line of each received payment Paykit credited, by activity ID, while Paykit payments are on. */
+    val paykitReceipts: StateFlow<ImmutableMap<String, PaykitReceiptStatus>> =
+        combine(paykitReceipts.statuses, arePaykitPaymentsOn) { statuses, isOn ->
+            if (isOn) statuses.toImmutableMap() else persistentMapOf()
         }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
 
     val availableTags: StateFlow<ImmutableList<String>> =

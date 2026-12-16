@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.synonym.bitkitcore.Activity
 import com.synonym.bitkitcore.PaymentState
 import com.synonym.bitkitcore.PaymentType
+import kotlinx.collections.immutable.persistentMapOf
 import to.bitkit.R
 import to.bitkit.ext.isSent
 import to.bitkit.ext.isTransfer
@@ -43,9 +44,11 @@ import to.bitkit.models.PrimaryDisplay
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.formatToModernDisplay
 import to.bitkit.repositories.CurrencyState
+import to.bitkit.services.paykit.PaykitReceiptStatus
 import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.activityListViewModel
 import to.bitkit.ui.blocktankViewModel
+import to.bitkit.ui.components.ActivitySubtitleWithReceipt
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyMSB
 import to.bitkit.ui.components.CaptionB
@@ -75,6 +78,14 @@ fun ActivityRow(
         mutableStateOf(null)
     }
     val feeRates = blocktankInfo?.onchain?.feeRates
+    val receiptStatuses by activityListViewModel?.paykitReceipts?.collectAsStateWithLifecycle() ?: remember {
+        mutableStateOf(persistentMapOf<String, PaykitReceiptStatus>())
+    }
+    val paymentId = when (item) {
+        is Activity.Lightning -> item.v1.id
+        is Activity.Onchain -> item.v1.txId
+    }.lowercase()
+    val receiptStatus = receiptStatuses[paymentId].takeIf { item.txType() == PaymentType.RECEIVED }
 
     val status: PaymentState? = when (item) {
         is Activity.Lightning -> item.v1.status
@@ -163,7 +174,7 @@ fun ActivityRow(
                     }
                 }
             }
-            CaptionB(text = subtitleText, color = Colors.White64, maxLines = 1)
+            ActivitySubtitleWithReceipt(subtitle = subtitleText, receiptStatus = receiptStatus)
         }
         HorizontalSpacer(16.dp)
         AmountView(

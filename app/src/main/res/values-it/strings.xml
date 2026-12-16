@@ -602,6 +602,10 @@
     <string name="other__update_nav_title">Aggiornamento Disponibile</string>
     <string name="other__update_text">Aggiorna Bitkit all\'ultima versione per le nuove funzioni e la correzione dei bug!</string>
     <string name="other__update_title">Aggiorna\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Accredita</string>
+    <string name="paykit__credit_maybe_credited_text">Un altro dei tuoi dispositivi potrebbe aver già accreditato questo pagamento. Accreditarlo anche qui potrebbe contarlo due volte.</string>
+    <string name="paykit__credit_title">Accreditare questo pagamento?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit non può segnare questo pagamento come accreditato, quindi potrebbe essere contato due volte in seguito.</string>
     <string name="paykit__held_list_confirm">Usala</string>
     <string name="paykit__held_list_text">La lista di pagamento di un contatto potrebbe essere già esaurita o ritirata, perché a questo wallet manca la cronologia dei pagamenti precedente. Usarla comunque?</string>
     <string name="paykit__held_list_title">Usare la lista di pagamento?</string>
@@ -1367,6 +1371,9 @@
     <string name="wallet__payment_requests_section">RICHIESTE DI PAGAMENTO</string>
     <string name="wallet__payment_restored_invoice">Bitkit non può confermare che questa fattura non sia stata pagata prima del ripristino del tuo wallet. Richiedi una nuova fattura.</string>
     <string name="wallet__peer_disconnected">Peer disconnesso.</string>
+    <string name="wallet__receipt_failed">Invio della ricevuta non riuscito</string>
+    <string name="wallet__receipt_sending">Invio della ricevuta</string>
+    <string name="wallet__receipt_sent">Ricevuta inviata</string>
     <string name="wallet__receive">Ricevi</string>
     <string name="wallet__receive_bitcoin">Ricevi Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Bitcoin invoice</string>

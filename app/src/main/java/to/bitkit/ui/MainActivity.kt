@@ -288,6 +288,7 @@ class MainActivity : FragmentActivity() {
                 if (isAuthenticated && transactionSheetDetails != NewTransactionSheetDetails.EMPTY) {
                     NewTransactionSheet(
                         appViewModel = appViewModel,
+                        activityListViewModel = activityListViewModel,
                         bottomSheetOverlayState = bottomSheetOverlayState,
                         hideBalance = hideBalance,
                     )

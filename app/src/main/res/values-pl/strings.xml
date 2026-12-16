@@ -585,6 +585,10 @@
     <string name="other__node_stopping">Zatrzymywanie</string>
     <string name="other__update_nav_title">Aktualizacja dostępna</string>
     <string name="other__update_title">Uaktualnij\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Zaksięguj</string>
+    <string name="paykit__credit_maybe_credited_text">Inne z Twoich urządzeń mogło już zaksięgować tę płatność. Zaksięgowanie jej także tutaj może policzyć ją dwa razy.</string>
+    <string name="paykit__credit_title">Zaksięgować tę płatność?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit nie może oznaczyć tej płatności jako zaksięgowanej, więc później może zostać policzona dwa razy.</string>
     <string name="paykit__held_list_confirm">Użyj</string>
     <string name="paykit__held_list_text">Lista płatności kontaktu mogła już zostać wykorzystana lub wycofana, bo w tym portfelu brakuje wcześniejszej historii płatności. Użyć mimo to?</string>
     <string name="paykit__held_list_title">Użyć listy płatności?</string>
@@ -1265,6 +1269,9 @@
     </plurals>
     <string name="wallet__payment_requests_section">ŻĄDANIA PŁATNOŚCI</string>
     <string name="wallet__payment_restored_invoice">Bitkit nie może potwierdzić, że ta faktura nie została opłacona przed przywróceniem portfela. Poproś o nową fakturę.</string>
+    <string name="wallet__receipt_failed">Nie udało się wysłać potwierdzenia</string>
+    <string name="wallet__receipt_sending">Wysyłanie potwierdzenia</string>
+    <string name="wallet__receipt_sent">Potwierdzenie wysłane</string>
     <string name="wallet__receive_scan_or_tap">Zeskanuj lub zbliż, aby zapłacić</string>
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>

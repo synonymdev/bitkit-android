@@ -8,6 +8,7 @@ import dagger.Lazy
 import dagger.hilt.android.AndroidEntryPoint
 import to.bitkit.env.Env
 import to.bitkit.repositories.WakeRepo
+import to.bitkit.services.paykit.PaykitPush
 import to.bitkit.ui.pushNotification
 import to.bitkit.utils.Logger
 import java.util.Date
@@ -23,11 +24,20 @@ class FcmService : FirebaseMessagingService() {
     @Inject
     lateinit var wakeRepo: Lazy<WakeRepo>
 
+    @Inject
+    lateinit var paykitPush: Lazy<PaykitPush>
+
     /**
      * Act on received messages. [Debug](https://goo.gl/39bRNJ)
      */
     override fun onMessageReceived(message: RemoteMessage) {
         Logger.debug("New FCM at: ${Date(message.sentTime)}", context = TAG)
+
+        // A Pubky Dispatch wake carries no notification and nothing for the wake gateway.
+        if (PaykitWakeWorker.isWake(message.data)) {
+            if (Env.paykitPushRelayOrigin != null) PaykitWakeWorker.enqueue(applicationContext)
+            return
+        }
 
         message.notification?.run {
             Logger.debug("FCM title: $title", context = TAG)
@@ -48,6 +58,7 @@ class FcmService : FirebaseMessagingService() {
     @Suppress("OVERRIDE_DEPRECATION")
     override fun onNewToken(token: String) {
         Logger.debug("Received new FCM token", context = TAG)
+        if (Env.paykitPushRelayOrigin != null) paykitPush.get().onNewToken(token)
         if (Env.wakeGatewayUrl == null) return
         wakeRepo.get().onNewPushToken(token)
     }

@@ -18,10 +18,12 @@ import org.mockito.kotlin.doAnswer
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doThrow
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
 import org.mockito.kotlin.spy
 import org.mockito.kotlin.whenever
 import to.bitkit.env.Env
 import to.bitkit.ext.toHex
+import to.bitkit.models.PaykitUsdt
 import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -51,6 +53,7 @@ class PaykitWalletPaymentMethodTest {
     private lateinit var file: File
     private lateinit var journal: PaykitMethodJournal
     private lateinit var sut: PaykitWalletPaymentMethod
+    private val verified = mutableListOf<Pair<String, String>>()
 
     private val onchain get() = PaykitBitcoin.onchainIdentifiers(Env.network).first()
 
@@ -73,6 +76,7 @@ class PaykitWalletPaymentMethodTest {
             lightningWait = 50.milliseconds,
             lightningPoll = 10.milliseconds,
             isUsdtEnabled = { isUsdtEnabled() },
+            onVerified = { attemptId, activityId -> verified.add(attemptId to activityId) },
         )
 
     private fun payment(
@@ -466,7 +470,9 @@ class PaykitWalletPaymentMethodTest {
 
         assertEquals(9uL, sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
         rails.hash = HASH
-        assertNull(sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "a", proof.json)))
+        assertNull(sut.verify(MethodProof(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE, amount, "b", proof.json)))
+        // Only the verified payment is noted, for its proof's attempt, by its payment hash.
+        assertEquals(listOf("a" to hash), verified)
     }
 
     @Test
@@ -548,7 +554,23 @@ class PaykitWalletPaymentMethodTest {
         val proof = PaykitBitcoin.Proof.onchain(TXID).json
 
         assertEquals(3uL, sut.verify(MethodProof(onchain, ADDRESS, PaykitBitcoin.amount(1_000uL), "a", proof)))
-        assertNull(sut.verify(MethodProof(onchain, "other", PaykitBitcoin.amount(1_000uL), "a", proof)))
+        assertNull(sut.verify(MethodProof(onchain, "other", PaykitBitcoin.amount(1_000uL), "b", proof)))
+        assertEquals(listOf("a" to TXID), verified)
+    }
+
+    @Test
+    fun `verify notes a USDT payment by the transfer ID core gives it`() = runTest {
+        val own = "0x" + "a".repeat(40)
+        val proof = PaykitUsdtProfile.Proof(PaykitUsdt.CHAIN_ID, "0x" + "B".repeat(64), "12", "sig")
+        val usdt = mock<PaykitUsdtRail>()
+        whenever(usdt.ownAddress()).thenReturn(own)
+        whenever(usdt.verify(own, "a", proof.copy(transactionHash = proof.transactionHash.lowercase())))
+            .thenReturn(PaykitUsdtVerified(own, 1_000_000uL, 5L))
+        val sut = PaykitWalletPaymentMethod(rails, usdt, journal, onVerified = { a, b -> verified.add(a to b) })
+
+        val amount = PaykitUsdtProfile.amount(1_000_000uL)
+        assertEquals(5_000uL, sut.verify(MethodProof(PaykitUsdtProfile.IDENTIFIER, own, amount, "a", proof.json)))
+        assertEquals(listOf("a" to "0x${"b".repeat(64)}:12"), verified)
     }
 
     @Test

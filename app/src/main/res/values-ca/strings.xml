@@ -603,6 +603,10 @@
     <string name="other__update_nav_title">Actualització disponible</string>
     <string name="other__update_text">Si us plau, actualitzeu Bitkit a la darrera versió per a noves funcionalitats i correccions d\'errors!</string>
     <string name="other__update_title">Actualitza\n&lt;accent&gt;Bitkit&lt;/accent&gt;</string>
+    <string name="paykit__credit_confirm">Abona</string>
+    <string name="paykit__credit_maybe_credited_text">És possible que un altre dels teus dispositius ja hagi abonat aquest pagament. Abonar-lo també aquí podria comptar-lo dues vegades.</string>
+    <string name="paykit__credit_title">Vols abonar aquest pagament?</string>
+    <string name="paykit__credit_unmarked_text">Bitkit no pot marcar aquest pagament com a abonat, de manera que més endavant es podria comptar dues vegades.</string>
     <string name="paykit__held_list_confirm">Fes-la servir</string>
     <string name="paykit__held_list_text">És possible que la llista de pagaments d\'un contacte ja s\'hagi esgotat o retirat, perquè a aquest moneder li falta historial de pagaments anterior. La vols fer servir igualment?</string>
     <string name="paykit__held_list_title">Fer servir la llista de pagaments?</string>
@@ -1367,6 +1371,9 @@
     <string name="wallet__payment_requests_section">SOL·LICITUDS DE PAGAMENT</string>
     <string name="wallet__payment_restored_invoice">Bitkit no pot confirmar que aquesta factura no es va pagar abans que restauressis la cartera. Sol·licita una factura nova.</string>
     <string name="wallet__peer_disconnected">Parell desconnectat.</string>
+    <string name="wallet__receipt_failed">No s\'ha pogut enviar el rebut</string>
+    <string name="wallet__receipt_sending">S\'està enviant el rebut</string>
+    <string name="wallet__receipt_sent">Rebut enviat</string>
     <string name="wallet__receive">Rebre</string>
     <string name="wallet__receive_bitcoin">Rebre Bitcoin</string>
     <string name="wallet__receive_bitcoin_invoice">Factura de Bitcoin</string>

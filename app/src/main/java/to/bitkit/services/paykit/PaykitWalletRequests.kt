@@ -24,6 +24,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
@@ -73,6 +74,8 @@ class PaykitWalletRequests internal constructor(
     /** The user's USDT setting, which the payment method checks as a fresh USDT attempt starts. */
     val isUsdtEnabled: suspend () -> Boolean = { true },
     private val scheduleReminders: suspend (suspend () -> List<PaykitIncomingRequest>) -> Unit = {},
+    private val receipts: () -> PaykitReceipts? = { null },
+    private val creditQuestions: PaykitCreditQuestions = PaykitCreditQuestions(),
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -112,6 +115,8 @@ class PaykitWalletRequests internal constructor(
         usdtRail: Lazy<PaykitUsdtLiveRail>,
         usdtPreferences: Lazy<UsdtPreferencesRepo>,
         reminders: Lazy<PaykitSubscriptionReminders>,
+        receipts: Lazy<PaykitReceipts>,
+        creditQuestions: PaykitCreditQuestions,
         @IoDispatcher ioDispatcher: CoroutineDispatcher,
     ) : this(
         wallet = { walletService.get().nativeWallet },
@@ -141,6 +146,8 @@ class PaykitWalletRequests internal constructor(
         ioDispatcher = ioDispatcher,
         isUsdtEnabled = { usdtPreferences.get().enabled.first() },
         scheduleReminders = { reminders.get().reschedule(it) },
+        receipts = { receipts.get() },
+        creditQuestions = creditQuestions,
     )
 
     private val ordersLock = Any()
@@ -548,6 +555,9 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { followOrders(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit sent requests: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
+        runSuspendCatching { receipts()?.refresh(wallet) }.onFailure {
+            Logger.warn("Failed to refresh Paykit receipts: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
         if (hasEvents) notifyChanged()
     }
 
@@ -615,19 +625,14 @@ class PaykitWalletRequests internal constructor(
             request.periods.filter { it.paid && !it.credited }
         }
         val credits = oneTime.map { it.record } + periods.map { it.record }
-        credits.forEach { record ->
-            runSuspendCatching {
-                val receive: suspend () -> Unit = {
-                    hasReceived = true
-                    receiveForRetry(wallet, followsOrders = false)
+        credits.forEach {
+            credit(it, wallet) { hasReceived = true }
+                .onSuccess { isChanged = true }
+                .onFailure { e ->
+                    if (creditRisk(e) != null) return@onFailure
+                    val reason = PaykitWalletService.describe(e)
+                    Logger.warn("Failed to credit a Paykit payment: '$reason'", context = TAG)
                 }
-                PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record, null) }
-            }.onSuccess { isChanged = true }.onFailure {
-                Logger.warn(
-                    "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
-                    context = TAG
-                )
-            }
         }
         // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
         val current = if (isChanged || hasReceived) wallet.payeeActivity() else records
@@ -644,6 +649,78 @@ class PaykitWalletRequests internal constructor(
         }
         if (isFollowed || isChanged) notifyChanged()
     }
+
+    /** The identity's credit questions and answers go with it. */
+    fun resetCreditQuestions() = creditQuestions.reset()
+
+    /** A received payment Paykit credits only once the user accepts the risk of counting it twice. */
+    val creditQuestion: StateFlow<PaykitCreditQuestion?> get() = creditQuestions.question
+
+    /** The user said yes to the credit asked about: the next question shows, and this one is credited. */
+    suspend fun acceptCredit() {
+        val record = creditQuestions.accept() ?: return
+        creditAccepted(record)
+    }
+
+    /** The user put the credit asked about off for this launch: the next question shows. */
+    fun dismissCredit() = creditQuestions.dismiss()
+
+    /** Credits the payment [record] (hex) holds once the user accepted the risk its refusal named. */
+    suspend fun creditAccepted(record: String) = withContext(ioDispatcher) {
+        val wallet = wallet() ?: throw PaykitWalletClosedError()
+        // A failure reaches the user; a refusal asked again is the next question, not a failure.
+        credit(record.fromHex(), wallet).onFailure {
+            if (creditRisk(it) == null) throw it
+            return@withContext
+        }
+        // The credited request leaves the active list now, not at the next receive.
+        runSuspendCatching { followOrders(wallet) }.onFailure {
+            Logger.warn("Failed to refresh Paykit sent requests: '${PaykitWalletService.describe(it)}'", context = TAG)
+        }
+        notifyChanged()
+    }
+
+    // Credits a received payment, and Paykit signs and sends its receipt, whose line on the received payment follows
+    // it. A refusal only the user's yes can lift is asked, never answered here.
+    private suspend fun credit(
+        record: ByteArray,
+        wallet: NativeWallet,
+        onReceive: () -> Unit = {},
+    ): Result<Unit> {
+        val askedIn = creditQuestions.generation
+        return creditOnce(record, wallet, onReceive).onFailure { e ->
+            creditRisk(e)?.let { creditQuestions.ask(record, it, askedIn) }
+        }
+    }
+
+    // [onReceive] runs before a retry's receive, so the caller knows the records it read are stale.
+    private suspend fun creditOnce(
+        record: ByteArray,
+        wallet: NativeWallet,
+        onReceive: () -> Unit,
+    ): Result<Unit> = runSuspendCatching {
+        val receive: suspend () -> Unit = {
+            onReceive()
+            receiveForRetry(wallet, followsOrders = false)
+        }
+        PaykitRecordReadOwed.retrying(receive = receive) {
+            val confirm = suspend { wallet.confirmPayment(record, creditQuestions.details(record)) }
+            val receipts = receipts()
+            if (receipts != null) receipts.credit(confirm) { attemptOf(record, wallet) } else confirm()
+        }
+        Unit
+    }
+
+    private fun creditRisk(error: Throwable): PaykitCreditQuestion.Risk? =
+        (error as? WalletException.NeedsUser)?.let { PaykitCreditQuestion.Risk.from(it.failure.code()) }
+
+    // The attempt a credited record's proof reported: a one-time request's own, or its period's receipt.
+    private suspend fun attemptOf(record: ByteArray, wallet: NativeWallet): String? = runSuspendCatching {
+        wallet.payeeActivity().firstNotNullOfOrNull { request ->
+            if (request.record.contentEquals(record)) return@firstNotNullOfOrNull request.attemptId
+            request.periods.firstOrNull { it.record.contentEquals(record) }?.receipt?.attemptId
+        }
+    }.getOrNull()
 
     /**
      * The record an order whose send went unanswered made: the only one to that payer for that amount that no other

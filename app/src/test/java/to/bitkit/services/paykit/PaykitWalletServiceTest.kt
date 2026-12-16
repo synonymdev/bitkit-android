@@ -117,10 +117,11 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val paymentChecks = mock<PaykitPaymentChecks>()
     private val usdtContacts = mock<PaykitUsdtContacts>()
     private val allowances = mock<PaykitWalletAllowances> { on { changes } doReturn allowanceChanges }
-    private val reminders = mock<PaykitSubscriptionReminders>()
+    private var reminders = mock<PaykitSubscriptionReminders>()
     private val backupStore = mock<PaykitWalletBackupStore>()
     private val pubkyService = mock<PubkyService>()
     private val restore = mock<PaykitWalletRestore>()
+    private val push = mock<PaykitPush>()
     private val sut = createSut(Dispatchers.IO)
 
     @get:Rule
@@ -180,6 +181,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         verify(allowances, never()).reset()
         verify(requests, never()).reset()
         verifyBlocking(backupStore, never()) { clear() }
+        verifyBlocking(push, never()) { forget() }
         // Only the restore questions go: the reopened wallet reads them again.
         verify(restore).reset()
     }
@@ -1303,8 +1305,24 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         sut.close()
 
+        // Push unregisters beside the withdrawal, under the same deadline, never after it.
+        verify(push).unregister(wallet)
         verify(wallet).shutdown()
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a sign-out withdraws and unregisters push, then forgets the kept token`() = test {
+        val wallet = runningWallet()
+
+        sut.forgetIdentity()
+
+        // The withdrawal and the unregistering run at once, in no set order; the forget comes after both.
+        verify(publicEndpoints).withdraw(wallet)
+        inOrder(push) {
+            verify(push).unregister(wallet)
+            verify(push).forget()
+        }
     }
 
     private fun allowList(peers: List<AllowedPeer> = emptyList(), deny: List<ByteArray> = emptyList()) =
@@ -1437,6 +1455,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         keepContactPaymentsOn = Lazy { mock<KeepContactPaymentsOnUseCase>() },
         backupStore = backupStore,
         restore = Lazy { restore },
+        push = Lazy { push },
+        receipts = Lazy { mock<PaykitReceipts>() },
         ioDispatcher = ioDispatcher,
     )
 }
