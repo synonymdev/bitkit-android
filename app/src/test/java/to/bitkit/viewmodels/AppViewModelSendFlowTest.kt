@@ -25565,6 +25565,57 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal succeeding while the next payment is being scanned keeps the send open`() = test {
+        val withdraw = LnurlWithdrawData(
+            uri = "lnurl",
+            callback = "https://lnurl.test/withdraw",
+            k1 = "k1-next-scan",
+            defaultDescription = "withdraw",
+            minWithdrawable = 1_000_000u,
+            maxWithdrawable = 1_000_000u,
+            tag = "withdraw",
+        )
+        val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any())).doSuspendableAnswer { result.await() }
+        val nextPayment = "lnbcrt1nextpayment"
+        // The scan resets the send state, and with it the session, only after this refresh
+        val refreshed = CompletableDeferred<Unit>()
+        whenever(blocktankRepo.refreshInfo()).doSuspendableAnswer {
+            refreshed.await()
+            Result.success(Unit)
+        }
+        val clipData = mock<ClipData>()
+        val item = mock<ClipData.Item>()
+        whenever(item.text).thenReturn(nextPayment)
+        whenever(clipData.getItemAt(0)).thenReturn(item)
+        whenever(clipboardManager.primaryClip).thenReturn(clipData)
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        sut.onSheetVisible(sut.currentSheet.value)
+        runCurrent()
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+        sut.onWithdrawConfirmVisit("confirm")
+
+        sut.onConfirmWithdraw()
+        runCurrent()
+        // Back to Recipient, then paste the next payment while the withdrawal is still waiting
+        sut.onWithdrawConfirmVisit(null)
+        sut.setSendEvent(SendEvent.Paste)
+        runCurrent()
+        assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value, "after paste")
+        verify(blocktankRepo).refreshInfo()
+        result.complete(Result.success(LnurlWithdrawResponse(status = "OK")))
+        runCurrent()
+
+        assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value)
+        refreshed.complete(Unit)
+        sut.hideSheet()
+        runCurrent()
+    }
+
+    @Test
     fun `a withdraw invoice failing after the payer left confirm shows an error toast`() = test {
         val withdraw = LnurlWithdrawData(
             uri = "lnurl",

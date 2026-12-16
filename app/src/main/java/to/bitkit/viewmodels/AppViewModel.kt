@@ -9117,7 +9117,8 @@ class AppViewModel @Inject constructor(
                 )
                 endLoading()
                 // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
-                if (!ownsSend()) return@onSuccess
+                // A scan of the next payment in this Send holds its session until it resets, and closing would drop it
+                if (!ownsSend() || sendVisitScanJob?.isActive == true) return@onSuccess
                 hideSheet()
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
