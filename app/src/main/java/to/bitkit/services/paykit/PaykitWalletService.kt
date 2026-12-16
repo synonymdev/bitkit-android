@@ -45,7 +45,6 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
-import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -254,12 +253,11 @@ class PaykitWalletService @Inject constructor(
     /** Enrollment found another signer for this identity and waits for the user's yes to take signing over. */
     val signerTakeoverNeeded: StateFlow<Boolean> = _signerTakeoverNeeded.asStateFlow()
 
-    // The generation the user's yes was given in: it holds only for the start it triggers, and a stop voids it.
-    @Volatile
-    private var signerTakeoverYes: Long? = null
+    private val takeoverLock = Any()
 
-    // A second yes, as from a double tap, must not void the first while its start still runs.
-    private val takeoversUnderway = AtomicInteger(0)
+    // Per generation the user's yes was given in, the yeses whose start still runs: one holds only for the start it
+    // triggers, a second yes, as from a double tap, doesn't void the first, and a stop voids them all.
+    private val takeoverYeses = mutableMapOf<Long, Int>()
 
     // Moved on by every answer, so a start that began before the user answered never asks again.
     @VisibleForTesting
@@ -356,14 +354,16 @@ class PaykitWalletService @Inject constructor(
         // Counted once and at once: a start that begins after the answer must still be able to ask.
         recordSignerTakeoverAnswer()
         if (!takeOver) return
+        // Read now, so a stop before the launch runs voids this yes.
+        val yes = generation.get()
         // On the service's scope: leaving the screen that asked must not stop the takeover.
-        scope.launch { takeOverSigner { start() } }
+        scope.launch { takeOverSigner(yes) { start() } }
     }
 
     @VisibleForTesting
     internal suspend fun answerSignerTakeover(takeOver: Boolean, start: suspend () -> Unit) {
         recordSignerTakeoverAnswer()
-        if (takeOver) takeOverSigner(start)
+        if (takeOver) takeOverSigner(generation.get(), start)
     }
 
     private fun recordSignerTakeoverAnswer() {
@@ -371,13 +371,15 @@ class PaykitWalletService @Inject constructor(
         takeoverAnswers.incrementAndGet()
     }
 
-    private suspend fun takeOverSigner(start: suspend () -> Unit) {
-        takeoversUnderway.incrementAndGet()
-        signerTakeoverYes = generation.get()
+    private suspend fun takeOverSigner(yes: Long, start: suspend () -> Unit) {
+        synchronized(takeoverLock) { takeoverYeses[yes] = (takeoverYeses[yes] ?: 0) + 1 }
         try {
             start()
         } finally {
-            if (takeoversUnderway.decrementAndGet() == 0) signerTakeoverYes = null
+            synchronized(takeoverLock) {
+                val left = (takeoverYeses[yes] ?: 0) - 1
+                if (left > 0) takeoverYeses[yes] = left else takeoverYeses.remove(yes)
+            }
         }
     }
 
@@ -449,7 +451,7 @@ class PaykitWalletService @Inject constructor(
     /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
     suspend fun forgetIdentity() = stop {
         shutdownLocked()
-        signerTakeoverYes = null
+        synchronized(takeoverLock) { takeoverYeses.clear() }
         _signerTakeoverNeeded.update { false }
         keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
     }
@@ -457,7 +459,7 @@ class PaykitWalletService @Inject constructor(
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */
     suspend fun wipe() = stop {
         shutdownLocked()
-        signerTakeoverYes = null
+        synchronized(takeoverLock) { takeoverYeses.clear() }
         _signerTakeoverNeeded.update { false }
         store.delete()
     }
@@ -546,7 +548,7 @@ class PaykitWalletService @Inject constructor(
     // began before an answer doesn't ask again, so a dismissed question stays dismissed.
     @VisibleForTesting
     internal fun confirmSignerTakeover(answersAtStart: Long = takeoverAnswers.get()): Boolean {
-        val confirmed = signerTakeoverYes == generation.get()
+        val confirmed = synchronized(takeoverLock) { generation.get() in takeoverYeses }
         if (!confirmed && takeoverAnswers.get() == answersAtStart) _signerTakeoverNeeded.update { true }
         return confirmed
     }

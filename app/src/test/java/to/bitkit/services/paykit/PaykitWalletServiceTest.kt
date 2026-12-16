@@ -439,6 +439,26 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a yes whose start still runs after a sign-out holds for no later start`() = test {
+        val started = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val takeover = launch {
+            sut.answerSignerTakeover(true) {
+                started.complete(Unit)
+                finish.await()
+            }
+        }
+        started.await()
+
+        sut.forgetIdentity()
+
+        assertFalse(sut.confirmSignerTakeover())
+        finish.complete(Unit)
+        takeover.join()
+        assertFalse(sut.confirmSignerTakeover())
+    }
+
+    @Test
     fun `a start that began before the answer does not ask again`() = test {
         val answersAtStart = sut.takeoverAnswers.get()
 

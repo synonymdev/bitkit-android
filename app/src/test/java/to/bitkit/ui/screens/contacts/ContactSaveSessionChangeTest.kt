@@ -106,6 +106,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
             Unit
         }
         whenever(paykitWalletService.isOpen).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
         whenever { paykitWalletService.contacts() }.thenAnswer { walletContacts[walletIdentity].orEmpty() }
         repo = PubkyRepo(
             ioDispatcher = testDispatcher,
@@ -172,6 +173,7 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         val screen = EditContactViewModel(
             context = context,
             pubkyRepo = repo,
+            paykitWalletService = paykitWalletService,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
         )
         advanceUntilIdle()

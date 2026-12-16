@@ -7,6 +7,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
@@ -23,6 +24,7 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -35,6 +37,8 @@ import kotlin.test.assertTrue
 class EditContactViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
+    private val paykitWalletService: PaykitWalletService = mock()
+    private val signerTakeoverNeeded = MutableStateFlow(false)
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
 
     @Test
@@ -47,6 +51,40 @@ class EditContactViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         verify(pubkyRepo).loadContacts()
+    }
+
+    @Test
+    fun `a contact not yet loaded starts the wallet and waits for it before it is called missing`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val walletOpen = CompletableDeferred<Boolean>()
+        whenever(pubkyRepo.awaitContactsAvailable()).doSuspendableAnswer { walletOpen.await() }
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
+            contacts.value = listOf(createContact())
+        }
+
+        val sut = createSut()
+        runCurrent()
+
+        verify(paykitWalletService).launchStart()
+        assertTrue(sut.uiState.value.isLoading)
+        verify(pubkyRepo, never()).loadContacts()
+        walletOpen.complete(true)
+        advanceUntilIdle()
+        assertFalse(sut.uiState.value.isMissing)
+        assertEquals("Alice", sut.uiState.value.name)
+    }
+
+    @Test
+    fun `a contact not yet loaded starts no wallet while the takeover question is open`() = test {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        signerTakeoverNeeded.value = true
+
+        val sut = createSut()
+        advanceUntilIdle()
+
+        verify(paykitWalletService, never()).launchStart()
+        assertTrue(sut.uiState.value.isMissing)
     }
 
     @Test
@@ -241,9 +279,11 @@ class EditContactViewModelTest : BaseUnitTest() {
     private fun createSut(publicKey: String = TEST_PUBLIC_KEY): EditContactViewModel {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
+        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         return EditContactViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            paykitWalletService = paykitWalletService,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to publicKey)),
         )
     }

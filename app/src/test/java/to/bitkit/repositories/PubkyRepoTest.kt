@@ -3295,6 +3295,22 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an edit of a contact removed meanwhile fails and writes back no override`() = test {
+        val store = stubGatedPubkyStore()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+        assertTrue(sut.removeContact(VALID_CONTACT_KEY_A).isSuccess)
+
+        val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+
+        assertEquals(PubkyContactError.NotSaved, result.exceptionOrNull())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
     fun `contacts become available only once the wallet opens`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val wait = async { sut.awaitContactsAvailable() }
@@ -4367,6 +4383,8 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `a contact edit started before the session of its identity is refreshed still saves`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubContacts(VALID_CONTACT_KEY_A)
+        sut.loadContacts()
         whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("local_secret")
         whenever(pubkyService.signIn("local_secret")).thenReturn(Unit)
         whenever(pubkyService.publicKeyFromSecret("local_secret")).thenReturn(VALID_SELF_KEY.removePrefix("pubky"))
