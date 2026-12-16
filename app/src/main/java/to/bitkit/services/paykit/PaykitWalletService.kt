@@ -45,6 +45,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -257,6 +258,9 @@ class PaykitWalletService @Inject constructor(
     @Volatile
     private var signerTakeoverYes: Long? = null
 
+    // A second yes, as from a double tap, must not void the first while its start still runs.
+    private val takeoversUnderway = AtomicInteger(0)
+
     // Moved on by every answer, so a start that began before the user answered never asks again.
     @VisibleForTesting
     internal val takeoverAnswers = AtomicLong(0L)
@@ -368,11 +372,12 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun takeOverSigner(start: suspend () -> Unit) {
+        takeoversUnderway.incrementAndGet()
         signerTakeoverYes = generation.get()
         try {
             start()
         } finally {
-            signerTakeoverYes = null
+            if (takeoversUnderway.decrementAndGet() == 0) signerTakeoverYes = null
         }
     }
 

@@ -129,6 +129,36 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a deletion waits for a tag write under way, and a later tag change writes nothing`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        val contacts = MutableStateFlow(listOf(createContact(tags = listOf("Friend"))))
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val tagWrite = CompletableDeferred<Result<Unit>>()
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .doSuspendableAnswer { tagWrite.await() }
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).doSuspendableAnswer {
+            contacts.value = emptyList()
+            Result.success(Unit)
+        }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        sut.addTag("Bitcoin")
+        advanceUntilIdle()
+        sut.deleteContact()
+        advanceUntilIdle()
+        verify(pubkyRepo, never()).removeContact(TEST_PUBLIC_KEY)
+
+        tagWrite.complete(Result.success(Unit))
+        advanceUntilIdle()
+        verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
+        sut.removeTag("Friend")
+        advanceUntilIdle()
+
+        verify(pubkyRepo, times(1)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+    }
+
+    @Test
     fun `adding a tag persists the updated contact and closes the sheet`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))

@@ -54,6 +54,28 @@ class ShopContactImporterTest {
     }
 
     @Test
+    fun `another encoding of the buyer or of a handled seller is skipped`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        // The final character's unused bits differ, so each decodes to the same key.
+        val buyerAlias = buyer.dropLast(1) + "b"
+        val sellerAlias = seller.dropLast(1) + "b"
+        val first = "$root$seller.json"
+        val aliases = listOf("$root$buyerAlias.json", "$root$sellerAlias.json")
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).thenReturn(listOf(first))
+        whenever(service.listPublicDirectoryPage(root, first, 10u)).thenReturn(aliases)
+        whenever(service.listPublicDirectoryPage(root, aliases.last(), 10u)).thenReturn(emptyList())
+        stubSeller(service, seller)
+        imports.answer = { it }
+        val importer = ShopContactImporter(service, imports::invoke)
+
+        repeat(2) { importer.importPage(signIn) { true } }
+
+        aliases.forEach { verify(service, never()).fetchFile(it, ShopContactImporter.MARKER_MAX_BYTES) }
+        assertEquals(listOf(listOf("pubky$seller")), imports.calls)
+    }
+
+    @Test
     fun `malformed markers self and mismatched storefronts are skipped and failed reads can retry`() = runTest {
         val service = mock<PubkyService>()
         val imports = FakeImports()

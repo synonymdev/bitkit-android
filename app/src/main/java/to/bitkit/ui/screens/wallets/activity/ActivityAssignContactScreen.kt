@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
@@ -44,6 +45,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.BodyM
 import to.bitkit.ui.components.BodyS
 import to.bitkit.ui.components.BodySSB
@@ -66,6 +68,7 @@ class ActivityAssignContactViewModel @Inject constructor(
     @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val activityRepo: ActivityRepo,
     private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
 ) : ViewModel() {
     private companion object {
         const val TAG = "ActivityAssignContactViewModel"
@@ -83,20 +86,26 @@ class ActivityAssignContactViewModel @Inject constructor(
                 _uiState.update {
                     it.copy(
                         contacts = contacts.sortedBy { contact -> contact.name.lowercase() }.toImmutableList(),
-                        isLoading = pubkyRepo.isLoadingContacts.value,
+                        isLoading = pubkyRepo.isLoadingContacts.value ||
+                            paykitWalletService.startsInProgress.value > 0,
                     )
                 }
             }
         }
         viewModelScope.launch {
-            pubkyRepo.isLoadingContacts.collect { isLoading ->
+            // A wallet still opening has no contacts to read yet, as on the contacts list.
+            combine(pubkyRepo.isLoadingContacts, paykitWalletService.startsInProgress) { isLoading, starts ->
+                isLoading || starts > 0
+            }.collect { isLoading ->
                 _uiState.update { it.copy(isLoading = isLoading) }
             }
         }
         refresh()
     }
 
+    /** Opens the wallet again if a start was declined, cancelled or failed, then reloads, as the contacts list does. */
     fun refresh() {
+        if (!paykitWalletService.signerTakeoverNeeded.value) paykitWalletService.launchStart()
         viewModelScope.launch { pubkyRepo.loadContacts() }
     }
 

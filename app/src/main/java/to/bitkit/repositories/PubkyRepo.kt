@@ -799,8 +799,12 @@ class PubkyRepo @Inject constructor(
 
             val publicKey = rawPublicKey.ensurePubkyPrefix()
             clearProfileIfIdentityChanged(publicKey)
-            // Ring owns the adopted identity's contacts.
+            // Ring owns the adopted identity's contacts, so neither the list nor the saved overrides carry over, into
+            // backups either.
             clearContactState()
+            runSuspendCatching {
+                pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
+            }.onFailure { Logger.warn("Failed to clear adopted contact overrides", it, context = TAG) }
             startSignIn(publicKey)
             notifyBackupStateChanged()
             Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
