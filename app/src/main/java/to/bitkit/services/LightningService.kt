@@ -315,6 +315,10 @@ class LightningService internal constructor(
     // behind their Electrum round trips. ldk-node's stop does not wait for them, so stopping the node takes this lock too.
     private val offLdkQueueLock = Mutex()
 
+    // The node a stop is waiting on offLdkQueueLock to stop, so calls queued on the lock skip it instead of delaying the stop.
+    @Volatile
+    private var stoppingNode: Node? = null
+
     // The Electrum server the node being built syncs from; published to Env once that node starts.
     @Volatile
     @VisibleForTesting
@@ -682,14 +686,19 @@ class LightningService internal constructor(
         Logger.debug("Stopping node…", context = TAG)
         // A node the app stops is not one that stopped itself.
         isStartTried = false
-        offLdkQueueLock.withLock {
-            ServiceQueue.LDK.background(ldkQueue) {
-                runSuspendCatching { node.stop() }
-                    .onFailure {
-                        if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
-                    }
-                this@LightningService.node = null
+        stoppingNode = node
+        try {
+            offLdkQueueLock.withLock {
+                ServiceQueue.LDK.background(ldkQueue) {
+                    runSuspendCatching { node.stop() }
+                        .onFailure {
+                            if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
+                        }
+                    this@LightningService.node = null
+                }
             }
+        } finally {
+            stoppingNode = null
         }
         // A stop can leave tasks detached, e.g. a VSS write that keeps retrying. ldk-node keeps their runtime
         // alive until they end, but the release returns before that, so a rebuilt node could run while the old
@@ -861,7 +870,7 @@ class LightningService internal constructor(
 
     /** Runs [call] on [node] one at a time with the others off the LDK queue, or returns null once a stop released it. */
     private suspend fun <T> offLdkQueue(node: Node, call: () -> T): T? = offLdkQueueLock.withLock {
-        if (this.node !== node) return@withLock null
+        if (this.node !== node || stoppingNode === node) return@withLock null
         withContext(ioDispatcher) {
             runSuspendCatching { call() }.getOrElse { throw AppError(it) }
         }

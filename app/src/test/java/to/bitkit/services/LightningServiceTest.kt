@@ -892,7 +892,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sync that waited behind a stop skips the stopped node`() = runBlocking {
+    fun `a sync still waiting when a stop begins skips the node`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-skip-ldk")
         val io = newSingleThreadDispatcher("test-skip-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
@@ -907,9 +907,9 @@ class LightningServiceTest : BaseUnitTest() {
         try {
             val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
             assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            val stop = launch(Dispatchers.Default) { sut.stop() }
-            delay(RELEASE_GATE_PROBE_MS)
             val sync = async(Dispatchers.Default) { runCatching { sut.sync() } }
+            delay(RELEASE_GATE_PROBE_MS)
+            val stop = launch(Dispatchers.Default) { sut.stop() }
             delay(RELEASE_GATE_PROBE_MS)
 
             releaseLookup.countDown()
