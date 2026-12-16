@@ -1215,8 +1215,12 @@ class LightningRepo @Inject constructor(
                 if (syncPending.get()) delay(MS_SYNC_LOOP_DEBOUNCE)
             } while (syncPending.getAndSet(false))
             SyncRun.Synced
-        }.also {
-            _lightningState.update { state -> state.copy(isSyncingWallet = false) }
+        }.also { result ->
+            // A failure is recorded before the lock is released, so a send waiting on the lock sees it
+            val error = result.exceptionOrNull()?.takeUnless { it is CancellationException }
+            _lightningState.update { state ->
+                state.copy(isSyncingWallet = false, lastSyncError = error ?: state.lastSyncError)
+            }
             syncMutex.unlock()
         }.onFailure {
             if (it is CancellationException) {
@@ -1224,7 +1228,6 @@ class LightningRepo @Inject constructor(
                 if (syncPending.getAndSet(false)) syncAsync()
                 throw it
             }
-            _lightningState.update { state -> state.copy(lastSyncError = it) }
             startSyncRetryLoopIfNeeded()
         }
     }
@@ -1237,7 +1240,7 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val requestedAt = System.currentTimeMillis()
+        val requestedAt = nowMillis()
         while (true) {
             val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
             if (run == SyncRun.Synced) return Result.success(Unit)

@@ -855,6 +855,39 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `listing payments after a wallet sync waits for the sync in progress`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-list-ldk")
+        val io = newSingleThreadDispatcher("test-list-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listPayments()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val listing = async(Dispatchers.Default) { sut.listPaymentsAfterWalletSync() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).listPayments()
+
+            releaseSync.countDown()
+            val payments = withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                listing.await()
+            }
+            assertEquals(emptyList(), payments)
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
     fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-balance-ldk")
         val io = newSingleThreadDispatcher("test-balance-io")
