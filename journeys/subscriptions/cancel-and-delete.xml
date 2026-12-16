@@ -1,0 +1,20 @@
+<journey name="Cancel And Delete Subscription">
+  <description>
+    Terminal actions on both sides. The payer cancels an active subscription, and the creator cancels a
+    proposal that is still pending. Both use the Cancel Subscription sheet's swipe. On Paykit v0.2
+    there is no Delete: a cancelled subscription keeps its row, dimmed, with its paid periods.
+  </description>
+  <actions>
+    <action>Launch Bitkit on both instances with an active subscription the payer accepted, per review-and-subscribe.xml</action>
+    <action>Have the creator send a second proposal, "Journey Sub Two", and leave it unaccepted</action>
+    <action>On the payer instance, open the drawer menu, tap Subscriptions, and tap the active "Journey Sub" row</action>
+    <action>Tap Cancel (testTag "SubscriptionCancel")</action>
+    <action>Verify the sheet (testTag "CancelSubscriptionSheet") is titled "Cancel Subscription", shows the subscription, and its swipe (testTag "SubscriptionCancelSwipe") reads "Swipe To Cancel"</action>
+    <action>Swipe the control to the end</action>
+    <action>Verify the sheet closes, the detail no longer offers Cancel or Pay, and its paid periods stay listed under PAYMENTS</action>
+    <action>Navigate back and verify "Journey Sub" is no longer in the ACTIVE section and is listed dimmed</action>
+    <action>Switch to the creator instance and open Subscriptions; verify "Journey Sub" shows as ended</action>
+    <action>Tap the pending "Journey Sub Two" row in the CREATED section, tap Cancel, and swipe "Swipe To Cancel" to the end</action>
+    <action>Verify the detail no longer offers Cancel, and on the payer instance "Journey Sub Two" is no longer under PROPOSALS</action>
+  </actions>
+</journey>

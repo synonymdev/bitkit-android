@@ -1,0 +1,24 @@
+<journey name="End Stops Auto Pay">
+  <description>
+    Either side can end an allowance from its detail sheet. The first half ends it on the payer; the
+    second half sets a fresh allowance and ends it on the payee. Ending asks for no PIN, and the payer
+    can also withdraw an allowance the payee has not answered yet. On Paykit v0.2 no request is paid
+    automatically before or after, so requests from the payee keep opening as ordinary Payment
+    Requests.
+  </description>
+  <actions>
+    <action>Launch Bitkit on both instances with an Active allowance between them, per set-and-accept.xml</action>
+    <action>On the payer instance, open Subscriptions, tap the Allowances tab and tap the payee's row (testTag "SubscriptionRow-&lt;allowanceKey&gt;")</action>
+    <action>Verify the detail sheet (testTag "AllowanceDetail") ends with a swipe control (testTag "AllowanceEnd") reading "Swipe To End Allowance"</action>
+    <action>Swipe the control to the end</action>
+    <action>Verify the row reads "Ended" and is dimmed</action>
+    <action>Tap the row and verify the detail status (testTag "AllowanceDetailStatus") reads "Ended" with no swipe control</action>
+    <action>On the payee instance, verify the payer's row reads "Ended"</action>
+    <action>On the payee instance, send the payer a Payment Request for 2,000 sats with the note "AfterEnd"</action>
+    <action>On the payer instance, verify the request opens as an ordinary Payment Request sheet (testTag "PaymentRequestSheet") and nothing was paid, then close it</action>
+    <action>Set a fresh $5 a payment, $50 a month allowance between the same two instances, per set-and-accept.xml, and accept it on the payee</action>
+    <action>On the payee instance, tap the Active row, swipe "Swipe To End Allowance" to the end, and verify the row reads "Ended"</action>
+    <action>On the payer instance, verify its row for that allowance reads "Ended"</action>
+    <action>On the payer instance, set one more allowance and, before the payee answers, open its row and verify the swipe control reads "Swipe To Withdraw"; swipe it and verify the row reads "Ended"</action>
+  </actions>
+</journey>
