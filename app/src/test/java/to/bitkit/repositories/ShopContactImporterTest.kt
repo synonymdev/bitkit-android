@@ -202,6 +202,20 @@ class ShopContactImporterTest {
         }.thenReturn("{\"schemaVersion\":1,\"recordType\":\"shop\",\"ownerPubky\":\"$key\"}".toByteArray())
     }
 
+    @Test
+    fun `a page with no seller imports nothing`() = runTest {
+        val service = mock<PubkyService>()
+        val imports = FakeImports()
+        val uri = "$root$buyer.json"
+        whenever(service.listPublicDirectoryPage(root, null, 10u)).thenReturn(listOf(uri))
+        whenever(service.listPublicDirectoryPage(root, uri, 10u)).thenReturn(emptyList())
+        val importer = ShopContactImporter(service, imports::invoke)
+
+        importer.importPage(signIn) { true }
+
+        assertTrue(imports.calls.isEmpty())
+    }
+
     private class FakeImports {
         val calls = mutableListOf<List<String>>()
         var answer: suspend (List<String>) -> List<String> = { emptyList() }

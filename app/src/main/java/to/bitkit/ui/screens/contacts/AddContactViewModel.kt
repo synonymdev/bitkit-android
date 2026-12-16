@@ -98,6 +98,8 @@ class AddContactViewModel @Inject constructor(
     fun saveContact() {
         if (_uiState.value.isLoading) return
         val profile = _uiState.value.fetchedProfile ?: return
+        // A key opened while signed out fails to save with an error; only a sign-out mid-save ends quietly.
+        val wasSignedIn = pubkyRepo.currentSignIn() != null
         _uiState.update { it.copy(isLoading = true) }
         viewModelScope.launch {
             pubkyRepo.addContact(profile.publicKey, profile)
@@ -106,7 +108,7 @@ class AddContactViewModel @Inject constructor(
                 }
                 .onFailure {
                     _uiState.update { state -> state.copy(isLoading = false) }
-                    if (it == PubkyContactError.SignInChanged) {
+                    if (it == PubkyContactError.SignInChanged && wasSignedIn) {
                         Logger.info("Stopped saving a contact after a sign-out", context = TAG)
                         return@onFailure
                     }

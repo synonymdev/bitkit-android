@@ -1268,6 +1268,21 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `adoptRingIdentity drops the previous identity's contacts`() = test {
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        stubContacts(VALID_CONTACT_KEY_B)
+        sut.loadContacts()
+        assertEquals(1, sut.contacts.value.size)
+        whenever { paykitWalletService.contacts() }.thenAnswer { throw PaykitWalletClosedError() }
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+
+        sut.adoptRingIdentity(ringPubky)
+
+        assertTrue(sut.contacts.value.isEmpty())
+    }
+
+    @Test
     fun `signOut should finish clearing state after caller cancellation`() = test {
         val revocationStarted = CompletableDeferred<Unit>()
         val finishRevocation = CompletableDeferred<Unit>()
@@ -2585,6 +2600,28 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `prepareImport discards its results after a sign-out back into the same identity`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val followsStarted = CompletableDeferred<Unit>()
+        val finishFollows = CompletableDeferred<Unit>()
+        whenever(pubkyService.getContacts(VALID_SELF_KEY)).doSuspendableAnswer {
+            followsStarted.complete(Unit)
+            finishFollows.await()
+            listOf(VALID_CONTACT_KEY_A)
+        }
+        stubProfileRead(VALID_CONTACT_KEY_A, "Bob")
+        val preparation = async { sut.prepareImport() }
+        followsStarted.await()
+
+        sut.wipeLocalState()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        finishFollows.complete(Unit)
+
+        assertTrue(preparation.await().isFailure)
+        assertTrue(sut.pendingImportContacts.value.isEmpty())
+    }
+
+    @Test
     fun `import and contact reads resolve once without retrying a missing profile or an error`() = test {
         listOf<Pair<String, suspend (String) -> Unit>>(
             "fetchDisplayProfile" to { case ->
@@ -3293,6 +3330,18 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.signOut().isSuccess)
 
         assertFalse(refresh.await())
+    }
+
+    @Test
+    fun `a profile deletion stops when the contacts can't be deleted`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(paykitWalletService.deleteAllContacts()).thenAnswer { throw TestAppError("offline") }
+
+        val result = sut.deleteProfile()
+
+        assertTrue(result.isFailure)
+        assertEquals(VALID_SELF_KEY, sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
     }
 
     @Test

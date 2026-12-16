@@ -65,6 +65,19 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `search keeps the spaces typed and matches without them`() = test {
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        contacts.value = listOf(PubkyProfile.placeholder("pubkyalice").copy(name = "Alice Smith"))
+
+        sut.onSearchTextChange("alice ")
+        advanceUntilIdle()
+
+        assertEquals("alice ", sut.uiState.value.searchText)
+        assertEquals(listOf("pubkyalice"), sut.uiState.value.contacts.map { it.publicKey })
+    }
+
+    @Test
     fun `signer takeover asks while the wallet waits and passes the answer on`() = test {
         val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
         backgroundScope.launch { sut.uiState.collect {} }

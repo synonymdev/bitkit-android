@@ -21,6 +21,7 @@ import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.shared.toast.ToastEventBus
 import kotlin.test.assertEquals
@@ -165,6 +166,7 @@ class AddContactViewModelTest : BaseUnitTest() {
     @Test
     fun `a save a sign-out stops ends quietly`() = test {
         val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyowner", generation = 0))
         whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
         whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
             .thenReturn(Result.failure(PubkyContactError.SignInChanged))
@@ -181,6 +183,25 @@ class AddContactViewModelTest : BaseUnitTest() {
             assertTrue(toasts.isEmpty())
             expectNoEvents()
         }
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a save while signed out shows an error`() = test {
+        val profile = PubkyProfile.placeholder(TEST_PUBLIC_KEY)
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
+        whenever(pubkyRepo.fetchContactProfile(TEST_PUBLIC_KEY)).thenReturn(Result.success(profile))
+        whenever { pubkyRepo.addContact(TEST_PUBLIC_KEY, profile) }
+            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.saveContact()
+        advanceUntilIdle()
+
+        assertEquals("Failed to save contact", toasts.single().title)
         collectJob.cancel()
     }
 
