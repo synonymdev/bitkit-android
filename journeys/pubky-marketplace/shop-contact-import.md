@@ -16,12 +16,16 @@ matching `seller` and positive `completedAt` fields. The seller must publish
 `recordType: "shop"` and matching `ownerPubky`. Any app with the buyer's pubky.app
 write capability can create a marker; a storefront is not proof that Shop wrote it.
 
-Bitkit processes up to ten markers per existing request poll or foreground trigger.
-An empty page restarts discovery; a short page does not end it. Large histories and
-failed reads can take several polls. This is not a fixed checkout-latency guarantee.
-Only missing, unblocked contacts are imported. Existing labels and records remain
-unchanged, and contact deletion's persisted peer block prevents automatic re-addition.
-The normal contact-change observer starts linking; importing never authorizes payment.
+On Paykit v0.2 Bitkit processes one page of up to ten markers each time the Paykit
+wallet opens. An empty page restarts discovery; a short page does not end it. Large
+histories and failed reads can take several wallet opens. This is not a fixed
+checkout-latency guarantee. Only missing, unblocked contacts are imported: an import
+keeps the peer and allows it to connect in the open wallet. Existing labels and
+records remain unchanged, and a deleted contact stays blocked in the wallet, so it is
+not added again. Importing never authorizes payment.
+
+The cases below were written for Paykit v0.1, where imports ran on each request poll
+and started linking; on v0.2 read "poll" as "wallet open" and drop the linking checks.
 
 ## Cases
 

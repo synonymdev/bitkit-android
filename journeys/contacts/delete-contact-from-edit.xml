@@ -1,8 +1,9 @@
 <journey name="delete contact from edit">
   <description>
-    Requires an authenticated disposable identity with a saved contact that has no active
-    subscription. No payment is sent. The delete can take several seconds while Bitkit withdraws
-    private payment details, so the progress step is visible on a normal network.
+    Requires an authenticated disposable identity with a saved contact and a build with
+    PaykitFeatureFlags.arePaymentsAvailable set to true. No payment is sent. The delete removes the
+    kept peer and its reply permission and blocks it in the open Paykit wallet; with the wallet closed
+    it fails with "Failed to delete contact".
   </description>
   <actions>
     <action>Open Contacts, open the contact and tap Edit</action>
