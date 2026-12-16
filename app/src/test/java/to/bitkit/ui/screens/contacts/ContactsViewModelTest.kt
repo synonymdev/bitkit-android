@@ -26,6 +26,7 @@ class ContactsViewModelTest : BaseUnitTest() {
     private val signerTakeoverNeeded = MutableStateFlow(false)
     private val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
     private val isLoadingContacts = MutableStateFlow(false)
+    private val walletStarts = MutableStateFlow(0)
     private val contactsLoadVersion = MutableStateFlow(0L)
 
     @Before
@@ -38,7 +39,24 @@ class ContactsViewModelTest : BaseUnitTest() {
         whenever(pubkyRepo.displayName).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.displayImageUri).thenReturn(MutableStateFlow(null))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
+        whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
         whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(false)
+    }
+
+    @Test
+    fun `full screen loading stays while the wallet opens after a load it closed`() = test {
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+        walletStarts.value = 1
+        isLoadingContacts.value = false
+        advanceUntilIdle()
+        assertTrue(sut.uiState.value.isLoading)
+        assertFalse(sut.uiState.value.isEmpty)
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isEmpty)
     }
 
     @Test

@@ -799,6 +799,8 @@ class PubkyRepo @Inject constructor(
 
             val publicKey = rawPublicKey.ensurePubkyPrefix()
             clearProfileIfIdentityChanged(publicKey)
+            // Ring owns the adopted identity's contacts.
+            clearContactState()
             startSignIn(publicKey)
             notifyBackupStateChanged()
             Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
@@ -1316,7 +1318,7 @@ class PubkyRepo @Inject constructor(
             whileSignedIn(signIn) { clearSessionContactProfiles() }
             if (signIn == null) {
                 // No sign-in yet, as while restoration waits: the sign-out below clears the local state.
-                whileSignedIn(null) { deleteWalletContacts() }
+                whileSignedIn(null) { deleteWalletContacts(null) }
                 return@withContext
             }
             deleteAllContacts(signIn)
@@ -1348,16 +1350,19 @@ class PubkyRepo @Inject constructor(
         return step()
     }
 
-    private suspend fun deleteWalletContacts() {
+    private suspend fun deleteWalletContacts(signIn: PubkySignIn?) {
         runSuspendCatching { paykitWalletService.deleteAllContacts() }.getOrElse {
             // Only a closed wallet, with no contacts to delete, lets the profile deletion go on.
             if (it !is PaykitWalletClosedError) throw it
+            // A teardown that closed the wallet ends this deletion, as for the other wallet writes.
+            if (signIn != null) requireCurrentAfterFailure(signIn)
+            if (teardowns.get() > 0) throw PubkyContactError.SignInChanged
             Logger.debug("Skipped deleting contacts of a closed Paykit wallet", context = TAG)
         }
     }
 
     private suspend fun deleteAllContacts(signIn: PubkySignIn) {
-        whileSignedIn(signIn) { deleteWalletContacts() }
+        whileSignedIn(signIn) { deleteWalletContacts(signIn) }
         // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
         requireCurrent(signIn)
         pubkyStore.update { data ->

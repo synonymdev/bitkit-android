@@ -2294,11 +2294,21 @@ class AppViewModel @Inject constructor(
         }
         // Locked during the wait: the link waits for the unlock instead of a toast over the lock screen.
         if (isContactLink && deferLockedScan(scan)) return false
-        if (isContactLink && PaykitFeatureFlags.arePaymentsAvailable && pubkyRepo.isRingAdoptedIdentity()) {
+        if (!isPaykitUiEnabledFromSettings() || !walletRepo.walletExists()) return false
+        // As for a scan: a Pubky Ring identity can't add a contact, but its own profile and known contacts still open.
+        val route = PubkyContactLink.publicKey(uri)?.takeIf { isContactLink }?.let {
+            resolvePastedPubkyRoute(
+                input = it,
+                ownPublicKey = pubkyRepo.publicKey.value,
+                contacts = pubkyRepo.contacts.value,
+                isPaykitEnabled = PaykitFeatureFlags.arePaymentsAvailable,
+            )
+        }
+        if (route is Routes.AddContact && pubkyRepo.isRingAdoptedIdentity()) {
             showRingContactsUnavailableToast()
             return false
         }
-        return isPaykitUiEnabledFromSettings() && walletRepo.walletExists()
+        return true
     }
 
     private suspend fun showRingContactsUnavailableToast() = ToastEventBus.send(
