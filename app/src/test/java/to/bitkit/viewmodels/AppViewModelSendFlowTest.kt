@@ -25435,7 +25435,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a withdrawal finishing after the payer left its confirm leaves the send where it is`() = test {
+    fun `a withdrawal finishing after the payer left its confirm closes on success and toasts a failure`() = test {
         for (succeeds in listOf(true, false)) {
             for (nextVisit in listOf(null, "confirm-again")) {
                 val withdraw = LnurlWithdrawData(
@@ -25456,6 +25456,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 runCurrent()
                 setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
                 sut.onWithdrawConfirmVisit("confirm")
+                clearInvocations(toastManager)
 
                 sut.sendEffect.test {
                     sut.onConfirmWithdraw()
@@ -25476,12 +25477,49 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 }
 
                 val case = "succeeds=$succeeds nextVisit=$nextVisit"
-                assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value, case)
                 assertFalse(sut.sendUiState.value.isLoading, case)
-                sut.hideSheet()
-                runCurrent()
+                val toasts = argumentCaptor<Toast>()
+                verify(toastManager, atLeast(1)).enqueue(toasts.capture())
+                if (succeeds) {
+                    // The withdrawal is done and its k1 spent, so its Send closes
+                    assertNull(sut.currentSheet.value, case)
+                    assertEquals(Toast.ToastType.SUCCESS, toasts.lastValue.type, case)
+                } else {
+                    assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value, case)
+                    assertEquals(Toast.ToastType.ERROR, toasts.lastValue.type, case)
+                    sut.hideSheet()
+                    runCurrent()
+                }
             }
         }
+    }
+
+    @Test
+    fun `the first savings sync reselects coins picked from the cached wallet`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        val cachedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = cachedUtxos,
+            ),
+        )
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertEquals(syncedUtxos, sut.sendUiState.value.selectedUtxos)
+        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any())
     }
 
     @Suppress("UNCHECKED_CAST")

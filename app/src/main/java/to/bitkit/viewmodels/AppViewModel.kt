@@ -905,9 +905,14 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // The Savings fee estimated before the first sync is a placeholder, since the wallet had no coins yet
             lightningRepo.lightningState.map { it.hasSyncedSavings }.distinctUntilChanged().filter { it }.collect {
-                if (_currentSheet.value is Sheet.Send && !_sendUiState.value.isPreparedFeeReview) {
-                    refreshOnchainSendIfNeeded()
+                if (_currentSheet.value !is Sheet.Send || _sendUiState.value.isPreparedFeeReview) return@collect
+                // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
+                if (settingsStore.data.first().coinSelectAuto) {
+                    _sendUiState.update {
+                        if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it
+                    }
                 }
+                refreshOnchainSendIfNeeded()
             }
         }
         viewModelScope.launch {
@@ -9092,13 +9097,21 @@ class AppViewModel @Inject constructor(
                     description = context.getString(R.string.other__lnurl_withdr_success_msg),
                 )
                 endLoading()
-                if (!isCurrentWithdrawal()) return@onSuccess
+                // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
+                if (!isSameSend()) return@onSuccess
                 hideSheet()
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
                 endLoading()
-                if (!isCurrentWithdrawal()) return@onFailure
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                when {
+                    isCurrentWithdrawal() -> setSendEffect(SendEffect.NavigateToWithdrawError)
+                    // Left for Amount in the same Send: the failure is told without replacing that screen
+                    isSameSend() -> toast(
+                        type = Toast.ToastType.ERROR,
+                        title = context.getString(R.string.other__lnurl_withdr_error),
+                        description = context.getString(R.string.wallet__withdraw_error),
+                    )
+                }
             }
         }
     }
