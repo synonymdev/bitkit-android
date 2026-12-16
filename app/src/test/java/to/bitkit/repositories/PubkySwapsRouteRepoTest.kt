@@ -453,6 +453,34 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a restored swap's claim wait stops when its hold failed before the hash was on record`() = test {
+        whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH)).thenReturn(SparkLightningSend.NotFound)
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u), HOLD_HASH))
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            // A restore tracks the swap with no hold payment on record, so the failure event matches nothing.
+            cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+            nodeEvents.emit(Event.PaymentFailed(paymentId = HOLD_HASH, paymentHash = HOLD_HASH, reason = null))
+            runCurrent()
+            val claim = sut.awaitClaim(SWAP_ID)
+            val cache = cacheData.value
+            val claimAgain = sut.awaitClaim(SWAP_ID)
+            sut.resetForWipe()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(1))
+            assertIs<PubkySwapHoldFailedException>(claim.exceptionOrNull())
+            assertEquals(emptyList(), cache.unfinishedPubkySwaps)
+            assertEquals(emptyMap(), cache.pubkySwapHoldHashes)
+            assertIs<PubkySwapHoldFailedException>(claimAgain.exceptionOrNull())
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `an advance keeps the hold payment the app recorded`() = test {
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.PENDING))))
         mockStatic(CORE).use { core ->
