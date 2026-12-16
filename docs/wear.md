@@ -30,10 +30,10 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   its version name is the phone's, with `-wear.<patch>` once the patch is above 0. `wear/build.gradle.kts` reads the
   phone's code and name from `app/build.gradle.kts`, so a release bump there moves the watch too. For a watch release
   that keeps the phone's version code, raise `wearVersionPatch` (0 to 99); set it back to 0 when the phone's code
-  moves. The phone and watch codes can never collide while the phone's code stays below 11 000 000, which the build
-  checks; Play's largest version code is 2 100 000 000.
+  moves. The phone and watch codes can never collide while the phone's code stays below 1 000 000 000, and the watch's
+  code stays under Play's largest, 2 100 000 000, while the phone's stays below 11 000 000, which the build checks.
 - **Release.** `release-wear.yml` builds the signed `mainnet` AAB and APKs with mainnet on, from a `v*` tag (a
-  watch-only release takes its own, such as `v2.2.0-wear.1`), in the `release` environment with the phone's release
+  watch-only release takes its own, such as `v3.2.0-wear.1`), in the `release` environment with the phone's release
   key. Upload the AAB to the Wear OS testing track in the Play Console by hand.
 - **NFC required.** The manifest requires `android.hardware.nfc` (`android:required="true"`), so Play offers the
   app only to watches with NFC. It is a store filter only: `pm install` ignores it, so `just wear-install` still

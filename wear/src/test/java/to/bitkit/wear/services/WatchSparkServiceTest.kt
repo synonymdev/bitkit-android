@@ -27,6 +27,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
+import org.junit.Assume.assumeFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -37,6 +38,7 @@ import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.wear.BuildConfig
 import to.bitkit.wear.env.Env
 import to.bitkit.wear.env.LocalSparkSettings
 import to.bitkit.wear.env.WalletNetwork
@@ -96,8 +98,10 @@ class WatchSparkServiceTest {
     }
 
     @Test
-    fun `mainnet is off on the watch unless the build turns it on`() {
+    fun `a build without mainnet offers no mainnet and carries no breez key`() {
+        assumeFalse(BuildConfig.IS_MAINNET_ENABLED)
         assertFalse(Env.IS_MAINNET_ENABLED)
+        assertEquals("", BuildConfig.BREEZ_API_KEY)
         assertNull(WatchSparkService.sparkNetwork(WalletNetwork.BITCOIN, "key"))
     }
 

@@ -51,7 +51,9 @@ val wearVersionPatch = 0
 // local or CI build opens no mainnet wallet; with it on, the watch app carries the Breez API key.
 val isWearMainnetEnabled = providers.environmentVariable("WEAR_MAINNET")
     .orElse(providers.gradleProperty("WEAR_MAINNET"))
-    .map { it.toBooleanStrict() }
+    .map {
+        it.toBooleanStrictOrNull() ?: throw GradleException("WEAR_MAINNET must be 'true' or 'false', not '$it'.")
+    }
     .orElse(false)
     .get()
 val phoneBuildScript = providers
