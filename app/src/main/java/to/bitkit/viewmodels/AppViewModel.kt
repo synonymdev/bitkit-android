@@ -6950,7 +6950,13 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        val isOwnInvoice = invoice.isOwnInvoice()
+        // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
+        // channels, so it skips the waits. This wallet is paying it, so it is not the wallet's own invoice either, and
+        // the node id that check waits for on a cold start is not needed.
+        val hasOpenQuickPay = invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
+        requireCurrentPaymentPreparation(walletGeneration)
+
+        val isOwnInvoice = !hasOpenQuickPay && invoice.isOwnInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
         if (isOwnInvoice) {
             rejectOwnInvoiceScan()
@@ -6969,10 +6975,6 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
         } ?: invoice.amountSatoshis
 
-        // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
-        // channels, so it skips the wait.
-        val hasOpenQuickPay = invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
-        requireCurrentPaymentPreparation(walletGeneration)
         if (hasOpenQuickPay) {
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = amount,

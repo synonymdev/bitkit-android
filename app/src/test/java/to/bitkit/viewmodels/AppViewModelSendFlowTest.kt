@@ -13524,6 +13524,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
         verify(lightningRepo, never()).awaitPendingNodeStart()
         verify(lightningRepo, never()).waitForUsableChannels(any())
+        // On a cold start the node id is not known yet; the own-invoice check that waits for it is skipped
+        verify(lightningRepo, never()).awaitNodeId()
     }
 
     @Test
