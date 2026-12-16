@@ -88,6 +88,7 @@ import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertIs
+import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -1943,6 +1944,27 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.isCurrent(signIn))
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
+    }
+
+    @Test
+    fun `signIn changes for a same-key sign-in, holds across a refresh and clears on sign-out`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val first = checkNotNull(sut.signIn.value)
+
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val second = checkNotNull(sut.signIn.value)
+        assertEquals(VALID_SELF_KEY, second.publicKey)
+        assertNotEquals(first, second)
+        assertEquals(second, sut.currentSignIn())
+
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn("ring_secret")
+        assertEquals(true, sut.refreshSessionIfPossible().getOrNull())
+        assertEquals(second, sut.signIn.value)
+
+        assertTrue(sut.signOut().isSuccess)
+        assertNull(sut.signIn.value)
     }
 
     @Test

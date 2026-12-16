@@ -176,6 +176,28 @@ class WalletViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a node stop cancels a paykit wallet start still under way`() = test {
+        var startsCancelled = 0
+        whenever(paykitWalletService.start()).doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } catch (e: CancellationException) {
+                startsCancelled++
+                throw e
+            }
+        }
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        runCurrent()
+
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        runCurrent()
+
+        assertEquals(1, startsCancelled)
+        verifyBlocking(paykitWalletService, times(1)) { start() }
+    }
+
+    @Test
     fun `setInitNodeLifecycleState should call lightningRepo`() = test {
         sut.setInitNodeLifecycleState()
         verify(lightningRepo).setInitNodeLifecycleState()

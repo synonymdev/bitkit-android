@@ -82,7 +82,12 @@ import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
  * the adopted session, so an adoption that fails at sign-in ends it too. Restoring or refreshing the session of the
  * identity already signed in keeps it. It holds no secret.
  */
-class PubkySignIn internal constructor(val publicKey: String, internal val generation: Long)
+class PubkySignIn internal constructor(val publicKey: String, internal val generation: Long) {
+    override fun equals(other: Any?): Boolean =
+        other is PubkySignIn && other.publicKey == publicKey && other.generation == generation
+
+    override fun hashCode(): Int = 31 * publicKey.hashCode() + generation.hashCode()
+}
 
 data object PubkyAlreadySignedInError : AppError("Already signed in")
 
