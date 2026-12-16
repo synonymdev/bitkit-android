@@ -891,6 +891,43 @@ class LightningServiceTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a sync that waited behind a stop skips the stopped node`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-skip-ldk")
+        val io = newSingleThreadDispatcher("test-skip-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            val sync = async(Dispatchers.Default) { runCatching { sut.sync() } }
+            delay(RELEASE_GATE_PROBE_MS)
+
+            releaseLookup.countDown()
+            val result = withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+                sync.await()
+            }
+            assertTrue(result.exceptionOrNull() is ServiceError.NodeNotSetup)
+            verify(node).stop()
+            verify(node, never()).syncWallets()
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
     // Regression: a cancelled caller must not abandon teardown, leaving the rust node to the GC finalizer
     @Test
     fun `stop completes teardown when the caller is cancelled`() = test {
