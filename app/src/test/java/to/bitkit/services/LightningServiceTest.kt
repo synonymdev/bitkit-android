@@ -100,6 +100,7 @@ import to.bitkit.utils.ServiceError
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -174,11 +175,12 @@ class LightningServiceTest : BaseUnitTest() {
 
     private fun createService(
         ldkDispatcher: CoroutineDispatcher = testDispatcher,
+        ioDispatcher: CoroutineDispatcher = testDispatcher,
         isAppInBackground: () -> Boolean = { this.isAppInBackground },
     ): LightningService =
         LightningService(
             bgDispatcher = testDispatcher,
-            ioDispatcher = testDispatcher,
+            ioDispatcher = ioDispatcher,
             keychain = keychain,
             vssStoreIdProvider = vssStoreIdProvider,
             settingsStore = settingsStore,
@@ -815,6 +817,70 @@ class LightningServiceTest : BaseUnitTest() {
         sut.stop()
 
         verify(node, never()).destroy()
+    }
+
+    @Test
+    fun `a wallet sync leaves the LDK queue free and a stop waits for it`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-sync-ldk")
+        val io = newSingleThreadDispatcher("test-sync-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                stop.join()
+            }
+            verify(node).stop()
+        } finally {
+            releaseSync.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `an address balance lookup leaves the LDK queue free`() = runBlocking {
+        val ldk = newSingleThreadDispatcher("test-balance-ldk")
+        val io = newSingleThreadDispatcher("test-balance-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val lookupStarted = CountDownLatch(1)
+        val releaseLookup = CountDownLatch(1)
+        // The ULong return is a long on the JVM, which only an untyped stub can give.
+        doAnswer {
+            lookupStarted.countDown()
+            releaseLookup.await()
+            0L
+        }.whenever(node).getAddressBalance(any())
+        whenever(node.listOnchainWalletAccounts()).thenReturn(emptyList())
+        try {
+            val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
+            assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
+
+            releaseLookup.countDown()
+            withTimeout(STOP_BOUND_MS) { lookup.join() }
+        } finally {
+            releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
     }
 
     // Regression: a cancelled caller must not abandon teardown, leaving the rust node to the GC finalizer

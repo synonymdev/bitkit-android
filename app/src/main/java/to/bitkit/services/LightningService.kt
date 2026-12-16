@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -309,6 +311,10 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
+    // Wallet syncs run off the LDK queue, so fee and coin-selection calls need not wait behind a sync's Electrum round
+    // trips. ldk-node's stop does not wait for a running sync, so stopping the node takes this lock too.
+    private val walletSyncLock = Mutex()
+
     // The Electrum server the node being built syncs from; published to Env once that node starts.
     @Volatile
     @VisibleForTesting
@@ -578,7 +584,7 @@ class LightningService internal constructor(
         (retryable ?: failures.firstOrNull())?.let { throw it }
 
         if (syncAfterReconcile && configs.isNotEmpty()) {
-            ServiceQueue.LDK.background(ldkQueue) {
+            onWalletSyncLane {
                 if (this@LightningService.node === node && node.status().isRunning) node.syncWallets()
             }
         }
@@ -678,12 +684,14 @@ class LightningService internal constructor(
         Logger.debug("Stopping node…", context = TAG)
         // A node the app stops is not one that stopped itself.
         isStartTried = false
-        ServiceQueue.LDK.background(ldkQueue) {
-            runSuspendCatching { node.stop() }
-                .onFailure {
-                    if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
-                }
-            this@LightningService.node = null
+        walletSyncLock.withLock {
+            ServiceQueue.LDK.background(ldkQueue) {
+                runSuspendCatching { node.stop() }
+                    .onFailure {
+                        if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
+                    }
+                this@LightningService.node = null
+            }
         }
         // A stop can leave tasks detached, e.g. a VSS write that keeps retrying. ldk-node keeps their runtime
         // alive until they end, but the release returns before that, so a rebuilt node could run while the old
@@ -846,13 +854,17 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.verbose("Syncing LDK…", context = TAG)
-        ServiceQueue.LDK.background(ldkQueue) {
-            node.syncWallets()
-        }
+        onWalletSyncLane { node.syncWallets() }
 
         _syncStatusChanged.tryEmit(Unit)
 
         Logger.debug("LDK synced", context = TAG)
+    }
+
+    private suspend fun onWalletSyncLane(sync: () -> Unit) = walletSyncLock.withLock {
+        withContext(ioDispatcher) {
+            runSuspendCatching { sync() }.getOrElse { throw AppError(it) }
+        }
     }
 
     suspend fun sign(message: String): String {
@@ -1676,9 +1688,10 @@ class LightningService internal constructor(
     }
     // endregion
 
+    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
     suspend fun getAddressBalance(address: String): ULong {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return withContext(ioDispatcher) {
             runCatching {
                 node.getAddressBalance(addressStr = address)
             }.onFailure {
