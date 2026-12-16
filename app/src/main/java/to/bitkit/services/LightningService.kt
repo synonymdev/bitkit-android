@@ -311,9 +311,9 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
-    // Wallet syncs run off the LDK queue, so fee and coin-selection calls need not wait behind a sync's Electrum round
-    // trips. ldk-node's stop does not wait for a running sync, so stopping the node takes this lock too.
-    private val walletSyncLock = Mutex()
+    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not wait
+    // behind their Electrum round trips. ldk-node's stop does not wait for them, so stopping the node takes this lock too.
+    private val offLdkQueueLock = Mutex()
 
     // The Electrum server the node being built syncs from; published to Env once that node starts.
     @Volatile
@@ -584,9 +584,7 @@ class LightningService internal constructor(
         (retryable ?: failures.firstOrNull())?.let { throw it }
 
         if (syncAfterReconcile && configs.isNotEmpty()) {
-            onWalletSyncLane {
-                if (this@LightningService.node === node && node.status().isRunning) node.syncWallets()
-            }
+            offLdkQueue(node) { if (node.status().isRunning) node.syncWallets() }
         }
         return true
     }
@@ -684,7 +682,7 @@ class LightningService internal constructor(
         Logger.debug("Stopping node…", context = TAG)
         // A node the app stops is not one that stopped itself.
         isStartTried = false
-        walletSyncLock.withLock {
+        offLdkQueueLock.withLock {
             ServiceQueue.LDK.background(ldkQueue) {
                 runSuspendCatching { node.stop() }
                     .onFailure {
@@ -854,16 +852,18 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.verbose("Syncing LDK…", context = TAG)
-        onWalletSyncLane { node.syncWallets() }
+        offLdkQueue(node) { node.syncWallets() } ?: throw ServiceError.NodeNotSetup()
 
         _syncStatusChanged.tryEmit(Unit)
 
         Logger.debug("LDK synced", context = TAG)
     }
 
-    private suspend fun onWalletSyncLane(sync: () -> Unit) = walletSyncLock.withLock {
+    /** Runs [call] on [node] one at a time with the others off the LDK queue, or returns null once a stop released it. */
+    private suspend fun <T> offLdkQueue(node: Node, call: () -> T): T? = offLdkQueueLock.withLock {
+        if (this.node !== node) return@withLock null
         withContext(ioDispatcher) {
-            runSuspendCatching { sync() }.getOrElse { throw AppError(it) }
+            runSuspendCatching { call() }.getOrElse { throw AppError(it) }
         }
     }
 
@@ -1691,13 +1691,13 @@ class LightningService internal constructor(
     /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
     suspend fun getAddressBalance(address: String): ULong {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return withContext(ioDispatcher) {
+        return offLdkQueue(node) {
             runCatching {
                 node.getAddressBalance(addressStr = address)
             }.onFailure {
                 Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
             }.getOrThrow()
-        }
+        } ?: throw ServiceError.NodeNotSetup()
     }
 
     suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance =

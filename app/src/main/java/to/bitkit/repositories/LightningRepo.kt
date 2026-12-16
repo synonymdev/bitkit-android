@@ -3060,10 +3060,10 @@ class LightningRepo @Inject constructor(
         attempt: OnchainSendAttempt,
         timeout: Duration,
     ): Boolean {
-        // The requested sync runs on the serial LDK queue after any sync already in flight, so its success proves a
+        // The requested sync runs after any sync already in flight, one at a time, so its success proves a
         // fresh view. Failing that, an on-chain sync that finishes later than the one read here also counts.
         val previousSync = lightningService.status?.latestOnchainWalletSyncTimestamp ?: 0uL
-        // The sync blocks on the LDK queue and ignores cancellation, so it runs apart and the wait keeps its limit.
+        // The sync blocks and ignores cancellation, so it runs apart and the wait keeps its limit.
         val requestedSyncSucceeded = AtomicBoolean(false)
         scope.launch { if (runSuspendCatching { lightningService.sync() }.isSuccess) requestedSyncSucceeded.set(true) }
         withTimeoutOrNull(timeout) {

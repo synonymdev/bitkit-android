@@ -855,7 +855,7 @@ class LightningServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `an address balance lookup leaves the LDK queue free`() = runBlocking {
+    fun `an address balance lookup leaves the LDK queue free and a stop waits for it`() = runBlocking {
         val ldk = newSingleThreadDispatcher("test-balance-ldk")
         val io = newSingleThreadDispatcher("test-balance-io")
         val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
@@ -874,8 +874,16 @@ class LightningServiceTest : BaseUnitTest() {
 
             withTimeout(VERIFY_TIMEOUT_MS) { sut.listOnchainWalletAccounts() }
 
+            val stop = launch(Dispatchers.Default) { sut.stop() }
+            delay(RELEASE_GATE_PROBE_MS)
+            verify(node, never()).stop()
+
             releaseLookup.countDown()
-            withTimeout(STOP_BOUND_MS) { lookup.join() }
+            withTimeout(STOP_BOUND_MS) {
+                lookup.join()
+                stop.join()
+            }
+            verify(node).stop()
         } finally {
             releaseLookup.countDown()
             ldk.close()
