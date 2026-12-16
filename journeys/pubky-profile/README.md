@@ -3,8 +3,9 @@
 These journeys cover the states a Pubky profile passes through while it loads: the Profile screen
 opened before the profile has loaded after a relaunch, the Pubky Ring choice screen while its
 rows look up their profiles and while one of them is adopted, and Contacts opened after a relaunch
-while its profiles load. They also cover a contact import that finishes after you leave it.
-Importing contacts itself is covered by [`journeys/contacts`](../contacts/README.md).
+while its profiles load. `contact-import-after-leaving.xml` cannot run on Paykit v0.2: no screen leads
+to the follows import, and a Ring identity cannot use contacts (see
+[`journeys/contacts`](../contacts/README.md)).
 `bitkit-ios` carries the same suite with the same file names and journey names, and the steps differ
 only where the platform forces it; see [Android vs iOS](#android-vs-ios).
 
@@ -32,7 +33,7 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
   keeps its avatar, and disables every row until the adoption succeeds or fails. On Android the
   other rows' lookups keep running during an adoption, so a name can still fill in on a disabled
   row; the journey does not assert on that either way.
-- **The import keeps going after you leave it.** Import All saves the follows the overview already
+- **The import keeps going after you leave it** (not reachable on Paykit v0.2). Import All saves the follows the overview already
   looked up, only to the device, as `journeys/contacts` describes. While the import runs, Import All
   shows a spinner and both buttons are disabled. The import belongs to the app rather than the
   screen, so leaving the overview does not stop it, and an import that finishes after you left does
@@ -40,7 +41,8 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
   covered by `journeys/contacts`. The overview does not wait long on any one follow: on Android a
   follow whose profile lookup runs ten seconds without an answer shows under its truncated key.
   Waiting behind other lookups does not count towards those ten seconds.
-- **Contacts lists saved contacts at once.** Contacts shows every saved contact as soon as the saved
+- **Contacts lists saved contacts once the Paykit wallet is open.** On Paykit v0.2 the contacts come
+  from the open wallet, so the list waits for it to open. Contacts shows every saved contact as soon as the saved
   records are read, under its saved name or truncated key, and fills in a name and avatar when that
   contact's profile lookup finishes; a lookup that fails leaves the row as it is. The rows fill in a
   few at a time, at most every 300 ms, rather than the list re-sorting once per contact. The
@@ -73,9 +75,9 @@ only where the platform forces it; see [Android vs iOS](#android-vs-ios).
    identity that has a published profile and follows many pubkys on pubky.app (62, as in
    `journeys/contacts/import-all-contacts.xml`), so the import takes long enough to leave. The journey saves the follows as contacts; sign out in
    Bitkit before running it again.
-5. **Contacts list loading:** a Pubky identity with at least five saved contacts, at least one with
-   a published profile name and bio and one with no published profile. Importing such follows with
-   `journeys/contacts/import-all-contacts.xml` leaves exactly that.
+5. **Contacts list loading:** a Pubky identity created in Bitkit with at least five saved contacts,
+   at least one with a published profile name and bio and one with no published profile, added one
+   by one, and a build with `PaykitFeatureFlags.arePaymentsAvailable` set to true.
 
 ## Gotchas
 
@@ -137,8 +139,7 @@ identifiers as testTags rather than iOS ids, drops the iOS `predicate exists` wa
 - Pubky choice: `PubkyChoiceIdentity` for each Ring row, `PubkyChoiceIdentityLookup` for a row's
   lookup spinner and `PubkyContactAvatar` for the avatar that replaces it, `PubkyChoiceCreate` when
   Ring has none.
-- Contact import: `ContactImportOverviewImportAll` and Back `NavigationBack`; Pay Contacts:
-  `PayContactsContinue`.
+- Contact import: `ContactImportOverviewImportAll` and Back `NavigationBack` (not reachable on Paykit v0.2).
 - Contacts: `HeaderMenu`, `DrawerContacts`, the contacts intro's `ContactsIntro-button`,
   `Contact_<pubky>` for each row (the full key with its `pubky` prefix); contact screen
   `ContactViewName`, `ContactViewNotes`, `ContactEdit`, `NavigationBack`; edit form
