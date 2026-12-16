@@ -418,6 +418,18 @@ class PubkySwapsRouteRepo @Inject constructor(
         }.onFailure { Logger.warn("Failed to drop finished Pubky Swaps route '$swapId'", it, context = TAG) }
     }
 
+    // A hold the send flow recorded is kept, and a swap finished, dropped or wiped since the advance gets none.
+    private suspend fun recordHold(swapId: String, holdPaymentHash: String, wallet: Long) {
+        if (holdPaymentHash.isEmpty() || swapId in dropped) return
+        runSuspendCatching {
+            cacheStore.update {
+                val isRecordable = swapId in it.unfinishedPubkySwaps && swapId !in it.pubkySwapHoldHashes
+                if (!isRecordable || wipes.value != wallet) return@update it
+                it.copy(pubkySwapHoldHashes = it.pubkySwapHoldHashes + (swapId to holdPaymentHash))
+            }
+        }.onFailure { Logger.warn("Failed to record hold payment of Pubky Swaps route '$swapId'", it, context = TAG) }
+    }
+
     private suspend fun pollClaim(
         swapId: String,
         interval: Duration,
@@ -429,10 +441,13 @@ class PubkySwapsRouteRepo @Inject constructor(
             if (swapId in dropped || untilConfirmed && isHoldFailed(swapId)) {
                 return Result.failure(PubkySwapHoldFailedException(swapId))
             }
+            val wallet = wipes.value
             // A failed advance, such as a transient Electrum error, is retried: the swap is already funded. A swap
             // bitkit-core has no record of, as one carried over by a metadata backup, never advances, so it ends here.
             val advance = withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }
             advance.exceptionOrNull()?.let { if (it is PubkySwapException.NotFound) return Result.failure(it) }
+            // A restored swap has no hold payment on record, so the hash bitkit-core reports lets its failure stop it.
+            advance.getOrNull()?.let { recordHold(swapId, it.paymentHashHex, wallet) }
             val state = advance
                 .onFailure {
                     Logger.warn("Failed to advance Pubky Swaps route '$swapId'", it, context = TAG)
