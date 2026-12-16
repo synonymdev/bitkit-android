@@ -25432,6 +25432,56 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         }
     }
 
+    @Test
+    fun `a withdrawal finishing after the payer left its confirm leaves the send where it is`() = test {
+        for (succeeds in listOf(true, false)) {
+            for (nextVisit in listOf(null, "confirm-again")) {
+                val withdraw = LnurlWithdrawData(
+                    uri = "lnurl",
+                    callback = "https://lnurl.test/withdraw",
+                    k1 = "k1-$succeeds-$nextVisit",
+                    defaultDescription = "withdraw",
+                    minWithdrawable = 1_000_000u,
+                    maxWithdrawable = 1_000_000u,
+                    tag = "withdraw",
+                )
+                val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+                whenever(lightningRepo.createInvoiceMsats(any(), any(), any()))
+                    .thenReturn(Result.success("lnbcrt1withdraw"))
+                whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any()))
+                    .doSuspendableAnswer { result.await() }
+                sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+                runCurrent()
+                setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+                sut.onWithdrawConfirmVisit("confirm")
+
+                sut.sendEffect.test {
+                    sut.onConfirmWithdraw()
+                    runCurrent()
+                    assertTrue(sut.sendUiState.value.isLoading)
+                    // Back to Amount, and for the second visit on to a new Confirm
+                    sut.onWithdrawConfirmVisit(null)
+                    if (nextVisit != null) sut.onWithdrawConfirmVisit(nextVisit)
+                    result.complete(
+                        if (succeeds) {
+                            Result.success(LnurlWithdrawResponse(status = "OK"))
+                        } else {
+                            Result.failure(Exception())
+                        }
+                    )
+                    runCurrent()
+                    expectNoEvents()
+                }
+
+                val case = "succeeds=$succeeds nextVisit=$nextVisit"
+                assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value, case)
+                assertFalse(sut.sendUiState.value.isLoading, case)
+                sut.hideSheet()
+                runCurrent()
+            }
+        }
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun setSendState(state: SendUiState) {
         val field = AppViewModel::class.java.getDeclaredField("_sendUiState")

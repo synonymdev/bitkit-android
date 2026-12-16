@@ -330,6 +330,13 @@ fun SendSheet(
         if (isAmountStep) appViewModel.onAmountShown()
         onDispose {}
     }
+    // Each arrival on the withdraw Confirm is a new back stack entry, and the entry keeps its id across recreation
+    val withdrawConfirmVisit = entry?.let { current ->
+        current.id.takeIf { current.destination.hasRoute<SendRoute.WithdrawConfirm>() }
+    }
+    LaunchedEffect(entry != null, withdrawConfirmVisit) {
+        if (entry != null) appViewModel.onWithdrawConfirmVisit(withdrawConfirmVisit)
+    }
     val isConfirmStep = entry?.destination?.hasRoute<SendRoute.Confirm>() ?: (startDestination == SendRoute.Confirm)
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true

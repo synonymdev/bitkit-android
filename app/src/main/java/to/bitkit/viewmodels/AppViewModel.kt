@@ -514,6 +514,10 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
+    /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
+    @Volatile
+    private var withdrawConfirmVisit: String? = null
+
     /** The send session and amountless invoice whose amount Continue accepted; see [onAmountShown]. */
     private var acceptedAmountInvoice: Pair<Long, String>? = null
 
@@ -9026,17 +9030,28 @@ class AppViewModel @Inject constructor(
         else -> context.getString(R.string.wallet__error_lnurl_invoice_fetch)
     }
 
+    /** Records the withdraw Confirm the Send sheet shows: its back stack entry's id, or null on any other step. */
+    fun onWithdrawConfirmVisit(visit: String?) {
+        withdrawConfirmVisit = visit
+    }
+
     fun onConfirmWithdraw() {
         _sendUiState.update { it.copy(isLoading = true) }
         // A late result belongs to the Send it started in: closing that Send or scanning another one starts a new
         // session, whose sheet and screens the result must neither close nor replace.
         val session = sendSession
-        val isCurrentWithdrawal = { session == sendSession }
+        val isSameSend = { session == sendSession }
+        // Back to Amount leaves this Confirm, so the result must not act on a Confirm shown again in the same Send
+        val visit = withdrawConfirmVisit
+        val isCurrentWithdrawal = { isSameSend() && visit == withdrawConfirmVisit }
+        // Amount's Continue waits while loading, so the same Send clears it even when the payer has left Confirm
+        val endLoading = { if (isSameSend()) _sendUiState.update { it.copy(isLoading = false) } }
         viewModelScope.launch {
             val lnurl = _sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw
 
             if (lnurl == null) {
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                endLoading()
+                if (isCurrentWithdrawal()) setSendEffect(SendEffect.NavigateToWithdrawError)
                 return@launch
             }
 
@@ -9059,6 +9074,7 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
 
             if (invoice == null) {
+                endLoading()
                 if (isCurrentWithdrawal()) setSendEffect(SendEffect.NavigateToWithdrawError)
                 return@launch
             }
@@ -9073,13 +9089,13 @@ class AppViewModel @Inject constructor(
                     title = context.getString(R.string.other__lnurl_withdr_success_title),
                     description = context.getString(R.string.other__lnurl_withdr_success_msg),
                 )
+                endLoading()
                 if (!isCurrentWithdrawal()) return@onSuccess
                 hideSheet()
-                _sendUiState.update { it.copy(isLoading = false) }
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
+                endLoading()
                 if (!isCurrentWithdrawal()) return@onFailure
-                _sendUiState.update { it.copy(isLoading = false) }
                 setSendEffect(SendEffect.NavigateToWithdrawError)
             }
         }
