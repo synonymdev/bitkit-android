@@ -51,6 +51,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySignIn
 import to.bitkit.repositories.SyncSource
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WalletState
@@ -91,7 +92,7 @@ class WalletViewModelTest : BaseUnitTest() {
     private val sparkRepo = idleSparkRepo()
 
     private val lightningState = MutableStateFlow(LightningState())
-    private val pubkyPublicKey = MutableStateFlow<String?>(null)
+    private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
     private val paykitWalletService = mock<PaykitWalletService>()
     private val walletState = MutableStateFlow(WalletState())
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
@@ -114,7 +115,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
-        whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
+        whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
         whenever(migrationService.isMigrationChecked()).thenReturn(true)
         whenever(migrationService.isChannelRecoveryChecked()).thenReturn(true)
@@ -151,10 +152,27 @@ class WalletViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         verifyBlocking(paykitWalletService, never()) { start() }
 
-        pubkyPublicKey.value = "pubky-key"
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
         advanceUntilIdle()
 
         verifyBlocking(paykitWalletService) { start() }
+    }
+
+    @Test
+    fun `the paykit wallet starts again for a new sign-in of the same key and after a node restart`() = test {
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        pubkySignIn.value = PubkySignIn("pubky-key", 1)
+        advanceUntilIdle()
+
+        // Signed out and in again faster than the flow delivers the sign-out.
+        pubkySignIn.value = PubkySignIn("pubky-key", 3)
+        advanceUntilIdle()
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Stopped)
+        advanceUntilIdle()
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService, times(3)) { start() }
     }
 
     @Test

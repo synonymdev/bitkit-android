@@ -22,7 +22,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -368,10 +367,14 @@ class WalletViewModel @Inject constructor(
 
     private fun startPaykitWalletWhenReady() = viewModelScope.launch(bgDispatcher) {
         // The wallet uses the identity's session, so it opens once both the node runs and the session is active,
-        // in either order: an offline cold start, or an identity created or restored while the node runs.
-        combine(lightningState, pubkyRepo.publicKey) { state, publicKey ->
-            publicKey.takeIf { state.nodeLifecycleState.isRunning() }
-        }.distinctUntilChanged().filterNotNull().collect { paykitWalletService.start() }
+        // in either order: an offline cold start, or an identity created or restored while the node runs. Each new
+        // sign-in, of the same key too, and each node start starts it again; a start they overtake is cancelled.
+        combine(
+            lightningState.map { it.nodeLifecycleState.isRunning() }.distinctUntilChanged(),
+            pubkyRepo.signIn,
+        ) { isRunning, signIn -> signIn.takeIf { isRunning } }
+            .distinctUntilChanged()
+            .collectLatest { if (it != null) paykitWalletService.start() }
     }
 
     private fun observeNetworkState() = viewModelScope.launch(bgDispatcher) {

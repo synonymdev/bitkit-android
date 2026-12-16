@@ -128,6 +128,16 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a sign-in of another identity carries no dispatch paths over`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
+        val other = grantSession(secret = "other-secret", capabilities = "/pub/pubky.app/:rw")
+
+        onPubkyQueue(keyOwner = OTHER_KEY, signIn = other) { sut.signIn("other") }
+
+        assertFalse(signInCapabilities.split(',').any { it in DISPATCH_CAPABILITIES.split(',') })
+    }
+
+    @Test
     fun `ensureDispatchSession refuses a key of another identity`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw")
 

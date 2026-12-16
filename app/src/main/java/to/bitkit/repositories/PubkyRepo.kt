@@ -229,6 +229,11 @@ class PubkyRepo @Inject constructor(
     private val _publicKey = MutableStateFlow<String?>(null)
     val publicKey: StateFlow<String?> = _publicKey.asStateFlow()
 
+    private val _signIn = MutableStateFlow<PubkySignIn?>(null)
+
+    /** Each sign-in as it starts, a new value even for the same identity, or null once signed out. */
+    val signIn: StateFlow<PubkySignIn?> = _signIn.asStateFlow()
+
     private val _isLoadingProfile = MutableStateFlow(false)
     val isLoadingProfile: StateFlow<Boolean> = _isLoadingProfile.asStateFlow()
 
@@ -1924,10 +1929,11 @@ class PubkyRepo @Inject constructor(
 
     private fun startSignIn(publicKey: String, restoringStoredIdentity: Boolean = false) {
         // First, so the sign-in it replaces has ended before the key is published, even when it is the same identity.
-        signInGeneration.incrementAndGet()
+        val generation = signInGeneration.incrementAndGet()
         if (!restoringStoredIdentity) storedIdentityRevision.incrementAndGet()
         invalidateReadOnlyProfile(keepingPublicKey = publicKey)
         _publicKey.update { publicKey }
+        _signIn.update { PubkySignIn(publicKey, generation) }
     }
 
     private fun continueSignIn(publicKey: String) {
@@ -1955,6 +1961,7 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { pubkyStore.reset() }
         }
         _publicKey.update { null }
+        _signIn.update { null }
         setProfile(null)
         if (clearRestorationFailure) _sessionRestorationFailed.update { false }
     }
