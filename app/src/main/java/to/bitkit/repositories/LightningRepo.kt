@@ -207,7 +207,6 @@ class LightningRepo @Inject constructor(
     private val probeOutcomeSignal = MutableSharedFlow<ProbeOutcome>(extraBufferCapacity = 64)
 
     private val syncMutex = Mutex()
-    private val syncRunsEnded = MutableStateFlow(0)
     private val syncPending = AtomicBoolean(false)
     private val syncRetryJob = AtomicReference<Job?>(null)
     private val ordinaryFollowupRetryJob = AtomicReference<Job?>(null)
@@ -1219,7 +1218,6 @@ class LightningRepo @Inject constructor(
         }.also {
             _lightningState.update { state -> state.copy(isSyncingWallet = false) }
             syncMutex.unlock()
-            syncRunsEnded.update { it + 1 }
         }.onFailure {
             if (it is CancellationException) {
                 // A cancellation is not a sync failure, but a sync requested meanwhile must still run
@@ -1239,14 +1237,20 @@ class LightningRepo @Inject constructor(
 
     private suspend fun ensureSyncedBeforeSend(): Result<Unit> {
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
-        val runsEnded = syncRunsEnded.value
-        val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
-        if (run == SyncRun.Deferred) {
-            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress
-            syncRunsEnded.first { it != runsEnded }
-            if (_lightningState.value.lastSyncError != null) return Result.failure(SyncUnhealthyError())
+        val requestedAt = System.currentTimeMillis()
+        while (true) {
+            val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+            if (run == SyncRun.Synced) return Result.success(Unit)
+            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, and
+            // proceeds only once a sync that ended after its request succeeded, else syncs itself.
+            syncMutex.withLock { }
+            val state = _lightningState.value
+            if (state.lastSyncError == null && (state.lastSuccessfulSyncAt ?: 0L) > requestedAt) {
+                // A sync requested while this send held the lock still runs
+                if (syncPending.getAndSet(false)) syncAsync()
+                return Result.success(Unit)
+            }
         }
-        return Result.success(Unit)
     }
 
     /** Clear pending sync flag. Called when manual pull-to-refresh takes priority. */
@@ -2484,6 +2488,10 @@ class LightningRepo @Inject constructor(
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
+    }
+
+    suspend fun listPaymentsAfterWalletSyncOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
+        lightningService.listPaymentsAfterWalletSync()
     }
 
     /**

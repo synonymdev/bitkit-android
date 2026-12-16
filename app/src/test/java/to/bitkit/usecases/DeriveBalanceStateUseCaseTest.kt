@@ -548,8 +548,8 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
         val afterSync = beforeSync.copy(totalOnchainBalanceSats = 118_945u)
         whenever(lightningRepo.getBalancesAsync())
             .thenReturn(Result.success(beforeSync), Result.success(beforeSync), Result.success(afterSync))
-        val synced = lightningRepo.listPaymentsOrNull()
-        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, synced)
+        val synced = lightningRepo.listPaymentsAfterWalletSyncOrNull()
+        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(emptyList(), synced, synced)
 
         val balanceState = sut().getOrThrow()
 
@@ -560,8 +560,8 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
     @Test
     fun `should fail when the wallet's payments change on every read`() = test {
         givenSweeps(listOf(newSweep()), walletTxids = listOf("sweep-txid"))
-        val synced = lightningRepo.listPaymentsOrNull()
-        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList(), synced, emptyList(), synced)
+        val synced = lightningRepo.listPaymentsAfterWalletSyncOrNull()
+        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(emptyList(), synced, emptyList(), synced)
 
         val result = sut()
 
@@ -813,7 +813,7 @@ class DeriveBalanceStateUseCaseTest : BaseUnitTest() {
                 latestUpdateTimestamp = 0uL,
             )
         }
-        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(payments)
+        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(payments)
     }
 
     private fun newSweep() = PendingSweepBalance.BroadcastAwaitingConfirmation(

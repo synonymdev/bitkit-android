@@ -130,9 +130,8 @@ class DeriveBalanceStateUseCase @Inject constructor(
     }
 
     /**
-     * A wallet sync updates the balances before the payments, so the balances are read between two listings and kept
-     * only when both listings match and a second read of the balances still agrees: a sweep the wallet holds is then
-     * in both or neither.
+     * Listing payments waits for a running wallet sync while balances are read at once, so the balances are read
+     * between two listings and kept only when both listings match: a sweep the wallet holds is then in both or neither.
      */
     private suspend fun getBalancesWithWalletTxids(): Pair<BalanceDetails, Set<String>> {
         val balances = lightningRepo.getBalancesAsync().getOrThrow()
@@ -143,16 +142,16 @@ class DeriveBalanceStateUseCase @Inject constructor(
         repeat(SNAPSHOT_TRIES) {
             val balancesBetween = lightningRepo.getBalancesAsync().getOrThrow()
             val txidsAfter = getWalletTxids()
-            if (txidsAfter == txids && lightningRepo.getBalancesAsync().getOrThrow() == balancesBetween) {
-                return balancesBetween to txids
-            }
+            if (txidsAfter == txids) return balancesBetween to txids
             txids = txidsAfter
         }
         error("The wallet's payments changed on every read of the balances")
     }
 
     private suspend fun getWalletTxids(): Set<String> {
-        val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
+        val payments = checkNotNull(lightningRepo.listPaymentsAfterWalletSyncOrNull()) {
+            "Could not list the wallet's payments"
+        }
         return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
     }
 

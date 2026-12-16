@@ -7984,6 +7984,67 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sendOnChain started during a sync that fails does not send`() = test {
+        // Offline keeps the retry loop from running a sync of its own
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            error("Electrum unreachable")
+        }
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().exceptionOrNull() is SyncUnhealthyError)
+        sync.join()
+        verify(onchainSendAttemptStore, never()).admit(
+            walletId = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            address = any(),
+            amountSats = any(),
+            isMaxAmount = any(),
+            feeRateSatsPerVByte = any(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            tags = any(),
+            transferContext = anyOrNull(),
+            beforeSendAttempt = any(),
+            payerIdentity = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain started during a sync that is cancelled waits for a sync that completes`() = test {
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        var holdSync = true
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            if (holdSync) awaitCancellation()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        holdSync = false
+        sync.cancelAndJoin()
+
+        assertTrue(send.await().isSuccess)
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
     fun `sendOnChain should not drain when the max cannot be estimated`() = test {
         startNodeForTesting()
         whenever(lightningService.balances).thenReturn(spendableBalance(100_000uL))

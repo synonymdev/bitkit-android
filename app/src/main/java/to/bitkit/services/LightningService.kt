@@ -1763,6 +1763,12 @@ class LightningService internal constructor(
             node.listPayments()
         }
     }
+
+    /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
+    suspend fun listPaymentsAfterWalletSync(): List<PaymentDetails>? {
+        val node = this.node ?: return null
+        return offLdkQueue(node) { node.listPayments() }
+    }
     // endregion
 
     // region debug
