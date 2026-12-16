@@ -9,6 +9,10 @@ AUTOMATICALLY on the detail sheet reads "Unknown" for the same reason.
 `set-and-accept.xml` sets and accepts an allowance; the other journeys start from its Active state.
 `end-stops-auto-pay.xml` ends it from either side and withdraws an unanswered one.
 `pin-gates-allowance-changes.xml` checks which actions ask for the payment PIN.
+`restore-keeps-history.xml` checks that a payer restored from its recovery phrase gets its allowance
+back from the Paykit wallet backup, and `allowance-paused-after-restore.xml` that a restored
+allowance that must be confirmed again offers Resume. Both answer "Restore Payments" with "It Was
+Wiped", since Reset And Restore wiped the device the backup came from.
 
 ## Setup
 
