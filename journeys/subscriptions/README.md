@@ -23,14 +23,14 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `cancellation-during-confirmation.xml`: no Review and Subscribe swipe or automatic first payment.
 - `fixed-onchain-destination.xml`: Paykit picks the endpoint when paying.
 - `foreground-due-no-banner.xml`: due periods are paid from the subscription detail.
-- `payments-tab.xml`: Subscriptions has Overview and Allowances only; Payment Requests is its own screen.
 - `request-payment-without-contacts.xml`: requests start from a contact or the Payment Requests screen.
 
 ## Identifiers used
 
 - Drawer entry: `DrawerSubscriptions`
 - Screen root: `SubscriptionsScreen`, metrics `SubscriptionMetrics`
-- Tabs: `Tab-overview`, `Tab-allowances`
+- Tabs: `Tab-overview`, `Tab-allowances`, `Tab-payments` (the payment requests list, `PaymentRequestsScreen`,
+  as in 3.2.0; `payments-tab.xml`)
 - Subscription row: `SubscriptionRow-<requestKey>` for an incoming one, `SubscriptionRow-<sentId>` for
   a created one
 - Create entry point: `SubscriptionCreate`, which opens the request flow: `PaymentRequestRecipient`,

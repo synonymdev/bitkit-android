@@ -92,6 +92,30 @@ fun PaymentRequestsScreen(
     )
 }
 
+/** The payment requests list and its Request Payment button, as Subscriptions' Payments tab shows them. */
+@Composable
+fun PaymentRequestsTab(
+    viewModel: PaymentRequestsViewModel,
+    onPay: (PaykitIncomingRequest) -> Unit,
+    onRequestPayment: () -> Unit,
+    modifier: Modifier = Modifier,
+    onSubscription: (String) -> Unit = {},
+) {
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val contacts by viewModel.contacts.collectAsStateWithLifecycle()
+
+    PaymentRequestsBody(
+        uiState = uiState,
+        contacts = contacts.toImmutableList(),
+        onPay = onPay,
+        onDecline = viewModel::decline,
+        onCancel = viewModel::cancel,
+        onRequestPayment = onRequestPayment,
+        onSubscription = onSubscription,
+        modifier = modifier,
+    )
+}
+
 @Composable
 internal fun PaymentRequestsContent(
     uiState: PaymentRequestsUiState,
@@ -104,23 +128,47 @@ internal fun PaymentRequestsContent(
     modifier: Modifier = Modifier,
     onSubscription: (String) -> Unit = {},
 ) {
-    val (activeIncoming, pastIncoming) = uiState.incoming.partition {
-        PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
-    }
-    val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it) }
-    val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it) }
     Column(
         modifier = modifier
             .fillMaxSize()
             .gradientBackground()
             .navigationBarsPadding()
-            .testTag("PaymentRequestsScreen")
     ) {
         AppTopBar(
             titleText = stringResource(R.string.wallet__payment_requests),
             onBackClick = onBack,
             actions = { DrawerNavIcon() },
         )
+        PaymentRequestsBody(
+            uiState = uiState,
+            contacts = contacts,
+            onPay = onPay,
+            onDecline = onDecline,
+            onCancel = onCancel,
+            onRequestPayment = onRequestPayment,
+            onSubscription = onSubscription,
+            modifier = Modifier.weight(1f)
+        )
+    }
+}
+
+@Composable
+private fun PaymentRequestsBody(
+    uiState: PaymentRequestsUiState,
+    contacts: ImmutableList<PubkyProfile>,
+    onPay: (PaykitIncomingRequest) -> Unit,
+    onDecline: (PaykitIncomingRequest) -> Unit,
+    onCancel: (PaykitSentRequest) -> Unit,
+    onRequestPayment: () -> Unit,
+    onSubscription: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val (activeIncoming, pastIncoming) = uiState.incoming.partition {
+        PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
+    }
+    val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it) }
+    val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it) }
+    Column(modifier = modifier.testTag("PaymentRequestsScreen")) {
         val isEmpty = uiState.incoming.isEmpty() && uiState.sent.isEmpty() && uiState.duePeriods.isEmpty()
         if (!uiState.isIdentityChecked) {
             Box(

@@ -32,7 +32,8 @@ in the foreground unless a step says otherwise.
   shows "Action required" in the list with Pay, which leads to that dialog, and Dismiss.
 - The Home bell (`PaymentRequestsBell`) shows while Paykit payments are on and opens the Payment Requests
   list, with PAYMENT REQUESTS for active requests and EARLIER for finished ones; its state description
-  counts the requests that are payable, blocked or held.
+  counts the requests that are payable, blocked or held. The same list is Subscriptions' Payments tab
+  (`Tab-payments`), as in 3.2.0; see `../subscriptions/payments-tab.xml`.
 
 `contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
 
@@ -71,7 +72,7 @@ These v0.1 journeys were removed, since Bitkit on Paykit v0.2 does not have what
 - `issuer-interoperability.xml`: the v0.1 issuer contract gate is gone.
 - `requested-resolution-failure.xml`: no preparing confirmation or retry toast.
 - `unpayable-endpoint.xml`: no pre-check; Paykit judges an already-paid address when paying.
-- `payment-deadline-history.xml`: no payment deadlines, Payments tab or request details screen.
+- `payment-deadline-history.xml`: no payment deadlines or request details screen.
 - `../paykit-quoted-usdt.xml`: no USD-quoted requests; a request is in BTC or USDT.
 - `delete-contact-with-active-subscription.xml`: deleting a contact no longer checks for an active subscription.
 

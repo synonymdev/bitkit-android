@@ -78,6 +78,8 @@ fun SubscriptionsScreen(
     onDetail: (String) -> Unit,
     onCreateSubscription: () -> Unit,
     onAllowance: (AllowanceRoute) -> Unit,
+    pendingPaymentRequestCount: Int = 0,
+    paymentsContent: @Composable (Modifier) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val contacts by viewModel.contacts.collectAsStateWithLifecycle()
@@ -89,6 +91,8 @@ fun SubscriptionsScreen(
         onCreateSubscription = onCreateSubscription,
         onAllowance = onAllowance,
         onDismissV01Notice = viewModel::dismissV01Notice,
+        pendingPaymentRequestCount = pendingPaymentRequestCount,
+        paymentsContent = paymentsContent,
     )
 }
 
@@ -102,6 +106,8 @@ internal fun SubscriptionsContent(
     onAllowance: (AllowanceRoute) -> Unit,
     onDismissV01Notice: () -> Unit,
     modifier: Modifier = Modifier,
+    pendingPaymentRequestCount: Int = 0,
+    paymentsContent: @Composable (Modifier) -> Unit = {},
 ) {
     val tabs = remember { SubscriptionTab.entries.toImmutableList() }
     var selectedIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -123,8 +129,14 @@ internal fun SubscriptionsContent(
             currentTabIndex = selectedIndex,
             selectedColor = Colors.White,
             onTabChange = { selectedIndex = it.ordinal },
+            badgeCount = { tab -> pendingPaymentRequestCount.takeIf { tab == SubscriptionTab.Payments } },
             modifier = Modifier.padding(horizontal = 16.dp)
         )
+        // The payment requests list brings its own Request Payment button, as in 3.2.0.
+        if (selectedTab == SubscriptionTab.Payments) {
+            paymentsContent(Modifier.weight(1f))
+            return@Column
+        }
         LazyColumn(
             contentPadding = PaddingValues(top = 24.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
@@ -136,6 +148,7 @@ internal fun SubscriptionsContent(
             when (selectedTab) {
                 SubscriptionTab.Overview -> overview(uiState, contacts, onDetail)
                 SubscriptionTab.Allowances -> allowances(uiState, contacts, onAllowance)
+                SubscriptionTab.Payments -> Unit
             }
         }
         when (selectedTab) {
@@ -154,6 +167,8 @@ internal fun SubscriptionsContent(
                     .padding(16.dp)
                     .testTag("AllowanceAdd")
             )
+
+            SubscriptionTab.Payments -> Unit
         }
     }
 }
@@ -400,6 +415,7 @@ internal fun PaykitAllowance.statusRes(): Int = when (status) {
 internal enum class SubscriptionTab : TabItem {
     Overview,
     Allowances,
+    Payments,
     ;
 
     override val uiText: String
@@ -407,6 +423,7 @@ internal enum class SubscriptionTab : TabItem {
             when (this) {
                 Overview -> R.string.subscriptions__overview
                 Allowances -> R.string.subscriptions__allowances
+                Payments -> R.string.subscriptions__payments
             }
         )
 }

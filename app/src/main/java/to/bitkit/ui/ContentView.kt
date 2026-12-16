@@ -113,6 +113,7 @@ import to.bitkit.ui.screens.contacts.EditContactViewModel
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsTab
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -1676,6 +1677,18 @@ private fun NavGraphBuilder.contacts(
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.SubscriptionRecipient))
                 },
                 onAllowance = { appViewModel.showSheet(Sheet.Allowance(it)) },
+                pendingPaymentRequestCount = appViewModel.payableRequestCount.collectAsStateWithLifecycle().value,
+                paymentsContent = { modifier ->
+                    PaymentRequestsTab(
+                        viewModel = hiltViewModel(),
+                        onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                        onRequestPayment = {
+                            appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
+                        },
+                        onSubscription = { navController.navigateTo(Routes.SubscriptionDetail(it)) },
+                        modifier = modifier
+                    )
+                },
             )
         }
     }
