@@ -417,6 +417,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a second yes that ends first leaves the first start's yes in place`() = test {
+        val firstStarted = CompletableDeferred<Unit>()
+        val finishFirst = CompletableDeferred<Unit>()
+        var confirmedInFirst = false
+        val first = launch {
+            sut.answerSignerTakeover(true) {
+                firstStarted.complete(Unit)
+                finishFirst.await()
+                confirmedInFirst = sut.confirmSignerTakeover()
+            }
+        }
+        firstStarted.await()
+
+        sut.answerSignerTakeover(true) {}
+        finishFirst.complete(Unit)
+        first.join()
+
+        assertTrue(confirmedInFirst)
+        assertFalse(sut.confirmSignerTakeover())
+    }
+
+    @Test
     fun `a start that began before the answer does not ask again`() = test {
         val answersAtStart = sut.takeoverAnswers.get()
 

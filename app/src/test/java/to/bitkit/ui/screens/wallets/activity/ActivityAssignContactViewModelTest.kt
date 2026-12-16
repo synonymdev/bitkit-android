@@ -5,6 +5,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
@@ -15,8 +16,11 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ActivityAssignContactViewModelTest : BaseUnitTest() {
@@ -28,14 +32,37 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
 
     private val activityRepo = mock<ActivityRepo>()
     private val pubkyRepo = mock<PubkyRepo>()
+    private val paykitWalletService = mock<PaykitWalletService>()
+    private val walletStarts = MutableStateFlow(0)
+
+    @Before
+    fun setUp() {
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
+        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
+    }
+
+    @Test
+    fun `the list loads while the wallet opens, and opening it starts the wallet`() = test {
+        walletStarts.value = 1
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isLoading)
+        verify(paykitWalletService).launchStart()
+
+        walletStarts.value = 0
+        advanceUntilIdle()
+
+        assertFalse(sut.uiState.value.isLoading)
+    }
 
     @Test
     fun `a tap on a second contact while the first is assigning assigns only the first`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
         val write = CompletableDeferred<Result<Unit>>()
         whenever { activityRepo.setContact(any(), any(), any(), any()) }.doSuspendableAnswer { write.await() }
-        val sut = ActivityAssignContactViewModel(mock<Context>(), testDispatcher, activityRepo, pubkyRepo)
+        val sut = createSut()
 
         sut.assignContact(ACTIVITY_ID, ALICE)
         sut.assignContact(ACTIVITY_ID, BOB)
@@ -46,4 +73,7 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
         verify(activityRepo, times(1)).setContact(ALICE, ACTIVITY_ID, false)
         verify(activityRepo, never()).setContact(BOB, ACTIVITY_ID, false)
     }
+
+    private fun createSut() =
+        ActivityAssignContactViewModel(mock<Context>(), testDispatcher, activityRepo, pubkyRepo, paykitWalletService)
 }

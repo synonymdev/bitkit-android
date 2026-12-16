@@ -147,7 +147,8 @@ class ContactDetailViewModel @Inject constructor(
         if (_uiState.value.isLoading) return
         _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
         viewModelScope.launch {
-            pubkyRepo.removeContact(publicKey)
+            // After any tag write under way, so none saves the contact's override again once it is deleted.
+            tagPersistenceMutex.withLock { pubkyRepo.removeContact(publicKey) }
                 .onSuccess {
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,
@@ -195,9 +196,8 @@ class ContactDetailViewModel @Inject constructor(
                 pubkyRepo.resolvePendingContactProfile(publicKey)
                 if (!isTagChangeCurrent(signIn)) return@withLock
                 val state = _uiState.value
-                val profile = pubkyRepo.contacts.value.matchingContact()
-                    ?: state.profile
-                    ?: return@withLock
+                // Only a saved contact keeps tags: one deleted meanwhile, or never saved, gets no override written.
+                val profile = pubkyRepo.contacts.value.matchingContact() ?: return@withLock
                 val tags = transform(state.tags)
                 if (tags == state.tags) {
                     onSuccess()

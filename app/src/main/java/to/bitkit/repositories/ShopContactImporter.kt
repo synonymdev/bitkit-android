@@ -90,7 +90,9 @@ internal class ShopContactImporter(
         requireCurrent(isStillCurrent)
         val seller = uri.removePrefix(root).removeSuffix(".json")
         if (uri != "$root$seller.json" || !isRawKey(seller)) return null
-        if (seller == buyer || seller in handled) return null
+        // Compared as keys: another encoding of the buyer or of a handled seller is the same peer.
+        val canonicalSeller = canonicalRawKey(seller)
+        if (canonicalSeller == canonicalRawKey(buyer) || canonicalSeller in handled) return null
         return runSuspendCatching {
             val marker = json.decodeFromString<SellerMarker>(
                 service.fetchFile(uri, MARKER_MAX_BYTES).decodeToString(),
@@ -100,7 +102,9 @@ internal class ShopContactImporter(
             val shop = json.decodeFromString<Storefront>(
                 service.fetchFile("pubky://$seller$SHOP_PATH", SHOP_MAX_BYTES).decodeToString(),
             )
-            seller.takeIf { shop.schemaVersion == 1 && shop.recordType == "shop" && shop.ownerPubky == seller }
+            canonicalSeller.takeIf {
+                shop.schemaVersion == 1 && shop.recordType == "shop" && shop.ownerPubky == seller
+            }
         }.getOrNull()
     }
 
@@ -111,6 +115,9 @@ internal class ShopContactImporter(
 
     private fun isRawKey(value: String): Boolean =
         PubkyPublicKeyFormat.normalized(value) == "pubky$value"
+
+    private fun canonicalRawKey(rawKey: String): String? =
+        PubkyPublicKeyFormat.canonicalized(rawKey)?.removePrefix("pubky")
 }
 
 @Serializable

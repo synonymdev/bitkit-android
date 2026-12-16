@@ -1283,12 +1283,19 @@ class PubkyRepoTest : BaseUnitTest() {
         sut.loadContacts()
         assertEquals(1, sut.contacts.value.size)
         whenever { paykitWalletService.contacts() }.thenAnswer { throw PaykitWalletClosedError() }
+        val override = PubkyProfileData(name = "Bob", bio = "", tags = emptyList())
+        var stored = PubkyStoreData(contactProfileOverrides = mapOf(VALID_CONTACT_KEY_B to override))
+        whenever { pubkyStore.update(any()) }.thenAnswer {
+            stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
+            Unit
+        }
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
         sut.adoptRingIdentity(ringPubky)
 
         assertTrue(sut.contacts.value.isEmpty())
+        assertTrue(stored.contactProfileOverrides.isEmpty())
     }
 
     @Test
