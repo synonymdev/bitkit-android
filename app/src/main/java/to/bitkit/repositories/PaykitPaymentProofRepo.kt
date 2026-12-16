@@ -188,6 +188,31 @@ class PaykitPaymentProofRepo @Inject constructor(
         }
     }
 
+    /** The hardware wallet ids that pending on-chain proofs are kept under. */
+    suspend fun hardwareWalletIds(): Set<String> = withContext(ioDispatcher) {
+        operationMutex.withLock { loadProofs() }
+            .map { it.onchainWalletId }
+            .filter { it.isNotBlank() && it != WalletScope.default }
+            .toSet()
+    }
+
+    /**
+     * Moves the pending on-chain proofs of [fromWalletId] onto [toWalletId]: a hardware wallet re-paired under a
+     * new id, whose payment would otherwise never be reconciled.
+     */
+    suspend fun moveHardwareProofs(fromWalletId: String, toWalletId: String) = withContext(ioDispatcher) {
+        val isHardware = { id: String -> id.isNotBlank() && id != WalletScope.default }
+        if (!isHardware(fromWalletId) || !isHardware(toWalletId)) return@withContext
+        operationMutex.withLock {
+            val proofs = loadProofs()
+            if (proofs.none { it.onchainWalletId == fromWalletId }) return@withLock
+            val moved = proofs.map {
+                if (it.onchainWalletId == fromWalletId) it.copy(onchainWalletId = toWalletId) else it
+            }
+            persist(moved)
+        }
+    }
+
     suspend fun restoreBackup(proofs: List<PaykitPaymentStateBackup.Proof>) = withContext(ioDispatcher) {
         val restored = proofs.map { it.restored() }
         operationMutex.withLock {
