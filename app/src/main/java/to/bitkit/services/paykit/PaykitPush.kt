@@ -166,6 +166,7 @@ class PaykitPush internal constructor(
         token: String,
         isRepeat: Boolean,
         startedIn: Long,
+        isRetried: Boolean = false,
     ): Duration? {
         val error = runSuspendCatching { registerOnce(wallet, relay, token, startedIn) }.exceptionOrNull()
             ?: return null
@@ -200,8 +201,9 @@ class PaykitPush internal constructor(
             }
 
             // Each step resumes from the saved setting, so the same call is safe to repeat.
-            is WalletException.OutcomeUnknown if !isRepeat ->
-                return register(wallet, relay, token, isRepeat = true, startedIn = startedIn)
+            // A repeat owed for "not now" still gets its one retry of an unknown outcome, and that retry no more.
+            is WalletException.OutcomeUnknown if !isRetried ->
+                return register(wallet, relay, token, isRepeat, startedIn, isRetried = true)
             else -> Logger.warn("Failed to register Paykit push: '${describe(error)}'", context = TAG)
         }
         return null

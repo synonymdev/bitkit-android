@@ -161,6 +161,46 @@ class PaykitPushTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a repeat owed for client_not_now still retries an unknown outcome once`() = test {
+        stubKeychain()
+        var calls = 0
+        whenever(wallet.registerPush(any(), any(), any())).thenAnswer {
+            when (calls++) {
+                0 -> throw WalletException.NeedsUser(failure("client_not_now"))
+                1 -> throw WalletException.OutcomeUnknown(failure("timeout"))
+                else -> REGISTRATION
+            }
+        }
+        follow()
+
+        sut.afterReceive(emptyList())
+        runCurrent()
+
+        verify(wallet, times(3)).registerPush(RELAY, HOOK, TOKEN)
+        assertEquals(TOKEN, kept)
+    }
+
+    @Test
+    fun `a retried unknown outcome that answers client_not_now still owes its repeat`() = test {
+        stubKeychain()
+        var calls = 0
+        whenever(wallet.registerPush(any(), any(), any())).thenAnswer {
+            when (calls++) {
+                0 -> throw WalletException.OutcomeUnknown(failure("timeout"))
+                1 -> throw WalletException.NeedsUser(failure("client_not_now"))
+                else -> REGISTRATION
+            }
+        }
+        follow()
+
+        sut.afterReceive(emptyList())
+        runCurrent()
+
+        verify(wallet, times(3)).registerPush(RELAY, HOOK, TOKEN)
+        assertEquals(TOKEN, kept)
+    }
+
+    @Test
     fun `an unavailable relay is tried again after the wait it names`() = test {
         stubKeychain()
         var calls = 0
