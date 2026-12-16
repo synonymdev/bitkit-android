@@ -356,6 +356,8 @@ data class SendPendingUiState(
     val canRetry: Boolean
         get() {
             val attempt = recoveryAttempt ?: return false
+            // A v0.1 request's send cannot be paid again; it resolves or is released instead.
+            if (attempt.requestId != null) return false
             return !(isSparkExitFunding && (abandonableAttempt != null || attempt.releaseApproved))
         }
 }

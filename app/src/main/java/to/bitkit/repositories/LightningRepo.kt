@@ -3148,10 +3148,6 @@ class LightningRepo @Inject constructor(
         Logger.info("Released on-chain payment '${attempt.txid}' through '${attempt.releaseTxid}'", context = TAG)
     }
 
-    suspend fun releaseInterruptedShopPreparation(
-        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
-    ): Boolean = onchainSendAttemptStore.releaseInterruptedShopPreparation(removeOriginalProof)
-
     suspend fun finishAcceptedShopActivity(requestId: PaykitPaymentRequestId, txid: String) {
         val attempt = onchainSendAttemptStore.current()
         if (attempt?.requestId == requestId && attempt.txid.equals(txid, ignoreCase = true) &&

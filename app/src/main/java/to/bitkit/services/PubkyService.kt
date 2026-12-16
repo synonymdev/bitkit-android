@@ -134,7 +134,7 @@ class PubkyService @Inject constructor(
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
-            capabilities = (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(","),
+            capabilities = dispatchSessionCapabilities(),
         )
         activate(signedIn, secretKeyHex)
         true
@@ -232,14 +232,22 @@ class PubkyService @Inject constructor(
             runSuspendCatching { activate(registered, secretKeyHex) }.onFailure { clearSessionAccess() }.getOrThrow()
         }
 
+    /** Signs in again, keeping the Dispatch paths when the identity's current session already holds them. */
     suspend fun signIn(secretKeyHex: String): Unit = ServiceQueue.PUBKY.background {
+        val current = session
+        val keepsDispatch = current != null &&
+            current.capabilities.split(',').containsAll(DISPATCH_CAPABILITIES) &&
+            PubkyPublicKeyFormat.matches(current.publicKey, pubkyPublicKeyFromSecret(secretKeyHex))
         val signedIn = pubkyGrantSignIn(
             secretKeyHex = secretKeyHex,
             clientId = clientId,
-            capabilities = sessionCapabilities(),
+            capabilities = if (keepsDispatch) dispatchSessionCapabilities() else sessionCapabilities(),
         )
         activate(signedIn, secretKeyHex)
     }
+
+    private fun dispatchSessionCapabilities(): String =
+        (sessionCapabilities().split(',') + DISPATCH_CAPABILITIES).distinct().joinToString(",")
 
     /** Rebroadcasts the identity record when one exists. Returns false only when the network reports none. */
     suspend fun hasIdentityRecord(publicKey: String): Boolean = ServiceQueue.PUBKY.background {

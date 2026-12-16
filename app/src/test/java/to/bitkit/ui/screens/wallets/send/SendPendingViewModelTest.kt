@@ -335,6 +335,19 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an unresolved v0_1 request send offers no retry`() = test {
+        val original = pendingOriginal().copy(requestId = PaykitPaymentRequestId("request", "payee"))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        // Its request has ended, so the release is offered and its end is no longer polled.
+        whenever(lightningRepo.onchainSendHasEnded(original)).thenReturn(true)
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+
+        assertEquals(original, sut.uiState.value.recoveryAttempt)
+        assertFalse(sut.uiState.value.canRetry)
+    }
+
+    @Test
     fun `ordinary queued activity and nonpositive outcomes never resolve pending`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)

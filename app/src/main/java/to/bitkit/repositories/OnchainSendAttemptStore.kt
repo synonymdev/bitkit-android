@@ -323,7 +323,8 @@ class OnchainSendAttemptStore @Inject constructor(
 
     private suspend fun releaseInterruptedUnsubmittedPreparation(current: OnchainSendAttempt?): OnchainSendAttempt? {
         if (current == null || current.attemptId in inFlightPreparations || current.restoredFromBackup ||
-            current.walletId != WalletScope.default || current.requestId != null ||
+            // A v0.1 request send is released too: v0.2 keeps no v0.1 proof that would need removing first.
+            current.walletId != WalletScope.default ||
             current.evidence != OnchainSendEvidence.Pending || current.initialDispatchAttempted
         ) {
             return current
@@ -331,24 +332,6 @@ class OnchainSendAttemptStore @Inject constructor(
         keychain.delete(KEY, current.walletIndex)
         _backupStateVersion.update { it + 1 }
         return null
-    }
-
-    suspend fun releaseInterruptedShopPreparation(
-        removeOriginalProof: suspend (OnchainSendAttempt) -> Boolean,
-    ): Boolean = withContext(ioDispatcher + NonCancellable) {
-        mutex.withLock {
-            val current = loadWithRetainedAccepted(lightningService.currentWalletIndex) ?: return@withLock false
-            if (current.attemptId in inFlightPreparations) return@withLock false
-            if (current.initialDispatchAttempted || current.restoredFromBackup || current.requestId == null) {
-                return@withLock false
-            }
-            if (current.walletId != WalletScope.default || current.payerIdentity.isNullOrBlank()) return@withLock false
-            if (current.evidence != OnchainSendEvidence.Pending) return@withLock false
-            if (!removeOriginalProof(current)) return@withLock false
-            keychain.delete(KEY, current.walletIndex)
-            _backupStateVersion.update { it + 1 }
-            true
-        }
     }
 
     /** Records that the payment's request has ended before its original proof is removed. */

@@ -20,6 +20,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -360,6 +363,15 @@ class WalletViewModel @Inject constructor(
         checkAndPerformRNMigration()
         collectStates()
         observeNetworkState()
+        startPaykitWalletWhenReady()
+    }
+
+    private fun startPaykitWalletWhenReady() = viewModelScope.launch(bgDispatcher) {
+        // The wallet uses the identity's session, so it opens once both the node runs and the session is active,
+        // in either order: an offline cold start, or an identity created or restored while the node runs.
+        combine(lightningState, pubkyRepo.publicKey) { state, publicKey ->
+            publicKey.takeIf { state.nodeLifecycleState.isRunning() }
+        }.distinctUntilChanged().filterNotNull().collect { paykitWalletService.start() }
     }
 
     private fun observeNetworkState() = viewModelScope.launch(bgDispatcher) {
@@ -899,11 +911,6 @@ class WalletViewModel @Inject constructor(
                 walletRepo.syncBalances()
                 if (_restoreState.value.isIdle()) {
                     walletRepo.refreshBip21()
-                }
-                viewModelScope.launch(bgDispatcher) {
-                    // The wallet uses the identity's session, which the repo restores first.
-                    pubkyRepo.awaitInitialization()
-                    paykitWalletService.start()
                 }
                 // checkForOrphanedChannelMonitorRecovery()
             }

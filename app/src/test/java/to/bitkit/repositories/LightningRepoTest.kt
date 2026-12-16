@@ -5430,7 +5430,7 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a request's higher prepared fee keeps its guard until the cancelled review's proof is removed`() = test {
+    fun `a request's cancelled higher fee review leaves no guard, as v0_2 keeps no v0_1 proof`() = test {
         val (repo, store) = feeReviewRepo()
         val requestId = PaykitPaymentRequestId("request", "payer")
         var broadcasts = 0
@@ -5452,17 +5452,7 @@ class LightningRepoTest : BaseUnitTest() {
         assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
         assertEquals(0, broadcasts)
         assertTrue(reviewed.single()?.preparationPending == true)
-        // The request's guard outlives the cancelled review, so the same request is not admitted twice.
-        val guard = assertNotNull(store.current())
-        assertEquals(requestId, guard.requestId)
-        assertTrue(guard.preparationPending && guard.candidateTxids.isEmpty() && !guard.initialDispatchAttempted)
-        assertIs<OnchainSendBlockedError>(
-            repo.sendOnChain("address", 1_000uL, requestId = requestId, payerIdentity = "payer-identity")
-                .exceptionOrNull(),
-        )
-
-        // Removing its started proof, as the payment's failure cleanup does, releases the guard.
-        assertTrue(repo.releaseInterruptedShopPreparation { it.attemptId == guard.attemptId })
+        // Never dispatched, and no v0.1 proof waits on it, so nothing blocks the next send.
         assertNull(store.current())
     }
 
@@ -5618,9 +5608,6 @@ class LightningRepoTest : BaseUnitTest() {
         val error = assertIs<OnchainSendNotDispatchedError>(result.exceptionOrNull())
         assertIs<OnchainSendReviewInterruptedError>(error.cause)
         assertEquals(0, broadcasts)
-        val guard = assertNotNull(store.current())
-        assertTrue(guard.preparationPending && guard.candidateTxids.isEmpty() && guard.txid == null)
-        assertTrue(repo.releaseInterruptedShopPreparation { it.attemptId == guard.attemptId })
         assertNull(store.current())
     }
 

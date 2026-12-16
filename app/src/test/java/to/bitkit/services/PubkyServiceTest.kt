@@ -107,6 +107,27 @@ class PubkyServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a session refresh keeps the dispatch paths the session already holds`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw,$DISPATCH_CAPABILITIES")
+        val refreshed = grantSession(secret = "refreshed-secret", capabilities = DISPATCH_CAPABILITIES)
+
+        onPubkyQueue(signIn = refreshed) { sut.signIn("secret") }
+
+        assertTrue(signInCapabilities.split(',').containsAll(DISPATCH_CAPABILITIES.split(',')))
+        assertEquals("refreshed-secret", sut.sessionSecret(PUBLIC_KEY))
+    }
+
+    @Test
+    fun `a session refresh adds no dispatch paths the session lacks`() = test {
+        signInWith(capabilities = "/pub/pubky.app/:rw")
+        val refreshed = grantSession(secret = "refreshed-secret", capabilities = "/pub/pubky.app/:rw")
+
+        onPubkyQueue(signIn = refreshed) { sut.signIn("secret") }
+
+        assertFalse(signInCapabilities.split(',').any { it in DISPATCH_CAPABILITIES.split(',') })
+    }
+
+    @Test
     fun `ensureDispatchSession refuses a key of another identity`() = test {
         signInWith(capabilities = "/pub/pubky.app/:rw")
 

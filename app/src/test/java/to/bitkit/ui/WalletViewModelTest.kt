@@ -57,6 +57,7 @@ import to.bitkit.repositories.WalletState
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PendingChannelMigration
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.connectionRecoveryFixture
 import to.bitkit.test.idleSparkRepo
@@ -90,6 +91,8 @@ class WalletViewModelTest : BaseUnitTest() {
     private val sparkRepo = idleSparkRepo()
 
     private val lightningState = MutableStateFlow(LightningState())
+    private val pubkyPublicKey = MutableStateFlow<String?>(null)
+    private val paykitWalletService = mock<PaykitWalletService>()
     private val walletState = MutableStateFlow(WalletState())
     private val isOnline = MutableStateFlow(ConnectivityState.CONNECTED)
 
@@ -111,6 +114,7 @@ class WalletViewModelTest : BaseUnitTest() {
         whenever(walletRepo.walletState).thenReturn(walletState)
         whenever(walletRepo.refreshReceiveState()).thenReturn(Result.success(Unit))
         whenever(lightningRepo.lightningState).thenReturn(lightningState)
+        whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
         whenever(lightningRepo.stop()).thenReturn(Result.success(Unit))
         whenever(migrationService.isMigrationChecked()).thenReturn(true)
         whenever(migrationService.isChannelRecoveryChecked()).thenReturn(true)
@@ -136,9 +140,21 @@ class WalletViewModelTest : BaseUnitTest() {
             connectivityRepo = connectivityRepo,
             connectionRecovery = connectionRecovery,
             nodeServiceFgState = nodeServiceFgState,
-            paykitWalletService = mock(),
+            paykitWalletService = paykitWalletService,
             sparkRepo = sparkRepo,
         )
+    }
+
+    @Test
+    fun `the paykit wallet starts when the session becomes active while the node runs`() = test {
+        lightningState.value = lightningState.value.copy(nodeLifecycleState = NodeLifecycleState.Running)
+        advanceUntilIdle()
+        verifyBlocking(paykitWalletService, never()) { start() }
+
+        pubkyPublicKey.value = "pubky-key"
+        advanceUntilIdle()
+
+        verifyBlocking(paykitWalletService) { start() }
     }
 
     @Test

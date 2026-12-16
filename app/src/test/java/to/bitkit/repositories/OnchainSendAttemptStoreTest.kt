@@ -107,7 +107,7 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
     }
 
     @Test
-    fun `expired first Shop submission retains empty guard until original proof cleanup succeeds`() = test {
+    fun `an interrupted v0_1 request send is released on upgrade`() = test {
         var saved: String? = null
         val keychain = mock<Keychain>()
         whenever(keychain.loadString(key, 0)).thenAnswer { saved }
@@ -134,22 +134,10 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             }
         }
         store.releaseBeforeDispatch(attempt.attemptId, 0)
-        val pending = requireNotNull(store.current())
-        assertTrue(pending.preparationPending)
-        assertEquals(attempt.requestId, pending.requestId)
-        assertEquals(attempt.payerIdentity, pending.payerIdentity)
-        assertTrue(pending.candidateTxids.isEmpty())
+        // No v0.1 proof waits on it any more, so the reopened store releases it and a new send is admitted.
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, service, kotlin.time.Clock.System)
-        assertEquals(false, reopened.releaseInterruptedShopPreparation { false })
-        assertEquals(pending, reopened.current())
-        assertEquals(
-            true,
-            reopened.releaseInterruptedShopPreparation {
-                assertEquals(pending, it)
-                true
-            }
-        )
         assertNull(reopened.current())
+        reopened.admitForTest(walletId = WalletScope.default)
     }
 
     @Test
@@ -308,7 +296,6 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
         val store = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
         val original = store.admitForTest()
         val reopened = OnchainSendAttemptStore(testDispatcher, keychain, mock(), kotlin.time.Clock.System)
-        assertEquals(false, reopened.releaseInterruptedShopPreparation { error("legacy guard must remain") })
         val receipt = OnchainPreparedReceipt(
             "ab".repeat(32),
             listOf(OnchainSendInput("11".repeat(32), 0u)),
@@ -316,7 +303,6 @@ class OnchainSendAttemptStoreTest : BaseUnitTest() {
             original.amountSats,
         )
         val retained = store.retainPreparedReceipt(original.attemptId, 0, receipt, false)
-        assertEquals(false, reopened.releaseInterruptedShopPreparation { error("signed candidate must remain") })
         assertEquals(retained, reopened.current())
     }
 

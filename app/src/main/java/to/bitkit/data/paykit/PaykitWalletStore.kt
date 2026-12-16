@@ -134,8 +134,7 @@ class PaykitWalletStore internal constructor(
     override fun commitIf(namespace: String, owner: ByteArray, writes: List<StoreWrite>): Boolean {
         val writer = writers[namespace] ?: return false
         if (!writer.owner.contentEquals(owner) || !writer.lock.isValid) return false
-        val db = storageCall { database() }
-        db.beginTransaction()
+        val db = storageCall { database().apply { beginTransaction() } }
         runCatching {
             writes.forEach { apply(db, namespace, it) }
             db.setTransactionSuccessful()
