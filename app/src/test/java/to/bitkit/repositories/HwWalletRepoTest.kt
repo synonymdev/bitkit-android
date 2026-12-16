@@ -2247,6 +2247,24 @@ class HwWalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `removeDevice succeeds when another write already removed a jade paired over both transports`() = test {
+        val bleEntry = jadeDevice.copy(id = "ble1", transportType = TransportType.BLUETOOTH)
+        val usbEntry = jadeDevice.copy(id = "usb1", transportType = TransportType.USB)
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(bleEntry, usbEntry), emptyList())
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        whenever { jadeRepo.forgetDevice(eq("ble1"), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.failure(AppError("write failed")))
+        whenever { jadeRepo.forgetDevice(eq("usb1"), anyOrNull(), anyOrNull(), anyOrNull(), any()) }
+            .thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(JADE_WALLET_ID, keepBackupData = false)
+
+        assertTrue(result.isSuccess, "err=${result.exceptionOrNull()}")
+        verify(hwRetainedSendRepo).abandon(JADE_WALLET_ID)
+    }
+
+    @Test
     fun `removeDevice without keeping data drops what an older version kept under the jade's other ids`() = test {
         whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(jadeDevice), emptyList())
         whenever(
@@ -2443,6 +2461,21 @@ class HwWalletRepoTest : BaseUnitTest() {
 
         assertEquals(true, result.isFailure)
         verify(trezorRepo).forgetDevice(eq("dev1"), eq("zpubNS"), anyOrNull())
+    }
+
+    @Test
+    fun `removeDevice fails when one trezor entry's credential cleanup fails though another succeeds`() = test {
+        val bleEntry = device.copy(id = "ble1")
+        val usbEntry = device.copy(id = "usb1", transportType = TransportType.USB)
+        whenever(hwWalletStore.loadKnownDevices()).thenReturn(listOf(bleEntry, usbEntry), emptyList())
+        whenever { trezorRepo.forgetDevice(eq("ble1"), anyOrNull(), anyOrNull()) }
+            .thenReturn(Result.failure(AppError("clear failed")))
+        whenever { trezorRepo.forgetDevice(eq("usb1"), anyOrNull(), anyOrNull()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+
+        val result = sut.removeDevice(HARDWARE_WALLET_ID)
+
+        assertTrue(result.isFailure)
     }
 
     @Test

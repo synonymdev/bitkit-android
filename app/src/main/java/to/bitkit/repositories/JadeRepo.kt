@@ -1023,6 +1023,9 @@ class JadeRepo @Inject constructor(
                 ).filterNot { runSuspendCatching { hwWalletStore.setPendingName(it, name = null) }.isSuccess }
             }.getOrElse { listOf(walletId) }
             if (tagsLeft.isEmpty() && namesLeft.isEmpty()) {
+                // An export without taproot cannot rebuild the id an older taproot pairing kept its data under: the
+                // mark stays for a connect that reads every account.
+                if (HwFundingAddressType.TAPROOT.settingsKey !in xpubs) return
                 runSuspendCatching { hwWalletStore.clearDroppedJadeWalletId(walletId) }
                     .onFailure { Logger.warn("Failed to clear the dropped mark of '$walletId'", it, context = TAG) }
                 return

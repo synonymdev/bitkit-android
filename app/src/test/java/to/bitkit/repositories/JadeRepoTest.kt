@@ -829,6 +829,35 @@ class JadeRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a wired connect without taproot keeps the dropped mark after dropping what it reaches`() = test {
+        stubWiredConnectAfterQrAdd(
+            pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),
+            taggedWalletId = LEGACY_WALLET_ID,
+            stored = false,
+        )
+        whenever { jadeService.getAccountExport(any(), any(), any()) }.thenReturn(
+            JadeAccountExport(
+                masterFingerprint = "deadbeef",
+                accountIndex = 0u,
+                accounts = listOf(
+                    JadeAccount(variant = JadeAddressVariant.WPKH, xpub = "tpubNS", derivationPath = "m/84'/1'/0'"),
+                    JadeAccount(variant = JadeAddressVariant.SH_WPKH, xpub = "upubSH", derivationPath = "m/49'/1'/0'"),
+                ),
+            ),
+        )
+        whenever { hwWalletStore.loadDroppedJadeWalletIds() }.thenReturn(setOf(WALLET_ID))
+        whenever { activityRepo.deleteForWallet(any()) }.thenReturn(Result.success(Unit))
+        val sut = createRepo()
+        sut.scan()
+
+        sut.connect(USB_PATH).getOrThrow()
+        advanceUntilIdle()
+
+        verify(activityRepo).deleteForWallet(LEGACY_WALLET_ID)
+        verify(hwWalletStore, never()).clearDroppedJadeWalletId(any())
+    }
+
+    @Test
     fun `a wired connect keeps the dropped mark when the tags cannot be read`() = test {
         stubWiredConnectAfterQrAdd(
             pendingNames = mapOf(LEGACY_WALLET_ID to "Savings"),

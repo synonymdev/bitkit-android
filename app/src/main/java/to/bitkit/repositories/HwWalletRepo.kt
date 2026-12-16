@@ -1185,9 +1185,9 @@ class HwWalletRepo @Inject constructor(
                 // The name is stored in the same write that forgets the entries carrying it, so the
                 // store never publishes a device list still holding this wallet. A separate write would,
                 // and a reconcile reading it restarts the watcher of the wallet being removed.
-                val failures = targets.mapNotNull { device ->
+                val results = targets.map { device ->
                     val pendingName = PendingNameUpdate(keptWalletId, keptName)
-                    when (device.vendor) {
+                    device to when (device.vendor) {
                         HwWalletVendor.TREZOR -> trezorRepo.forgetDevice(
                             device.id,
                             walletKey = device.walletKey,
@@ -1206,7 +1206,18 @@ class HwWalletRepo @Inject constructor(
                             droppedNameIds = olderJadeIds.toSet() +
                                 setOfNotNull(walletId.takeIf { it != keptWalletId }),
                         )
-                    }.exceptionOrNull()
+                    }
+                }
+                // A Jade's forget fails only on its store write, which drops every entry under its wallet key with
+                // the same name and mark: a Jade paired over both USB and Bluetooth is removed once one of them lands.
+                val removedJadeKeys = results
+                    .filter { (device, result) -> device.vendor == HwWalletVendor.BLOCKSTREAM && result.isSuccess }
+                    .map { (device, _) -> device.walletKey }
+                    .toSet()
+                val failures = results.mapNotNull { (device, result) ->
+                    result.exceptionOrNull()?.takeUnless {
+                        device.vendor == HwWalletVendor.BLOCKSTREAM && device.walletKey in removedJadeKeys
+                    }
                 }
                 val remaining = hwWalletStore.loadKnownDevices()
                 failures.firstOrNull()?.let { throw it }
