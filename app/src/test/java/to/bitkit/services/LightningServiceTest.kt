@@ -907,7 +907,7 @@ class LightningServiceTest : BaseUnitTest() {
         try {
             val lookup = launch(Dispatchers.Default) { sut.getAddressBalance("bcrt1qaddress") }
             assertTrue(lookupStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
-            val sync = async(Dispatchers.Default) { runCatching { sut.sync() } }
+            val sync = async(Dispatchers.Default) { runSuspendCatching { sut.sync() } }
             delay(RELEASE_GATE_PROBE_MS)
             val stop = launch(Dispatchers.Default) { sut.stop() }
             delay(RELEASE_GATE_PROBE_MS)
