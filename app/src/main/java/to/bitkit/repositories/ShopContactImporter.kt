@@ -65,7 +65,7 @@ internal class ShopContactImporter(
             requireCurrent(isStillCurrent)
             // A cancelled write may have committed; refresh before further discovery on retry.
             refreshPending = sellers.isNotEmpty()
-            val saved = importContacts(sellers.map { "pubky$it" })
+            val saved = if (sellers.isEmpty()) emptyList() else importContacts(sellers.map { "pubky$it" })
             requireCurrent(isStillCurrent)
             if (refreshPending && refreshContacts()) {
                 requireCurrent(isStillCurrent)

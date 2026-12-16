@@ -52,12 +52,13 @@ class ContactsViewModel @Inject constructor(
         paykitWalletService.signerTakeoverNeeded,
     ) { contacts, isLoading, myProfileValue, search, isSignerTakeoverNeeded ->
         val sortedContacts = contacts.sortedBy { it.name.lowercase() }.toImmutableList()
-        val filtered = if (search.isBlank()) {
+        val query = search.trim()
+        val filtered = if (query.isEmpty()) {
             contacts
         } else {
             contacts.filter {
-                it.name.contains(search, ignoreCase = true) ||
-                    it.publicKey.contains(search, ignoreCase = true)
+                it.name.contains(query, ignoreCase = true) ||
+                    it.publicKey.contains(query, ignoreCase = true)
             }
         }
         val sorted = filtered.sortedBy { it.name.lowercase() }.toImmutableList()
@@ -78,7 +79,7 @@ class ContactsViewModel @Inject constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ContactsUiState())
 
     fun onSearchTextChange(text: String) {
-        _searchText.update { text.trim() }
+        _searchText.update { text }
     }
 
     /**

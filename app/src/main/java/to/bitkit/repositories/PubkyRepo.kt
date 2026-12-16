@@ -874,6 +874,8 @@ class PubkyRepo @Inject constructor(
         if (_publicKey.value == publicKey) return
         clearPubkyImageDiskCache()
         setProfile(null)
+        // The new identity's contacts load from its own wallet; the previous identity's never show for it.
+        clearContactState()
     }
 
     // endregion
@@ -1347,8 +1349,11 @@ class PubkyRepo @Inject constructor(
     }
 
     private suspend fun deleteWalletContacts() {
-        runSuspendCatching { paykitWalletService.deleteAllContacts() }
-            .onFailure { Logger.warn("Failed to delete contacts", it, context = TAG) }
+        runSuspendCatching { paykitWalletService.deleteAllContacts() }.getOrElse {
+            // Only a closed wallet, with no contacts to delete, lets the profile deletion go on.
+            if (it !is PaykitWalletClosedError) throw it
+            Logger.debug("Skipped deleting contacts of a closed Paykit wallet", context = TAG)
+        }
     }
 
     private suspend fun deleteAllContacts(signIn: PubkySignIn) {
@@ -2101,7 +2106,8 @@ class PubkyRepo @Inject constructor(
      */
     suspend fun prepareImport(): Result<Unit> = runSuspendCatching {
         clearPendingImport()
-        val pk = requireNotNull(_publicKey.value) { "Not authenticated" }
+        val signIn = requireNotNull(currentSignIn()) { "Not authenticated" }
+        val pk = signIn.publicKey
         withContext(ioDispatcher) {
             val canonicalOwnKey = PubkyPublicKeyFormat.canonicalized(pk)
             // Keys as the wallet returns them: one canonical row per follow, and a malformed one can't fail the batch.
@@ -2137,11 +2143,13 @@ class PubkyRepo @Inject constructor(
 
             val ownProfile = _profile.value?.takeIf { PubkyPublicKeyFormat.matches(it.publicKey, pk) }
                 ?: resolveContactProfile(pk, retry = true).getOrNull()
-            check(_publicKey.value == pk) { "Pubky identity changed while preparing import" }
-
-            cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
-            _pendingImportProfile.update { ownProfile }
-            _pendingImportContacts.update { contacts }
+            // A sign-out, even back into the same identity, ends this preparation.
+            synchronized(contactsLock) {
+                requireCurrent(signIn)
+                cacheSessionContactProfiles(pk, resolvedFollows.mapNotNull { it.second })
+                _pendingImportProfile.update { ownProfile }
+                _pendingImportContacts.update { contacts }
+            }
         }
     }
 
@@ -2762,18 +2770,22 @@ class PubkyRepo @Inject constructor(
             profileWriteGeneration.incrementAndGet()
             runSuspendCatching { pubkyStore.reset() }
         }
+        _publicKey.update { null }
+        setProfile(null)
+        clearContactState()
+        if (clearRestorationFailure) _sessionRestorationFailed.update { false }
+    }
+
+    private suspend fun clearContactState() {
         synchronized(contactsLock) {
             contactRefresh?.second?.cancel()
             contactRefresh = null
         }
-        _publicKey.update { null }
-        setProfile(null)
         updateContacts { emptyList() }
         clearSessionContactProfiles()
         _contactsLoadVersion.update { 0L }
         _contactsLoadCompletionVersion.update { 0L }
         clearPendingImport()
-        if (clearRestorationFailure) _sessionRestorationFailed.update { false }
     }
 
     private fun updateContacts(transform: (List<PubkyProfile>) -> List<PubkyProfile>) {

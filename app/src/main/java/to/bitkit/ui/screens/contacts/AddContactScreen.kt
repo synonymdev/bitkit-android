@@ -27,7 +27,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -94,7 +94,7 @@ fun AddContactSheet(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
-    var publicKeyInput by remember { mutableStateOf("") }
+    var publicKeyInput by rememberSaveable { mutableStateOf("") }
     val validationResult = resolveAddContactValidation(
         input = publicKeyInput,
         ownPublicKey = currentPublicKey,
