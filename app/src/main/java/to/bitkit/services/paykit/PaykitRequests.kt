@@ -183,8 +183,11 @@ data class PaykitIncomingRequest(
         get() = isSubscribed && status !in ENDED
 
     /** The request's identity, as both payee and request hash name it. */
-    val key: String get() = "${id.payee.toHex()}:${id.requestHash.toHex()}"
+    val key: String get() = id.key
 }
+
+/** The request's identity, as both payee and request hash name it. */
+val RequestId.key: String get() = "${payee.toHex()}:${requestHash.toHex()}"
 
 /** What paying a request came to. */
 sealed interface PaykitPayResult {

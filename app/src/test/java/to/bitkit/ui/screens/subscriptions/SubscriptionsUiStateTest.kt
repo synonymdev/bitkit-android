@@ -9,6 +9,7 @@ import org.junit.Test
 import to.bitkit.ext.toHex
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitUsdtProfile
 import to.bitkit.services.paykit.SubscriptionFrequency
 import kotlin.test.assertEquals
@@ -40,6 +41,28 @@ class SubscriptionsUiStateTest {
         assertTrue(SubscriptionsUiState(paying = persistentListOf(request)).canPay(request))
         assertFalse(SubscriptionsUiState(checkedHashes = persistentSetOf(hash.toHex())).canPay(request))
         assertFalse(SubscriptionsUiState().canPay(request.copy(period = null)))
+    }
+
+    @Test
+    fun `an earlier period's open payment check leaves the next period payable`() {
+        val earlier = PaykitPaymentCheck(attemptId = "a", requestHash = hash.toHex(), periodStartsAt = 0L)
+        val keys = persistentSetOf(checkNotNull(earlier.key))
+        val next = request().copy(period = BillingPeriod(10uL, 20uL))
+
+        assertFalse(SubscriptionsUiState(checkedHashes = keys).canPay(request()))
+        assertTrue(SubscriptionsUiState(checkedHashes = keys).canPay(next))
+        assertTrue(SubscriptionsUiState(checkedHashes = keys).needsCheck(next.copy(period = null)))
+    }
+
+    @Test
+    fun `a held or blocked proposal can be paid on the user's yes, or declined`() {
+        listOf(PaykitIncomingRequest.Status.HELD, PaykitIncomingRequest.Status.BLOCKED).forEach {
+            val proposal = request().copy(status = it, isSubscribed = false)
+            val state = SubscriptionsUiState(paying = persistentListOf(proposal))
+
+            assertTrue(state.canPay(proposal))
+            assertEquals(listOf(proposal), state.proposals)
+        }
     }
 
     @Test

@@ -131,7 +131,7 @@ class PaykitSubscriptionsTest {
             val order = inOrder(workManager)
             order.verify(workManager).cancelAllWorkByTag(PaykitSubscriptionReminders.WORK_TAG)
             order.verify(workManager).enqueueUniqueWork(
-                any<String>(),
+                eq("paykit-subscription-${running.key}"),
                 eq(ExistingWorkPolicy.REPLACE),
                 any<OneTimeWorkRequest>(),
             )
@@ -178,7 +178,7 @@ class PaykitSubscriptionsTest {
     }
 
     @Test
-    fun `an older reschedule a newer one overtook schedules nothing from its read`() = withDays {
+    fun `a newer reschedule waits for an older read and replaces its reminders`() = withDays {
         runTest {
             val running = incoming(RecurringRequestStatus.SUBSCRIBED, emptyList(), START.toLong())
             val reading = CompletableDeferred<Unit>()
@@ -197,7 +197,10 @@ class PaykitSubscriptionsTest {
             older.join()
             newer.join()
 
-            verify(workManager, never()).enqueueUniqueWork(any<String>(), any(), any<OneTimeWorkRequest>())
+            inOrder(workManager) {
+                verify(workManager).enqueueUniqueWork(any<String>(), any(), any<OneTimeWorkRequest>())
+                verify(workManager).cancelAllWorkByTag(any())
+            }
         }
     }
 

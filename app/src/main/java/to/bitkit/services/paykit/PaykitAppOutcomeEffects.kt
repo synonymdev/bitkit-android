@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import android.content.Context
+import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import dagger.Lazy
@@ -124,7 +125,9 @@ class PaykitAppOutcomeEffects internal constructor(
 
             PaykitOutcomeRank.NEEDS_CHECK -> {
                 // Saved before the outcome is acknowledged, so the user sees it until a conclusive outcome replaces it.
-                checks.save(PaykitPaymentCheck.of(attemptId, payment?.requestHash, attempt?.let(::activityOf)))
+                checks.save(
+                    PaykitPaymentCheck.of(attemptId, payment?.requestHash, payment?.period, attempt?.let(::activityOf)),
+                )
                 notify(Notice.NEEDS_CHECK)
             }
 
@@ -161,12 +164,20 @@ data class PaykitPaymentCheck(
     /** The wallet activity: a payment hash or a txid. */
     val activityId: String? = null,
     val usdtTransferId: String? = null,
+    /** The Billing Period's start, in epoch milliseconds, for a recurring request's payment. */
+    val periodStartsAt: Long? = null,
 ) {
     companion object {
-        fun of(attemptId: String, requestHash: ByteArray?, activity: PaykitAppOutcomeEffects.Activity?) =
+        fun of(
+            attemptId: String,
+            requestHash: ByteArray?,
+            period: BillingPeriod?,
+            activity: PaykitAppOutcomeEffects.Activity?,
+        ) =
             PaykitPaymentCheck(
                 attemptId = attemptId,
                 requestHash = requestHash?.toHex(),
+                periodStartsAt = period?.startsAt?.toLong(),
                 activityId = (activity as? PaykitAppOutcomeEffects.Activity.Wallet)?.id,
                 usdtTransferId = (activity as? PaykitAppOutcomeEffects.Activity.Usdt)?.transferId,
             )
@@ -174,6 +185,22 @@ data class PaykitPaymentCheck(
 
     /** Whether this check is kept for [id], a payment hash, txid or USDT transfer ID. */
     fun isFor(id: String): Boolean = activityId.equals(id, ignoreCase = true) || usdtTransferId == id
+
+    /** What a screen matches it by: the request, and for a recurring request its Billing Period. */
+    val key: String? get() = requestHash?.let { hash -> periodStartsAt?.let { "$hash$PERIOD_SEPARATOR$it" } ?: hash }
+}
+
+private const val PERIOD_SEPARATOR = "@"
+
+/**
+ * Whether one of these [PaykitPaymentCheck.key]s holds [request]: its own, or its current period's. A recurring request
+ * with no period to pay shows any of its periods' checks.
+ */
+fun Set<String>.hasCheckFor(request: PaykitIncomingRequest): Boolean {
+    val hash = request.id.requestHash.toHex()
+    if (hash in this) return true
+    val period = request.period ?: return any { it.startsWith("$hash$PERIOD_SEPARATOR") }
+    return "$hash$PERIOD_SEPARATOR${period.startsAt.toLong()}" in this
 }
 
 /**

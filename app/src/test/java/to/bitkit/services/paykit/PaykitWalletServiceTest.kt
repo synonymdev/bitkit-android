@@ -138,13 +138,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
-    fun `shutdown, sign-out and wipe each forget the identity's reminders and allowance state`() = test {
-        sut.shutdown()
+    fun `sign-out and wipe each forget the identity's reminders, allowance and request state`() = test {
         sut.forgetIdentity()
         sut.wipe()
 
-        verify(reminders, times(3)).removeAll()
-        verify(allowances, times(3)).reset()
+        verify(reminders, times(2)).removeAll()
+        verify(allowances, times(2)).reset()
+        verify(requests, times(2)).reset()
+    }
+
+    @Test
+    fun `a shutdown before the revocation forgets none of the identity's state`() = test {
+        sut.shutdown()
+
+        verify(reminders, never()).removeAll()
+        verify(allowances, never()).reset()
+        verify(requests, never()).reset()
     }
 
     @Test

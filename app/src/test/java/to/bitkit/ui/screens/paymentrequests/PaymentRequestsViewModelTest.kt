@@ -1,5 +1,8 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import com.synonym.paykit.Amount
+import com.synonym.paykit.BillingPeriod
+import com.synonym.paykit.RequestId
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -14,11 +17,13 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitPaymentCheck
 import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.SubscriptionFrequency
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -45,6 +50,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
         var reads = 0
@@ -72,6 +78,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
         val firstRead = CompletableDeferred<Unit>()
@@ -102,6 +109,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(requests.changes).thenReturn(changes)
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(listOf(PaykitPaymentCheck(attemptId = "a", requestHash = "ab")))
         var isClosed = false
         whenever(requests.sentRequests()).thenReturn(listOf(SENT))
@@ -127,6 +135,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `a profile linked from pubky ring is offered no payments or requests`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
@@ -147,6 +156,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `no payment or request is offered until the identity is checked`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
@@ -169,6 +179,7 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
     fun `a sign-out that ends a ring identity offers payments again`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(emptyList())
         whenever(requests.incomingRequests()).thenReturn(emptyList())
@@ -184,6 +195,60 @@ class PaymentRequestsViewModelTest : BaseUnitTest(StandardTestDispatcher()) {
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isUnavailable)
     }
+
+    @Test
+    fun `loads due subscription periods beside requests, and sent subscriptions only under subscriptions`() = test {
+        val oneTime = incoming(id = 1)
+        val due = incoming(id = 2, period = mock<BillingPeriod>())
+        val sentSubscription = SENT.copy(id = "monthly", frequency = SubscriptionFrequency.entries.first())
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(listOf(oneTime))
+        whenever(requests.recurringRequests()).thenReturn(listOf(due, incoming(id = 3)))
+        whenever(requests.sentRequests()).thenReturn(listOf(SENT, sentSubscription))
+
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(listOf(oneTime), state.incoming)
+        assertEquals(listOf(due), state.duePeriods)
+        assertEquals(listOf(SENT), state.sent)
+    }
+
+    @Test
+    fun `a closed wallet clears the due subscription periods shown`() = test {
+        val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        whenever(requests.changes).thenReturn(changes)
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(checks.all()).thenReturn(emptyList())
+        whenever(requests.incomingRequests()).thenReturn(emptyList())
+        whenever(requests.recurringRequests()).thenReturn(listOf(incoming(id = 2, period = mock<BillingPeriod>())))
+        whenever(requests.sentRequests()).thenReturn(emptyList())
+        val sut = PaymentRequestsViewModel(testDispatcher, requests, checks, pubkyRepo)
+        advanceUntilIdle()
+        assertEquals(1, sut.uiState.value.duePeriods.size)
+
+        whenever(requests.incomingRequests()).thenAnswer { throw PaykitWalletClosedError() }
+        changes.emit(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.duePeriods.isEmpty())
+    }
+
+    private fun incoming(id: Int, period: BillingPeriod? = null) = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32) { id.toByte() }),
+        payee = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg",
+        amount = Amount("btc", "0.00025"),
+        note = "",
+        expiresAtMs = null,
+        status = PaykitIncomingRequest.Status.PAYABLE,
+        manualOnly = false,
+        period = period,
+    )
 }
 
 // On an immediate main dispatcher, as the app's, init's collector loads before the constructor ends.
@@ -203,6 +268,7 @@ class PaymentRequestsViewModelImmediateTest : BaseUnitTest(UnconfinedTestDispatc
         whenever(requests.changes).thenReturn(MutableSharedFlow())
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isRingAdoptedIdentity()).thenReturn(false)
+        whenever(requests.recurringRequests()).thenReturn(emptyList())
         whenever(checks.all()).thenReturn(emptyList())
         whenever(requests.sentRequests()).thenReturn(listOf(PaykitSentRequest("id", "pubkypayer", 1uL, "", 0L)))
         whenever(requests.incomingRequests()).thenReturn(emptyList())

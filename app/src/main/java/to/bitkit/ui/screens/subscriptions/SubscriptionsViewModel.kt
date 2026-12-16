@@ -13,20 +13,19 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.USat
 import to.bitkit.repositories.PubkyRepo
@@ -38,6 +37,7 @@ import to.bitkit.services.paykit.PaykitV01SubscriptionsNotice
 import to.bitkit.services.paykit.PaykitWalletAllowances
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.services.paykit.hasCheckFor
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import java.util.concurrent.atomic.AtomicLong
@@ -62,10 +62,11 @@ class SubscriptionsViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(SubscriptionsUiState())
     val uiState: StateFlow<SubscriptionsUiState> = _uiState.asStateFlow()
 
-    private val _cancelled = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    // Kept until read: the cancel sheet outlives a rotation, so a cancel ending while it is recreated still closes it.
+    private val _cancelled = Channel<String>(Channel.BUFFERED)
 
     /** The key of each subscription cancelled here, so its cancel sheet closes. */
-    val cancelled: SharedFlow<String> = _cancelled.asSharedFlow()
+    val cancelled: Flow<String> = _cancelled.receiveAsFlow()
 
     /** Each load's number: a load that finishes after a later one began is dropped, so older lists never win. */
     private val generation = AtomicLong()
@@ -87,7 +88,7 @@ class SubscriptionsViewModel @Inject constructor(
             val recurring = requests.recurringRequests()
             val sent = requests.sentRequests().filter { it.frequency != null }
             val list = allowances.allowances()
-            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
+            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.key } }
             if (current != generation.get()) return@runSuspendCatching
             _uiState.update {
                 it.copy(
@@ -131,7 +132,7 @@ class SubscriptionsViewModel @Inject constructor(
         _uiState.update { it.copy(busyKeys = (it.busyKeys + key).toImmutableSet()) }
         viewModelScope.launch {
             runSuspendCatching { action() }
-                .onSuccess { _cancelled.emit(key) }
+                .onSuccess { _cancelled.send(key) }
                 .onFailure { e ->
                     Logger.error("Failed to cancel subscription '$key'", e, context = TAG)
                     ToastEventBus.send(e)
@@ -156,7 +157,7 @@ data class SubscriptionsUiState(
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
     /** Failed cancels so far: the cancel swipe starts over on each, however fast it failed. */
     val failures: Int = 0,
-    /** Requests whose payment may already have gone out and needs checking, by request hash hex. */
+    /** Requests whose payment may already have gone out and needs checking, by [PaykitPaymentCheck.key]. */
     val checkedHashes: ImmutableSet<String> = persistentSetOf(),
 ) {
     val active: List<PaykitIncomingRequest> get() = paying.filter { it.isRunning }
@@ -174,16 +175,22 @@ data class SubscriptionsUiState(
             total?.let { USat(it) + USat(perMonth) }
         }
 
-    fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
+    fun needsCheck(request: PaykitIncomingRequest): Boolean = checkedHashes.hasCheckFor(request)
 
     /** A period can be paid now, and no earlier attempt may already have paid it. */
     fun canPay(request: PaykitIncomingRequest): Boolean =
-        request.period != null && request.isPayable && !needsCheck(request)
+        request.period != null && request.canAct && !needsCheck(request)
 }
 
-/** A proposal the user hasn't answered yet: it can still be declined. */
+/** A proposal the user hasn't answered yet, held or blocked ones too: it can still be declined. */
 internal val PaykitIncomingRequest.isOpenProposal: Boolean
-    get() = !isSubscribed && status == PaykitIncomingRequest.Status.PAYABLE
+    get() = !isSubscribed && status in OPEN_PROPOSAL
+
+private val OPEN_PROPOSAL = setOf(
+    PaykitIncomingRequest.Status.PAYABLE,
+    PaykitIncomingRequest.Status.HELD,
+    PaykitIncomingRequest.Status.BLOCKED,
+)
 
 /** A subscription this identity proposed runs until the payer declines or either side cancels. */
 internal val PaykitSentRequest.isRunning: Boolean

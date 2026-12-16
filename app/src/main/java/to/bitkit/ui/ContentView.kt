@@ -245,7 +245,6 @@ import to.bitkit.ui.sheets.WIDGETS_STORE_KEY_PREFIX
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
 import to.bitkit.ui.sheets.hardware.HwQrOverlay
-import to.bitkit.ui.sheets.rememberViewModelStoreOwner
 import to.bitkit.ui.sheets.watch.WatchInstallSheet
 import to.bitkit.ui.sheets.watch.WatchPairSheet
 import to.bitkit.ui.sheets.watch.WatchSheet
@@ -409,6 +408,7 @@ fun ContentView(
         if (!isSubscriptionsRequested || isAppLocked) return@LaunchedEffect
         navController.currentBackStackEntryFlow.first()
         appViewModel.onSubscriptionsOpened()
+        appViewModel.hideSheet()
         navController.navigateTo(Routes.Subscriptions)
     }
     DisposableEffect(navController) {

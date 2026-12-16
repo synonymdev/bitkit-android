@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.paymentrequests
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -65,6 +67,12 @@ fun PaymentRequestSheet(
     LaunchedEffect(uiState.isLocked) { onLockChange(uiState.isLocked) }
 
     LaunchedEffect(request.key) { viewModel.load(request) }
+    // A sheet closed with a question still up leaves no acceptance kept for its retry. A rotation keeps the sheet,
+    // and the question with it.
+    val activity = LocalActivity.current
+    DisposableEffect(request.key) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.forgetAcceptance(request) }
+    }
     LaunchedEffect(viewModel) {
         viewModel.effects.collect {
             when (it) {

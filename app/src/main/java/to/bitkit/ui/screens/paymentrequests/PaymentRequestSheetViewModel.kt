@@ -7,12 +7,13 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
@@ -78,8 +79,9 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private val _uiState = MutableStateFlow(PaymentRequestSheetUiState())
     val uiState: StateFlow<PaymentRequestSheetUiState> = _uiState.asStateFlow()
 
-    private val _effects = MutableSharedFlow<PaymentRequestSheetEffect>(extraBufferCapacity = 1)
-    val effects = _effects.asSharedFlow()
+    // Kept until read: the sheet outlives a rotation, so an effect sent while it is recreated still reaches it.
+    private val _effects = Channel<PaymentRequestSheetEffect>(Channel.BUFFERED)
+    val effects: Flow<PaymentRequestSheetEffect> = _effects.receiveAsFlow()
 
     /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
     private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
@@ -302,9 +304,13 @@ class PaymentRequestSheetViewModel @Inject constructor(
     }
 
     fun dismissConfirmation() {
+        _uiState.value.request?.let(::forgetAcceptance)
         confirmed.clear()
         _uiState.update { it.copy(confirmation = null) }
     }
+
+    /** The acceptance kept for a retry of [request]'s question goes with the question or the sheet. */
+    fun forgetAcceptance(request: PaykitIncomingRequest) = requests.forgetAcceptance(request.id)
 
     private fun payWithConfirmed() {
         val request = _uiState.value.request ?: return
@@ -362,7 +368,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
             if (PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.OPEN) {
                 toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
             }
-            _effects.emit(PaymentRequestSheetEffect.Close)
+            _effects.send(PaymentRequestSheetEffect.Close)
         }
 
         is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
@@ -370,7 +376,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
         is PaykitPayResult.Pending -> {
             confirmed.clear()
             toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
-            _effects.emit(PaymentRequestSheetEffect.Close)
+            _effects.send(PaymentRequestSheetEffect.Close)
         }
 
         is PaykitPayResult.Refused -> {
@@ -385,7 +391,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
         _uiState.update { it.copy(isDeclining = true) }
         viewModelScope.launch {
             runSuspendCatching { requests.decline(request.id) }
-                .onSuccess { _effects.emit(PaymentRequestSheetEffect.Close) }
+                .onSuccess { _effects.send(PaymentRequestSheetEffect.Close) }
                 .onFailure {
                     Logger.error("Failed to decline a payment request", it, context = TAG)
                     ToastEventBus.send(it)

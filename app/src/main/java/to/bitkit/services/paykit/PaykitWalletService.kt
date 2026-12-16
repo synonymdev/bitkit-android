@@ -631,17 +631,14 @@ class PaykitWalletService @Inject constructor(
      * Ends the feed and releases the store's writer, so another handle can open it. A node stop leaves the public
      * endpoints up, so payers can still pay offline.
      */
-    suspend fun shutdown() = stop {
-        withContext(NonCancellable) {
-            shutdownLocked()
-            forgetIdentityState()
-        }
-    }
+    suspend fun shutdown() = stop { shutdownLocked() }
 
     /**
      * The identity's sign-in ends: its public endpoints are withdrawn, then the wallet shuts down and keeps its store.
+     * A sign-out's first step: the identity's state is forgotten only once the revocation succeeds ([forgetIdentity]),
+     * so a sign-out that fails leaves the reopened wallet all of it.
      */
-    suspend fun close() = stop { closeLocked { forgetIdentityState() } }
+    suspend fun close() = stop { closeLocked() }
 
     /**
      * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
@@ -686,6 +683,7 @@ class PaykitWalletService @Inject constructor(
     private fun forgetIdentityState() {
         reminders.get().removeAll()
         allowances.get().reset()
+        requests.get().reset()
     }
 
     private suspend fun deleteStore() = requests.get().betweenOutcomes {

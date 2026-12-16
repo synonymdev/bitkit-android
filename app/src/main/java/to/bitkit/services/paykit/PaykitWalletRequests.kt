@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AcceptOptions
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.NativeWallet
@@ -12,12 +13,14 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.Recurrence
+import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
 import dagger.Lazy
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +44,7 @@ import to.bitkit.repositories.UsdtPreferencesRepo
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -86,12 +90,10 @@ class PaykitWalletRequests internal constructor(
         const val OUTCOMES_FILE = "outcomes.json"
 
         fun status(status: PayeeStatus, current: PaykitSentRequest.Status): PaykitSentRequest.Status = when (status) {
-            PayeeStatus.REQUESTED -> if (current == PaykitSentRequest.Status.CANCELLED) {
-                current
-            } else {
-                PaykitSentRequest.Status.REQUESTED
-            }
-
+            // A cancel this wallet sent stands until the payee answers it.
+            PayeeStatus.REQUESTED if current == PaykitSentRequest.Status.CANCELLED -> current
+            PayeeStatus.ACCEPTED if current == PaykitSentRequest.Status.CANCELLED -> current
+            PayeeStatus.REQUESTED -> PaykitSentRequest.Status.REQUESTED
             PayeeStatus.ACCEPTED -> PaykitSentRequest.Status.ACCEPTED
             PayeeStatus.REJECTED -> PaykitSentRequest.Status.DECLINED
             PayeeStatus.CANCELLED -> PaykitSentRequest.Status.CANCELLED
@@ -150,6 +152,9 @@ class PaykitWalletRequests internal constructor(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
 
+    // The refusals each acceptance made here took, by request.
+    private val acceptances = ConcurrentHashMap<String, List<PaymentRefusal>>()
+
     /** Emits when a request or a payment changed, so screens that show them reload. */
     val changes: SharedFlow<Unit> = _changes.asSharedFlow()
 
@@ -181,27 +186,41 @@ class PaykitWalletRequests internal constructor(
     ): PaykitPayResult = withContext(ioDispatcher) {
         val period = request.period ?: throw PaykitRequestsError.UnknownRequest()
         val wallet = openWallet()
-        if (!request.isSubscribed) {
-            runSuspendCatching {
+        // Only refusals an acceptance made here took are left out of the payment. A retry for the payment's own
+        // question finds its acceptance made, so it neither accepts again nor hands the payment those refusals.
+        var taken = acceptances[request.id.key]
+        if (taken == null && !request.isSubscribed) {
+            val acceptance = acceptOptions(confirmed)
+            val refused = runSuspendCatching {
                 PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) {
-                    wallet.acceptSubscription(request.id, null)
+                    wallet.acceptSubscription(request.id, acceptance)
                 }
-            }.onFailure {
-                // An acceptance that landed earlier answers `subscribed`; the period is paid all the same.
-                if (failureCode(it) != SUBSCRIBED) throw it
+            }.exceptionOrNull()
+            // Accepted now, or earlier (`subscribed`): either way the acceptance's refusals stay out of the payment.
+            if (refused == null || failureCode(refused) == SUBSCRIBED) {
+                taken = listOfNotNull(acceptance?.possiblyCancelledConfirmed, acceptance?.blockedConfirmed)
+                acceptances[request.id.key] = taken
             }
+            // A request held after a restore, or a blocked payee's, is accepted only on the user's yes to that refusal.
+            val question = (refused as? WalletException.NeedsUser)?.failure?.refusal()
+                ?.let(PaykitPaymentConfirmation::from)
+            if (question != null) return@withContext PaykitPayResult.NeedsConfirmation(question)
+            // An acceptance that landed earlier answers `subscribed`; the period is paid all the same.
+            if (refused != null && failureCode(refused) != SUBSCRIBED) throw refused
         }
+        val forPayment = confirmed.filter { refusal -> taken.orEmpty().none { it === refusal } }
         suspend fun pay(publicEndpoints: Boolean): PaymentResult {
             val options = PaymentOptions(
                 endpoint = null,
                 listApp = null,
                 publicEndpointsConfirmed = publicEndpoints,
                 unconfirmedIdentityConfirmed = false,
-                confirmedRefusals = confirmed,
+                confirmedRefusals = forPayment,
             )
             return plans.during(plan) { wallet.payPeriod(request.id, period, options) }
         }
-        val paid = runSuspendCatching {
+        var paid: PaykitPayResult? = null
+        try {
             var result = pay(false)
             // Bitkit's subscriptions name no destination and Bitkit sends no Private Payment List, so a period waiting
             // for one would wait for good: the Pay the user tapped for this payee pays its public endpoints instead.
@@ -209,12 +228,30 @@ class PaykitWalletRequests internal constructor(
             if (decision is PaymentDecision.Error && failureCode(decision.error) in PUBLIC_ENDPOINT_FALLBACKS) {
                 result = pay(true)
             }
-            decide(result, wallet)
+            paid = decide(result, wallet)
+        } finally {
+            // The acceptance stands when the payment fails or is cancelled, so screens show it.
+            if (paid == null && !request.isSubscribed) notifyChanged()
+            // Kept only for a retry of the payment's own question: a decided, failed or cancelled payment needs it
+            // no more.
+            if (paid !is PaykitPayResult.NeedsConfirmation) acceptances.remove(request.id.key)
+            // A cancelled payment still moves the reminder of the subscription it may have accepted.
+            withContext(NonCancellable) { rescheduleReminders() }
         }
-        // The acceptance stands when the payment fails, so screens show it.
-        if (paid.isFailure && !request.isSubscribed) notifyChanged()
-        rescheduleReminders()
-        paid.getOrThrow()
+        paid
+    }
+
+    /** The user dismissed the question a period's payment asked: the acceptance kept for its retry goes. */
+    fun forgetAcceptance(id: RequestId) {
+        acceptances.remove(id.key)
+    }
+
+    /** The held-after-restore and blocked refusals the user confirmed, which an acceptance takes. */
+    private fun acceptOptions(confirmed: List<PaymentRefusal>): AcceptOptions? {
+        val held = confirmed.firstOrNull { it.kind() is RefusalKind.HeldAfterRestore }
+        val blocked = confirmed.firstOrNull { it.kind() is RefusalKind.Blocked }
+        if (held == null && blocked == null) return null
+        return AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = blocked)
     }
 
     /** Pays the request, staging [plan] for the method. [confirmed] carries the refusals the user said yes to. */
@@ -333,8 +370,10 @@ class PaykitWalletRequests internal constructor(
     suspend fun decline(id: RequestId) = withContext(ioDispatcher) {
         val wallet = openWallet()
         PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet) }) { wallet.cancelRequest(id, null) }
+        acceptances.remove(id.key)
         notifyChanged()
-        rescheduleReminders()
+        // A caller gone once the cancel went out still drops the ended subscription's reminder.
+        withContext(NonCancellable) { rescheduleReminders() }
     }
 
     /** A period paid or a subscription ended here moves its reminder now, not at the next `receive`. */
@@ -665,6 +704,12 @@ class PaykitWalletRequests internal constructor(
     fun onReset() {
         isSynced = false
         notifyChanged()
+    }
+
+    /** The identity went: the acceptances made for it go too, and screens reload. */
+    fun reset() {
+        acceptances.clear()
+        onReset()
     }
 }
 

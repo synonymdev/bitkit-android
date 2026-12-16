@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.AcceptOptions
 import com.synonym.paykit.Amount
 import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.ListEndpoint
@@ -30,6 +31,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -51,6 +54,7 @@ import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.clearInvocations
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
+import org.mockito.kotlin.eq
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.isNull
 import org.mockito.kotlin.mock
@@ -536,6 +540,145 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a held subscription asks first, then accepts on the yes and leaves that refusal out of the payment`() =
+        runTest {
+            val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+            val outcome = PaymentOutcome.Paid("attempt", "message")
+            val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+            val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+            whenever(wallet.acceptSubscription(any(), isNull()))
+                .thenAnswer { throw WalletException.NeedsUser(failure("held_after_restore", held)) }
+            whenever(wallet.payPeriod(any(), any(), any()))
+                .thenReturn(PaymentResult(PaymentDecision.Outcome(outcome), emptyList()))
+            whenever(wallet.payments()).thenReturn(emptyList())
+
+            val asked = sut.payPeriod(request, plan)
+            val paid = sut.payPeriod(request, plan, confirmed = listOf(held))
+
+            assertEquals(held, (asked as PaykitPayResult.NeedsConfirmation).confirmation.refusal)
+            val acceptance = AcceptOptions(possiblyCancelledConfirmed = held, blockedConfirmed = null)
+            verify(wallet).acceptSubscription(any(), eq(acceptance))
+            verify(wallet).payPeriod(any(), any(), argThat { confirmedRefusals.isEmpty() })
+            assertEquals(PaykitPayResult.Outcome(outcome), paid)
+        }
+
+    @Test
+    fun `a retry for the period's own question carries both yeses without accepting again`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        val held = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.HeldAfterRestore>() }
+        val priced = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.PricedByRate>() }
+        val pricedError = WalletException.NeedsUser(failure("priced_by_rate", priced))
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+        whenever(wallet.payPeriod(any(), any(), any())).thenReturn(
+            PaymentResult(PaymentDecision.Error(pricedError), emptyList()),
+            PaymentResult(PaymentDecision.Outcome(outcome), emptyList()),
+        )
+        whenever(wallet.payments()).thenReturn(emptyList())
+
+        val asked = sut.payPeriod(request, plan, confirmed = listOf(held))
+        val paid = sut.payPeriod(request, plan, confirmed = listOf(held, priced))
+
+        assertEquals(priced, (asked as PaykitPayResult.NeedsConfirmation).confirmation.refusal)
+        verify(wallet, times(1)).acceptSubscription(any(), anyOrNull())
+        verify(wallet).payPeriod(any(), any(), argThat { confirmedRefusals == listOf(priced) })
+        assertEquals(PaykitPayResult.Outcome(outcome), paid)
+    }
+
+    @Test
+    fun `an acceptance made for a payment that failed is made again for the next try`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+        val offline = WalletException.NotSent(failure("offline"))
+        whenever(wallet.payPeriod(any(), any(), any())).thenThrow(offline)
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+
+        repeat(2) { assertFailsWith<WalletException.NotSent> { sut.payPeriod(request, plan) } }
+
+        verify(wallet, times(2)).acceptSubscription(any(), anyOrNull())
+    }
+
+    @Test
+    fun `an acceptance made for a cancelled payment is made again, and screens and reminders hear of it`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = {
+            yield()
+            reschedules++
+        })
+        val changes = async(start = CoroutineStart.UNDISPATCHED) { sut.changes.first() }
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+        whenever(wallet.payPeriod(any(), any(), any())).doSuspendableAnswer { awaitCancellation() }
+
+        repeat(2) {
+            val paying = launch(start = CoroutineStart.UNDISPATCHED) { sut.payPeriod(request, plan) }
+            paying.cancelAndJoin()
+        }
+
+        verify(wallet, times(2)).acceptSubscription(any(), anyOrNull())
+        assertEquals(Unit, withTimeout(1_000) { changes.await() })
+        // A suspending reschedule still runs to the end in a cancelled payment.
+        assertEquals(2, reschedules)
+    }
+
+    @Test
+    fun `an acceptance kept for a question the user dismissed or declined is made again for the next try`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+        val priced = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.PricedByRate>() }
+        val asked = WalletException.NeedsUser(failure("priced_by_rate", priced))
+        val result = PaymentResult(PaymentDecision.Error(asked), emptyList())
+        whenever(wallet.payPeriod(any(), any(), any())).thenReturn(result)
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+
+        sut.payPeriod(request, plan)
+        sut.forgetAcceptance(request.id)
+        sut.payPeriod(request, plan)
+        sut.decline(request.id)
+        sut.payPeriod(request, plan)
+
+        verify(wallet, times(3)).acceptSubscription(any(), anyOrNull())
+    }
+
+    @Test
+    fun `a decline moves the reminders even when its caller is gone once the cancel went out`() = runTest {
+        var reschedules = 0
+        val sut = createSut(scheduleReminders = {
+            yield()
+            reschedules++
+        })
+        whenever(wallet.recurringRequests()).thenReturn(emptyList())
+
+        val declining = launch(start = CoroutineStart.UNDISPATCHED) { sut.decline(RequestId(PAYER_BYTES, HASH)) }
+        declining.cancelAndJoin()
+
+        verify(wallet).cancelRequest(any(), anyOrNull())
+        assertEquals(1, reschedules)
+    }
+
+    @Test
+    fun `an acceptance made for a paid period or a gone identity is made again for the next one`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+        val priced = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.PricedByRate>() }
+        val asked = WalletException.NeedsUser(failure("priced_by_rate", priced))
+        whenever(wallet.payPeriod(any(), any(), any())).thenReturn(
+            PaymentResult(PaymentDecision.Outcome(outcome), emptyList()),
+            PaymentResult(PaymentDecision.Error(asked), emptyList()),
+        )
+        whenever(wallet.payments()).thenReturn(emptyList())
+
+        sut.payPeriod(request, plan)
+        sut.payPeriod(request, plan)
+        sut.reset()
+        sut.payPeriod(request, plan)
+
+        verify(wallet, times(3)).acceptSubscription(any(), anyOrNull())
+    }
+
+    @Test
     fun `a subscription accepted before its payment failed still tells screens and moves its reminder`() = runTest {
         val scheduled = mutableListOf<List<PaykitIncomingRequest>>()
         val sut = createSut(scheduleReminders = { scheduled.add(it()) })
@@ -567,6 +710,25 @@ class PaykitWalletRequestsTest {
         val result = sut.payPeriod(recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false), plan)
 
         assertEquals(PaykitPayResult.Outcome(outcome), result)
+    }
+
+    @Test
+    fun `an acceptance that landed earlier keeps the refusals it took out of the payment`() = runTest {
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL)
+        val blocked = mock<PaymentRefusal> { on { kind() } doReturn mock<RefusalKind.Blocked>() }
+        val subscribed = WalletException.Permanent(failure("subscribed"))
+        whenever(wallet.acceptSubscription(any(), anyOrNull())).thenThrow(subscribed)
+        whenever(wallet.payPeriod(any(), any(), any())).thenReturn(
+            PaymentResult(PaymentDecision.Outcome(PaymentOutcome.Paid("attempt", "message")), emptyList())
+        )
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val request = recurringRequest(BillingPeriod(0uL, 10uL), isSubscribed = false)
+
+        sut.payPeriod(request, plan, listOf(blocked))
+
+        val options = argumentCaptor<PaymentOptions>()
+        verify(wallet).payPeriod(any(), any(), options.capture())
+        assertTrue(options.firstValue.confirmedRefusals.isEmpty())
     }
 
     @Test
@@ -605,10 +767,14 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
-    fun `a cancelled order stays cancelled while its record still reads requested`() {
+    fun `a cancelled order stays cancelled while its record still reads requested or accepted`() {
         assertEquals(
             PaykitSentRequest.Status.CANCELLED,
             PaykitWalletRequests.status(PayeeStatus.REQUESTED, PaykitSentRequest.Status.CANCELLED),
+        )
+        assertEquals(
+            PaykitSentRequest.Status.CANCELLED,
+            PaykitWalletRequests.status(PayeeStatus.ACCEPTED, PaykitSentRequest.Status.CANCELLED),
         )
         assertEquals(
             PaykitSentRequest.Status.DECLINED,

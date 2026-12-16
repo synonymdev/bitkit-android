@@ -126,6 +126,21 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a close sent while nothing collects, as during a rotation, still reaches the sheet`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        whenever(requests.pay(any(), any(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.effects.test { assertEquals(PaymentRequestSheetEffect.Close, awaitItem()) }
+    }
+
+    @Test
     fun `a subscription pays its period, never the request`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
         whenever(requests.payPeriod(any(), any(), any()))
@@ -737,6 +752,27 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
             listOf(emptyList(), listOf(first.refusal), listOf(first.refusal, second.refusal)),
             confirmed.allValues,
         )
+    }
+
+    @Test
+    fun `dismissing a period's question forgets the acceptance kept for its retry`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        val question = PaykitPayResult.NeedsConfirmation(confirmation())
+        whenever(requests.payPeriod(any(), any(), any())).thenReturn(question)
+        val recurring = request.copy(
+            recurrence = SubscriptionFrequency.MONTHLY.recurrence(0L),
+            period = BillingPeriod(0uL, 10uL),
+        )
+        val sut = createSut()
+        sut.load(recurring)
+        advanceUntilIdle()
+        sut.pay()
+        advanceUntilIdle()
+
+        sut.dismissConfirmation()
+
+        assertNull(sut.uiState.value.confirmation)
+        verify(requests).forgetAcceptance(recurring.id)
     }
 
     @Test

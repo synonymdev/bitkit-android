@@ -134,8 +134,13 @@ class PaykitWalletAllowances internal constructor(
             return AllowanceTerms(PaykitBitcoin.ASSET, perPayment, listOf(limit), null, null, null, null)
         }
 
+        /**
+         * An accepted Allowance this wallet pays under whose consent isn't held yet: resuming completes its first
+         * executor grant and records the consent (host guide, "Allowances"). One that is consented has nothing to
+         * resume, and one to confirm waits for the user.
+         */
         fun needsResume(view: AllowanceView): Boolean = view.status == AllowanceStatus.ACCEPTED &&
-            view.role == AllowanceRole.ALLOWER && view.consented && !view.confirmationNeeded
+            view.role == AllowanceRole.ALLOWER && !view.consented && !view.confirmationNeeded
 
         fun isNotResumed(error: Throwable): Boolean {
             val failure = when (error) {

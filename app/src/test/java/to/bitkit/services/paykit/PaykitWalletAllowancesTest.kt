@@ -125,6 +125,26 @@ class PaykitWalletAllowancesTest {
     }
 
     @Test
+    fun `a freshly accepted allowance resumes its executor until its consent is held`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED)))
+        sut.afterReceive(wallet)
+        verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, consented = true)))
+        sut.afterReceive(wallet)
+        verify(wallet, times(1)).resumeAllowanceExecutor(RECORD)
+    }
+
+    @Test
+    fun `an executor waiting for the user's confirmation isn't resumed`() = runTest {
+        whenever(wallet.allowances()).thenReturn(listOf(allowance(AllowanceStatus.ACCEPTED, needsConfirmation = true)))
+
+        sut.afterReceive(wallet)
+
+        verify(wallet, never()).resumeAllowanceExecutor(any())
+    }
+
+    @Test
     fun `an executor that isn't resumed is left until a reset`() = runTest {
         val notResumed = WalletException.Permanent(
             mock<WalletFailure> { on { code() } doReturn "allowance_not_resumed" },
@@ -196,7 +216,11 @@ class PaykitWalletAllowancesTest {
         on { this.periods } doReturn periods
     }
 
-    private fun allowance(status: AllowanceStatus, needsConfirmation: Boolean = false) = AllowanceView(
+    private fun allowance(
+        status: AllowanceStatus,
+        needsConfirmation: Boolean = false,
+        consented: Boolean = false,
+    ) = AllowanceView(
         record = RECORD,
         counterparty = ByteArray(32) { 1 },
         allowanceId = "id",
@@ -205,7 +229,7 @@ class PaykitWalletAllowancesTest {
         terms = PaykitWalletAllowances.terms(1_000uL, 50_000uL),
         status = status,
         executorAppId = null,
-        consented = true,
+        consented = consented,
         confirmationNeeded = needsConfirmation,
         hold = mock(),
         blocked = null,

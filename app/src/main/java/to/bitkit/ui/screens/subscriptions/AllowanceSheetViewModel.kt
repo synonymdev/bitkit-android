@@ -7,15 +7,15 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.data.SettingsStore
@@ -64,8 +64,9 @@ class AllowanceSheetViewModel @Inject constructor(
     /** What runs once the user passes the PIN or biometric check. */
     private var authorized: (suspend () -> Unit)? = null
 
-    private val _effects = MutableSharedFlow<AllowanceSheetEffect>(extraBufferCapacity = 1)
-    val effects: SharedFlow<AllowanceSheetEffect> = _effects.asSharedFlow()
+    // Kept until read: the sheet outlives a rotation, so an effect sent while it is recreated still reaches it.
+    private val _effects = Channel<AllowanceSheetEffect>(Channel.BUFFERED)
+    val effects: Flow<AllowanceSheetEffect> = _effects.receiveAsFlow()
 
     /** Each load's number: a load that finishes after a later one began is dropped. */
     private val generation = AtomicLong()
@@ -149,7 +150,7 @@ class AllowanceSheetViewModel @Inject constructor(
     private suspend fun perform(name: AllowanceAction, action: suspend () -> Unit) {
         runSuspendCatching { action() }
             .onSuccess {
-                _effects.emit(AllowanceSheetEffect.Close)
+                _effects.send(AllowanceSheetEffect.Close)
                 _uiState.update { it.copy(busy = null) }
             }
             .onFailure { e ->

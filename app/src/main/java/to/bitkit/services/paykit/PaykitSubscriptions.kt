@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import android.content.Context
 import androidx.core.content.edit
 import androidx.core.os.bundleOf
+import androidx.hilt.work.HiltWorker
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
@@ -12,6 +13,8 @@ import com.synonym.paykit.BillingPeriod
 import com.synonym.paykit.Recurrence
 import com.synonym.paykit.RecurrenceUnit
 import com.synonym.paykit.billingPeriodAt
+import dagger.assisted.Assisted
+import dagger.assisted.AssistedInject
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -28,7 +31,6 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.backup.PaykitLegacyBackupStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
-import to.bitkit.ext.toHex
 import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PaykitPaymentStateBackup
 import to.bitkit.ui.EXTRA_PAYKIT_SUBSCRIPTION_DUE
@@ -107,7 +109,7 @@ class PaykitSubscriptionReminders internal constructor(
         fun reminders(requests: List<PaykitIncomingRequest>, nowMs: Long): List<Reminder> = requests.mapNotNull {
             val recurrence = it.recurrence?.takeIf { _ -> it.isRunning } ?: return@mapNotNull null
             val next = PaykitBillingPeriods.next(recurrence, it.paidPeriods, nowMs) ?: return@mapNotNull null
-            Reminder(WORK_PREFIX + it.id.requestHash.toHex(), next.startsAt.toLong())
+            Reminder(WORK_PREFIX + it.key, next.startsAt.toLong())
         }
     }
 
@@ -130,16 +132,21 @@ class PaykitSubscriptionReminders internal constructor(
     ) = mutex.withLock { scheduleLocked(requests, nowMs, expected) }
 
     private suspend fun scheduleLocked(requests: List<PaykitIncomingRequest>, nowMs: Long, expected: Long?) {
-        val current = synchronized(lock) {
-            // A removal or newer reschedule since [requests] were read leaves them unscheduled: they may be stale or a
-            // signed-out identity's.
+        // A removal or newer reschedule since [requests] were read leaves them unscheduled: they may be stale or a
+        // signed-out identity's.
+        val before = synchronized(lock) {
             if (expected != null && expected != generation) return
-            cancelAll()
             generation
         }
         val isEnabled = arePaymentsAvailable && PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
         // Bitkit's notification setting and the system's both allow them.
         val isAllowed = settingsStore.data.first().notificationsGranted && areNotificationsEnabled()
+        // Cancels only once its reads are done, so a failed or cancelled read leaves the reminders as they were.
+        val current = synchronized(lock) {
+            if (generation != before) return
+            cancelAll()
+            generation
+        }
         if (!isEnabled || !isAllowed) return
         reminders(requests, nowMs).filter { it.atMs > nowMs }.forEach {
             val work = OneTimeWorkRequestBuilder<PaykitSubscriptionReminderWorker>()
@@ -160,12 +167,15 @@ class PaykitSubscriptionReminders internal constructor(
      * Reads [requests] under the lock and schedules their reminders, unless a sign-out, wipe or shutdown removed them
      * or a newer reschedule began meanwhile: only the newest read schedules.
      */
-    suspend fun reschedule(requests: suspend () -> List<PaykitIncomingRequest>) {
-        val expected = synchronized(lock) { ++generation }
-        mutex.withLock {
-            if (synchronized(lock) { generation } != expected) return@withLock
-            scheduleLocked(requests(), nowMillis(), expected)
+    suspend fun reschedule(requests: suspend () -> List<PaykitIncomingRequest>) = mutex.withLock {
+        val before = synchronized(lock) { generation }
+        val read = requests()
+        // Moved on only once the read succeeded, so a failed or cancelled one never voids a schedule under way.
+        val expected = synchronized(lock) {
+            if (generation != before) return@withLock
+            ++generation
         }
+        scheduleLocked(read, nowMillis(), expected)
     }
 
     /** Turning notifications off removes the reminders, and turning them on schedules [requests]' again. */
@@ -190,13 +200,17 @@ class PaykitSubscriptionReminders internal constructor(
 }
 
 /** Posts a subscription reminder; a tap opens the subscriptions once the wallet is unlocked. */
-class PaykitSubscriptionReminderWorker(
-    appContext: Context,
-    params: WorkerParameters,
+@HiltWorker
+class PaykitSubscriptionReminderWorker @AssistedInject constructor(
+    @Assisted appContext: Context,
+    @Assisted params: WorkerParameters,
+    private val settingsStore: SettingsStore,
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
         // On screen, the subscriptions already show the due period.
         if (App.currentActivity?.hasStartedActivity == true) return Result.success()
+        // Notifications turned off while the wallet was closed leave a reminder queued: it posts nothing.
+        if (!settingsStore.data.first().notificationsGranted) return Result.success()
         applicationContext.pushNotification(
             title = applicationContext.getString(R.string.subscriptions__payment_due_title),
             text = applicationContext.getString(R.string.subscriptions__payment_due_description),

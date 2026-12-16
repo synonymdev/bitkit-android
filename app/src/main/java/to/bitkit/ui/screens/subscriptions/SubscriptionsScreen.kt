@@ -382,7 +382,7 @@ internal fun SubscriptionRow(
 @StringRes
 internal fun subscriptionStatusRes(request: PaykitIncomingRequest, needsCheck: Boolean): Int = when {
     needsCheck -> R.string.wallet__payment_request_needs_check
-    request.isRunning && request.period != null && request.isPayable -> R.string.subscriptions__pending
+    request.isRunning && request.period != null && request.canAct -> R.string.subscriptions__pending
     request.isRunning -> R.string.subscriptions__subscribed
     else -> PaymentRequestDisplay.statusRes(request.status)
 }

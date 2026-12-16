@@ -1,5 +1,6 @@
 package to.bitkit.ui.screens.subscriptions
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -160,6 +161,8 @@ private fun SetFlow(
     if (contact == null) {
         ContactContent(contacts = contacts, onContact = { contactKey = it.publicKey }, modifier = modifier)
     } else {
+        // System Back returns to the contact choice, as the top bar's back does, and does nothing while saving.
+        BackHandler { if (!isWorking) contactKey = null }
         SetContent(
             contact = contact,
             isWorking = isWorking,
@@ -296,22 +299,28 @@ private fun ReviewContent(
 ) {
     SheetColumn(modifier = modifier.testTag("AllowanceReview")) {
         SheetTopBar(titleText = stringResource(R.string.subscriptions__allowance_title))
-        CounterpartyCard(counterparty = counterparty, isCard = true)
-        VerticalSpacer(24.dp)
-        allowance.limits?.let { LimitsGrid(it) }
-        VerticalSpacer(24.dp)
-        BodyM(
-            text = stringResource(
-                if (allowance.hasBitkitTerms) {
-                    R.string.subscriptions__allowances_paused_history_description
-                } else {
-                    R.string.subscriptions__allowance_unsupported_terms
-                }
-            ),
-            color = Colors.White64,
-            modifier = Modifier.testTag("AllowanceReviewExplanation")
-        )
-        FillHeight()
+        // Scrolls on a small screen or a large font, so the actions below always show.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            CounterpartyCard(counterparty = counterparty, isCard = true)
+            VerticalSpacer(24.dp)
+            allowance.limits?.let { LimitsGrid(it) }
+            VerticalSpacer(24.dp)
+            BodyM(
+                text = stringResource(
+                    if (allowance.hasBitkitTerms) {
+                        R.string.subscriptions__allowances_paused_history_description
+                    } else {
+                        R.string.subscriptions__allowance_unsupported_terms
+                    }
+                ),
+                color = Colors.White64,
+                modifier = Modifier.testTag("AllowanceReviewExplanation")
+            )
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             SecondaryButton(
                 text = stringResource(R.string.subscriptions__allowance_decline),
@@ -351,31 +360,37 @@ private fun DetailContent(
 ) {
     SheetColumn(modifier = modifier.testTag("AllowanceDetail")) {
         SheetTopBar(titleText = stringResource(R.string.subscriptions__allowance_title))
-        CounterpartyCard(counterparty = counterparty, isCard = true)
-        VerticalSpacer(24.dp)
-        allowance.limits?.let { LimitsGrid(it) }
-        VerticalSpacer(24.dp)
-        Caption13Up(text = stringResource(R.string.subscriptions__allowance_paid_so_far), color = Colors.White64)
-        VerticalSpacer(8.dp)
-        // Usage needs the payer's full payment history, which Bitkit can't give yet.
-        BodySSB(
-            text = stringResource(R.string.subscriptions__allowance_usage_unknown),
-            modifier = Modifier.testTag("AllowancePaidSoFar")
-        )
-        VerticalSpacer(24.dp)
         val needsConfirmation = allowance.needsConfirmation && allowance.status == PaykitAllowance.Status.ACTIVE
-        BodyM(
-            text = stringResource(
-                if (needsConfirmation && !allowance.hasBitkitTerms) {
-                    R.string.subscriptions__allowance_unsupported_terms
-                } else {
-                    allowance.statusRes()
-                }
-            ),
-            color = Colors.White64,
-            modifier = Modifier.testTag("AllowanceDetailStatus")
-        )
-        FillHeight()
+        // Scrolls on a small screen or a large font, so the actions below always show.
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .verticalScroll(rememberScrollState())
+        ) {
+            CounterpartyCard(counterparty = counterparty, isCard = true)
+            VerticalSpacer(24.dp)
+            allowance.limits?.let { LimitsGrid(it) }
+            VerticalSpacer(24.dp)
+            Caption13Up(text = stringResource(R.string.subscriptions__allowance_paid_so_far), color = Colors.White64)
+            VerticalSpacer(8.dp)
+            // Usage needs the payer's full payment history, which Bitkit can't give yet.
+            BodySSB(
+                text = stringResource(R.string.subscriptions__allowance_usage_unknown),
+                modifier = Modifier.testTag("AllowancePaidSoFar")
+            )
+            VerticalSpacer(24.dp)
+            BodyM(
+                text = stringResource(
+                    if (needsConfirmation && !allowance.hasBitkitTerms) {
+                        R.string.subscriptions__allowance_unsupported_terms
+                    } else {
+                        allowance.statusRes()
+                    }
+                ),
+                color = Colors.White64,
+                modifier = Modifier.testTag("AllowanceDetailStatus")
+            )
+        }
         // As with accepting, terms Bitkit can't show truly are never confirmed.
         if (needsConfirmation && allowance.hasBitkitTerms) {
             PrimaryButton(
