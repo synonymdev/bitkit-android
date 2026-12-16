@@ -1,6 +1,7 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -16,6 +17,7 @@ import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
 import org.junit.Test
 import org.mockito.kotlin.any
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
@@ -209,6 +211,22 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         assertTrue(feedEnded)
         verifyBlocking(wallet) { shutdown() }
+    }
+
+    @Test
+    fun `a feed stopped at an event waits before it reads again`() = test {
+        val wallet = mock<NativeWallet>()
+        val report = mock<WalletReceiveReport> {
+            on { stopped } doReturn true
+            on { more } doReturn true
+            on { events } doReturn emptyList()
+        }
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.unacknowledgedEvents()).thenReturn(emptyList())
+        whenever(wallet.notices()).thenReturn(emptyList())
+
+        assertTrue(sut.readFeedOnce(wallet))
+        verifyBlocking(wallet, never()) { feedWait(any()) }
     }
 
     private suspend fun runningWallet(receive: suspend () -> Nothing = { awaitCancellation() }): NativeWallet {

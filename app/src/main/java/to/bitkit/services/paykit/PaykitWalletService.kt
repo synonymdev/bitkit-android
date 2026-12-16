@@ -391,7 +391,7 @@ class PaykitWalletService @Inject constructor(
         }
     }
 
-    private suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
+    internal suspend fun readFeedOnce(wallet: NativeWallet): Boolean {
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
@@ -402,7 +402,11 @@ class PaykitWalletService @Inject constructor(
                 context = TAG,
             )
         }
-        if (report.stopped) Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
+        // A stopped feed reports more until the event is handled, so it waits instead of reading again at once.
+        if (report.stopped) {
+            Logger.warn("Stopped Paykit feed at an event it needs handled", context = TAG)
+            return true
+        }
         if (report.more) return false
         return when (wallet.feedWait(FEED_WAIT_SECONDS)) {
             FeedWake.READY, FeedWake.QUIET, FeedWake.READ_NOW -> false

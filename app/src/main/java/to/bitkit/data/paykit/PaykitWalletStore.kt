@@ -34,7 +34,8 @@ class KeystorePaykitStoreCipher : PaykitStoreCipher {
 
     override fun open(data: ByteArray): ByteArray = keyStore.decrypt(data)
 
-    override fun forget() = keyStore.deleteKey()
+    // A new key, so the next seal works without a restart; nothing sealed with the old one is kept.
+    override fun forget() = keyStore.resetEncryptionKey()
 }
 
 /**

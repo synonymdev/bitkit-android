@@ -126,7 +126,7 @@ class SendPendingViewModel @Inject constructor(
         val sameWallet = walletId == original.walletId && walletIndex == original.walletIndex
         val sameCandidateFamily = candidateTxids.any { it.equals(original.txid, true) } &&
             candidateTxids.any { it.equals(txid, true) }
-        val samePurpose = requestId == null && isTransfer == original.isTransfer &&
+        val samePurpose = requestId == original.requestId && isTransfer == original.isTransfer &&
             orderId == original.orderId && transferContext == original.transferContext
         return sameOperation && sameWallet && sameCandidateFamily && samePurpose
     }

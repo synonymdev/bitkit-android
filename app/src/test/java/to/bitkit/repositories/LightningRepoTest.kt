@@ -2,6 +2,11 @@ package to.bitkit.repositories
 
 import androidx.datastore.core.DataStore
 import app.cash.turbine.test
+import breez_sdk_spark.Bolt11InvoiceDetails
+import breez_sdk_spark.FeePolicy
+import breez_sdk_spark.Payment
+import breez_sdk_spark.PrepareSendPaymentResponse
+import breez_sdk_spark.SendPaymentMethod
 import com.synonym.bitkitcore.AddressType
 import com.synonym.bitkitcore.BlocktankException
 import com.synonym.bitkitcore.FeeRates
@@ -89,6 +94,8 @@ import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkData
+import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.backup.VssBackupClientLdk
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.data.keychain.WalletBackupRestorePendingError
@@ -111,6 +118,7 @@ import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.SparkError
+import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.InMemoryDataStore
 import to.bitkit.test.connectionRecoveryFixture
@@ -120,6 +128,7 @@ import to.bitkit.utils.LdkError
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
 import java.io.IOException
+import java.math.BigInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
@@ -3758,6 +3767,67 @@ class LightningRepoTest : BaseUnitTest() {
 
         verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
         assertIs<PaymentPendingException>(retry.exceptionOrNull())
+    }
+
+    @Test
+    fun `an invoice spark is still sending is not sent again through the node`() = test {
+        val sparkService = mock<SparkService>()
+        whenever(sparkService.isSupported).thenReturn(true)
+        whenever(sparkService.isConnected).thenReturn(true)
+        whenever(sparkService.sendKey(any(), any())).thenReturn("key")
+        val details = mock<Bolt11InvoiceDetails> { on { paymentHash } doReturn "hash" }
+        val prepared = PrepareSendPaymentResponse(
+            paymentMethod = SendPaymentMethod.Bolt11Invoice(details, null, 1uL),
+            amount = BigInteger.valueOf(1_000),
+            tokenIdentifier = null,
+            conversionEstimate = null,
+            feePolicy = FeePolicy.FEES_EXCLUDED,
+        )
+        whenever(sparkService.prepareSend(any(), anyOrNull(), anyOrNull())).thenReturn(prepared)
+        whenever(sparkService.listPayments()).thenReturn(emptyList())
+        val sending = CompletableDeferred<Payment>()
+        whenever(sparkService.send(any(), anyOrNull())).doSuspendableAnswer { sending.await() }
+        val spark = SparkRepo(
+            bgDispatcher = testDispatcher,
+            sparkService = sparkService,
+            activityRepo = { mock() },
+            cacheStore = cacheStore,
+            pendingPaymentRepo = PendingPaymentRepo(),
+            clock = Clock.System,
+            coreService = { coreService },
+            settingsStore = settingsStore,
+            payoutChain = mock(),
+            watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
+        )
+        sut = LightningRepo(
+            bgDispatcher = testDispatcher,
+            lightningService = lightningService,
+            settingsStore = settingsStore,
+            coreService = coreService,
+            keychain = keychain,
+            lnurlService = lnurlService,
+            cacheStore = cacheStore,
+            preActivityMetadataRepo = preActivityMetadataRepo,
+            onchainSendAttemptStore = onchainSendAttemptStore,
+            connectivityRepo = connectivityRepo,
+            vssBackupClientLdk = vssBackupClientLdk,
+            urlValidator = urlValidator,
+            electrumProbeService = electrumProbeService,
+            sparkRepo = spark,
+            watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
+        )
+        startNodeForTesting()
+        val first = async { spark.payInvoice("bolt11", 1_000uL) }
+        runCurrent()
+        verify(sparkService).send(eq(prepared), any())
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isUsable = true)))
+
+        val retry = sut.payInvoice("bolt11", 1_000uL)
+
+        verify(lightningService, never()).send(any(), anyOrNull(), anyOrNull(), anyOrNull())
+        assertIs<PaymentPendingException>(retry.exceptionOrNull())
+        first.cancel()
     }
 
     @Test

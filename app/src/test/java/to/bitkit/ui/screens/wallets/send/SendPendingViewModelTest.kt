@@ -319,6 +319,22 @@ class SendPendingViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an accepted request send resolves once its local followup completes`() = test {
+        val original = pendingOriginal().copy(requestId = PaykitPaymentRequestId("request", "payee"))
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)
+        // A request send can be abandoned, so its end is polled until it resolves: run only what is due.
+        sut.initOnchain(original.txid, amount)
+        runCurrent()
+        val completed = original.copy(evidence = OnchainSendEvidence.Observed, localFollowupComplete = true)
+
+        whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(completed)
+        attemptUpdates.value++
+        runCurrent()
+
+        assertEquals(original.txid, sut.uiState.value.recoveredTxid)
+    }
+
+    @Test
     fun `ordinary queued activity and nonpositive outcomes never resolve pending`() = test {
         val original = pendingOriginal()
         whenever(lightningRepo.currentOnchainSendAttempt()).thenReturn(original)

@@ -280,6 +280,20 @@ class ActiveOnchainAttemptBackupTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wrong wallet network version amount or foreign candidate fail closed`() {
+        val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt)
+        assertFailsWith<IllegalArgumentException> { wire.restored("bitcoin", binding, "wallet0", 0) }
+        assertFailsWith<IllegalArgumentException> { wire.restored("regtest", "00".repeat(32), "wallet0", 0) }
+        assertFailsWith<IllegalArgumentException> { wire.copy(version = 2).restored("regtest", binding, "wallet0", 0) }
+        assertFailsWith<IllegalArgumentException> {
+            wire.copy(amountSats = "01234").restored("regtest", binding, "wallet0", 0)
+        }
+        assertFailsWith<IllegalArgumentException> {
+            wire.copy(txid = "00".repeat(32)).restored("regtest", binding, "wallet0", 0)
+        }
+    }
+
+    @Test
     fun `unprepared zero fee guard is rejected and accepted restore resets local ack`() {
         val wire = requireNotNull(golden().paykitPaymentState?.activeOnchainAttempt)
         val pending = wire.copy(

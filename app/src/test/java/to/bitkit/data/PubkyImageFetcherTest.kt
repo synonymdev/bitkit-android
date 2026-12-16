@@ -298,6 +298,22 @@ class PubkyImageFetcherTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a transient failure is fetched again once its window has passed`() = test {
+        whenever(pubkyService.fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES))
+            .thenAnswer { throw AppError(PubkyException.Transport("fetch Pubky file")) }
+            .thenReturn(IMAGE_BYTES)
+        assertFailsWith<AppError> { createFetcher(failures = failures).fetch() }
+        nowMillis += PUBKY_IMAGE_TRANSIENT_FAILURE_TTL.inWholeMilliseconds - 1
+
+        assertFailsWith<PubkyImageRecentlyFailedError> { createFetcher(failures = failures).fetch() }
+        verify(pubkyService).fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)
+        nowMillis += 1
+
+        assertContentEquals(IMAGE_BYTES, createFetcher(failures = failures).fetch().bytes())
+        verify(pubkyService, times(2)).fetchFile(IMAGE_URI, PUBKY_IMAGE_MAX_BYTES)
+    }
+
+    @Test
     fun `a failure is not remembered when the image cache is cleared during its fetch or the fetch is cancelled`() =
         test {
             listOf<Pair<String, () -> Throwable>>(
