@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
@@ -28,20 +29,24 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.ui.components.ProfileEditLink
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
+import kotlin.time.Duration.Companion.seconds
 
 @HiltViewModel
 class EditContactViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val paykitWalletService: PaykitWalletService,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
     companion object {
         private const val TAG = "EditContactViewModel"
+        private val CONTACTS_WAIT = 30.seconds
     }
 
     private val publicKey: String = checkNotNull(
@@ -77,6 +82,9 @@ class EditContactViewModel @Inject constructor(
                 return@launch
             }
 
+            // The wallet holds the contacts: one closed or still opening, as after a relaunch, has none to read yet.
+            if (!paykitWalletService.signerTakeoverNeeded.value) paykitWalletService.launchStart()
+            withTimeoutOrNull(CONTACTS_WAIT) { pubkyRepo.awaitContactsAvailable() }
             pubkyRepo.loadContacts()
 
             val refreshedContact = pubkyRepo.contacts.value.matchingContact()

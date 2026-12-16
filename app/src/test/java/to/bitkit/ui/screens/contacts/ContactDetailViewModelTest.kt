@@ -129,33 +129,44 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a deletion waits for a tag write under way, and a later tag change writes nothing`() = test {
+    fun `a tag added to a contact deleted meanwhile closes the sheet with an error and writes nothing`() = test {
         whenever(context.getString(any())).thenReturn("")
         val contacts = MutableStateFlow(listOf(createContact(tags = listOf("Friend"))))
         whenever(pubkyRepo.contacts).thenReturn(contacts)
-        val tagWrite = CompletableDeferred<Result<Unit>>()
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { tagWrite.await() }
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            contacts.value = emptyList()
-            Result.success(Unit)
-        }
         val sut = createSut()
         advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+        contacts.value = emptyList()
 
         sut.addTag("Bitcoin")
         advanceUntilIdle()
-        sut.deleteContact()
-        advanceUntilIdle()
-        verify(pubkyRepo, never()).removeContact(TEST_PUBLIC_KEY)
 
-        tagWrite.complete(Result.success(Unit))
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(1, toasts.size)
+        verify(pubkyRepo, never()).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+        collectJob.cancel()
+    }
+
+    @Test
+    fun `a tag write the repository finds unsaved closes the sheet with an error`() = test {
+        whenever(context.getString(any())).thenReturn("")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.NotSaved))
+        val sut = createSut()
         advanceUntilIdle()
-        verify(pubkyRepo).removeContact(TEST_PUBLIC_KEY)
-        sut.removeTag("Friend")
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+        sut.showAddTagSheet()
+
+        sut.addTag("Bitcoin")
         advanceUntilIdle()
 
-        verify(pubkyRepo, times(1)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
+        assertFalse(sut.uiState.value.showAddTagSheet)
+        assertEquals(1, toasts.size)
+        collectJob.cancel()
     }
 
     @Test

@@ -13,6 +13,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.PubkyRepo
@@ -34,13 +35,14 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val paykitWalletService = mock<PaykitWalletService>()
     private val walletStarts = MutableStateFlow(0)
+    private val signerTakeoverNeeded = MutableStateFlow(false)
 
     @Before
     fun setUp() {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
-        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
     }
 
     @Test
@@ -56,6 +58,17 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(sut.uiState.value.isLoading)
+    }
+
+    @Test
+    fun `the list starts no wallet while the takeover question is open, and still loads contacts`() = test {
+        signerTakeoverNeeded.value = true
+
+        createSut()
+        advanceUntilIdle()
+
+        verify(paykitWalletService, never()).launchStart()
+        verifyBlocking(pubkyRepo) { loadContacts() }
     }
 
     @Test

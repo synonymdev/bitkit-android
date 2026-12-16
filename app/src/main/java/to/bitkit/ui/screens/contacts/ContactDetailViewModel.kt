@@ -147,8 +147,7 @@ class ContactDetailViewModel @Inject constructor(
         if (_uiState.value.isLoading) return
         _uiState.update { it.copy(showDeleteDialog = false, isLoading = true) }
         viewModelScope.launch {
-            // After any tag write under way, so none saves the contact's override again once it is deleted.
-            tagPersistenceMutex.withLock { pubkyRepo.removeContact(publicKey) }
+            pubkyRepo.removeContact(publicKey)
                 .onSuccess {
                     ToastEventBus.send(
                         type = Toast.ToastType.SUCCESS,
@@ -197,7 +196,10 @@ class ContactDetailViewModel @Inject constructor(
                 if (!isTagChangeCurrent(signIn)) return@withLock
                 val state = _uiState.value
                 // Only a saved contact keeps tags: one deleted meanwhile, or never saved, gets no override written.
-                val profile = pubkyRepo.contacts.value.matchingContact() ?: return@withLock
+                val profile = pubkyRepo.contacts.value.matchingContact() ?: run {
+                    onContactNotSaved()
+                    return@withLock
+                }
                 val tags = transform(state.tags)
                 if (tags == state.tags) {
                     onSuccess()
@@ -221,6 +223,7 @@ class ContactDetailViewModel @Inject constructor(
                     onSuccess()
                 }.onFailure {
                     if (!isTagChangeCurrent(signIn)) return@onFailure
+                    if (it == PubkyContactError.NotSaved) return@onFailure onContactNotSaved()
                     Logger.error("Failed to update tags for contact '$redactedPublicKey'", it, context = TAG)
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
@@ -230,6 +233,16 @@ class ContactDetailViewModel @Inject constructor(
                 }
             }
         }
+    }
+
+    private suspend fun onContactNotSaved() {
+        Logger.info("Dropped a tag change for '$redactedPublicKey', no longer a saved contact", context = TAG)
+        _uiState.update { it.copy(showAddTagSheet = false) }
+        ToastEventBus.send(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.contacts__edit_save_error),
+            description = PubkyContactError.NotSaved.message,
+        )
     }
 
     private fun isTagChangeCurrent(signIn: PubkySignIn): Boolean {

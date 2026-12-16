@@ -114,6 +114,7 @@ sealed class PubkyContactError(message: String) : AppError(message) {
     data object CannotAddSelf : PubkyContactError("Cannot add your own pubky as a contact")
     data object InvalidFormat : PubkyContactError("Invalid pubky key format")
     data object SignInChanged : PubkyContactError("Pubky sign-in changed while saving the contact")
+    data object NotSaved : PubkyContactError("Contact is no longer saved")
 }
 
 private fun Throwable.hasCause(error: AppError): Boolean =
@@ -234,6 +235,9 @@ class PubkyRepo @Inject constructor(
     private var contactRefresh: Pair<PubkySignIn, Deferred<Boolean>>? = null
     private var contactRefreshWaiters = 0
     private val contactsLock = Any()
+
+    // An edit and a removal of contacts run one at a time, so an edit never writes back a removed contact's override.
+    private val contactWriteMutex = Mutex()
     private var contactsRevision = 0L
     private val sessionContactProfiles = mutableMapOf<String, SessionContactProfile>()
     private var sessionContactProfilesOwner: String? = null
@@ -2000,13 +2004,16 @@ class PubkyRepo @Inject constructor(
                 tags = tags,
                 status = null,
             )
-            requireCurrent(signIn)
-            upsertContactProfileOverride(updatedProfile, signIn)
-            synchronized(contactsLock) {
+            contactWriteMutex.withLock {
                 requireCurrent(signIn)
-                updateContacts { current ->
-                    current.map { if (it.publicKey == prefixedKey) updatedProfile else it }
-                        .sortedBy { it.name.lowercase() }
+                if (_contacts.value.none { it.publicKey == prefixedKey }) throw PubkyContactError.NotSaved
+                upsertContactProfileOverride(updatedProfile, signIn)
+                synchronized(contactsLock) {
+                    requireCurrent(signIn)
+                    updateContacts { current ->
+                        current.map { if (it.publicKey == prefixedKey) updatedProfile else it }
+                            .sortedBy { it.name.lowercase() }
+                    }
                 }
             }
             markContactsLoaded()
@@ -2028,12 +2035,14 @@ class PubkyRepo @Inject constructor(
                 requireCurrentAfterFailure(signIn)
                 throw it
             }
-            requireCurrent(signIn)
-            forgetContactProfile(prefixedKey)
-            removeContactProfileOverride(prefixedKey, signIn)
-            synchronized(contactsLock) {
+            contactWriteMutex.withLock {
                 requireCurrent(signIn)
-                updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+                forgetContactProfile(prefixedKey)
+                removeContactProfileOverride(prefixedKey, signIn)
+                synchronized(contactsLock) {
+                    requireCurrent(signIn)
+                    updateContacts { current -> current.filter { it.publicKey != prefixedKey } }
+                }
             }
             markContactsLoaded()
             Logger.info("Removed contact '${redacted(prefixedKey)}'", context = TAG)
