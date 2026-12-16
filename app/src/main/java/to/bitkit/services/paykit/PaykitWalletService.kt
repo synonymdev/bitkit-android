@@ -278,8 +278,20 @@ class PaykitWalletService @Inject constructor(
         start(dispatchOrigin)
     }
 
+    private val startsUnderway = MutableStateFlow(0)
+
+    /** How many starts are opening the wallet; while any is, its contacts are not read yet. */
+    val startsInProgress: StateFlow<Int> = startsUnderway.asStateFlow()
+
     @VisibleForTesting
-    internal suspend fun start(dispatchOrigin: String) = withContext(ioDispatcher) { startLocked(dispatchOrigin) }
+    internal suspend fun start(dispatchOrigin: String) = withContext(ioDispatcher) {
+        startsUnderway.update { it + 1 }
+        try {
+            startLocked(dispatchOrigin)
+        } finally {
+            startsUnderway.update { it - 1 }
+        }
+    }
 
     private suspend fun startLocked(dispatchOrigin: String) {
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.

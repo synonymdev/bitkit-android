@@ -39,10 +39,12 @@ class ContactsViewModel @Inject constructor(
         profile ?: publicKey?.let { PubkyProfile.forDisplay(it, displayName, displayImageUri) }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    // A wallet still opening has no contacts to read yet, so the first load is still to come.
     private val isLoadingFirstContacts = combine(
         pubkyRepo.isLoadingContacts,
         pubkyRepo.contactsLoadVersion,
-    ) { isLoading, loadVersion -> isLoading && loadVersion == 0L }
+        paykitWalletService.startsInProgress,
+    ) { isLoading, loadVersion, starts -> (isLoading || starts > 0) && loadVersion == 0L }
 
     val uiState: StateFlow<ContactsUiState> = combine(
         pubkyRepo.contacts,

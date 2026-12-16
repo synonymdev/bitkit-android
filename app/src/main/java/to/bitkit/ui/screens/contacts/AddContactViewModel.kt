@@ -116,7 +116,8 @@ class AddContactViewModel @Inject constructor(
                     ToastEventBus.send(
                         type = Toast.ToastType.ERROR,
                         title = context.getString(R.string.contacts__edit_save_error),
-                        description = it.message,
+                        // The sign-in error's message is internal; its localized title says enough.
+                        description = it.message.takeUnless { _ -> it == PubkyContactError.SignInChanged },
                     )
                 }
         }

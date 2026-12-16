@@ -202,6 +202,7 @@ class AddContactViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals("Failed to save contact", toasts.single().title)
+        assertNull(toasts.single().description)
         collectJob.cancel()
     }
 

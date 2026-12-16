@@ -1269,7 +1269,16 @@ class PubkyRepoTest : BaseUnitTest() {
 
     @Test
     fun `adoptRingIdentity drops the previous identity's contacts`() = test {
-        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
+        assertRingAdoptionDropsContacts(previousKey = VALID_CONTACT_KEY_A)
+    }
+
+    @Test
+    fun `adoptRingIdentity of the key signed in before drops its contacts`() = test {
+        assertRingAdoptionDropsContacts(previousKey = VALID_SELF_KEY)
+    }
+
+    private suspend fun assertRingAdoptionDropsContacts(previousKey: String) {
+        authenticateForTesting(publicKey = previousKey)
         stubContacts(VALID_CONTACT_KEY_B)
         sut.loadContacts()
         assertEquals(1, sut.contacts.value.size)
@@ -3342,6 +3351,31 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(result.isFailure)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+    }
+
+    @Test
+    fun `a profile deletion stops when a sign-out closes the wallet under it`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val revocationStarted = CompletableDeferred<Unit>()
+        val finishRevocation = CompletableDeferred<Unit>()
+        whenever(pubkyService.signOut()).doSuspendableAnswer {
+            revocationStarted.complete(Unit)
+            finishRevocation.await()
+        }
+        val signOut = CompletableDeferred<Result<Unit>>()
+        whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer {
+            // The sign-out shuts the wallet and waits on its revocation, before it ends the sign-in.
+            launch { signOut.complete(sut.signOut()) }
+            revocationStarted.await()
+            throw PaykitWalletClosedError()
+        }
+
+        val result = sut.deleteProfile()
+
+        assertEquals(PubkyContactError.SignInChanged, result.exceptionOrNull())
+        verifyBlocking(pubkyService, never()) { deletePubkyProfile(any(), any()) }
+        finishRevocation.complete(Unit)
+        assertTrue(signOut.await().isSuccess)
     }
 
     @Test
