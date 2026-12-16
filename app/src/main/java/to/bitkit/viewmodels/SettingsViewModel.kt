@@ -252,6 +252,16 @@ class SettingsViewModel @Inject constructor(
     val isPaykitStateLoaded = settingsStore.isPaykitEnabled.map { true }
         .asStateFlow(initialValue = false)
 
+    val isWatchLinkEnabled = settingsStore.isWatchLinkEnabled
+        .asStateFlow(initialValue = false)
+
+    val isWatchLinkMainnetOverride = settingsStore.isWatchLinkMainnetOverride
+        .asStateFlow(initialValue = false)
+
+    fun setWatchLinkMainnetOverride(value: Boolean) {
+        viewModelScope.launch { settingsStore.setWatchLinkMainnetOverride(value) }
+    }
+
     val areAllowancesEnabled = settingsStore.areAllowancesEnabled
         .asStateFlow(initialValue = PaykitFeatureFlags.areAllowancesEnabledByDefault)
 

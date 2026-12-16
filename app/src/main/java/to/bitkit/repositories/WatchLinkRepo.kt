@@ -32,6 +32,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
@@ -186,7 +187,8 @@ class WatchLinkRepo internal constructor(
         clock = clock,
         appId = context.packageName,
         signingDigests = { signingDigests(context) },
-        isUnverifiedTransferAllowed = Env.isDebug && Env.isWatchLinkEnabled,
+        // Never on mainnet, also when the Dev Settings switch links a watch there.
+        isUnverifiedTransferAllowed = Env.isDebug && Env.network != Network.BITCOIN,
         toSeed = ::mnemonicToSeed,
         fetchStatusList = { fetchStatusList(httpClient) },
     )
@@ -399,7 +401,7 @@ class WatchLinkRepo internal constructor(
     }
 
     private suspend fun onPacket(packet: LinkPacket) {
-        if (!Env.isWatchLinkEnabled) return
+        if (Env.network == Network.BITCOIN && !settingsStore.isWatchLinkEnabled.first()) return
         runSuspendCatching { link.onPacket(packet) }
             .onFailure { Logger.debug("Dropped a packet at '${packet.path}': '${it.message}'", context = TAG) }
     }

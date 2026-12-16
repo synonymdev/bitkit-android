@@ -81,10 +81,13 @@ fun SettingsScreen(
     advancedViewModel: AdvancedSettingsViewModel = hiltViewModel(),
     languageViewModel: LanguageViewModel = hiltViewModel(),
     hwWalletViewModel: HwWalletViewModel = hiltViewModel(),
-    watchViewModel: WatchSheetViewModel? = if (Env.isWatchLinkEnabled) hiltViewModel() else null,
+    watchViewModel: WatchSheetViewModel? = null,
 ) {
     val app = appViewModel ?: return
     val settings = settingsViewModel ?: return
+    val isWatchLinkEnabled by settings.isWatchLinkEnabled.collectAsStateWithLifecycle()
+    // The view model builds the watch link, so it is asked for only while the link is on.
+    val watchViewModel = watchViewModel ?: if (isWatchLinkEnabled) hiltViewModel<WatchSheetViewModel>() else null
     val currencies = LocalCurrencies.current
 
     // General tab state
@@ -140,6 +143,7 @@ fun SettingsScreen(
             notificationsGranted = notificationsGranted,
             isNearbyPaymentsEnabled = isNearbyPaymentsEnabled,
             hardwareWalletCount = hardwareWallets.size,
+            isWatchLinkEnabled = isWatchLinkEnabled,
             pairedWatchName = watchState?.paired?.name,
             isUsdtEnabled = isUsdtEnabled,
             canDisableUsdt = canDisableUsdt,
@@ -387,7 +391,7 @@ private fun GeneralTabContent(
             onClick = { onEvent(SettingsEvent.HardwareWalletsClick) },
             modifier = Modifier.testTag("HardwareWalletsSettings")
         )
-        if (Env.isWatchLinkEnabled) {
+        if (state.isWatchLinkEnabled) {
             SettingsButtonRow(
                 title = stringResource(R.string.settings__watch__nav_title),
                 icon = { SettingsIcon(R.drawable.ic_watch) },
@@ -755,6 +759,7 @@ data class GeneralTabState(
     val notificationsGranted: Boolean = false,
     val isNearbyPaymentsEnabled: Boolean = true,
     val hardwareWalletCount: Int = 0,
+    val isWatchLinkEnabled: Boolean = false,
     val pairedWatchName: String? = null,
     val isUsdtEnabled: Boolean = false,
     val canDisableUsdt: Boolean = false,

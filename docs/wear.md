@@ -932,10 +932,15 @@ Part 2 of the pairing work adds the shared guards: the self-send guard's invoice
 the open sends travel both ways (Shared guards, below). Part 3 adds the prompt to install the watch app (Install
 prompt) and the prompt to pair a watch that has it (Pair prompt).
 
-- **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
-  phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
-  listener service, which is in every flavor's manifest, drops every packet it is handed. A debug build on mainnet
-  sends no wallet to an unverified watch either. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
+- **Off on mainnet, unless turned on in Dev Settings.** `SettingsStore.isWatchLinkEnabled` (`WatchLinkFlags`) is
+  always on off mainnet. On mainnet it is off until #2152 is resolved, unless dev mode is on and Dev Settings ›
+  Watch › Enable Watch on Mainnet is on, for testers of the watch app's testing track. The switch is kept on the
+  device only (not backed up) and takes effect at once: turning it on creates the link repository, and turning dev
+  mode or the switch off hides the Watch row and the prompts and makes the listener drop packets again (the
+  repository stays until the app restarts). While it is off, the phone's Watch row is not shown, the link
+  repository is not created at startup or by Settings, and the listener service, which is in every flavor's
+  manifest, drops every packet it is handed. A debug build on mainnet sends no wallet to an unverified watch, with
+  the switch on as well. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
 - **One watch.** The phone keeps one paired watch and the watch one paired phone. Pairing again replaces the
   earlier pairing and deletes its keys.
 
@@ -1296,8 +1301,8 @@ the look for the watch, and closes the prompt only once the listing opened, with
 watch."; a watch that is gone or a listing that cannot be opened shows the error toast "Your watch is not reachable.
 Keep it nearby with Bluetooth on." and leaves the prompt up. Closing it, by Install that opened the listing, by Later
 or by any other dismissal, marks it seen (`watchInstallPromptSeen`). The Watch sheet offers the same install for a
-watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
-watch build until #2152 is resolved.
+watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `SettingsStore.isWatchLinkEnabled`, so not on mainnet
+unless Dev Settings turns the watch link on there, and the listing has no public watch build until #2152 is resolved.
 
 ### Pair prompt
 
@@ -1309,8 +1314,8 @@ listener in `WatchDataLayerTransport`, or the debug socket connecting), so a wat
 prompt without a new Home visit. Pair opens the Watch sheet on a pairing with the watch the prompt offered
 (`Sheet.Watch(pairNodeId)`), as its own Pair Watch does: the phone opens the watch's Pair screen, both show the
 code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The
-ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`,
-so not on mainnet.
+ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `SettingsStore.isWatchLinkEnabled`,
+so not on mainnet unless Dev Settings turns the watch link on there.
 
 When it shows again:
 

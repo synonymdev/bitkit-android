@@ -9,13 +9,18 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ProcessLifecycleOwner
+import androidx.lifecycle.lifecycleScope
 import androidx.work.Configuration
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import dagger.Lazy
 import dagger.hilt.android.HiltAndroidApp
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import org.lightningdevkit.ldknode.Network
 import to.bitkit.appwidget.AppWidgetRefreshReason
 import to.bitkit.appwidget.AppWidgetRefreshScheduler
+import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.SparkExitWork
@@ -56,6 +61,10 @@ internal open class App : Application(), Configuration.Provider {
     @Inject
     lateinit var watchLinkRepo: Lazy<WatchLinkRepo>
 
+    /** Resolved only on mainnet, to wait for the Dev Settings switch that turns the watch link on there. */
+    @Inject
+    lateinit var settingsStore: Lazy<SettingsStore>
+
     override val workManagerConfiguration
         get() = Configuration.Builder()
             .setWorkerFactory(workerFactory)
@@ -76,7 +85,19 @@ internal open class App : Application(), Configuration.Provider {
         pubkyAuthHandlerRegistrar.start()
         subscriptionClockOffsetSync.start()
         observeAppForeground()
-        if (Env.isWatchLinkEnabled) watchLinkRepo.get()
+        startWatchLink()
+    }
+
+    /** On mainnet the link waits for the Dev Settings switch, which can turn on while the app runs. */
+    private fun startWatchLink() {
+        if (Env.network != Network.BITCOIN) {
+            watchLinkRepo.get()
+            return
+        }
+        ProcessLifecycleOwner.get().lifecycleScope.launch {
+            settingsStore.get().isWatchLinkEnabled.first { it }
+            watchLinkRepo.get()
+        }
     }
 
     private fun observeAppForeground() {

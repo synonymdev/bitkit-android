@@ -1,8 +1,11 @@
 package to.bitkit.utils.timedsheets.sheets
 
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
-import to.bitkit.env.Env
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import to.bitkit.data.SettingsStore
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.repositories.WatchLinkRepo
 import to.bitkit.ui.components.TimedSheetType
@@ -19,6 +22,7 @@ import javax.inject.Provider
  * on mainnet; the link repository is not created otherwise.
  */
 class WatchPairTimedSheet @Inject constructor(
+    private val settingsStore: SettingsStore,
     private val walletRepo: WalletRepo,
     private val watchLinkRepo: Provider<WatchLinkRepo>,
 ) : TimedSheetItem {
@@ -33,7 +37,7 @@ class WatchPairTimedSheet @Inject constructor(
 
     override suspend fun shouldShow(): Boolean {
         offeredNodeId = null
-        if (!Env.isWatchLinkEnabled) return false
+        if (!settingsStore.isWatchLinkEnabled.first()) return false
         if (!walletRepo.walletExists()) return false
         offeredNodeId = watchLinkRepo.get().watchToOfferPairing()?.id
         return offeredNodeId != null
@@ -46,7 +50,10 @@ class WatchPairTimedSheet @Inject constructor(
     fun takeOfferedNodeId(): String? = offeredNodeId.also { offeredNodeId = null }
 
     /** Emits when a watch may have connected, for the prompt to be checked then and not only when Home shows. */
-    fun watchChanges(): Flow<Unit> = if (Env.isWatchLinkEnabled) watchLinkRepo.get().watchChanges else emptyFlow()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun watchChanges(): Flow<Unit> = settingsStore.isWatchLinkEnabled.flatMapLatest { isEnabled ->
+        if (isEnabled) watchLinkRepo.get().watchChanges else emptyFlow()
+    }
 
     override suspend fun onShown() {
         Logger.debug("Watch pair sheet shown", context = TAG)
