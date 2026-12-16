@@ -409,6 +409,7 @@ class AppViewModel @Inject constructor(
 
     @Volatile
     private var scheduledScan: ScheduledScan? = null
+    private var hardwareAvailableRefresh: Job? = null
     private var pubkyAuthWaitToast: Toast? = null
 
     private val deferredScanLock = Any()
@@ -505,6 +506,9 @@ class AppViewModel @Inject constructor(
 
     private val sendEvents = MutableSharedFlow<SendEvent>()
     private var amountContinuePending = false
+
+    /** Bumped when Amount is left, before the queue reaches the reset, so a Continue still waiting can tell. */
+    private var amountResets = 0L
     private var fundingSourceSwitchPending = false
     private var onchainSendRefreshJob: Job? = null
     private var sendStateGeneration = 0L
@@ -524,6 +528,11 @@ class AppViewModel @Inject constructor(
     /** True while a swipe of the current send, or the payment it confirmed, runs; the confirm stays locked. */
     val isSendSwipeRunning = _isSendSwipeRunning.asStateFlow()
 
+    /** Amount left the back stack, by any Back or a predictive gesture, so a waiting Continue stops. */
+    fun onAmountLeft() {
+        amountResets++
+    }
+
     fun setSendEvent(event: SendEvent) {
         if ((currentSheet.value as? Sheet.Send)?.preparingRequest != null) return
         if (preparedFeeReview != null && event.changesReviewedSend()) return
@@ -532,6 +541,8 @@ class AppViewModel @Inject constructor(
                 if (amountContinuePending) return
                 amountContinuePending = true
             }
+
+            SendEvent.AmountReset -> amountResets++
 
             SendEvent.PaymentMethodSwitch, is SendEvent.PaymentMethodSelect -> {
                 if (fundingSourceSwitchPending) return
@@ -3955,8 +3966,11 @@ class AppViewModel @Inject constructor(
             }
         }
 
+        // A hardware wallet's exact maximum composes a transaction, which syncs its wallet first: several seconds
+        // per keystroke. Typing checks the cached balance instead. Continue composes the exact maximum before it
+        // navigates for an amount, a payment request or a zero cached estimate; otherwise it follows on Amount.
         val selectedMaxSendOnchain = hardwareWalletId?.let {
-            hardwareMaxSpendable(it, invoice.address, _sendUiState.value.speed)
+            hardwareEstimatedAvailable(it, _sendUiState.value.speed)
         } ?: walletRepo.balanceState.value.maxSendOnchainSats
         var maxSendOnchain = maxSendOnchainWithRetainedRetry(
             maximumAvailableOnchainSats(selectedMaxSendOnchain, hardwareWalletId),
@@ -3964,6 +3978,15 @@ class AppViewModel @Inject constructor(
             invoice.address,
             invoice.amountSatoshis,
         )
+
+        // The estimate holds back a worst-case fee, so a small balance or a near-max amount checks the exact
+        // maximum before it is refused.
+        if (hardwareWalletId != null && (maxSendOnchain == 0uL || invoice.amountSatoshis > maxSendOnchain)) {
+            maxSendOnchain = maximumAvailableOnchainSats(
+                hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed),
+                hardwareWalletId,
+            )
+        }
 
         // Savings cached until the node syncs can predate a deposit: Continue checks it after the sync. Once synced,
         // the published balance can still lag the node's, so a refusal reads the node's balances first.
@@ -4932,6 +4955,7 @@ class AppViewModel @Inject constructor(
                 amount = amount,
                 isAmountInputValid = validateAmount(amount),
                 isMaxAmount = it.isMaxAmount && amount == it.amount,
+                isHardwareMax = it.isHardwareMax && amount == it.amount,
                 confirmedWarnings = persistentListOf(),
                 paykitSwapRoute = if (staleQuote) {
                     it.paykitSwapRoute.copy(quote = null, providerName = null, holdPaymentHash = null)
@@ -4948,7 +4972,10 @@ class AppViewModel @Inject constructor(
         onAmountChange(amount)
         _sendUiState.update {
             val isWalletOnchain = it.payMethod == SendMethod.ONCHAIN && it.hardwareWalletId == null
-            it.copy(isMaxAmount = isWalletOnchain && it.amount == amount)
+            it.copy(
+                isMaxAmount = isWalletOnchain && it.amount == amount,
+                isHardwareMax = it.hardwareWalletId != null && it.amount == amount,
+            )
         }
     }
 
@@ -5082,6 +5109,8 @@ class AppViewModel @Inject constructor(
                 paykitRateUnavailable = false,
                 amount = nextAmount,
                 isMaxAmount = it.isMaxAmount && nextAmount == it.amount,
+                // The maximum was the old source's, so the amount stays and is checked against the new one.
+                isHardwareMax = false,
                 paykitAmount = if (target == PaykitAsset.USDT) {
                     converted?.takeIf { amount -> amount.atomic > 0uL }?.inputValue.orEmpty()
                 } else {
@@ -5347,6 +5376,22 @@ class AppViewModel @Inject constructor(
     private suspend fun onAmountContinue() {
         if (_sendUiState.value.isLoading || !reviewPaykitAmount()) return
         if (!isAmountlessInvoiceWithinLimit()) return
+        val session = sendSession
+        val resets = amountResets
+
+        // Back or a dismiss while Continue waits leaves this amount behind, so Continue stops.
+        fun isAmountLeft() = session != sendSession || resets != amountResets
+
+        // A Max amount is the estimate until the exact maximum lands; the fee is quoted for the exact one.
+        if (_sendUiState.value.isHardwareMax && hardwareAvailableRefresh?.isActive == true) {
+            _sendUiState.update { it.copy(isLoading = true) }
+            try {
+                hardwareAvailableRefresh?.join()
+            } finally {
+                _sendUiState.update { it.copy(isLoading = false) }
+            }
+            if (isAmountLeft()) return
+        }
         _sendUiState.update {
             it.copy(
                 selectedUtxos = null,
@@ -5385,7 +5430,7 @@ class AppViewModel @Inject constructor(
         updateCanSwitchWallet()
 
         setSendEffect(SendEffect.NavigateToConfirm) {
-            isAmountlessInvoiceWithinLimit().also { isAccepted ->
+            !isAmountLeft() && isAmountlessInvoiceWithinLimit().also { isAccepted ->
                 // Amount stays composed until Confirm replaces it: its quotes meanwhile must not reprice the amount
                 val bolt11 = _sendUiState.value.decodedInvoice?.bolt11
                 if (isAccepted && bolt11 != null) acceptedAmountInvoice = sendSession to bolt11
@@ -6469,7 +6514,18 @@ class AppViewModel @Inject constructor(
             return
         }
         val hardwareWalletId = activeHardwareWalletId
-        val selectedMaxSendOnchain = if (hardwareWalletId != null) {
+        // With no amount the next screen is Amount, so it opens on the cached estimate and the exact maximum, which
+        // syncs the hardware wallet first, follows there instead of holding Continue for that sync.
+        val defersHardwareMax = hardwareWalletId != null && invoice.amountSatoshis == 0uL &&
+            activeIncomingPaymentRequest() == null
+        val hardwareEstimate = hardwareWalletId?.takeIf { defersHardwareMax }
+            ?.let { hardwareEstimatedAvailable(it, _sendUiState.value.speed) }
+        // A zero estimate composes the exact maximum here, so Amount opens on it and needs no refresh.
+        val refreshesHardwareMax = hardwareEstimate != null && hardwareEstimate > 0uL
+        val selectedMaxSendOnchain = if (hardwareWalletId != null && defersHardwareMax) {
+            hardwareEstimate?.takeIf { it > 0uL }
+                ?: hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
+        } else if (hardwareWalletId != null) {
             hardwareMaxSpendable(hardwareWalletId, invoice.address, _sendUiState.value.speed, walletGeneration)
         } else {
             walletRepo.balanceState.value.maxSendOnchainSats
@@ -6670,6 +6726,36 @@ class AppViewModel @Inject constructor(
         )
 
         navigateToSendRoute(fromMainScanner, SendRoute.Amount, SendEffect.NavigateToAmount, walletGeneration)
+        // Outside the scan job, so the scan ends when Amount opens and a later Continue is not taken as a duplicate.
+        if (hardwareWalletId != null && refreshesHardwareMax) {
+            launchHardwareAvailableRefresh(hardwareWalletId, invoice.address, walletGeneration)
+        }
+    }
+
+    private fun launchHardwareAvailableRefresh(walletId: String, address: String, walletGeneration: Long?) {
+        hardwareAvailableRefresh?.cancel()
+        hardwareAvailableRefresh = viewModelScope.launch {
+            refreshHardwareAvailable(walletId, address, walletGeneration)
+        }
+    }
+
+    private suspend fun refreshHardwareAvailable(walletId: String, address: String, walletGeneration: Long?) {
+        val speed = _sendUiState.value.speed
+        val available = hardwareMaxSpendable(walletId, address, speed, walletGeneration)
+
+        // A speed change composes its own maximum, so a result for the old speed is dropped.
+        fun SendUiState.isSameTarget() = hardwareWalletId == walletId && this.address == address && this.speed == speed
+        _sendUiState.update {
+            if (!it.isSameTarget()) return@update it
+            it.copy(
+                hardwareAvailableSats = available,
+                amount = if (it.isHardwareMax) available else it.amount,
+            )
+        }
+        _sendUiState.update {
+            if (!it.isSameTarget()) return@update it
+            it.copy(isAmountInputValid = validateAmount(it.amount))
+        }
     }
 
     /**
@@ -7325,6 +7411,7 @@ class AppViewModel @Inject constructor(
                 amount = 0u,
                 isAmountInputValid = false,
                 isMaxAmount = false,
+                isHardwareMax = false,
             )
         }
     }
@@ -11372,6 +11459,8 @@ data class SendUiState(
     val amount: ULong = 0u,
     val isAmountInputValid: Boolean = false,
     val isMaxAmount: Boolean = false,
+    /** The amount was picked with Available on a hardware wallet, so it follows that wallet's exact maximum. */
+    val isHardwareMax: Boolean = false,
     val isUnified: Boolean = false,
     val canSwitchWallet: Boolean = false,
     val canSwitchFundingSource: Boolean = false,
