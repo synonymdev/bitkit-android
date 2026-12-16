@@ -905,11 +905,14 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch {
             // The Savings fee estimated before the first sync is a placeholder, since the wallet had no coins yet
             lightningRepo.lightningState.map { it.hasSyncedSavings }.distinctUntilChanged().filter { it }.collect {
+                // Read first: a fee review can start while it suspends, so the checks below come after it
+                val coinSelectAuto = settingsStore.data.first().coinSelectAuto
                 if (_currentSheet.value !is Sheet.Send || _sendUiState.value.isPreparedFeeReview) return@collect
                 // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
-                if (settingsStore.data.first().coinSelectAuto) {
+                if (coinSelectAuto) {
                     _sendUiState.update {
-                        if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it
+                        val picksAgain = it.hardwareWalletId == null && !it.isPreparedFeeReview
+                        if (picksAgain) it.copy(selectedUtxos = null) else it
                     }
                 }
                 refreshOnchainSendIfNeeded()
@@ -9047,18 +9050,35 @@ class AppViewModel @Inject constructor(
         // A late result belongs to the Send it started in: closing that Send or scanning another one starts a new
         // session, whose sheet and screens the result must neither close nor replace.
         val session = sendSession
-        val isSameSend = { session == sendSession }
+        val k1 = (_sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw)?.data?.k1
+        // The Send still shows this withdrawal: another sheet can replace it without a new session, and a recipient
+        // being prepared after Back holds the session until its state resets
+        val ownsSend = {
+            session == sendSession && currentSheet.value is Sheet.Send &&
+                (_sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw)?.data?.k1 == k1
+        }
         // Back to Amount leaves this Confirm, so the result must not act on a Confirm shown again in the same Send
         val visit = withdrawConfirmVisit
-        val isCurrentWithdrawal = { isSameSend() && visit == withdrawConfirmVisit }
+        val isCurrentWithdrawal = { ownsSend() && visit == withdrawConfirmVisit }
         // Amount's Continue waits while loading, so the same Send clears it even when the payer has left Confirm
-        val endLoading = { if (isSameSend()) _sendUiState.update { it.copy(isLoading = false) } }
+        val endLoading = { if (ownsSend()) _sendUiState.update { it.copy(isLoading = false) } }
+        val onWithdrawFailed = {
+            endLoading()
+            when {
+                isCurrentWithdrawal() -> setSendEffect(SendEffect.NavigateToWithdrawError)
+                // Left for Amount in the same Send: the failure is told without replacing that screen
+                ownsSend() -> toast(
+                    type = Toast.ToastType.ERROR,
+                    title = context.getString(R.string.other__lnurl_withdr_error),
+                    description = context.getString(R.string.wallet__withdraw_error),
+                )
+            }
+        }
         viewModelScope.launch {
             val lnurl = _sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw
 
             if (lnurl == null) {
-                endLoading()
-                if (isCurrentWithdrawal()) setSendEffect(SendEffect.NavigateToWithdrawError)
+                onWithdrawFailed()
                 return@launch
             }
 
@@ -9081,8 +9101,7 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
 
             if (invoice == null) {
-                endLoading()
-                if (isCurrentWithdrawal()) setSendEffect(SendEffect.NavigateToWithdrawError)
+                onWithdrawFailed()
                 return@launch
             }
 
@@ -9098,20 +9117,11 @@ class AppViewModel @Inject constructor(
                 )
                 endLoading()
                 // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
-                if (!isSameSend()) return@onSuccess
+                if (!ownsSend()) return@onSuccess
                 hideSheet()
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
-                endLoading()
-                when {
-                    isCurrentWithdrawal() -> setSendEffect(SendEffect.NavigateToWithdrawError)
-                    // Left for Amount in the same Send: the failure is told without replacing that screen
-                    isSameSend() -> toast(
-                        type = Toast.ToastType.ERROR,
-                        title = context.getString(R.string.other__lnurl_withdr_error),
-                        description = context.getString(R.string.wallet__withdraw_error),
-                    )
-                }
+                onWithdrawFailed()
             }
         }
     }

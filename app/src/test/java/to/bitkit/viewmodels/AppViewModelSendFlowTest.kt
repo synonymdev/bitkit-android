@@ -25522,6 +25522,80 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any())
     }
 
+    @Test
+    fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
+        for (replacesSheet in listOf(true, false)) {
+            val withdraw = LnurlWithdrawData(
+                uri = "lnurl",
+                callback = "https://lnurl.test/withdraw",
+                k1 = "k1-replaced-$replacesSheet",
+                defaultDescription = "withdraw",
+                minWithdrawable = 1_000_000u,
+                maxWithdrawable = 1_000_000u,
+                tag = "withdraw",
+            )
+            val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+            whenever(lightningRepo.createInvoiceMsats(any(), any(), any()))
+                .thenReturn(Result.success("lnbcrt1withdraw"))
+            whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any())).doSuspendableAnswer { result.await() }
+            sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+            runCurrent()
+            setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+            sut.onWithdrawConfirmVisit("confirm")
+
+            sut.onConfirmWithdraw()
+            runCurrent()
+            sut.onWithdrawConfirmVisit(null)
+            if (replacesSheet) {
+                // Another sheet replaces Send without a new session
+                sut.showSheet(Sheet.PaymentRequests)
+            } else {
+                // Back to Recipient, where a new payment is being prepared before its state resets
+                setSendState(SendUiState(payMethod = SendMethod.LIGHTNING))
+            }
+            runCurrent()
+            val shown = sut.currentSheet.value
+            result.complete(Result.success(LnurlWithdrawResponse(status = "OK")))
+            runCurrent()
+
+            assertEquals(shown, sut.currentSheet.value, "replacesSheet=$replacesSheet")
+            sut.hideSheet()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a withdraw invoice failing after the payer left confirm shows an error toast`() = test {
+        val withdraw = LnurlWithdrawData(
+            uri = "lnurl",
+            callback = "https://lnurl.test/withdraw",
+            k1 = "k1-invoice-fails",
+            defaultDescription = "withdraw",
+            minWithdrawable = 1_000_000u,
+            maxWithdrawable = 1_000_000u,
+            tag = "withdraw",
+        )
+        val invoice = CompletableDeferred<Result<String>>()
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).doSuspendableAnswer { invoice.await() }
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+        sut.onWithdrawConfirmVisit("confirm")
+        clearInvocations(toastManager)
+
+        sut.sendEffect.test {
+            sut.onConfirmWithdraw()
+            runCurrent()
+            sut.onWithdrawConfirmVisit(null)
+            invoice.complete(Result.failure(Exception()))
+            runCurrent()
+            expectNoEvents()
+        }
+
+        assertFalse(sut.sendUiState.value.isLoading)
+        verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.ERROR, it.type) })
+    }
+
     @Suppress("UNCHECKED_CAST")
     private fun setSendState(state: SendUiState) {
         val field = AppViewModel::class.java.getDeclaredField("_sendUiState")
