@@ -96,7 +96,7 @@ class WatchSparkServiceTest {
     }
 
     @Test
-    fun `mainnet is off on the watch`() {
+    fun `mainnet is off on the watch unless the build turns it on`() {
         assertFalse(Env.IS_MAINNET_ENABLED)
         assertNull(WatchSparkService.sparkNetwork(WalletNetwork.BITCOIN, "key"))
     }
