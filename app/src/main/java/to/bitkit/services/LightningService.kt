@@ -311,11 +311,11 @@ class LightningService internal constructor(
 
     private var listenerJob: Job? = null
 
-    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not wait
-    // behind their Electrum round trips. ldk-node's stop does not wait for them, so stopping the node takes this lock too.
+    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not
+    // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
     private val offLdkQueueLock = Mutex()
 
-    // The node a stop is waiting on offLdkQueueLock to stop, so calls queued on the lock skip it instead of delaying the stop.
+    // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
     @Volatile
     private var stoppingNode: Node? = null
 
@@ -868,7 +868,6 @@ class LightningService internal constructor(
         Logger.debug("LDK synced", context = TAG)
     }
 
-    /** Runs [call] on [node] one at a time with the others off the LDK queue, or returns null once a stop released it. */
     private suspend fun <T> offLdkQueue(node: Node, call: () -> T): T? = offLdkQueueLock.withLock {
         if (this.node !== node || stoppingNode === node) return@withLock null
         withContext(ioDispatcher) {
@@ -1336,7 +1335,7 @@ class LightningService internal constructor(
 
     /**
      * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
-     * after any wait behind other node work such as a wallet sync. Throws
+     * after any wait behind other node work such as a node build. Throws
      * [ServiceError.PaymentStoppedAtSubmission] when false.
      */
     suspend fun send(

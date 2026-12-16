@@ -7959,6 +7959,31 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sendOnChain started during a sync waits for it to end`() = test {
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        assertFalse(send.isCompleted)
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().isSuccess)
+        sync.join()
+        // A send that read the wallet before the sync ended would drain the 100 000 sat it held then
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
     fun `sendOnChain should not drain when the max cannot be estimated`() = test {
         startNodeForTesting()
         whenever(lightningService.balances).thenReturn(spendableBalance(100_000uL))
