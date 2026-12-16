@@ -9028,6 +9028,10 @@ class AppViewModel @Inject constructor(
 
     fun onConfirmWithdraw() {
         _sendUiState.update { it.copy(isLoading = true) }
+        // A late result belongs to the Send it started in: closing that Send or scanning another one starts a new
+        // session, whose sheet and screens the result must neither close nor replace.
+        val session = sendSession
+        val isCurrentWithdrawal = { session == sendSession }
         viewModelScope.launch {
             val lnurl = _sendUiState.value.lnurl as? LnurlParams.LnurlWithdraw
 
@@ -9055,7 +9059,7 @@ class AppViewModel @Inject constructor(
             }.getOrNull()
 
             if (invoice == null) {
-                setSendEffect(SendEffect.NavigateToWithdrawError)
+                if (isCurrentWithdrawal()) setSendEffect(SendEffect.NavigateToWithdrawError)
                 return@launch
             }
 
@@ -9069,10 +9073,12 @@ class AppViewModel @Inject constructor(
                     title = context.getString(R.string.other__lnurl_withdr_success_title),
                     description = context.getString(R.string.other__lnurl_withdr_success_msg),
                 )
+                if (!isCurrentWithdrawal()) return@onSuccess
                 hideSheet()
                 _sendUiState.update { it.copy(isLoading = false) }
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {
+                if (!isCurrentWithdrawal()) return@onFailure
                 _sendUiState.update { it.copy(isLoading = false) }
                 setSendEffect(SendEffect.NavigateToWithdrawError)
             }

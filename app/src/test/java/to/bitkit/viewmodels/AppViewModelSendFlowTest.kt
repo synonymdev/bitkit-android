@@ -19,6 +19,7 @@ import com.synonym.bitkitcore.LightningActivity
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.LnurlAddressData
 import com.synonym.bitkitcore.LnurlPayData
+import com.synonym.bitkitcore.LnurlWithdrawData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
 import com.synonym.bitkitcore.PaykitEndpoint
@@ -256,6 +257,7 @@ import to.bitkit.services.ActivityService
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.AppUpdaterService
 import to.bitkit.services.CoreService
+import to.bitkit.services.LnurlWithdrawResponse
 import to.bitkit.services.MigrationService
 import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.PaykitSdkOperationLock.Priority
@@ -25388,6 +25390,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         // The unified scan's own Lightning check waits once; QuickPay, off here, must not wait a second time.
         verify(lightningRepo, times(1)).waitForUsableChannels()
         assertEquals(bolt11, sut.sendUiState.value.decodedInvoice?.bolt11)
+    }
+
+    @Test
+    fun `a withdrawal finishing after its send closed leaves the next send alone`() = test {
+        for (succeeds in listOf(true, false)) {
+            val withdraw = LnurlWithdrawData(
+                uri = "lnurl",
+                callback = "https://lnurl.test/withdraw",
+                k1 = "k1-$succeeds",
+                defaultDescription = "withdraw",
+                minWithdrawable = 1_000_000u,
+                maxWithdrawable = 1_000_000u,
+                tag = "withdraw",
+            )
+            val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+            whenever(lightningRepo.createInvoiceMsats(any(), any(), any()))
+                .thenReturn(Result.success("lnbcrt1withdraw"))
+            whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any())).doSuspendableAnswer { result.await() }
+            sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+            runCurrent()
+            setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+
+            sut.sendEffect.test {
+                sut.onConfirmWithdraw()
+                runCurrent()
+                sut.hideSheet()
+                runCurrent()
+                sut.showSheet(Sheet.Send(SendRoute.Recipient))
+                runCurrent()
+                result.complete(
+                    if (succeeds) Result.success(LnurlWithdrawResponse(status = "OK")) else Result.failure(Exception())
+                )
+                runCurrent()
+                expectNoEvents()
+            }
+
+            assertEquals(Sheet.Send(SendRoute.Recipient), sut.currentSheet.value, "succeeds=$succeeds")
+            sut.hideSheet()
+            runCurrent()
+        }
     }
 
     @Suppress("UNCHECKED_CAST")
