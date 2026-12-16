@@ -870,7 +870,7 @@ class LightningServiceTest : BaseUnitTest() {
             val sync = launch(Dispatchers.Default) { sut.sync() }
             assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
-            val listing = async(Dispatchers.Default) { sut.listPaymentsAfterWalletSync() }
+            val listing = async(Dispatchers.Default) { sut.listPayments() }
             delay(RELEASE_GATE_PROBE_MS)
             verify(node, never()).listPayments()
 
@@ -956,6 +956,42 @@ class LightningServiceTest : BaseUnitTest() {
             verify(node, never()).syncWallets()
         } finally {
             releaseLookup.countDown()
+            ldk.close()
+            io.close()
+        }
+    }
+
+    @Test
+    fun `a CPFP boost waits for the wallet sync in progress`() = runBlocking<Unit> {
+        val ldk = newSingleThreadDispatcher("test-cpfp-ldk")
+        val io = newSingleThreadDispatcher("test-cpfp-io")
+        val sut = createService(ldkDispatcher = ldk, ioDispatcher = io)
+        val syncStarted = CountDownLatch(1)
+        val releaseSync = CountDownLatch(1)
+        whenever(node.syncWallets()).doAnswer {
+            syncStarted.countDown()
+            releaseSync.await()
+        }
+        whenever(node.onchainPayment()).thenReturn(onchainPayment)
+        try {
+            val sync = launch(Dispatchers.Default) { sut.sync() }
+            assertTrue(syncStarted.await(VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS))
+
+            val boost = async(Dispatchers.Default) {
+                runSuspendCatching { sut.accelerateByCpfp("parentTxid", 5uL, "bcrt1qdest") }
+            }
+            delay(RELEASE_GATE_PROBE_MS)
+            // The CPFP child is built from the wallet state, so it must not start before the sync ends
+            verify(node, never()).onchainPayment()
+
+            releaseSync.countDown()
+            withTimeout(STOP_BOUND_MS) {
+                sync.join()
+                boost.await()
+            }
+            verify(node).onchainPayment()
+        } finally {
+            releaseSync.countDown()
             ldk.close()
             io.close()
         }

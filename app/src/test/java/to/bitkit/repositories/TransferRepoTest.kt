@@ -1033,7 +1033,7 @@ class TransferRepoTest : BaseUnitTest() {
             status = PaymentStatus.PENDING,
             latestUpdateTimestamp = 0uL,
         )
-        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(listOf(sweepPayment))
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(listOf(sweepPayment))
 
         val result = sut.syncTransferStates()
 
@@ -1051,7 +1051,7 @@ class TransferRepoTest : BaseUnitTest() {
             amountSatoshis = 388u,
         )
         givenForceCloseSweeps(transfer, listOf(pendingSweep))
-        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(null)
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(null)
 
         val result = sut.syncTransferStates()
 
@@ -1167,7 +1167,7 @@ class TransferRepoTest : BaseUnitTest() {
         whenever(lightningRepo.getBalancesAsync()).thenReturn(Result.success(balances))
         whenever(activityService.hasOnchainActivityForChannel(ID_CHANNEL)).thenReturn(false)
         whenever(activityService.hasOnchainActivityForTxid(any())).thenReturn(false)
-        whenever(lightningRepo.listPaymentsAfterWalletSyncOrNull()).thenReturn(emptyList())
+        whenever(lightningRepo.listPaymentsOrNull()).thenReturn(emptyList())
     }
 
     @Test

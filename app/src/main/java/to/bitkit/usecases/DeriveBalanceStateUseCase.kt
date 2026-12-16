@@ -149,9 +149,7 @@ class DeriveBalanceStateUseCase @Inject constructor(
     }
 
     private suspend fun getWalletTxids(): Set<String> {
-        val payments = checkNotNull(lightningRepo.listPaymentsAfterWalletSyncOrNull()) {
-            "Could not list the wallet's payments"
-        }
+        val payments = checkNotNull(lightningRepo.listPaymentsOrNull()) { "Could not list the wallet's payments" }
         return payments.mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid?.lowercase() }.toSet()
     }
 

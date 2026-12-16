@@ -1534,15 +1534,19 @@ class LightningService internal constructor(
 
         Logger.info("RBF for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            return@background try {
-                node.onchainPayment().bumpFeeByRbf(
-                    txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                )
-            } catch (e: NodeException) {
-                throw LdkError(e)
+        // A boost is built from the wallet state, so it waits for a sync in progress, which holds the lock
+        return offLdkQueueLock.withLock {
+            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+            ServiceQueue.LDK.background(ldkQueue) {
+                keychain.requireWalletRestoreComplete()
+                return@background try {
+                    node.onchainPayment().bumpFeeByRbf(
+                        txid = txid,
+                        feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
+                    )
+                } catch (e: NodeException) {
+                    throw LdkError(e)
+                }
             }
         }
     }
@@ -1556,16 +1560,20 @@ class LightningService internal constructor(
 
         Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
 
-        return ServiceQueue.LDK.background(ldkQueue) {
-            keychain.requireWalletRestoreComplete()
-            return@background try {
-                node.onchainPayment().accelerateByCpfp(
-                    txid = txid,
-                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    destinationAddress = toAddress,
-                )
-            } catch (e: NodeException) {
-                throw LdkError(e)
+        // A boost is built from the wallet state, so it waits for a sync in progress, which holds the lock
+        return offLdkQueueLock.withLock {
+            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+            ServiceQueue.LDK.background(ldkQueue) {
+                keychain.requireWalletRestoreComplete()
+                return@background try {
+                    node.onchainPayment().accelerateByCpfp(
+                        txid = txid,
+                        feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
+                        destinationAddress = toAddress,
+                    )
+                } catch (e: NodeException) {
+                    throw LdkError(e)
+                }
             }
         }
     }
@@ -1757,15 +1765,8 @@ class LightningService internal constructor(
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
 
-    suspend fun listPayments(): List<PaymentDetails>? {
-        val node = this.node ?: return null
-        return ServiceQueue.LDK.background(ldkQueue) {
-            node.listPayments()
-        }
-    }
-
     /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
-    suspend fun listPaymentsAfterWalletSync(): List<PaymentDetails>? {
+    suspend fun listPayments(): List<PaymentDetails>? {
         val node = this.node ?: return null
         return offLdkQueue(node) { node.listPayments() }
     }

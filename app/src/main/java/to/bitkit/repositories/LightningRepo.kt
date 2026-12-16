@@ -1250,7 +1250,8 @@ class LightningRepo @Inject constructor(
             // proceeds only once a sync that ended after its request succeeded, else syncs itself.
             syncMutex.withLock { }
             val state = _lightningState.value
-            if (state.lastSyncError == null && successfulSyncs.get() > syncsBefore) {
+            val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
+            if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
                 // A sync requested while this send held the lock still runs
                 if (syncPending.getAndSet(false)) syncAsync()
                 return Result.success(Unit)
@@ -2493,10 +2494,6 @@ class LightningRepo @Inject constructor(
 
     suspend fun listPaymentsOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
         lightningService.listPayments()
-    }
-
-    suspend fun listPaymentsAfterWalletSyncOrNull(): List<PaymentDetails>? = withContext(bgDispatcher) {
-        lightningService.listPaymentsAfterWalletSync()
     }
 
     /**
