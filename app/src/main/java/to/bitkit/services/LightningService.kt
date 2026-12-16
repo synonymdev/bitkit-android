@@ -4,6 +4,7 @@ import android.os.Process
 import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -318,6 +319,9 @@ class LightningService internal constructor(
     // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
     @Volatile
     private var stoppingNode: Node? = null
+
+    @VisibleForTesting
+    internal val isStopping: Boolean get() = stoppingNode != null
 
     // The Electrum server the node being built syncs from; published to Env once that node starts.
     @Volatile
@@ -875,6 +879,13 @@ class LightningService internal constructor(
         }
     }
 
+    /** Runs [block] on the LDK queue once any wallet sync in progress has ended, for calls using the wallet state. */
+    private suspend fun <T> onLdkQueueAfterWalletSync(node: Node, block: suspend CoroutineScope.() -> T): T =
+        offLdkQueueLock.withLock {
+            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+            ServiceQueue.LDK.background(ldkQueue, block)
+        }
+
     suspend fun sign(message: String): String {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
         val msg = runCatching { message.uByteList }.getOrNull() ?: throw ServiceError.InvalidNodeSigningMessage()
@@ -1027,7 +1038,7 @@ class LightningService internal constructor(
     ): Result<OpenChannelResult> {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
             try {
                 val pushToCounterpartyMsat = pushToCounterpartySats?.let { it * 1000u }
@@ -1170,7 +1181,7 @@ class LightningService internal constructor(
         isMaxAmount: Boolean = false,
         walletIndex: Int = currentWalletIndex,
         paymentDeadlineAt: Instant? = null,
-    ): PreparedOnchainSend = callOnchainSend {
+    ): PreparedOnchainSend = callOnchainSendAfterWalletSync {
         keychain.requireWalletRestoreComplete()
         ensurePaymentDeadline(paymentDeadlineAt)
         require(satsPerVByte > 0uL && satsPerVByte <= UInt.MAX_VALUE.toULong())
@@ -1325,6 +1336,13 @@ class LightningService internal constructor(
 
     internal suspend fun <T> callOnchainSend(block: suspend () -> T): T =
         ServiceQueue.LDK.background(ldkQueue) { runSuspendCatching { block() } }.getOrThrow()
+
+    /** A send is built from the wallet state, so it waits for a sync in progress, which holds the lock. */
+    private suspend fun <T> callOnchainSendAfterWalletSync(block: suspend () -> T): T =
+        offLdkQueueLock.withLock {
+            if (stoppingNode != null && stoppingNode === node) throw ServiceError.NodeNotSetup()
+            callOnchainSend(block)
+        }
 
     suspend fun send(
         bolt11: String,
@@ -1534,19 +1552,15 @@ class LightningService internal constructor(
 
         Logger.info("RBF for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
-        // A boost is built from the wallet state, so it waits for a sync in progress, which holds the lock
-        return offLdkQueueLock.withLock {
-            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
-            ServiceQueue.LDK.background(ldkQueue) {
-                keychain.requireWalletRestoreComplete()
-                return@background try {
-                    node.onchainPayment().bumpFeeByRbf(
-                        txid = txid,
-                        feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                    )
-                } catch (e: NodeException) {
-                    throw LdkError(e)
-                }
+        return onLdkQueueAfterWalletSync(node) {
+            keychain.requireWalletRestoreComplete()
+            return@onLdkQueueAfterWalletSync try {
+                node.onchainPayment().bumpFeeByRbf(
+                    txid = txid,
+                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
+                )
+            } catch (e: NodeException) {
+                throw LdkError(e)
             }
         }
     }
@@ -1560,20 +1574,16 @@ class LightningService internal constructor(
 
         Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
 
-        // A boost is built from the wallet state, so it waits for a sync in progress, which holds the lock
-        return offLdkQueueLock.withLock {
-            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
-            ServiceQueue.LDK.background(ldkQueue) {
-                keychain.requireWalletRestoreComplete()
-                return@background try {
-                    node.onchainPayment().accelerateByCpfp(
-                        txid = txid,
-                        feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
-                        destinationAddress = toAddress,
-                    )
-                } catch (e: NodeException) {
-                    throw LdkError(e)
-                }
+        return onLdkQueueAfterWalletSync(node) {
+            keychain.requireWalletRestoreComplete()
+            return@onLdkQueueAfterWalletSync try {
+                node.onchainPayment().accelerateByCpfp(
+                    txid = txid,
+                    feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
+                    destinationAddress = toAddress,
+                )
+            } catch (e: NodeException) {
+                throw LdkError(e)
             }
         }
     }
@@ -1716,27 +1726,33 @@ class LightningService internal constructor(
         } ?: throw ServiceError.NodeNotSetup()
     }
 
-    suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance =
-        ServiceQueue.LDK.background(ldkQueue) {
-            val n = node ?: throw ServiceError.NodeNotSetup()
-            n.getBalanceForAddressType(addressType.toLdkAddressType())
-        }
+    // A sync in flight would apply its result to the wallet these change, or move the balance they read
+    suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance {
+        val n = node ?: throw ServiceError.NodeNotSetup()
+        return onLdkQueueAfterWalletSync(n) { n.getBalanceForAddressType(addressType.toLdkAddressType()) }
+    }
 
-    suspend fun setPrimaryAddressType(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun setPrimaryAddressType(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         n.setPrimaryAddressTypeWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
     }
 
-    suspend fun addAddressTypeToMonitor(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun addAddressTypeToMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         n.addAddressTypeToMonitorWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
     }
 
-    suspend fun removeAddressTypeFromMonitor(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun removeAddressTypeFromMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         n.removeAddressTypeFromMonitor(addressType.toLdkAddressType())
     }

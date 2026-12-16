@@ -60,6 +60,7 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainWalletAccount
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -7984,6 +7985,49 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sendOnChain picks coins again when the sync spent one it was reviewed with`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        val kept = SpendableUtxo(OutPoint("b".repeat(64), 0u), 50_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(listOf(kept)))
+        whenever(lightningService.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.success(listOf(kept)))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = true)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(kept)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain keeps coins the user picked even when the sync spent one`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = false)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(spent)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
     fun `sendOnChain started during a sync that fails does not send`() = test {
         // Offline keeps the retry loop from running a sync of its own
         whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
@@ -8092,9 +8136,11 @@ class LightningRepoTest : BaseUnitTest() {
         sats: ULong,
         feeRates: FeeRates? = FeeRates(fast = 20u, mid = 10u, slow = 5u),
         preparedSats: ULong = sats,
+        utxosToSpend: List<SpendableUtxo>? = null,
+        coinSelectAuto: Boolean = false,
     ): Result<OnchainSendOutcome> {
         val attempt = pendingSendAttempt().copy(address = "bcrt1qtest", amountSats = sats)
-        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = coinSelectAuto)))
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(coreService.activity).thenReturn(mock())
         whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
@@ -8115,6 +8161,7 @@ class LightningRepoTest : BaseUnitTest() {
             sats = sats,
             speed = TransactionSpeed.Fast,
             feeRates = feeRates,
+            utxosToSpend = utxosToSpend,
             isMaxAmount = true,
         )
     }

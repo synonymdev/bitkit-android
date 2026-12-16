@@ -1244,11 +1244,15 @@ class LightningRepo @Inject constructor(
         Logger.debug("Ensuring wallet is synced before send", context = TAG)
         val syncsBefore = successfulSyncs.get()
         while (true) {
-            val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
-            if (run == SyncRun.Synced) return Result.success(Unit)
-            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, and
-            // proceeds only once a sync that ended after its request succeeded, else syncs itself.
-            syncMutex.withLock { }
+            // The send's node calls do not queue behind a sync, so the send waits here for the one in progress, without
+            // asking for another, and goes ahead once a sync that ended after its request succeeded, else syncs itself.
+            if (syncMutex.isLocked) {
+                syncMutex.withLock { }
+            } else {
+                val run = runSync().getOrElse { return Result.failure(SyncUnhealthyError()) }
+                if (run == SyncRun.Synced) return Result.success(Unit)
+                syncMutex.withLock { }
+            }
             val state = _lightningState.value
             val syncedSinceRequest = state.lastSyncError == null && successfulSyncs.get() > syncsBefore
             if (state.nodeLifecycleState.isRunning() && syncedSinceRequest) {
@@ -2624,7 +2628,12 @@ class LightningRepo @Inject constructor(
         // transfer send-all: skip UTXO selection to avoid LDK buffer; else use passed or auto-selected
         val utxosForSend = when {
             isTransfer && isMaxAmount -> null
-            else -> utxosToSpend ?: determineUtxosToSpend(sats, satsPerVByte)
+            utxosToSpend == null -> determineUtxosToSpend(sats, satsPerVByte)
+            // Coins picked automatically on a review before the sync may be spent by now, so they are picked again;
+            // coins the user picked stay as picked
+            settingsStore.data.first().coinSelectAuto && !areStillSpendable(utxosToSpend) ->
+                determineUtxosToSpend(sats, satsPerVByte)
+            else -> utxosToSpend
         }
 
         Logger.debug("UTXOs selected to spend: $utxosForSend", context = TAG)
@@ -3141,6 +3150,13 @@ class LightningRepo @Inject constructor(
         ) {
             finishOnchainSendLocally(attempt)
             onchainSendAttemptStore.markLocalFollowupComplete(attempt.attemptId, attempt.walletIndex)
+        }
+    }
+
+    private suspend fun areStillSpendable(utxos: List<SpendableUtxo>): Boolean {
+        val spendable = lightningService.listSpendableOutputs().getOrNull()?.map { it.outpoint }?.toSet() ?: return true
+        return (utxos.isNotEmpty() && utxos.all { it.outpoint in spendable }).also {
+            if (!it) Logger.info("Picked UTXOs were spent during the sync, picking again", context = TAG)
         }
     }
 
