@@ -13563,6 +13563,34 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a unified replay that crosses a lock falls back to savings when spending cannot pay`() = test {
+        val bolt11 = "lnbcrt1quickpayopenlocked"
+        val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
+        // A stopped node would keep the invoice without checking it
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        sut = createViewModel()
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 5_000u, payeeNodeId = null)
+        whenever(lightningRepo.canSend(5_000uL)).thenReturn(false)
+        sut.setIsAuthenticated(true)
+        whenever { quickPayRepo.hasOpen(any()) }.doSuspendableAnswer {
+            sut.setIsAuthenticated(false)
+            sut.setIsAuthenticated(true)
+            true
+        }
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        assertNull(sut.quickPayData.value)
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+    }
+
+    @Test
     fun `a suppressed scan of an open QuickPay payment that spending cannot cover shows the shortfall`() = test {
         val bolt11 = "lnbcrt1quickpayopensuppressed"
         enableQuickPay()

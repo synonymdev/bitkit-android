@@ -6646,6 +6646,11 @@ class AppViewModel @Inject constructor(
                 walletGeneration = walletGeneration,
             )
             if (quickPayHandled) return
+            if (hasOpenQuickPay) {
+                // The wallet locked meanwhile, so this is reviewed as an ordinary payment, with the checks it skipped
+                onScanOnchain(invoice, scanResult, fromMainScanner, suppressQuickPay = true, walletGeneration)
+                return
+            }
 
             navigateToSendRoute(fromMainScanner, SendRoute.Confirm, SendEffect.NavigateToConfirm, walletGeneration)
             refreshOnchainSendIfNeeded(walletGeneration)
