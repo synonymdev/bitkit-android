@@ -38,13 +38,14 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -91,6 +92,7 @@ import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.utils.TrezorErrorPresenter
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.time.Clock
@@ -149,15 +151,39 @@ class TrezorRepo @Inject constructor(
         observeTransportRestored()
     }
 
-    private val _watcherEvents = MutableSharedFlow<Pair<String, WatcherEvent>>(extraBufferCapacity = 64)
-    val watcherEvents: SharedFlow<Pair<String, WatcherEvent>> = _watcherEvents.asSharedFlow()
+    private val _watcherEvents = MutableSharedFlow<SourcedWatcherEvent>(extraBufferCapacity = 64)
 
-    private val eventBridge: EventListener = object : EventListener {
+    /**
+     * Events of each watcher's latest start. Checked again as they are read: an event a replaced watcher queued
+     * before its replacement started waits in the buffer, and is dropped here instead of read after it.
+     */
+    val watcherEvents: Flow<Pair<String, WatcherEvent>> = _watcherEvents
+        .filter(::isCurrent)
+        .map { it.watcherId to it.event }
+
+    /**
+     * [watcherEvents] with the watcher start each came from, for a reader that replaces watchers under a lock: it
+     * checks [isCurrent] again under that lock, since an event read before a replacement may only be handled after it.
+     */
+    val sourcedWatcherEvents: Flow<SourcedWatcherEvent> = _watcherEvents.filter(::isCurrent)
+
+    /** Whether [event] comes from its watcher's latest start. */
+    fun isCurrent(event: SourcedWatcherEvent): Boolean = watcherListeners[event.watcherId] === event.source
+
+    /** The listener of each watcher's latest start, by watcher id. */
+    private val watcherListeners = ConcurrentHashMap<String, EventListener>()
+
+    /**
+     * A listener for one start of [watcherId]. A replaced key restarts its watcher under the same id, so a callback
+     * the old one already queued is dropped instead of republishing the old key's balance and activity.
+     */
+    private fun eventBridge(watcherId: String): EventListener = object : EventListener {
         override fun onEvent(watcherId: String, event: WatcherEvent) {
+            if (watcherListeners[watcherId] !== this) return
             TrezorDebugLog.log(WATCHER_TAG, "[$watcherId] ${event::class.simpleName}")
-            _watcherEvents.tryEmit(watcherId to event)
+            _watcherEvents.tryEmit(SourcedWatcherEvent(watcherId, event, this))
         }
-    }
+    }.also { watcherListeners[watcherId] = it }
 
     /**
      * Flow indicating when a pairing code needs to be entered.
@@ -209,6 +235,7 @@ class TrezorRepo @Inject constructor(
     }
 
     suspend fun resetState() = withContext(ioDispatcher) {
+        watcherListeners.clear()
         resetSetup()
         transportReconnectJob?.cancel()
         transportReconnectJob = null
@@ -1067,7 +1094,11 @@ class TrezorRepo @Inject constructor(
                 accountType = accountType,
                 gapLimit = gapLimit,
             )
-            trezorService.startWatcher(params, eventBridge)
+            val listener = eventBridge(watcherId)
+            runCatching { trezorService.startWatcher(params, listener) }
+                // A watcher that never started leaves no listener behind.
+                .onFailure { watcherListeners.remove(watcherId, listener) }
+                .getOrThrow()
             TrezorDebugLog.log(WATCHER_TAG, "Started watcher '$watcherId'")
         }.onFailure {
             Logger.error("Start watcher failed", it, context = TAG)
@@ -1079,6 +1110,7 @@ class TrezorRepo @Inject constructor(
         runCatching {
             awaitSetup()
             trezorService.stopWatcher(watcherId)
+            watcherListeners.remove(watcherId)
             TrezorDebugLog.log(WATCHER_TAG, "Stopped watcher '$watcherId'")
         }.onFailure {
             Logger.error("Stop watcher failed", it, context = TAG)
@@ -1094,6 +1126,7 @@ class TrezorRepo @Inject constructor(
         runCatching {
             awaitSetup()
             trezorService.stopAllWatchers()
+            watcherListeners.clear()
             TrezorDebugLog.log(WATCHER_TAG, "Stopped all watchers")
         }.onFailure {
             Logger.error("Stop all watchers failed", it, context = TAG)
@@ -1617,3 +1650,6 @@ private fun TransportType.toCoreTransportType(): TrezorTransportType = when (thi
     TransportType.USB -> TrezorTransportType.USB
     TransportType.QR -> throw AppError("A device added by QR code has no link to connect over")
 }
+
+/** A watcher's event, with the start of that watcher it came from. */
+class SourcedWatcherEvent(val watcherId: String, val event: WatcherEvent, internal val source: EventListener)

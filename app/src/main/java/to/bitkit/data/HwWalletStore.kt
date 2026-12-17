@@ -13,6 +13,7 @@ import to.bitkit.data.serializers.HwWalletDataSerializer
 import to.bitkit.di.IoDispatcher
 import to.bitkit.models.HwWalletVendor
 import to.bitkit.models.KnownDevice
+import to.bitkit.models.jadeFundingWalletId
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -46,12 +47,28 @@ class HwWalletStore @Inject constructor(
         devices: List<KnownDevice>,
         pendingName: PendingNameUpdate? = null,
         vendor: HwWalletVendor? = null,
+    ) = saveKnownDevicesMarkingDropped(devices, pendingName, vendor, droppedJadeWalletId = null)
+
+    /**
+     * [saveKnownDevices] that also marks [droppedJadeWalletId], a Jade wallet removed without keeping its data, in the
+     * same write that forgets its entries: a removal that loses the mark then fails instead of reporting success.
+     * [droppedNameIds] are names kept under the wallet's other ids, dropped in that same write. The mark stays until a
+     * wired connect has dropped the older data ([clearDroppedJadeWalletId]): one that failed tries again on the next.
+     */
+    suspend fun saveKnownDevicesMarkingDropped(
+        devices: List<KnownDevice>,
+        pendingName: PendingNameUpdate?,
+        vendor: HwWalletVendor?,
+        droppedJadeWalletId: String?,
+        droppedNameIds: Set<String> = emptySet(),
     ) = withContext(ioDispatcher) {
+        val dropped = listOfNotNull(droppedJadeWalletId?.takeIf { it.isNotBlank() })
         store.updateData { data ->
             val kept = if (vendor == null) emptyList() else data.knownDevices.filter { it.vendor != vendor }
             data.copy(
                 knownDevices = kept + devices,
-                pendingNames = pendingName?.applyTo(data.pendingNames) ?: data.pendingNames,
+                pendingNames = (pendingName?.applyTo(data.pendingNames) ?: data.pendingNames) - droppedNameIds,
+                droppedJadeWalletIds = data.droppedJadeWalletIds + dropped,
             )
         }
         Unit
@@ -70,6 +87,47 @@ class HwWalletStore @Inject constructor(
                 else -> data.pendingNames + (walletId to name)
             }
             data.copy(pendingNames = pendingNames)
+        }
+        Unit
+    }
+
+    suspend fun loadDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
+        store.data.first().droppedJadeWalletIds
+    }
+
+    /** Forgets the mark of [walletId] once its wired connect dropped what was kept under its older ids. */
+    suspend fun clearDroppedJadeWalletId(walletId: String) = withContext(ioDispatcher) {
+        // Its held copy goes too, so backups stop carrying it.
+        store.updateData {
+            it.copy(
+                droppedJadeWalletIds = it.droppedJadeWalletIds - walletId,
+                pairedDroppedJadeWalletIds = it.pairedDroppedJadeWalletIds - walletId,
+            )
+        }
+        Unit
+    }
+
+    suspend fun loadBackedUpDroppedJadeWalletIds(): Set<String> = withContext(ioDispatcher) {
+        store.data.first().backedUpDroppedJadeWalletIds()
+    }
+
+    /**
+     * Adds marks from a backup to this install's, so a restore on a fresh install honours a removal made before it.
+     * A mark for a wallet paired here, under either of its ids, is held for the next backup instead of applied:
+     * another device's removal must not drop what this pairing still holds.
+     */
+    suspend fun restoreDroppedJadeWalletIds(walletIds: List<String>) = withContext(ioDispatcher) {
+        val added = walletIds.filter { it.isNotBlank() }.toSet()
+        if (added.isEmpty()) return@withContext
+        store.updateData { data ->
+            val paired = data.knownDevices.flatMap { device ->
+                listOfNotNull(device.walletId, jadeFundingWalletId(device.xpubs, device.vendor))
+            }.toSet()
+            val (held, applied) = added.partition { it in paired }
+            data.copy(
+                droppedJadeWalletIds = data.droppedJadeWalletIds + applied,
+                pairedDroppedJadeWalletIds = data.pairedDroppedJadeWalletIds + held,
+            )
         }
         Unit
     }
@@ -117,7 +175,22 @@ data class HwWalletData(
      * the device's own `customLabel`.
      */
     val pendingNames: Map<String, String> = emptyMap(),
+    /**
+     * Native segwit ids of Jade wallets removed without keeping their data at least once. An older version may
+     * have kept that data under the Jade's all-accounts id, which a QR export cannot name: the next wired connect,
+     * which can, drops it instead of adopting it.
+     */
+    val droppedJadeWalletIds: Set<String> = emptySet(),
+    /**
+     * Marks restored from a backup, or merged from another device's copy, while that wallet was paired here. Backed up
+     * with [droppedJadeWalletIds], so the removal survives this install's next upload, but never applied here: this
+     * pairing still holds the wallet's data.
+     */
+    val pairedDroppedJadeWalletIds: Set<String> = emptySet(),
 )
+
+/** Every dropped-Jade mark a backup carries: the ones applied here and the ones held for a wallet paired here. */
+fun HwWalletData.backedUpDroppedJadeWalletIds(): Set<String> = droppedJadeWalletIds + pairedDroppedJadeWalletIds
 
 /**
  * Every hardware wallet name this wallet knows, keyed by wallet id: the name of each paired wallet,

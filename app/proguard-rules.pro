@@ -10,6 +10,11 @@
 # Compose Navigation finds an enum route argument's class by its name (Class.forName).
 -keepnames enum to.bitkit.**
 
+# Event and sheet variants the app names in its logs by their class.
+-keepnames class breez_sdk_spark.SdkEvent, breez_sdk_spark.SdkEvent$*
+-keepnames class com.synonym.bitkitcore.WatcherEvent, com.synonym.bitkitcore.WatcherEvent$*
+-keepnames class to.bitkit.ui.components.Sheet, to.bitkit.ui.components.Sheet$*
+
 # btleplug (droidplug) Android Bluetooth support.
 # These classes are loaded via JNI from Rust code; the local AAR ships no consumer rules.
 -keep class com.nonpolynomial.btleplug.** { *; }

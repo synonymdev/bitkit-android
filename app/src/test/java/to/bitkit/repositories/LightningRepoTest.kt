@@ -60,6 +60,7 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainWalletAccount
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -7959,6 +7960,135 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sendOnChain started during a sync waits for it to end`() = test {
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        assertFalse(send.isCompleted)
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().isSuccess)
+        sync.join()
+        // A send that read the wallet before the sync ended would drain the 100 000 sat it held then
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
+    fun `sendOnChain picks coins again when the sync spent one it was reviewed with`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        val kept = SpendableUtxo(OutPoint("b".repeat(64), 0u), 50_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(listOf(kept)))
+        whenever(lightningService.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.success(listOf(kept)))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = true)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(kept)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain keeps coins the user picked even when the sync spent one`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = false)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(spent)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain started during a sync that fails does not send`() = test {
+        // Offline keeps the retry loop from running a sync of its own
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            error("Electrum unreachable")
+        }
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().exceptionOrNull() is SyncUnhealthyError)
+        sync.join()
+        verify(onchainSendAttemptStore, never()).admit(
+            walletId = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            address = any(),
+            amountSats = any(),
+            isMaxAmount = any(),
+            feeRateSatsPerVByte = any(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            tags = any(),
+            transferContext = anyOrNull(),
+            beforeSendAttempt = any(),
+            payerIdentity = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain started during a sync that is cancelled waits for a sync that completes`() = test {
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        var holdSync = true
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            if (holdSync) awaitCancellation()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        holdSync = false
+        sync.cancelAndJoin()
+
+        assertTrue(send.await().isSuccess)
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
     fun `sendOnChain should not drain when the max cannot be estimated`() = test {
         startNodeForTesting()
         whenever(lightningService.balances).thenReturn(spendableBalance(100_000uL))
@@ -8006,9 +8136,11 @@ class LightningRepoTest : BaseUnitTest() {
         sats: ULong,
         feeRates: FeeRates? = FeeRates(fast = 20u, mid = 10u, slow = 5u),
         preparedSats: ULong = sats,
+        utxosToSpend: List<SpendableUtxo>? = null,
+        coinSelectAuto: Boolean = false,
     ): Result<OnchainSendOutcome> {
         val attempt = pendingSendAttempt().copy(address = "bcrt1qtest", amountSats = sats)
-        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = coinSelectAuto)))
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(coreService.activity).thenReturn(mock())
         whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
@@ -8029,6 +8161,7 @@ class LightningRepoTest : BaseUnitTest() {
             sats = sats,
             speed = TransactionSpeed.Fast,
             feeRates = feeRates,
+            utxosToSpend = utxosToSpend,
             isMaxAmount = true,
         )
     }
