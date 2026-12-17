@@ -285,7 +285,9 @@ private fun GiftCardsTabContent(
     val categories = remember { BitrefillCategory.entries.toImmutableList() }
     LazyColumn(
         contentPadding = contentPadding,
-        modifier = modifier.padding(horizontal = 16.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
     ) {
         item { VerticalSpacer(16.dp) }
         items(items = categories, key = { it.name }) { item ->
@@ -308,7 +310,9 @@ private fun MarketTabContent(
     val categories = remember { PubkyMarketCategory.entries.toImmutableList() }
     LazyColumn(
         contentPadding = contentPadding,
-        modifier = modifier.padding(horizontal = 16.dp)
+        modifier = modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
     ) {
         item { VerticalSpacer(16.dp) }
         items(items = categories, key = { it.name }) { item ->
