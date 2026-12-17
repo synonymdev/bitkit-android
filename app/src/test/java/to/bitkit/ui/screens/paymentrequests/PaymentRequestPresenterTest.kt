@@ -59,6 +59,20 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertEquals(listOf(payable().key), shown.map { it.key })
     }
 
+    @Test
+    fun `a count refresh updates the payable count and presents nothing, leaving the request for later`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        val sut = PaymentRequestPresenter(requests)
+        val shown = mutableListOf<PaykitIncomingRequest>()
+
+        sut.refreshCount()
+
+        assertEquals(1, sut.payableCount.value)
+        sut.presentNext({ true }) { shown += it }
+        assertEquals(listOf(payable().key), shown.map { it.key })
+    }
+
     private fun payable() = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
         payee = "pubky",
