@@ -32,17 +32,18 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.lightningdevkit.ldknode.Network
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
+import to.bitkit.data.WatchLinkGate
 import to.bitkit.data.WatchLinkStore
 import to.bitkit.data.keychain.Keychain
 import to.bitkit.di.IoDispatcher
 import to.bitkit.env.Env
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.WatchLinkFlags
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import to.bitkit.wearlink.AttestationPolicy
@@ -187,14 +188,14 @@ class WatchLinkRepo internal constructor(
         clock = clock,
         appId = context.packageName,
         signingDigests = { signingDigests(context) },
-        // Never on mainnet, also when the Dev Settings switch links a watch there.
-        isUnverifiedTransferAllowed = Env.isDebug && Env.network != Network.BITCOIN,
+        isUnverifiedTransferAllowed = WatchLinkFlags.isUnverifiedTransferAllowed(Env.network, Env.isDebug),
         toSeed = ::mnemonicToSeed,
         fetchStatusList = { fetchStatusList(httpClient) },
     )
 
     private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
     private val republish = MutableStateFlow(0)
+    private val gate = WatchLinkGate(settingsStore, store)
 
     private val watchGuards = object : PeerStateListener {
         override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
@@ -286,6 +287,8 @@ class WatchLinkRepo internal constructor(
     }
 
     private suspend fun pair(nodeId: String?) = coroutineScope {
+        // The sheet can stay open past an unpair with new pairings off.
+        if (!settingsStore.isWatchLinkEnabled.first()) throw WatchLinkError.NoWatch()
         val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby && (nodeId == null || it.id == nodeId) }
             ?: throw WatchLinkError.NoWatch()
         val pairing = synchronized(lock) {
@@ -401,8 +404,13 @@ class WatchLinkRepo internal constructor(
     }
 
     private suspend fun onPacket(packet: LinkPacket) {
-        if (Env.network == Network.BITCOIN && !settingsStore.isWatchLinkEnabled.first()) return
-        runSuspendCatching { link.onPacket(packet) }
+        runSuspendCatching {
+            if (gate.isActive.first()) {
+                link.onPacket(packet)
+            } else {
+                Logger.debug("Ignored a packet at '${packet.path}' with the watch link off", context = TAG)
+            }
+        }
             .onFailure { Logger.debug("Dropped a packet at '${packet.path}': '${it.message}'", context = TAG) }
     }
 

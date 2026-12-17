@@ -22,4 +22,12 @@ class WatchLinkFlagsTest {
         assertFalse(WatchLinkFlags.isEnabled(Network.BITCOIN, isDevModeEnabled = false, isMainnetOverride = true))
         assertTrue(WatchLinkFlags.isEnabled(Network.BITCOIN, isDevModeEnabled = true, isMainnetOverride = true))
     }
+
+    @Test
+    fun `a wallet goes to an unverified watch only from a debug build off mainnet`() {
+        assertTrue(WatchLinkFlags.isUnverifiedTransferAllowed(Network.REGTEST, isDebug = true))
+        assertFalse(WatchLinkFlags.isUnverifiedTransferAllowed(Network.REGTEST, isDebug = false))
+        assertFalse(WatchLinkFlags.isUnverifiedTransferAllowed(Network.BITCOIN, isDebug = true))
+        assertFalse(WatchLinkFlags.isUnverifiedTransferAllowed(Network.BITCOIN, isDebug = false))
+    }
 }

@@ -932,15 +932,19 @@ Part 2 of the pairing work adds the shared guards: the self-send guard's invoice
 the open sends travel both ways (Shared guards, below). Part 3 adds the prompt to install the watch app (Install
 prompt) and the prompt to pair a watch that has it (Pair prompt).
 
-- **Off on mainnet, unless turned on in Dev Settings.** `SettingsStore.isWatchLinkEnabled` (`WatchLinkFlags`) is
-  always on off mainnet. On mainnet it is off until #2152 is resolved, unless dev mode is on and Dev Settings ›
-  Watch › Enable Watch on Mainnet is on, for testers of the watch app's testing track. The switch is kept on the
-  device only (not backed up) and takes effect at once: turning it on creates the link repository, and turning dev
-  mode or the switch off hides the Watch row and the prompts and makes the listener drop packets again (the
-  repository stays until the app restarts). While it is off, the phone's Watch row is not shown, the link
-  repository is not created at startup or by Settings, and the listener service, which is in every flavor's
-  manifest, drops every packet it is handed. A debug build on mainnet sends no wallet to an unverified watch, with
-  the switch on as well. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
+- **Off on mainnet, unless turned on in Dev Settings.** `SettingsStore.isWatchLinkEnabled` (`WatchLinkFlags`) says
+  whether the phone may pair. It is always on off mainnet. On mainnet it is off until #2152 is resolved, unless dev
+  mode is on and Dev Settings › Watch › Enable Watch on Mainnet is on, for testers of the watch app's testing track.
+  The switch is kept on the device only (not backed up) and takes effect at once. While it is off there is no prompt
+  and no new pairing.
+- **A paired watch outlives the switch.** `WatchLinkGate.isActive` says whether the link runs: while pairing is
+  allowed, and while a watch is paired or being removed. A paired watch holds the wallet, so turning the switch or
+  dev mode off keeps its Watch row with Unpair, its shared guards and its settings push, until it is unpaired. While
+  the link does not run, the phone's Watch row is not shown, the link repository is not created at startup or by
+  Settings, and the listener service, which is in every flavor's manifest, drops every packet it is handed.
+- **No unverified watch on mainnet.** A debug build on mainnet sends no wallet to an unverified watch, with the
+  switch on as well (`WatchLinkFlags.isUnverifiedTransferAllowed`). The watch's own switch is
+  `Env.IS_MAINNET_ENABLED`.
 - **One watch.** The phone keeps one paired watch and the watch one paired phone. Pairing again replaces the
   earlier pairing and deletes its keys.
 
@@ -1063,7 +1067,7 @@ test.
 | Both users confirm one code before anything is sent | `PairingSession.exchangeAccepts`; the phone reads the seed only after both accepts | `PairingTest`: "no seed is read or sent before the watch confirmed", "…before the phone's user confirmed" |
 | The watch's key is attested before any seed leaves | `PhonePairing`, before the reveal | `PairingTest`: "an unverified attestation refuses the transfer before the phone reveals its key", and one test per reason; `AttestationVerifierTest` |
 | No certificate of the chain is revoked | `PhonePairing.checkStatus`, before the reveal, against `AttestationStatusList` read by `WatchLinkRepo` | `PairingTest`: revoked, suspended, a status this version does not know, and a list that cannot be read each refuse the transfer; `AttestationStatusListTest` |
-| A release build never sends to an unverified watch | `WatchLinkRepo` passes a debug build off mainnet as the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…" |
+| A release build never sends to an unverified watch | `WatchLinkFlags.isUnverifiedTransferAllowed`: a debug build off mainnet is the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…"; `WatchLinkFlagsTest` |
 | The seed is encrypted to a key that exists only in the watch's Keystore | The watch's half of the key agreement is `KeystoreAgreementKey`: generated in StrongBox or the TEE, agreement-only, not extractable, deleted when the ceremony ends | The attestation check requires exactly that key; on-device behaviour is a manual test |
 | Never in the Data Layer's storage | The sessions can only send one-shot messages | `PairingTest`: "the seed never crosses the carrier in clear, and never as a stored document"; `WatchLinkSourcesTest` |
 | The app's PIN or biometric check first | `WatchSheetViewModel` decides to ask and only `onAuthSuccess` reports a pass; `WatchLinkRepo.confirmPairing` counts it only while a PIN is set; without it the session ends | `WatchSheetViewModelTest`: the check is asked before a wallet is sent, never for a watch that holds it, and a pass nothing asked for confirms nothing; `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed", "a check claimed on a phone whose PIN is gone sends no phrase" |

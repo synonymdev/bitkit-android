@@ -63,7 +63,10 @@ class SettingsStore @Inject constructor(
     /** The Dev Settings switch that turns the watch link on on mainnet; see [WatchLinkFlags.isEnabled]. */
     val isWatchLinkMainnetOverride: Flow<Boolean> = localStore.data.map { it[WATCH_LINK_MAINNET_KEY] ?: false }
 
-    /** Whether the phone links with a Wear OS watch. A dev mode or Dev Settings change applies at once. */
+    /**
+     * Whether the phone may pair with a Wear OS watch. A dev mode or Dev Settings change applies at once. A watch
+     * already paired keeps its link while this is off; see [WatchLinkGate].
+     */
     val isWatchLinkEnabled: Flow<Boolean> = combine(
         store.data.map { it.isDevModeEnabled },
         localStore.data.map { it[WATCH_LINK_MAINNET_KEY] },

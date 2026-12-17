@@ -94,6 +94,9 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     private val settings =
         MutableStateFlow(SettingsData(isQuickPayEnabled = true, quickPayAmount = 10, isPinEnabled = true))
 
+    /** Whether new pairings are allowed, as the Dev Settings switch decides on mainnet. */
+    private val isWatchLinkEnabled = MutableStateFlow(true)
+
     /** What reading Google's status list gives, and how often it was read. */
     private var statusList: suspend () -> String = { """{"entries":{}}""" }
     private var statusReads = 0
@@ -135,6 +138,7 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(MNEMONIC)
         whenever(keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)).thenReturn(PASSPHRASE)
         whenever(settingsStore.data).thenReturn(settings)
+        whenever(settingsStore.isWatchLinkEnabled).thenReturn(isWatchLinkEnabled)
         watchLink = WatchLink(
             transport = network.watch,
             keys = watchKeys,
@@ -281,6 +285,52 @@ class WatchLinkRepoTest : BaseUnitTest(StandardTestDispatcher()) {
 
         assertEquals(listOf(true, false), appliedSettings.map { it.isQuickPayEnabled })
         assertEquals(NOW + 5_000, appliedSettings.last().changedAtMs)
+    }
+
+    @Test
+    fun `no watch pairs while new pairings are off`() = test {
+        setUp()
+        isWatchLinkEnabled.value = false
+
+        sut.startPairing()
+        runCurrent()
+
+        assertIs<WatchLinkError.NoWatch>(failure(sut.pairing.value))
+        assertNull(store.load())
+    }
+
+    @Test
+    fun `turning new pairings off during a pairing drops the watch's answer, so nothing pairs`() = test {
+        setUp()
+        val session = watchSession()
+        val watch = async { runCatching { session.run() } }
+        sut.startPairing()
+        val code = awaitCode()
+        isWatchLinkEnabled.value = false
+
+        session.confirmShown()
+        sut.confirmPairing(code, isAuthenticated = true)
+        runCurrent()
+
+        assertNull(store.load())
+        sut.cancelPairing()
+        watch.cancel()
+    }
+
+    @Test
+    fun `a paired watch keeps its link, its guards and its unpair after new pairings turn off`() = test {
+        setUp()
+        pair()
+        isWatchLinkEnabled.value = false
+
+        settings.update { it.copy(isQuickPayEnabled = false) }
+        runCurrent()
+        assertEquals(listOf(true, false), appliedSettings.map { it.isQuickPayEnabled })
+
+        sut.unpair()
+        runCurrent()
+        assertEquals(1, erases)
+        assertNull(store.load())
     }
 
     @Test

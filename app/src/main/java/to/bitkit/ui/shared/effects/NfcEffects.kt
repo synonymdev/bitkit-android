@@ -270,11 +270,9 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
     val activity = LocalActivity.current ?: return
     val lifecycleOwner = LocalLifecycleOwner.current
     val currentOnFailed by rememberUpdatedState(onFailed)
-    val isWatchLinkEnabled by rememberUpdatedState(
-        settingsViewModel?.isWatchLinkEnabled?.collectAsStateWithLifecycle()?.value == true
-    )
+    val isWatchLinkActive = settingsViewModel?.isWatchLinkActive?.collectAsStateWithLifecycle()?.value == true
 
-    DisposableEffect(activity, lifecycleOwner, uri) {
+    DisposableEffect(activity, lifecycleOwner, uri, isWatchLinkActive) {
         val cardEmulation = cardEmulation(activity)
         if (uri.isNullOrBlank() || cardEmulation == null) return@DisposableEffect onDispose {}
         val service = ComponentName(activity, NdefTagService::class.java)
@@ -288,7 +286,7 @@ fun NfcEmitterEffect(uri: String?, onFailed: () -> Unit = {}) {
             token = published
             if (registerTagService(cardEmulation, activity, service)) {
                 // For the watch, off on mainnet with the watch's other features until it is tried on devices.
-                val isWanted = adapter != null && isWatchLinkEnabled
+                val isWanted = adapter != null && isWatchLinkActive
                 if (isWanted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
                     isPollingStopped = stopPollingWhileOffering(adapter, activity)
                 }
