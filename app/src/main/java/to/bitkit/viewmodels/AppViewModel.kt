@@ -9537,9 +9537,9 @@ class AppViewModel @Inject constructor(
     private suspend fun refreshMaxSendOnchain() {
         val generation = sendStateGeneration
         val state = _sendUiState.value
-        if (state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null) return
+        if (state.payMethod != SendMethod.ONCHAIN || state.hardwareWalletId != null || state.paykitUsesUsdt) return
         // a payment request fixes the amount, so it is never lowered to the max or sent as a drain
-        if (activeIncomingPaymentRequest() != null) return
+        val isFixedAmount = activeIncomingPaymentRequest() != null
         if (state.amount == 0uL || state.address.isEmpty()) return
 
         val max = lightningRepo.estimateMaxSendOnchain(
@@ -9549,6 +9549,7 @@ class AppViewModel @Inject constructor(
         ).getOrNull()?.takeIf { it > 0uL }
 
         if (max == null) {
+            if (isFixedAmount) return
             // the cached max is priced at the default speed, so draining on it can deliver another amount
             _sendUiState.update {
                 if (generation != sendStateGeneration || it.divergedFrom(state)) return@update it
@@ -9557,7 +9558,7 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        if (state.isMaxAmount) {
+        if (state.isMaxAmount && !isFixedAmount) {
             if (state.amount != max) {
                 Logger.info(
                     "Updating max amount '${state.amount}' to '$max' at speed '${state.speed.serialized()}'",

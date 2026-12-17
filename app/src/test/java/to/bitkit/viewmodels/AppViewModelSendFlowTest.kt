@@ -25866,6 +25866,65 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first savings sync lets a payment request on savings be swiped for its own amount`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        val request = paymentRequest()
+        stubIncomingOnchainRequest(request)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        sut.openContactPayment(
+            paymentRequest = REGTEST_ADDRESS,
+            publicKey = testPublicKey,
+            incomingPaymentRequest = request,
+        )
+        advanceUntilIdle()
+        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        // Switched to Savings before the sync found its coins
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        setSendState(sut.sendUiState.value.copy(isAmountInputValid = false))
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(99_000uL))
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertEquals(request.amount.atomic, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isMaxAmount)
+        assertTrue(sut.onSendSwipeRelease(sut.sendUiState.value))
+    }
+
+    @Test
+    fun `a savings sync does not check savings for a payment made in usdt`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(1_000uL))
+        whenever(formatMoneyValue(any())).thenReturn("9000 sats")
+        sut.showSheet(Sheet.Send(SendRoute.UsdtReview))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                paykitUsesUsdt = true,
+                paykitAmount = "5",
+            ),
+        )
+        clearInvocations(toastManager)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
     fun `a swipe released while the fee is estimated again is refused`() = test {
         setSendState(
             SendUiState(
