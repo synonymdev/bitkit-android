@@ -25802,26 +25802,60 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         ).thenReturn(Result.failure(AppError("Stopped before sending")))
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        // A swipe made before any fee was known approves none
+        for ((swipedFeeSats, expectedFeeSats) in listOf(141L to 141uL, null to 0uL)) {
+            sut.showSheet(Sheet.Send(SendRoute.Confirm))
+            runCurrent()
+            val reviewed = SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                onchainFeeUi = OnchainFeeUi(sats = swipedFeeSats),
+            )
+            setSendState(reviewed)
+
+            sut.setSendEvent(SendEvent.SwipeToPay)
+            runCurrent()
+            // The PIN check, while a refresh estimates a higher fee
+            setSendState(reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L)))
+            sut.setSendEvent(SendEvent.PayConfirmed)
+            advanceUntilIdle()
+
+            assertEquals(expectedFeeSats, approvedFeeSats, "swipedFeeSats=$swipedFeeSats")
+            sut.hideSheet()
+            runCurrent()
+        }
+    }
+
+    @Test
+    fun `a savings sync refreshes a send moved to savings after its lightning payment failed`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
         runCurrent()
-        val reviewed = SendUiState(
-            address = "bcrt1qtest",
-            amount = 10_000u,
-            isAmountInputValid = true,
-            payMethod = SendMethod.ONCHAIN,
-            selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
-            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        whenever(lightningRepo.payInvoice(any(), anyOrNull())).thenReturn(Result.failure(AppError("No route")))
+        setSendState(
+            SendUiState(
+                amount = 10_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.LIGHTNING,
+                decodedInvoice = lightningInvoice("lnbcrt1fails", 10_000u),
+            ),
         )
-        setSendState(reviewed)
-
-        sut.setSendEvent(SendEvent.SwipeToPay)
-        runCurrent()
-        // The PIN check, while a refresh estimates a higher fee
-        setSendState(reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L)))
         sut.setSendEvent(SendEvent.PayConfirmed)
         advanceUntilIdle()
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        setSendState(SendUiState(address = "bcrt1qtest", amount = 10_000u, payMethod = SendMethod.ONCHAIN))
 
-        assertEquals(141uL, approvedFeeSats)
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        verify(lightningRepo).determineUtxosToSpend(eq(10_000uL), any())
     }
 
     @Test

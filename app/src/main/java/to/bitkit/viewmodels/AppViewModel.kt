@@ -520,7 +520,7 @@ class AppViewModel @Inject constructor(
     /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
     private var swipedOnchainFee: Pair<Long, Long?>? = null
 
-    /** The last [sendSession] whose payment started, so a finished wallet sync no longer estimates it again. */
+    /** The last [sendSession] whose on-chain payment started: a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
 
     /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
@@ -7560,9 +7560,10 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun proceedWithPayment(contactPaymentContext: ContactPaymentContext?) {
-        // Not the fee on screen now, which a refresh can replace while the PIN is entered
-        val reviewedFee = swipedOnchainFee?.takeIf { it.first == sendSession }?.second
-            ?: _sendUiState.value.onchainFeeUi.sats
+        // Not the fee on screen now, which a refresh can replace while the PIN is entered. A swipe made without a fee
+        // approved none, so the fee is reviewed.
+        val swiped = swipedOnchainFee?.takeIf { it.first == sendSession }
+        val reviewedFee = if (swiped != null) swiped.second else _sendUiState.value.onchainFeeUi.sats
         val reviewedOnchainFeeSats = reviewedFee?.toULong() ?: 0uL
         val session = sendSession
         val generation = sendStateGeneration
@@ -10295,7 +10296,8 @@ class AppViewModel @Inject constructor(
             return
         }
         isSoftwarePaymentSubmissionActive = true
-        confirmedSendSession = sendSession
+        // Only an on-chain send: a failed Lightning one can be retried from Savings in the same session
+        if (_sendUiState.value.payMethod == SendMethod.ONCHAIN) confirmedSendSession = sendSession
         val submission = Any().also { confirmedPaymentSubmission = it }
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val finishSubmission = beginPaymentSubmission()
