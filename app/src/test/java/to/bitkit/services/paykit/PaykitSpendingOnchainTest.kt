@@ -278,8 +278,18 @@ class PaykitSpendingOnchainTest {
         assertNull(sut.quoteFee(ADDRESS, SATS))
     }
 
-    private fun sparkReady() {
-        sparkState.value = SparkState(isReady = true, balanceSats = SATS * 2uL)
+    @Test
+    fun `a spark that covers the amount but not its withdrawal fee quotes the swap's fee`() = runTest {
+        sparkReady(balanceSats = SATS + 100uL)
+        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.success(300uL))
+        stubSwap()
+
+        assertEquals(100uL, sut.quoteFee(ADDRESS, SATS))
+    }
+
+    private fun sparkReady(balanceSats: ULong = SATS * 2uL) {
+        sparkState.value = SparkState(isReady = true, balanceSats = balanceSats)
+        whenever(sparkRepo.canWithdraw(any())).thenAnswer { (it.arguments[0] as Long).toULong() <= balanceSats }
     }
 
     private suspend fun stubWithdraw(result: Result<String>) {

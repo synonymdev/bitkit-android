@@ -318,6 +318,22 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a record either of two unanswered orders for that payer and amount could have made links to neither`() =
+        runTest {
+            orders.save(
+                listOf(
+                    PaykitSentRequest("first", PAYER, 1uL, "", 0L),
+                    PaykitSentRequest("second", PAYER, 1uL, "", 1L),
+                )
+            )
+            whenever(wallet.payeeActivity()).thenReturn(listOf(payee(PayeeStatus.REQUESTED)))
+
+            sut.followOrders(wallet)
+
+            assertTrue(orders.load().all { it.requestHash == null && it.record == null })
+        }
+
+    @Test
     fun `cancelling a request before its record is known cancels nothing`() = runTest {
         orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
         whenever(wallet.payeeActivity()).thenReturn(emptyList())

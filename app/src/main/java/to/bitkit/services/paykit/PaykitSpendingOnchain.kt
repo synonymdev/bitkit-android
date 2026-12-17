@@ -58,13 +58,13 @@ class PaykitSpendingOnchain(
 
     /**
      * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (the wallet's own, since the
-     * payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark covers the amount, else
-     * the Pubky Swap's own fee, funded over Lightning; null when neither quotes it.
+     * payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark covers the amount and
+     * that fee, else the Pubky Swap's own fee, funded over Lightning; null when neither quotes it.
      */
     suspend fun quoteFee(address: String, sats: ULong): ULong? {
         if (sparkRepo.state.value.canSend(sats)) {
             sparkRepo.withdrawalFeeSats(address, sats)
-                .onSuccess { return it }
+                .onSuccess { fee -> if (sparkRepo.canWithdraw(sats.safe() + fee.safe())) return fee }
                 .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
         }
         val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return null

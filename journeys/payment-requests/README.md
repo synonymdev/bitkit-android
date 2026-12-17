@@ -143,7 +143,7 @@ That run established the issuer shapes captured by the fixture: lowercase `btc`,
 - Swipe confirmation control: `GRAB`
 - Contact Detail pay action: `ContactPay`
 - Contact Detail request action: `ContactRequest`
-- Contact payment sheet: `ContactPaymentSheet`, its review amount `ContactPaymentReviewAmount`, sources `ContactPaymentPayFrom-spending` and `ContactPaymentPayFrom-savings`, Pay button `ContactPaymentPay`, public endpoints `ContactPaymentPublicEndpoint` with rows `ContactPaymentPublic-<identifier>`
+- Contact payment sheet: `ContactPaymentSheet`, its review amount `ContactPaymentReviewAmount`, sources `ContactPaymentPayFrom-spending` and `ContactPaymentPayFrom-savings`, Pay button `ContactPaymentPay`, public endpoint rows `ContactPaymentPublic-<identifier>`, and on review the picked public endpoint `ContactPaymentPublicEndpoint` in place of the sources
 - Send contact picker: `SendContactSelectScreen`, rows `SendContact_<pubky>`
 - Payment Request amount screen: `PaymentRequestAmount`
 - Below-minimum on-chain request toast: `PaymentRequestAmountTooLowToast`

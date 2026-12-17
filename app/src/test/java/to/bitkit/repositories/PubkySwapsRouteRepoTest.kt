@@ -11,6 +11,8 @@ import com.synonym.bitkitcore.pubkySwapsRestore
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.take
@@ -469,6 +471,32 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
             assertEquals(callsAtWipe, calls)
             assertTrue(caller.isCompleted)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe landing as resumeUnfinishedSwaps starts leaves the swap for the restored wallet to advance`() = test {
+        val stored = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+        // The wipe lands once the resume read the store, as it hands the swap over to advance.
+        whenever(cacheStore.data).thenReturn(
+            object : Flow<AppCacheData> {
+                override suspend fun collect(collector: FlowCollector<AppCacheData>) {
+                    sut.resetForWipe()
+                    collector.emit(stored)
+                }
+            }
+        )
+        advancing(PubkySwapRouteState.Claimed(CONFIRMED_CLAIM_TXID)) {
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+            whenever(cacheStore.data).thenReturn(cacheData)
+            cacheData.value = stored
+
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
         }
     }
 
