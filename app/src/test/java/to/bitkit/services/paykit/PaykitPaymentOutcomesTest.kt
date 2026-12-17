@@ -1,5 +1,6 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOutcome
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
@@ -10,6 +11,8 @@ import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -154,6 +157,40 @@ class PaykitPaymentOutcomesTest {
             listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK, PaykitAppOutcomeEffects.Notice.FAILED),
             notices,
         )
+    }
+
+    @Test
+    fun `a swap-routed on-chain payment is checked and linked on its lightning hold payment`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val linked = mutableListOf<PaykitAppOutcomeEffects.Activity>()
+        val effects = PaykitAppOutcomeEffects(
+            checks,
+            linkContact = { _, activity -> linked += activity },
+            notify = {},
+            swapHoldHash = { if (it == "a1") "holdhash" else null },
+        )
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = "btc-regtest-p2wpkh",
+            payload = "bcrt1qpayee",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.ONCHAIN,
+            createdAtMs = 1,
+            txid = "claimtxid",
+            viaSpending = true,
+        )
+        val payment = mock<PaymentEntry> { on { payee } doReturn ByteArray(32) { 2 } }
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = payment, attempt = attempt)
+        assertTrue(checks.all().single().isFor("holdhash"))
+
+        effects.apply(PaymentOutcome.Paid("a1", "proof"), payment = payment, attempt = attempt)
+        val hold: PaykitAppOutcomeEffects.Activity = PaykitAppOutcomeEffects.Activity.Wallet("holdhash")
+        assertEquals(listOf(hold), linked)
     }
 
     @Test
