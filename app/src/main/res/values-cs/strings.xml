@@ -987,6 +987,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Resetovat widgety?</string>
     <string name="settings__widgets__section_display">Zobrazení</string>
     <string name="settings__widgets__section_reset">Obnovit výchozí</string>
+    <string name="slashtags__error_pay_not_opened_msg">Není k dispozici žádný kompatibilní platební endpoint.</string>
+    <string name="slashtags__error_pay_title">Není možné zaplatit kontaktu</string>
     <string name="usdt__address">Adresa příjemce</string>
     <string name="usdt__amount">Částka</string>
     <string name="usdt__bridge_attention">Most vyžaduje pozornost</string>
@@ -1186,6 +1188,10 @@
     <string name="wallet__boost_success_title">Posíleno!</string>
     <string name="wallet__boost_swipe">Přejetím posilte</string>
     <string name="wallet__boost_title">Posílit transakci</string>
+    <string name="wallet__contact_pay_clock_behind">Hodiny vašeho zařízení jdou pozadu. Opravte je a zkuste to znovu.</string>
+    <string name="wallet__contact_pay_public_description">{name} teď nelze zaplatit soukromě. Můžete místo toho zaplatit na jednu z veřejných adres, které vidí kdokoli.</string>
+    <string name="wallet__contact_pay_public_title">Veřejná adresa</string>
+    <string name="wallet__contact_pay_refused">Tuto platbu teď nelze provést. Nic nebylo odesláno.</string>
     <string name="wallet__details_transfer_subtitle">Příchozí transakce: </string>
     <string name="wallet__drawer__activity">Aktivita</string>
     <string name="wallet__drawer__contacts">Kontakty</string>
@@ -1235,10 +1241,8 @@
     <string name="wallet__payment_request_failed">Vaše platba neproběhla. Nic nebylo odesláno.</string>
     <string name="wallet__payment_request_held_after_restore">Tento požadavek byl při obnově peněženky pozdržen a kontakt ho možná zrušil. Přesto zaplatit?</string>
     <string name="wallet__payment_request_may_be_paid">Dřívější platba tohoto požadavku už možná proběhla. Opětovná platba by ho mohla zaplatit dvakrát.</string>
+    <string name="wallet__payment_request_needs_check">Tato platba už možná byla zaplacena. Než zaplatíte znovu, ověřte ji.</string>
     <string name="wallet__payment_request_on_its_way">Vaše platba je na cestě.</string>
-    <string name="wallet__payment_request_or_pay">Požádat nebo zaplatit</string>
-    <string name="wallet__payment_request_or_pay_description">Zaplaťte kontaktu %1$s nebo požádejte o platbu.</string>
-    <string name="wallet__payment_request_or_pay_headline">Požádat\n&lt;accent&gt;nebo zaplatit ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Jiná z vašich peněženek oznámila, že její platba tohoto požadavku selhala. Pokud nakonec proběhla, platba zde by ho zaplatila dvakrát.</string>
     <string name="wallet__payment_request_paid">Vaše platba proběhla.</string>
     <string name="wallet__payment_request_pay">Zaplatit</string>
@@ -1256,6 +1260,7 @@
     <string name="wallet__payment_request_sent_description">Odeslali jste žádost o platbu</string>
     <string name="wallet__payment_request_sent_headline">Žádost o &lt;accent&gt;platbu odeslána&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Posláno</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Poplatek při platbě na blockchainu</string>
     <string name="wallet__payment_request_status_accepted">Přijato</string>
     <string name="wallet__payment_request_status_action_required">Vyžaduje akci</string>
     <string name="wallet__payment_request_status_canceled">Zrušeno</string>
@@ -1312,6 +1317,7 @@
     <string name="wallet__send_clipboard_empty_text">Zkopírujte prosím adresu nebo fakturu.</string>
     <string name="wallet__send_clipboard_empty_title">Schránka je prázdná</string>
     <string name="wallet__send_confirming_in">Potvrzení během</string>
+    <string name="wallet__send_contact_empty">Zatím nemáte žádné kontakty.</string>
     <string name="wallet__send_details">Podrobnosti</string>
     <string name="wallet__send_dialog1">Zdá se, že posíláte více než $100. Přejete si pokračovat?</string>
     <string name="wallet__send_dialog2">Zdá se, že posíláte více než 50 % svého celkového zůstatku. Přejete si pokračovat?</string>

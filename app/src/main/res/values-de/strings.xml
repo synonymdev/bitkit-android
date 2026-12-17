@@ -986,6 +986,8 @@
     <string name="settings__rgs__button_connect">Verbinden</string>
     <string name="settings__rgs__update_success_title">Rapid-Gossip-Sync-Server aktualisiert</string>
     <string name="settings__rgs__update_success_description">Möglicherweise musst du die App ein- oder zweimal neu starten, damit diese Änderung wirksam wird.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Kein kompatibler Zahlungsendpunkt verfügbar.</string>
+    <string name="slashtags__error_pay_title">Kontakt konnte nicht bezahlt werden</string>
     <string name="usdt__address">Empfängeradresse</string>
     <string name="usdt__amount">Betrag</string>
     <string name="usdt__bridge_attention">Bridge erfordert Prüfung</string>
@@ -1103,6 +1105,10 @@
     <string name="wallet__activity_assign_contact_title">Kontakt zuweisen</string>
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Trennen</string>
+    <string name="wallet__contact_pay_clock_behind">Die Uhr deines Geräts geht nach. Korrigiere sie und versuche es erneut.</string>
+    <string name="wallet__contact_pay_public_description">{name} kann gerade nicht privat bezahlt werden. Du kannst stattdessen eine der öffentlichen Adressen bezahlen, die jeder sehen kann.</string>
+    <string name="wallet__contact_pay_public_title">Öffentliche Adresse</string>
+    <string name="wallet__contact_pay_refused">Diese Zahlung ist gerade nicht möglich. Es wurde nichts gesendet.</string>
     <string name="wallet__drawer__wallet">Wallet</string>
     <string name="wallet__drawer__activity">Aktivität</string>
     <string name="wallet__drawer__contacts">Kontakte</string>
@@ -1127,10 +1133,8 @@
     <string name="wallet__payment_request_failed">Deine Zahlung ist nicht durchgegangen. Es wurde nichts gesendet.</string>
     <string name="wallet__payment_request_held_after_restore">Diese Anfrage wurde bei der Wiederherstellung deiner Wallet zurückgehalten, und der Kontakt hat sie möglicherweise storniert. Trotzdem bezahlen?</string>
     <string name="wallet__payment_request_may_be_paid">Eine frühere Zahlung dieser Anfrage ist möglicherweise bereits durchgegangen. Erneutes Bezahlen könnte sie doppelt bezahlen.</string>
+    <string name="wallet__payment_request_needs_check">Diese Zahlung wurde möglicherweise bereits bezahlt. Prüfe sie, bevor du erneut zahlst.</string>
     <string name="wallet__payment_request_on_its_way">Deine Zahlung ist unterwegs.</string>
-    <string name="wallet__payment_request_or_pay">Anfordern oder bezahlen</string>
-    <string name="wallet__payment_request_or_pay_description">Bezahle %1$s oder fordere eine Zahlung an.</string>
-    <string name="wallet__payment_request_or_pay_headline">Anfordern\n&lt;accent&gt;oder ₿ zahlen&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Eine andere deiner Wallets hat gemeldet, dass ihre Zahlung dieser Anfrage fehlgeschlagen ist. Falls sie doch durchging, würdest du hier doppelt bezahlen.</string>
     <string name="wallet__payment_request_paid">Deine Zahlung ist durchgegangen.</string>
     <string name="wallet__payment_request_pay">Bezahlen</string>
@@ -1148,6 +1152,7 @@
     <string name="wallet__payment_request_sent_description">Du hast eine Zahlungsanforderung gesendet</string>
     <string name="wallet__payment_request_sent_headline">Zahlung &lt;accent&gt;angefordert&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Gesendet</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Gebühr bei On-Chain-Zahlung</string>
     <string name="wallet__payment_request_status_accepted">Akzeptiert</string>
     <string name="wallet__payment_request_status_action_required">Aktion erforderlich</string>
     <string name="wallet__payment_request_status_canceled">Abgebrochen</string>
@@ -1174,6 +1179,7 @@
     <string name="wallet__send">Senden</string>
     <string name="wallet__receive">Empfangen</string>
     <string name="wallet__send_bitcoin">Bitcoin senden</string>
+    <string name="wallet__send_contact_empty">Du hast noch keine Kontakte.</string>
     <string name="wallet__send_pending__abandon">Abgelaufene Zahlung stornieren</string>
     <string name="wallet__send_pending__abandon_checking">Das Netzwerk wird geprüft. Das kann bis zu 30 Sekunden dauern.</string>
     <string name="wallet__send_pending__abandon_done">Die Zahlung wurde storniert. Die Coins sind wieder in deiner Wallet.</string>

@@ -63,6 +63,7 @@ fun ContactDetailScreen(
     onContactDeleted: () -> Unit = {},
     onEditContact: (String) -> Unit = {},
     onRequestPayment: (String) -> Unit = {},
+    onPay: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -90,23 +91,8 @@ fun ContactDetailScreen(
         onDismissDeleteDialog = { viewModel.dismissDeleteConfirmation() },
         onConfirmDelete = { viewModel.deleteContact() },
         onClickRequest = { uiState.profile?.publicKey?.let(onRequestPayment) },
-        onClickPay = { viewModel.showRequestOrPaySheet() },
+        onClickPay = { uiState.profile?.publicKey?.let(onPay) },
     )
-
-    val requestOrPayContact = uiState.profile
-    if (uiState.showRequestOrPaySheet && requestOrPayContact != null) {
-        RequestOrPaySheet(
-            contact = requestOrPayContact,
-            isPayLoading = uiState.isPayLoading,
-            canRequest = true,
-            onDismiss = { viewModel.dismissRequestOrPaySheet() },
-            onPay = { viewModel.payWithoutRequest() },
-            onRequest = {
-                viewModel.dismissRequestOrPaySheet()
-                onRequestPayment(requestOrPayContact.publicKey)
-            },
-        )
-    }
 }
 
 @Composable
@@ -223,7 +209,7 @@ private fun ContactBody(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            if (PaykitFeatureFlags.canPayWithoutRequest) {
+            if (PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest) {
                 ActionButton(
                     onClick = onClickPay,
                     iconRes = R.drawable.ic_sent,

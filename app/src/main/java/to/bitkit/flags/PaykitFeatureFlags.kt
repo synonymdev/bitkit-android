@@ -18,4 +18,8 @@ object PaykitFeatureFlags {
      * whose bindings carry it; rc1 has none.
      */
     const val canPayWithoutRequest = false
+
+    /** Whether Send's contact picker and a contact's Pay action are shown, with the user's Paykit UI setting. */
+    fun canPayContacts(localFlagEnabled: Boolean): Boolean =
+        arePaymentsAvailable && canPayWithoutRequest && isUiEnabled(localFlagEnabled)
 }

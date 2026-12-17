@@ -57,6 +57,7 @@ import to.bitkit.repositories.ConnectivityState
 import to.bitkit.repositories.SparkState
 import to.bitkit.ui.LocalBalances
 import to.bitkit.ui.components.ConnectionIssuesView
+import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.SyncNodeVariant
 import to.bitkit.ui.components.SyncNodeView
 import to.bitkit.ui.navigateTo
@@ -72,6 +73,7 @@ import to.bitkit.ui.screens.wallets.send.SendAddressScreen
 import to.bitkit.ui.screens.wallets.send.SendAmountScreen
 import to.bitkit.ui.screens.wallets.send.SendCoinSelectionScreen
 import to.bitkit.ui.screens.wallets.send.SendConfirmScreen
+import to.bitkit.ui.screens.wallets.send.SendContactSelectScreen
 import to.bitkit.ui.screens.wallets.send.SendErrorScreen
 import to.bitkit.ui.screens.wallets.send.SendFeeCustomScreen
 import to.bitkit.ui.screens.wallets.send.SendFeeRateScreen
@@ -262,6 +264,7 @@ fun SendSheet(
     hwSendViewModel: HwSendViewModel,
     startDestination: SendRoute = SendRoute.Recipient,
     hardwareWalletId: String? = null,
+    canPayContacts: Boolean = false,
     onConfirmLockChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -423,6 +426,7 @@ fun SendSheet(
                         is SendEffect.NavigateToFee -> navController.navigateTo(SendRoute.FeeRate)
                         is SendEffect.NavigateToFeeCustom -> navController.navigateTo(SendRoute.FeeCustom)
                         is SendEffect.NavigateToComingSoon -> navController.navigateTo(SendRoute.ComingSoon)
+                        is SendEffect.NavigateToContacts -> navController.navigateTo(SendRoute.ContactSelect)
                         is SendEffect.NavigateToPending -> navController.navigateToSendPending(
                             SendRoute.Pending(
                                 it.paymentHash,
@@ -828,12 +832,20 @@ fun SendSheet(
                         viewModel = hiltViewModel<SendPendingViewModel>(),
                     )
                 }
-                // Contacts come back with Paykit v0.2; until then the deep link lands on Coming Soon
+                // Paying a contact waits for a Paykit release that has it; until then this lands on Coming Soon
                 composableWithDefaultTransitions<SendRoute.ContactSelect> {
-                    ComingSoonSheetContent(
-                        onWalletOverviewClick = { appViewModel.hideSheet() },
-                        onBack = { navController.popBackStack() },
-                    )
+                    if (canPayContacts) {
+                        SendContactSelectScreen(
+                            viewModel = hiltViewModel(),
+                            onBack = { navController.popBackStack() },
+                            onContactClick = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
+                        )
+                    } else {
+                        ComingSoonSheetContent(
+                            onWalletOverviewClick = { appViewModel.hideSheet() },
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
                 }
                 composableWithDefaultTransitions<SendRoute.ComingSoon> {
                     ComingSoonSheetContent(

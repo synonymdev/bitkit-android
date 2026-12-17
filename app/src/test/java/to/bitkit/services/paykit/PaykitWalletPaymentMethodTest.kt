@@ -218,12 +218,54 @@ class PaykitWalletPaymentMethodTest {
         assertFailsWith<MethodException.Unknown> { sut.pay(payment(onchain, ADDRESS)) }
         assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
 
-        rails.routedTxids["attempt"] = TXID
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Sent(TXID)
         journal = journal()
         val outcome = method().payment("attempt")
 
         assertIs<MethodOutcome.Paid>(outcome)
         assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+    }
+
+    @Test
+    fun `a spending send that ended unsent fails the attempt`() = runTest {
+        rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 0uL)
+        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+        rails.onchainTxidBeforeError = false
+        rails.onchainError = PaykitRailInDoubt()
+
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(onchain, ADDRESS, sats = 1_500uL)) }
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.Failed
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+        assertEquals(PaykitMethodAttempt.State.FAILED, journal.attempt("attempt")?.state)
+    }
+
+    @Test
+    fun `spending pays an on-chain endpoint within the reviewed fee`() = runTest {
+        rails.spendable = PaykitSpendable(lightning = 1_700uL, onchain = 0uL)
+        rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
+        val candidates = listOf(candidate(1u, onchain))
+
+        val tooLow = sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_500uL))
+        assertTrue(tooLow.payable.isEmpty(), "the fee cap doesn't fit the spending balance")
+
+        rails.spendable = PaykitSpendable(lightning = 1_800uL, onchain = 0uL)
+        assertEquals(listOf(1u), sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_500uL)).payable)
+        val outcome = sut.pay(payment(onchain, ADDRESS, sats = 1_500uL))
+
+        assertIs<MethodOutcome.Paid>(outcome)
+        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+        assertEquals(true to 300uL, rails.onchainSpending)
+    }
+
+    @Test
+    fun `a spending plan without an on-chain fee covers only lightning`() {
+        rails.spendable = PaykitSpendable(lightning = 10_000uL, onchain = 10_000uL)
+        rails.plan = PaykitPaymentPlan.spending(sats = 1_000uL, onchainFeeCapSats = null)
+        val candidates = listOf(candidate(0u, onchain), candidate(1u, PaykitBitcoin.LIGHTNING_BOLT11))
+
+        assertEquals(listOf(1u), sut.selectEndpoints(candidates, PaykitBitcoin.amount(1_000uL)).payable)
     }
 
     @Test
@@ -294,7 +336,8 @@ class PaykitWalletPaymentMethodTest {
         var onchainSends = 0
         var onchainSent: Triple<String, ULong, UInt>? = null
         var onchainTxidBeforeError = true
-        val routedTxids = mutableMapOf<String, String>()
+        var onchainSpending: Pair<Boolean, ULong?>? = null
+        val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
         var receivedOnchain: Triple<String, String, ULong>? = null
@@ -322,10 +365,12 @@ class PaykitWalletPaymentMethodTest {
             sats: ULong,
             satsPerVbyte: UInt,
             viaSpending: Boolean,
+            maxFeeSats: ULong?,
             attemptId: String,
             onTxid: suspend (String) -> Unit,
         ): String {
             onchainSends++
+            onchainSpending = viaSpending to maxFeeSats
             if (onchainTxidBeforeError) onTxid(TXID)
             onchainError?.let { throw it }
             onchainSent = Triple(address, sats, satsPerVbyte)
@@ -334,7 +379,8 @@ class PaykitWalletPaymentMethodTest {
 
         override suspend fun isOnchainSent(txid: String) = txid in sentTxids
 
-        override suspend fun onchainTxid(attemptId: String) = routedTxids[attemptId]
+        override suspend fun onchainSend(attemptId: String) =
+            onchainStatuses[attemptId] ?: PaykitRailOnchainStatus.Pending
 
         override suspend fun receivedLightning(paymentHash: String) = received[paymentHash]
 

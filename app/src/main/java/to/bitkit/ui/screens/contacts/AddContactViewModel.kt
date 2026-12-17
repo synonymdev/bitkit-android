@@ -18,10 +18,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import to.bitkit.R
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.ui.screens.wallets.send.ContactPaymentRefusal
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -30,6 +34,7 @@ import javax.inject.Inject
 class AddContactViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val requests: PaykitWalletRequests,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -60,6 +65,7 @@ class AddContactViewModel @Inject constructor(
                 it.copy(
                     isLoading = true,
                     fetchedProfile = null,
+                    hasPayableEndpoint = false,
                     error = null,
                     publicKeyInput = publicKey,
                 )
@@ -73,6 +79,8 @@ class AddContactViewModel @Inject constructor(
                             isLoading = false,
                         )
                     }
+                    val canPay = PaykitFeatureFlags.arePaymentsAvailable && PaykitFeatureFlags.canPayWithoutRequest
+                    if (canPay) loadPayableEndpoint(profile.publicKey)
                 }
                 .onFailure { error ->
                     currentCoroutineContext().ensureActive()
@@ -93,6 +101,14 @@ class AddContactViewModel @Inject constructor(
                     }
                 }
         }
+    }
+
+    private suspend fun loadPayableEndpoint(publicKey: String) {
+        val hasEndpoint = runSuspendCatching {
+            ContactPaymentRefusal.payable(requests.publicEndpoints(publicKey)).isNotEmpty()
+        }.getOrDefault(false)
+        currentCoroutineContext().ensureActive()
+        _uiState.update { it.copy(hasPayableEndpoint = hasEndpoint) }
     }
 
     fun saveContact() {
@@ -130,6 +146,8 @@ data class AddContactUiState(
     val fetchedProfile: PubkyProfile? = null,
     val isLoading: Boolean = false,
     val error: String? = null,
+    /** The contact publishes a public endpoint this wallet can pay, so it can be paid before it's saved. */
+    val hasPayableEndpoint: Boolean = false,
 )
 
 sealed interface AddContactEffect {

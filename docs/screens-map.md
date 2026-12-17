@@ -191,6 +191,7 @@ Frame names are stable across handoff iterations; node ids are not, so the map l
 | SendAmountScreen.kt | Send (Paste) (On-chain) › Set amount |
 | SendCoinSelectionScreen.kt | Send (Paste) (On-chain) › Coin selection |
 | SendConfirmScreen.kt | Send (Paste) (On-chain) › Confirm Send Onchain |
+| SendContactSelectScreen.kt | Send (Contact) (Lightning) › Send to contact |
 | SendErrorScreen.kt | Send (Paste) (On-chain) › Transaction failed |
 | SendFeeCustomScreen.kt | Send (Paste) (On-chain) › Set custom fee |
 | SendFeeRateScreen.kt | Send (Paste) (On-chain) › Speed |

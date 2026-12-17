@@ -170,6 +170,7 @@ import to.bitkit.ui.screens.wallets.activity.DateRangeSelectorSheet
 import to.bitkit.ui.screens.wallets.activity.TagSelectorSheet
 import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
+import to.bitkit.ui.screens.wallets.send.ContactPaymentSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
 import to.bitkit.ui.screens.wallets.usdt.UsdtDepositsScreen
@@ -632,6 +633,7 @@ fun ContentView(
                                     startDestination = sheet.route,
                                     hardwareWalletId = sheet.hardwareWalletId,
                                     hwSendViewModel = hwSendViewModel,
+                                    canPayContacts = PaykitFeatureFlags.canPayContacts(isPaykitEnabled),
                                     onConfirmLockChange = { isSendConfirmLocked = it },
                                 )
                             }
@@ -660,6 +662,13 @@ fun ContentView(
                             request = sheet.request,
                             onClose = { appViewModel.hideSheet() },
                             viewModel = hiltViewModel(key = sheet.request.key),
+                        )
+
+                        is Sheet.ContactPayment -> ContactPaymentSheet(
+                            publicKey = sheet.publicKey,
+                            onClose = { appViewModel.hideSheet() },
+                            viewModel = hiltViewModel(key = "ContactPayment-${sheet.presentationId}"),
+                            amountInputViewModel = hiltViewModel(key = "ContactPaymentAmount-${sheet.presentationId}"),
                         )
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
@@ -1580,6 +1589,7 @@ private fun NavGraphBuilder.contacts(
                 onRequestPayment = {
                     appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestAmount(it)))
                 },
+                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
             )
         }
     }
@@ -1616,6 +1626,7 @@ private fun NavGraphBuilder.contacts(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
                 onContactSaved = { publicKey -> navController.navigateToSavedContact(publicKey) },
+                onPay = { appViewModel.showSheet(Sheet.ContactPayment(it)) },
             )
         }
     }

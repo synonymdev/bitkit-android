@@ -9,6 +9,7 @@ import com.synonym.paykit.PaymentEntry
 import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
@@ -28,6 +29,7 @@ import to.bitkit.ext.fromHex
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.PubkyPublicKeyFormat
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
@@ -55,6 +57,8 @@ class PaykitWalletRequests internal constructor(
     private val usdtAddress: suspend () -> String,
     private val ioDispatcher: CoroutineDispatcher,
     private val clock: Clock = Clock.System,
+    private val contactPay: () -> PaykitContactPayWallet? = { null },
+    private val canPayWithoutRequest: Boolean = PaykitFeatureFlags.canPayWithoutRequest,
 ) {
     companion object {
         private const val TAG = "PaykitWalletRequests"
@@ -135,8 +139,48 @@ class PaykitWalletRequests internal constructor(
             confirmedRefusals = confirmed,
         )
         val result = plans.during(plan) { wallet.payRequest(id, options) }
+        decide(result, wallet)
+    }
+
+    /**
+     * Pays a contact the plan's amount without a request: to its private list, or to [publicEndpoint] when the user
+     * chose one of its public endpoints.
+     */
+    suspend fun payContact(
+        publicKey: String,
+        plan: PaykitPaymentPlan,
+        publicEndpoint: PaykitPublicEndpoint? = null,
+        confirmed: List<PaymentRefusal> = emptyList(),
+    ): PaykitPayResult = withContext(ioDispatcher) {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
+        val payer = openContactPay()
+        val wallet = openWallet()
+        val amount = if (plan.rail == PaykitMethodAttempt.Rail.USDT) {
+            PaykitUsdtProfile.amount(plan.usdtUnits ?: 0uL)
+        } else {
+            PaykitBitcoin.amount(plan.amountSats)
+        }
+        // Public endpoints are paid only when the user picked one; the wallet never switches lists by itself.
+        val options = PaymentOptions(
+            endpoint = publicEndpoint?.identifier,
+            listApp = publicEndpoint?.appId,
+            publicEndpointsConfirmed = publicEndpoint != null,
+            unconfirmedIdentityConfirmed = false,
+            confirmedRefusals = confirmed,
+        )
+        val result = plans.during(plan) { payer.payWithoutRequest(payee, amount, options) }
+        decide(result, wallet)
+    }
+
+    /** The public endpoints a contact may be paid at now. */
+    suspend fun publicEndpoints(publicKey: String): List<PaykitPublicEndpoint> = withContext(ioDispatcher) {
+        val payee = PubkyPublicKeyFormat.toBytes(publicKey) ?: throw PaykitRequestsError.InvalidPublicKey()
+        openContactPay().payeePublicEndpoints(payee, unconfirmedIdentityConfirmed = false)
+    }
+
+    private suspend fun decide(result: PaymentResult, wallet: NativeWallet): PaykitPayResult {
         notifyChanged()
-        when (val decision = result.decision) {
+        return when (val decision = result.decision) {
             is PaymentDecision.Outcome -> {
                 handleOutcomes(listOf(decision.outcome), wallet)
                 PaykitPayResult.Outcome(decision.outcome)
@@ -151,7 +195,7 @@ class PaykitWalletRequests internal constructor(
         val confirmation = failure?.refusal()?.let(PaykitPaymentConfirmation::from)
         if (confirmation != null) return PaykitPayResult.NeedsConfirmation(confirmation)
         val code = failure?.code() ?: PaykitWalletService.describe(error)
-        Logger.warn("Refused paying a Paykit request with code '$code'", context = TAG)
+        Logger.warn("Refused a Paykit payment with code '$code'", context = TAG)
         return PaykitPayResult.Refused(code)
     }
 
@@ -170,11 +214,6 @@ class PaykitWalletRequests internal constructor(
         PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.cancelRequest(id, null) }
         notifyChanged()
     }
-
-    /** Pays [payee] without a request. Throws [PaykitRequestsError.PayWithoutRequestUnavailable]: rc1 has no call. */
-    @Suppress("UNUSED_PARAMETER", "UnusedParameter")
-    suspend fun payWithoutRequest(payee: String, amount: Amount, plan: PaykitPaymentPlan): PaykitPayResult =
-        throw PaykitRequestsError.PayWithoutRequestUnavailable()
 
     // endregion
 
@@ -349,6 +388,9 @@ class PaykitWalletRequests internal constructor(
     // endregion
 
     private fun openWallet(): NativeWallet = wallet() ?: throw PaykitWalletClosedError()
+
+    private fun openContactPay(): PaykitContactPayWallet =
+        contactPay()?.takeIf { canPayWithoutRequest } ?: throw PaykitRequestsError.PayWithoutRequestUnavailable()
 
     private fun mutateOrders(change: (List<PaykitSentRequest>) -> List<PaykitSentRequest>) = synchronized(ordersLock) {
         orders.save(change(orders.load()))

@@ -23,6 +23,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -45,6 +46,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val settingsStore: SettingsStore,
     private val usdtRail: PaykitUsdtLiveRail,
+    private val sparkRepo: SparkRepo,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -79,8 +81,26 @@ class PaymentRequestSheetViewModel @Inject constructor(
         val option = defaultOption(request, walletRepo.balanceState.value.maxSendLightningSats)
         _uiState.update { PaymentRequestSheetUiState(request = request, option = option) }
         viewModelScope.launch {
-            if (request.isUsdt) loadUsdtFee(request) else loadFeeRate()
+            if (request.isUsdt) {
+                loadUsdtFee(request)
+            } else {
+                loadFeeRate()
+                loadSpendingOnchainFee(request)
+            }
         }
+    }
+
+    /**
+     * What paying the request on-chain from spending costs now, quoted to the wallet's own address since the payee's
+     * is known only once Paykit picks the endpoint; none while Spark can't quote it.
+     */
+    private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
+        val sats = request.payableSats ?: return
+        val address = walletRepo.getOnchainAddress()
+        if (sats == 0uL || address.isBlank() || !sparkRepo.canSend(sats)) return
+        sparkRepo.withdrawalFeeSats(address, sats)
+            .onSuccess { fee -> _uiState.update { it.copy(spendingOnchainFeeSats = fee) } }
+            .onFailure { Logger.warn("Failed to quote a Spark withdrawal for a payment request", it, context = TAG) }
     }
 
     private suspend fun loadFeeRate() {
@@ -184,6 +204,8 @@ data class PaymentRequestSheetUiState(
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val satsPerVbyte: UInt? = null,
     val usdtFeeCap: ULong? = null,
+    /** The most paying from spending costs when the payee takes only on-chain, as shown for review. */
+    val spendingOnchainFeeSats: ULong? = null,
     val isPaying: Boolean = false,
     val isDeclining: Boolean = false,
     val confirmation: PaykitPaymentConfirmation? = null,
@@ -194,7 +216,7 @@ data class PaymentRequestSheetUiState(
             val request = request ?: return null
             return when (option) {
                 PaymentRequestPayOption.SPENDING -> request.payableSats?.let {
-                    PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = it)
+                    PaykitPaymentPlan.spending(sats = it, onchainFeeCapSats = spendingOnchainFeeSats)
                 }
 
                 PaymentRequestPayOption.SAVINGS -> request.payableSats?.let { sats ->

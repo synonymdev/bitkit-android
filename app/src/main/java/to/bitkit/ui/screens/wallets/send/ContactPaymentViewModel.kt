@@ -1,0 +1,268 @@
+package to.bitkit.ui.screens.wallets.send
+
+import android.content.Context
+import androidx.compose.runtime.Stable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import to.bitkit.R
+import to.bitkit.data.SettingsStore
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
+import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.USat
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOutcomeRank
+import to.bitkit.services.paykit.PaykitPayResult
+import to.bitkit.services.paykit.PaykitPaymentConfirmation
+import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitPublicEndpoint
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheetViewModel
+import to.bitkit.ui.screens.paymentrequests.contactFor
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+
+/**
+ * Pays a contact without a request: the amount, then spending or savings (with a reviewed fee rate), then Paykit pays
+ * the contact's private list. When the contact has none for this wallet, the user may pick one of its public endpoints.
+ */
+@HiltViewModel
+class ContactPaymentViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val requests: PaykitWalletRequests,
+    private val walletRepo: WalletRepo,
+    private val lightningRepo: LightningRepo,
+    private val settingsStore: SettingsStore,
+    pubkyRepo: PubkyRepo,
+) : ViewModel() {
+    companion object {
+        private const val TAG = "ContactPaymentViewModel"
+    }
+
+    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+
+    private val _uiState = MutableStateFlow(ContactPaymentUiState())
+    val uiState: StateFlow<ContactPaymentUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<ContactPaymentEffect>(extraBufferCapacity = 1)
+    val effects = _effects.asSharedFlow()
+
+    /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
+    private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
+
+    fun load(publicKey: String) {
+        if (_uiState.value.publicKey == publicKey) return
+        _uiState.update { ContactPaymentUiState(publicKey = publicKey) }
+        viewModelScope.launch {
+            val speed = settingsStore.data.first().defaultTransactionSpeed
+            lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
+                _uiState.update { it.copy(speed = speed, satsPerVbyte = rate.toUInt()) }
+            }
+        }
+    }
+
+    fun setAmount(sats: ULong) {
+        val spending = walletRepo.balanceState.value.maxSendLightningSats
+        val option = if (spending >= sats) PaymentRequestPayOption.SPENDING else PaymentRequestPayOption.SAVINGS
+        _uiState.update {
+            it.copy(sats = sats, option = option, publicEndpoint = null, step = ContactPaymentStep.REVIEW)
+        }
+    }
+
+    fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
+
+    /** The rail follows the endpoint; the user reviews it, and the fee for an on-chain one, before paying. */
+    fun selectPublicEndpoint(endpoint: PaykitPublicEndpoint) {
+        val option = ContactPaymentRefusal.option(endpoint) ?: return
+        _uiState.update { it.copy(publicEndpoint = endpoint, option = option, step = ContactPaymentStep.REVIEW) }
+    }
+
+    /** Goes one step back, false on the first step. */
+    fun back(): Boolean {
+        val state = _uiState.value
+        if (state.isPaying) return true
+        val previous = when (state.step) {
+            ContactPaymentStep.AMOUNT -> return false
+            ContactPaymentStep.REVIEW -> ContactPaymentStep.AMOUNT
+            ContactPaymentStep.PUBLIC_ENDPOINTS -> ContactPaymentStep.REVIEW
+        }
+        _uiState.update { it.copy(step = previous) }
+        return true
+    }
+
+    fun pay() {
+        confirmed.clear()
+        payWithConfirmed()
+    }
+
+    fun confirmPay() {
+        val confirmation = _uiState.value.confirmation ?: return
+        confirmed += confirmation
+        _uiState.update { it.copy(confirmation = null) }
+        payWithConfirmed()
+    }
+
+    fun dismissConfirmation() {
+        confirmed.clear()
+        _uiState.update { it.copy(confirmation = null) }
+    }
+
+    private fun payWithConfirmed() {
+        val state = _uiState.value
+        val publicKey = state.publicKey ?: return
+        val plan = state.plan ?: return
+        if (state.isPaying) return
+        _uiState.update { it.copy(isPaying = true) }
+        viewModelScope.launch {
+            runSuspendCatching {
+                requests.payContact(publicKey, plan, state.publicEndpoint, confirmed.map { it.refusal })
+            }.onSuccess {
+                onPayResult(it, publicKey, isPublic = state.publicEndpoint != null)
+            }.onFailure {
+                confirmed.clear()
+                Logger.error("Failed to pay a contact", it, context = TAG)
+                ToastEventBus.send(it)
+            }
+            _uiState.update { it.copy(isPaying = false) }
+        }
+    }
+
+    private suspend fun onPayResult(result: PaykitPayResult, publicKey: String, isPublic: Boolean) = when (result) {
+        is PaykitPayResult.Outcome -> {
+            // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
+            if (PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.OPEN) {
+                ToastEventBus.send(
+                    type = Toast.ToastType.INFO,
+                    title = contacts.value.contactFor(publicKey).name,
+                    description = context.getString(R.string.wallet__payment_request_on_its_way),
+                )
+            }
+            _effects.emit(ContactPaymentEffect.Close)
+        }
+
+        is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
+
+        is PaykitPayResult.Refused -> {
+            confirmed.clear()
+            if (!isPublic && ContactPaymentRefusal.offersPublicEndpoints(result.code)) {
+                offerPublicEndpoints(publicKey, isClockBehind = result.code == ContactPaymentRefusal.CLOCK_BEHIND)
+            } else {
+                toast(Toast.ToastType.ERROR, R.string.wallet__contact_pay_refused)
+            }
+        }
+    }
+
+    private suspend fun offerPublicEndpoints(publicKey: String, isClockBehind: Boolean) {
+        runSuspendCatching { ContactPaymentRefusal.payable(requests.publicEndpoints(publicKey)) }
+            .onSuccess { endpoints ->
+                if (endpoints.isEmpty()) {
+                    toast(
+                        Toast.ToastType.WARNING,
+                        if (isClockBehind) {
+                            R.string.wallet__contact_pay_clock_behind
+                        } else {
+                            R.string.slashtags__error_pay_not_opened_msg
+                        },
+                    )
+                    return@onSuccess
+                }
+                _uiState.update {
+                    it.copy(
+                        publicEndpoints = endpoints.toImmutableList(),
+                        isClockBehind = isClockBehind,
+                        step = ContactPaymentStep.PUBLIC_ENDPOINTS,
+                    )
+                }
+            }
+            .onFailure {
+                Logger.error("Failed to read a contact's public endpoints", it, context = TAG)
+                ToastEventBus.send(it)
+            }
+    }
+
+    private suspend fun toast(type: Toast.ToastType, description: Int) = ToastEventBus.send(
+        type = type,
+        title = context.getString(R.string.slashtags__error_pay_title),
+        description = context.getString(description),
+    )
+}
+
+enum class ContactPaymentStep { AMOUNT, REVIEW, PUBLIC_ENDPOINTS }
+
+@Stable
+data class ContactPaymentUiState(
+    val publicKey: String? = null,
+    val step: ContactPaymentStep = ContactPaymentStep.AMOUNT,
+    val sats: ULong = 0uL,
+    val option: PaymentRequestPayOption? = null,
+    val speed: TransactionSpeed = TransactionSpeed.default(),
+    val satsPerVbyte: UInt? = null,
+    val publicEndpoint: PaykitPublicEndpoint? = null,
+    val publicEndpoints: ImmutableList<PaykitPublicEndpoint> = persistentListOf(),
+    val isClockBehind: Boolean = false,
+    val isPaying: Boolean = false,
+    val confirmation: PaykitPaymentConfirmation? = null,
+) {
+    /** The plan staged while Paykit pays, null until the choice it needs is known. */
+    val plan: PaykitPaymentPlan?
+        get() {
+            if (sats == 0uL) return null
+            return when (option) {
+                PaymentRequestPayOption.SPENDING -> PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, sats)
+                PaymentRequestPayOption.SAVINGS -> satsPerVbyte?.let {
+                    PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it)
+                }
+
+                PaymentRequestPayOption.USDT, null -> null
+            }
+        }
+
+    /** The on-chain fee shown for review: the rate times [PaymentRequestSheetViewModel.ESTIMATED_VBYTES]. */
+    val estimatedFeeSats: ULong?
+        get() = satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
+}
+
+sealed interface ContactPaymentEffect {
+    data object Close : ContactPaymentEffect
+}
+
+/** How a refused contact payment goes on, and which of the contact's public endpoints this wallet can pay. */
+object ContactPaymentRefusal {
+    const val CLOCK_BEHIND = "waiting_for_list_clock_behind"
+    private val OFFERS_PUBLIC_ENDPOINTS = setOf("waiting_for_list", CLOCK_BEHIND, "no_destination")
+
+    /** Refusals that leave the contact's public endpoints as the user's other way to pay. */
+    fun offersPublicEndpoints(code: String): Boolean = code in OFFERS_PUBLIC_ENDPOINTS
+
+    /** The balance that pays [endpoint], null for one this wallet can't pay. */
+    fun option(endpoint: PaykitPublicEndpoint): PaymentRequestPayOption? = when {
+        PaykitBitcoin.isLightning(endpoint.identifier) -> PaymentRequestPayOption.SPENDING
+        PaykitBitcoin.isOnchain(endpoint.identifier) -> PaymentRequestPayOption.SAVINGS
+        else -> null
+    }
+
+    /** The public endpoints this wallet can pay, Lightning first. */
+    fun payable(endpoints: List<PaykitPublicEndpoint>): List<PaykitPublicEndpoint> = endpoints
+        .filter { option(it) != null }
+        .sortedBy { if (PaykitBitcoin.isLightning(it.identifier)) 0 else 1 }
+}

@@ -3,8 +3,10 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.OneTimeRequest
 import com.synonym.paykit.OneTimeRequestStatus
+import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
+import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
@@ -135,6 +137,26 @@ class PaykitPaymentConfirmation private constructor(val reason: Reason, val refu
     }
 }
 
+/** A public endpoint a payee's app publishes, as the payer reads it. */
+class PaykitPublicEndpoint(val appId: ByteArray, val identifier: String, val payload: String) {
+    override fun equals(other: Any?): Boolean = other is PaykitPublicEndpoint &&
+        appId.contentEquals(other.appId) && identifier == other.identifier && payload == other.payload
+
+    override fun hashCode(): Int = (appId.contentHashCode() * 31 + identifier.hashCode()) * 31 + payload.hashCode()
+}
+
+/**
+ * The wallet calls for paying without a request (pubky/paykit-rs#956). `NativeWallet` takes them on in the Paykit
+ * release that has them; until then nothing provides them.
+ */
+interface PaykitContactPayWallet {
+    suspend fun payWithoutRequest(payee: ByteArray, amount: Amount, options: PaymentOptions): PaymentResult
+    suspend fun payeePublicEndpoints(
+        payee: ByteArray,
+        unconfirmedIdentityConfirmed: Boolean,
+    ): List<PaykitPublicEndpoint>
+}
+
 /** A request this identity sent: the host's own order, kept before Paykit sends it. */
 @Serializable
 data class PaykitSentRequest(
@@ -200,11 +222,15 @@ object PaykitRecordReadOwed {
 
 /**
  * How sure an outcome is that money moved, so a weaker one Paykit reports again for an attempt (a restored backup
- * brings old outcomes back) changes nothing, and a stronger one (paid after failed or pending) does.
+ * brings old outcomes back) changes nothing, and a stronger one (paid after failed or pending) does. Ranks are saved
+ * by name and compared in declaration order.
  */
 @Serializable
 enum class PaykitOutcomeRank {
     OPEN,
+
+    /** The payment may already have paid, or paid with its record still awaiting confirmation (spec 7.2, 8.3). */
+    NEEDS_CHECK,
     FAILED,
     PAID,
     ;
@@ -212,13 +238,12 @@ enum class PaykitOutcomeRank {
     companion object {
         fun of(outcome: PaymentOutcome): PaykitOutcomeRank = when (outcome) {
             is PaymentOutcome.Paid, is PaymentOutcome.PaidUnreported, is PaymentOutcome.PaidOutcomeUnwritten,
-            is PaymentOutcome.RecordHeld, is PaymentOutcome.RecordDivergent,
+            is PaymentOutcome.RecordHeld,
             -> PAID
 
+            is PaymentOutcome.Uncertain, is PaymentOutcome.RecordDivergent -> NEEDS_CHECK
             is PaymentOutcome.Failed -> FAILED
-            is PaymentOutcome.Pending, is PaymentOutcome.Uncertain, is PaymentOutcome.Resolved,
-            is PaymentOutcome.Other,
-            -> OPEN
+            is PaymentOutcome.Pending, is PaymentOutcome.Resolved, is PaymentOutcome.Other -> OPEN
         }
 
         fun attemptId(outcome: PaymentOutcome): String = when (outcome) {
