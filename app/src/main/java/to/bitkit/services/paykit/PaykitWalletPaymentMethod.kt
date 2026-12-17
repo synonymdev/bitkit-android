@@ -50,8 +50,8 @@ interface PaykitPaymentRails {
     /**
      * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte], or with
      * [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most [maxFeeSats]
-     * in fees. [onTxid] runs with the txid as soon as it is known. Throws [PaykitRailNotSent] only when nothing went
-     * out.
+     * in fees. [note] is the payment's note, empty for none. [onTxid] runs with the txid as soon as it is known.
+     * Throws [PaykitRailNotSent] only when nothing went out.
      */
     @Suppress("LongParameterList")
     suspend fun sendOnchain(
@@ -61,6 +61,7 @@ interface PaykitPaymentRails {
         viaSpending: Boolean,
         maxFeeSats: ULong?,
         attemptId: String,
+        note: String,
         onTxid: suspend (String) -> Unit,
     ): String
 
@@ -283,7 +284,7 @@ class PaykitWalletPaymentMethod(
             if (!isNew) return outcome(attempt)
             return when (rail) {
                 PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
-                else -> payOnchain(attempt, msats)
+                else -> payOnchain(attempt, msats, PaykitPaymentReference.note(payment.paymentReference.orEmpty()))
             }
         } finally {
             synchronized(paying) { paying -= payment.attemptId }
@@ -319,7 +320,7 @@ class PaykitWalletPaymentMethod(
         return MethodOutcome.Pending
     }
 
-    private suspend fun payOnchain(attempt: PaykitMethodAttempt, msats: ULong): MethodOutcome {
+    private suspend fun payOnchain(attempt: PaykitMethodAttempt, msats: ULong, note: String): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         val isReviewed = attempt.satsPerVbyte != null || attempt.viaSpending && attempt.spendingFeeCapSats != null
@@ -332,6 +333,7 @@ class PaykitWalletPaymentMethod(
                 viaSpending = attempt.viaSpending,
                 maxFeeSats = attempt.spendingFeeCapSats,
                 attemptId = attempt.attemptId,
+                note = note,
             ) { txid -> save(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)

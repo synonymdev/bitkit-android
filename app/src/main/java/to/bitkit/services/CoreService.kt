@@ -77,6 +77,7 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import org.lightningdevkit.ldknode.TransactionDetails
 import to.bitkit.async.ServiceQueue
 import to.bitkit.data.CacheStore
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsStore
 import to.bitkit.env.Env
 import to.bitkit.ext.amountSats
@@ -92,6 +93,7 @@ import to.bitkit.models.DEFAULT_ADDRESS_TYPE
 import to.bitkit.models.WalletScope
 import to.bitkit.models.addressTypeFromAddress
 import to.bitkit.models.msatFloorOf
+import to.bitkit.models.safe
 import to.bitkit.models.toAddressType
 import to.bitkit.models.toCoreNetwork
 import to.bitkit.models.toSettingsString
@@ -347,6 +349,20 @@ internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
     if (note.isBlank() || note.isDescriptionHash()) return this
     if (message.isNotEmpty() && !message.isDescriptionHash()) return this
     return copy(message = note)
+}
+
+/**
+ * Shows a Pubky Swap's hold payment as the Paykit payment it made: [hold]'s delivered amount as the value, the rest as
+ * fee, and the payment's note in place of the provider's invoice [description].
+ */
+internal fun LightningActivity.withSwapHold(hold: PaykitSwapHold?, description: String?): LightningActivity {
+    if (hold == null) return this
+    val swapFee = value.safe() - hold.deliveredSats.safe()
+    return copy(
+        value = minOf(value, hold.deliveredSats),
+        fee = (fee ?: 0uL).safe() + swapFee.safe(),
+        message = if (message.isEmpty() || message == description) hold.note else message,
+    )
 }
 
 private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
@@ -982,6 +998,7 @@ class ActivityService(
                 seenAt = null,
             )
         }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
+            .withSwapHold(cacheStore.data.first().paykitSwapHolds[payment.id.lowercase()], kind.description)
 
         if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
             updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))

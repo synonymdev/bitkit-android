@@ -10,6 +10,7 @@ import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
+import to.bitkit.data.CacheStore
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendAttempt
@@ -169,6 +170,7 @@ class PaykitLivePaymentRailsTest {
         swaps = { mock<PubkySwapsRouteRepo>() },
         store = mock<PaykitWalletStore>(),
         stage = PaykitPaymentPlanStage(),
+        cacheStore = mock<CacheStore>(),
     )
 
     private fun attempt(

@@ -11,6 +11,8 @@ import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.CacheStore
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
@@ -47,6 +49,7 @@ class PaykitLivePaymentRails @Inject constructor(
     private val swaps: Lazy<PubkySwapsRouteRepo>,
     private val store: PaykitWalletStore,
     private val stage: PaykitPaymentPlanStage,
+    private val cacheStore: CacheStore,
 ) : PaykitPaymentRails, PaykitHoldPayer {
     companion object {
         private const val TAG = "PaykitRails"
@@ -156,6 +159,9 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override fun lightningSpendableSats(): ULong = spendableSats().lightning
 
+    override suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold) =
+        cacheStore.addPaykitSwapHold(paymentHash, hold)
+
     override suspend fun payHold(bolt11: String) = submit(bolt11, sats = null, reason = "swap hold invoice refused")
 
     private suspend fun submit(bolt11: String, sats: ULong?, reason: String) {
@@ -217,9 +223,10 @@ class PaykitLivePaymentRails @Inject constructor(
         viaSpending: Boolean,
         maxFeeSats: ULong?,
         attemptId: String,
+        note: String,
         onTxid: suspend (String) -> Unit,
     ): String {
-        if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, onTxid)
+        if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,

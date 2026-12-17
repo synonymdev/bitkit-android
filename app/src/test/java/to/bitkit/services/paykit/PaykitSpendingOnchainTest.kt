@@ -16,10 +16,12 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.eq
+import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkRepo
@@ -41,6 +43,7 @@ class PaykitSpendingOnchainTest {
         private const val SWAP_ID = "swap"
         private const val HOLD = "lnbcrt1hold"
         private const val HOLD_HASH = "hold-hash"
+        private const val NOTE = "Swap"
         private val TXID = "cc".repeat(32)
         private val CLAIM_TXID = "dd".repeat(32)
     }
@@ -70,7 +73,8 @@ class PaykitSpendingOnchainTest {
         PaykitJsonFile(file, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() },
     )
 
-    private suspend fun send(maxFeeSats: ULong? = null) = sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT) { onTxid += it }
+    private suspend fun send(maxFeeSats: ULong? = null) =
+        sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE) { onTxid += it }
 
     @Test
     fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {
@@ -93,7 +97,11 @@ class PaykitSpendingOnchainTest {
 
         assertFailsWith<PaykitRailInDoubt> { send() }
 
-        verify(holds).payHold(HOLD)
+        // Labelled before the hold goes out, so its row shows the payment and its note.
+        inOrder(holds) {
+            verify(holds).labelHold(HOLD_HASH, PaykitSwapHold(deliveredSats = SATS, note = NOTE))
+            verify(holds).payHold(HOLD)
+        }
         verify(swaps).watchHold(SWAP_ID, HOLD_HASH)
         assertEquals(PaykitRailOnchainSend.Route.SWAP, sends().send(ATTEMPT)?.route)
     }
