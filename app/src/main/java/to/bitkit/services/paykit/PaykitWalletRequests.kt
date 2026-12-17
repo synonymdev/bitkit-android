@@ -295,9 +295,9 @@ class PaykitWalletRequests internal constructor(
         val sent = runSuspendCatching {
             PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.sendRequest(peer, draft) }
         }.getOrElse { error ->
-            // Only a request Paykit didn't send loses its order; any other may still land, and the feed matches the
-            // order to its record.
-            if (error is WalletException.NotSent) {
+            // Only a request Paykit surely didn't send loses its order; any other may still land, and the feed matches
+            // the order to its record.
+            if (isNeverSent(error)) {
                 runCatching { mutateOrders { orders -> orders.filterNot { it.id == order.id } } }
             }
             throw error
@@ -345,9 +345,10 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * Runs after each `receive` and after payments resume: acts on and acknowledges payment outcomes, follows the
-     * orders' records and credits each proof that arrived.
+     * orders' records and credits each proof that arrived. [hasEvents] tells the lists to reload, as events can bring
+     * incoming requests or change their status.
      */
-    suspend fun afterReceive(wallet: NativeWallet) {
+    suspend fun afterReceive(wallet: NativeWallet, hasEvents: Boolean = false) {
         runSuspendCatching { handleOutcomes(wallet.paymentOutcomes(), wallet) }.onFailure {
             Logger.warn(
                 "Failed to handle Paykit payment outcomes: '${PaykitWalletService.describe(it)}'",
@@ -357,6 +358,7 @@ class PaykitWalletRequests internal constructor(
         runSuspendCatching { followOrders(wallet) }.onFailure {
             Logger.warn("Failed to refresh Paykit sent requests: '${PaykitWalletService.describe(it)}'", context = TAG)
         }
+        if (hasEvents) notifyChanged()
     }
 
     // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
@@ -446,7 +448,16 @@ class PaykitWalletRequests internal constructor(
             (changed != current).also { if (it) orders.save(changed) }
         }
 
-    private fun notifyChanged() {
+    private fun isNeverSent(error: Throwable): Boolean = when (error) {
+        is WalletException.NotSent, is WalletException.InvalidInput, is WalletException.Closed,
+        is WalletException.NotJoined,
+        -> true
+
+        else -> PaykitRecordReadOwed.isRecordReadOwed(error)
+    }
+
+    /** Tells the request lists to reload, as when the wallet opens and its requests become readable. */
+    fun notifyChanged() {
         _changes.tryEmit(Unit)
     }
 }

@@ -99,7 +99,11 @@ class PaykitLivePaymentRails @Inject constructor(
 
         /** The txid of the wallet's on-chain send of [send], when the wallet still holds it. */
         fun savingsCandidate(send: PaykitRailOnchainSend, current: OnchainSendAttempt?): String? =
-            current?.takeIf { it.address == send.address && it.amountSats == send.sats && !it.isTransfer }?.txid
+            current?.takeIf { isSavingsSend(send, it) }?.txid
+
+        /** Whether [current] is the wallet's own record of the savings [send]. */
+        fun isSavingsSend(send: PaykitRailOnchainSend, current: OnchainSendAttempt?): Boolean =
+            current != null && current.address == send.address && current.amountSats == send.sats && !current.isTransfer
 
         /**
          * One outcome from both rails, since an invoice retried on the other rail is listed by each: a settled payment
@@ -283,9 +287,14 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            // A restart during the send leaves no candidate: the wallet's own record of the same send has it.
+            // A restart during the send leaves no candidate: the wallet's own record of the same send has it. With
+            // neither, the wallet never dispatched it, as it keeps a dispatched send until its txid is noted.
             val candidate = send.candidateTxid ?: savingsCandidate(send, current)
-                ?: return@status PaykitRailOnchainStatus.Pending
+                ?: return@status if (isSavingsSend(send, current)) {
+                    PaykitRailOnchainStatus.Pending
+                } else {
+                    PaykitRailOnchainStatus.NeverSent
+                }
             savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
 
