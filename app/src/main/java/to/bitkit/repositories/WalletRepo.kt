@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -61,6 +62,8 @@ import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.cancellation.CancellationException
@@ -379,16 +382,10 @@ class WalletRepo @Inject constructor(
         // The address refresh below rebuilds the BIP21, so whether an invoice is shown is read first
         val isInvoiceShown = _walletState.value.bip21.isNotEmpty()
 
-        // Get old payment ID and tags before refreshing (which may change payment ID)
-        val oldPaymentId = paymentId()
-        val tagsToMigrate = if (oldPaymentId != null && oldPaymentId.isNotEmpty()) {
-            preActivityMetadataRepo
-                .getPreActivityMetadata(oldPaymentId, searchByAddress = false)
-                .getOrNull()
-                ?.tags ?: emptyList()
-        } else {
-            emptyList()
-        }
+        // Get old payment ID and tags before refreshing (which may change payment ID), once the reservation import
+        // is done, so no tag added or reset while Receive waits is lost
+        backupRepo.awaitReservationImport()
+        val tags = requestTags()
 
         val addressResult = refreshAddressForInvoice()
         if (addressResult.isFailure) return@withContext addressResult
@@ -403,17 +400,41 @@ class WalletRepo @Inject constructor(
         val newPaymentId = paymentId()
         val newBip21Url = _walletState.value.bip21
         if (newPaymentId != null && newPaymentId.isNotEmpty() && newBip21Url.isNotEmpty()) {
-            persistPreActivityMetadata(newPaymentId, tagsToMigrate, newBip21Url)
+            persistPreActivityMetadata(newPaymentId, tags, newBip21Url)
         }
 
         return@withContext Result.success(Unit)
     }
 
-    private suspend fun persistPreActivityMetadata(
-        paymentId: String,
-        tags: List<String>,
-        bip21Url: String,
-    ) {
+    /**
+     * The tags of the current receive request, read before its payment id changes, with the address
+     * [clearReceiveAddress] cleared, whose tags count too until they are saved for the next payment id.
+     */
+    private suspend fun requestTags(): RequestTags {
+        val generation = tagGeneration.get()
+        val cleared = clearedReceiveAddress.get()
+        val tagsById = listOfNotNull(paymentId(), cleared).distinct().associateWith { readTags(it) }
+        return RequestTags(tagsById, cleared, generation)
+    }
+
+    private suspend fun readTags(paymentId: String): List<String>? =
+        preActivityMetadataRepo.getPreActivityMetadata(paymentId, searchByAddress = false).getOrNull()?.tags
+
+    /** The current request's tags by payment id, read again when saved, so a tag edited meanwhile is kept. */
+    private data class RequestTags(
+        val tagsById: Map<String, List<String>?>,
+        val cleared: String?,
+        val generation: Long,
+    )
+
+    // A row the new request already replaced keeps the tags it had when first read
+    private suspend fun RequestTags.read(): List<String> = tagsById.flatMap { (paymentId, tags) ->
+        readTags(paymentId) ?: tags.orEmpty()
+    }.distinct()
+
+    private suspend fun persistPreActivityMetadata(paymentId: String, request: RequestTags, bip21Url: String) {
+        val cleared = request.cleared
+        val carried = request.read()
         val onChainAddress = getOnchainAddress()
         val paymentHash = runCatching {
             when (val decoded = coreService.decode(bip21Url)) {
@@ -422,6 +443,10 @@ class WalletRepo @Inject constructor(
                 else -> null
             }
         }.getOrNull()
+        // The request's tags join those this payment id's own row holds now, such as an earlier save of this request
+        // or a tag added after a reset. Tags a reset ended since they were read stay ended.
+        val own = readTags(paymentId).orEmpty()
+        val tags = (own + carried.takeIf { request.generation == tagGeneration.get() }.orEmpty()).distinct()
 
         val preActivityMetadata = PreActivityMetadata(
             walletId = WalletScope.default,
@@ -437,7 +462,9 @@ class WalletRepo @Inject constructor(
             channelId = "",
         )
 
-        preActivityMetadataRepo.addPreActivityMetadata(preActivityMetadata)
+        preActivityMetadataRepo.addPreActivityMetadata(preActivityMetadata).onSuccess {
+            if (cleared != null) clearedReceiveAddress.compareAndSet(cleared, null)
+        }
     }
 
     suspend fun syncNodeAndWallet(source: SyncSource = SyncSource.AUTO): Result<Unit> = withContext(bgDispatcher) {
@@ -639,13 +666,15 @@ class WalletRepo @Inject constructor(
     }
 
     private suspend fun refreshReusableReceiveAddressOrThrow() {
+        // A cached address can sit at an index the other device's backup, still being read, reserved.
+        backupRepo.awaitReservationImport()
         val retryCache = getOnchainAddress().isEmpty() && receiveCacheValidationFailed
         if (retryCache) changePendingReceiveCacheLoads(1)
         try {
             do {
                 val address = if (retryCache) cacheStore.data.first().onchainAddress else getOnchainAddress()
                 if (address.isEmpty()) {
-                    newAddress().getOrThrow()
+                    allocateAddress().getOrThrow()
                 } else if (privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address)) {
                     replaceReusableOnchainAddress().getOrThrow()
                 } else {
@@ -743,6 +772,7 @@ class WalletRepo @Inject constructor(
     }
 
     fun resetState() {
+        resetRequestTags()
         _walletState.update { WalletState() }
         _balanceState.update { BalanceState() }
     }
@@ -754,7 +784,13 @@ class WalletRepo @Inject constructor(
         _walletState.update { it.copy(onchainAddress = address) }
     }
 
-    suspend fun newAddress(): Result<String> = withContext(bgDispatcher) {
+    /** Takes a new receive address once no import of another device's reservations is under way. */
+    suspend fun newAddress(): Result<String> {
+        backupRepo.awaitReservationImport()
+        return allocateAddress()
+    }
+
+    private suspend fun allocateAddress(): Result<String> = withContext(bgDispatcher) {
         privatePaykitAddressReservationRepo.nextReusableReceiveAddress()
             .onSuccess { address -> setOnchainAddress(address) }
             .onFailure { error -> Logger.error("Failed to generate new address", error, context = TAG) }
@@ -762,6 +798,7 @@ class WalletRepo @Inject constructor(
 
     suspend fun refreshReusableReceiveAddressIfReserved(): Result<Unit> = updateReceiveState(trackPending = false) {
         runSuspendCatching {
+            backupRepo.awaitReservationImport()
             if (!privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(getOnchainAddress())) {
                 return@runSuspendCatching
             }
@@ -773,9 +810,51 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /** The receive address [clearReceiveAddress] cleared, whose request tags the next receive payment id takes. */
+    private val clearedReceiveAddress = AtomicReference<String?>(null)
+
+    /** Counts the resets of the request tags, so tags read before a reset are never saved after it. */
+    private val tagGeneration = AtomicLong()
+
+    private fun resetRequestTags() {
+        clearedReceiveAddress.set(null)
+        tagGeneration.incrementAndGet()
+    }
+
+    /** Clears the shown receive address at once, so the next refresh takes a new one; callers hold no receive lock. */
+    fun clearReceiveAddress() {
+        val cleared = _walletState.getAndUpdate { it.copy(onchainAddress = "", bip21 = "") }.onchainAddress
+        if (cleared.isNotEmpty()) clearedReceiveAddress.set(cleared)
+    }
+
+    /**
+     * Replaces the receive address, once another device's backup reserved indexes it may sit at or below: a cleared one
+     * or one now unavailable. The request's tags move to the new address, as an invoice refresh moves them. Skipped
+     * with no wallet, while wiping or during a restore, which sets its own address.
+     */
+    suspend fun replaceReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
+        runSuspendCatching {
+            if (!walletExists() || backupRepo.isWiping.value || backupRepo.isRestoreInProgress()) {
+                return@runSuspendCatching
+            }
+            backupRepo.awaitReservationImport()
+            val tags = requestTags()
+            val address = getOnchainAddress()
+            // An address a refresh took since the clear waited for the import, so it stays unless now unavailable.
+            if (address.isEmpty() || privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address)) {
+                replaceReusableOnchainAddress().getOrThrow()
+            }
+            val bip21 = updateBip21Url()
+            val paymentId = paymentId()
+            if (paymentId != null && bip21.isNotEmpty()) persistPreActivityMetadata(paymentId, tags, bip21)
+        }.onFailure {
+            Logger.error("Failed to replace reserved receive address", it, context = TAG)
+        }
+    }
+
     private suspend fun replaceReusableOnchainAddress(): Result<String> {
         clearReusableOnchainAddress()
-        return newAddress()
+        return allocateAddress()
     }
 
     private suspend fun clearReusableOnchainAddress() {
@@ -937,6 +1016,7 @@ class WalletRepo @Inject constructor(
     fun resetReceiveRequest() = _walletState.update { it.copy(bip21AmountSats = null, bip21Description = "") }
 
     fun clearBip21State(clearTags: Boolean = true) {
+        if (clearTags) resetRequestTags()
         _walletState.update {
             it.copy(
                 bip21 = "",
@@ -1011,10 +1091,16 @@ class WalletRepo @Inject constructor(
     }
 
     suspend fun resetPreActivityMetadataTagsForCurrentInvoice() = withContext(bgDispatcher) {
+        resetRequestTags()
         val paymentId = paymentId()
-        if (paymentId == null || paymentId.isEmpty()) return@withContext
+        if (paymentId == null || paymentId.isEmpty()) {
+            _walletState.update { it.copy(selectedTags = persistentListOf()) }
+            return@withContext
+        }
 
         preActivityMetadataRepo.resetPreActivityMetadataTags(paymentId).onSuccess {
+            // A read between the first reset and this one may hold the tags just removed
+            resetRequestTags()
             _walletState.update { it.copy(selectedTags = persistentListOf()) }
         }.onFailure {
             Logger.error("Failed to reset tags for pre-activity metadata", it, context = TAG)
@@ -1043,15 +1129,8 @@ class WalletRepo @Inject constructor(
     ): Result<Unit> = withContext(bgDispatcher) {
         _walletState.update { it.copy(hasReceiveInvoiceError = false) }
         runSuspendCatching {
-            val oldPaymentId = paymentId()
-            val tagsToMigrate = if (oldPaymentId != null && oldPaymentId.isNotEmpty()) {
-                preActivityMetadataRepo
-                    .getPreActivityMetadata(oldPaymentId, searchByAddress = false)
-                    .getOrNull()
-                    ?.tags ?: emptyList()
-            } else {
-                emptyList()
-            }
+            backupRepo.awaitReservationImport()
+            val tags = requestTags()
 
             val bolt11 = if (canCreateLightningInvoice(amountSats)) {
                 lightningRepo.createInvoice(amountSats, description).getOrThrow()
@@ -1064,7 +1143,7 @@ class WalletRepo @Inject constructor(
             // Persist metadata with migrated tags
             val newPaymentId = paymentId()
             if (newPaymentId != null && newPaymentId.isNotEmpty() && newBip21Url.isNotEmpty()) {
-                persistPreActivityMetadata(newPaymentId, tagsToMigrate, newBip21Url)
+                persistPreActivityMetadata(newPaymentId, tags, newBip21Url)
             }
         }.onFailure {
             _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }

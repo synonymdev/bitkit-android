@@ -172,6 +172,8 @@ data class PrivatePaykitReservationData(
     val publicAssignments: Map<String, PrivatePaykitStoredAssignmentData> = emptyMap(),
     val quarantinedPublicAddresses: Set<String> = emptySet(),
     val restoredReservedReceiveIndexCeilingsByAddressType: Map<String, Int> = emptyMap(),
+    /** The latest reusable receive address issued, so one at or below a ceiling raised later is not reused. */
+    val lastReusableReceive: PrivatePaykitStoredAssignmentData? = null,
 )
 
 @Serializable
