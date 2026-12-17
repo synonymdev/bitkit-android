@@ -112,6 +112,9 @@ class PaykitLivePaymentRails @Inject constructor(
         )
     }
 
+    /** The Lightning payment hash a swap-routed on-chain attempt shows as in the activity, null for others. */
+    fun swapHoldHash(attemptId: String): String? = spending.holdHash(attemptId)
+
     /** The fee paying [sats] on-chain from spending costs now, shown for review and then the payment's cap. */
     suspend fun spendingOnchainFeeSats(sats: ULong): ULong? {
         val address = walletRepo.get().getOnchainAddress()
