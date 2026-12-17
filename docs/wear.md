@@ -940,8 +940,11 @@ prompt) and the prompt to pair a watch that has it (Pair prompt).
 - **A paired watch outlives the switch.** `WatchLinkGate.isActive` says whether the link runs: while pairing is
   allowed, and while a watch is paired or being removed. A paired watch holds the wallet, so turning the switch or
   dev mode off keeps its Watch row with Unpair, its shared guards and its settings push, until it is unpaired. A
-  pairing that runs when they go off finishes, since the watch may have the wallet already. While the link does not run, the phone's Watch row is not shown, the link repository is not created at startup or by
-  Settings, and the listener service, which is in every flavor's manifest, drops every packet it is handed.
+  pairing that runs when they go off finishes, since the watch may have the wallet already. If that pairing breaks off
+  after the watch stored the wallet and before the phone recorded it, the phone shows no Watch row: turn the switch
+  back on and pair again, or remove the wallet on the watch. While the link does not run, the phone's Watch row is not
+  shown, the link repository is not created at startup or by Settings, and the listener service, which is in every
+  flavor's manifest, drops every packet it is handed.
 - **No unverified watch on mainnet.** A debug build on mainnet sends no wallet to an unverified watch, with the
   switch on as well (`WatchLinkFlags.isUnverifiedTransferAllowed`). The watch's own switch is
   `Env.IS_MAINNET_ENABLED`.
