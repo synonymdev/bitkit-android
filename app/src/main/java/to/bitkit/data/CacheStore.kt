@@ -162,6 +162,11 @@ class CacheStore internal constructor(
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages + (paymentHash to message)) }
     }
 
+    /** Keeps a Pubky Swap's hold payment, so its Lightning row shows what the swap paid on-chain. */
+    suspend fun addPaykitSwapHold(paymentHash: String, hold: PaykitSwapHold) {
+        store.updateData { it.copy(paykitSwapHolds = it.paykitSwapHolds + (paymentHash.lowercase() to hold)) }
+    }
+
     suspend fun removePendingLightningMessage(paymentHash: String) {
         if (paymentHash !in store.data.first().pendingLightningMessages) return
         store.updateData { it.copy(pendingLightningMessages = it.pendingLightningMessages - paymentHash) }
@@ -436,6 +441,8 @@ data class AppCacheData(
     val quickPayLedger: QuickPayLedger? = null,
     /** LNURL-pay comments by payment hash, kept until the sent payment's activity stores them. */
     val pendingLightningMessages: Map<String, String> = mapOf(),
+    /** Pubky Swap hold payments a Paykit payment made, by lowercase payment hash. */
+    val paykitSwapHolds: Map<String, PaykitSwapHold> = mapOf(),
     /**
      * When a Spark leaf optimization last ran or was cut short, in epoch milliseconds; cleared once it completed or
      * an exit quote waited out the counter-swap grace. Kept across processes, since a swap the app's close cut short
@@ -562,6 +569,13 @@ data class AppCacheData(
  */
 @Serializable
 data class SparkSendAttempt(val attempt: Int, val expiresAt: Long, val amountSats: ULong? = null)
+
+/**
+ * A Lightning payment that funded a Pubky Swap paying a Paykit payment on-chain: the swap delivered [deliveredSats],
+ * the rest of the payment was the swap's fee, and [note] is the payment's own note, empty for none.
+ */
+@Serializable
+data class PaykitSwapHold(val deliveredSats: ULong, val note: String = "")
 
 @Serializable
 data class CachedUsdtBalance(

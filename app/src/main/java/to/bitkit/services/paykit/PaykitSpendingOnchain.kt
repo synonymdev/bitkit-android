@@ -5,6 +5,7 @@ import com.synonym.bitkitcore.PaykitRoute
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteQuote
 import kotlinx.serialization.Serializable
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.safe
 import to.bitkit.repositories.PaymentAbortedBeforeSend
@@ -22,6 +23,9 @@ interface PaykitHoldPayer {
     fun lightningSpendableSats(): ULong
 
     fun paymentHash(bolt11: String): String?
+
+    /** Keeps what a swap's hold payment paid, so its row shows the payment rather than the provider's invoice. */
+    suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold)
 
     /** Pays the hold invoice. Throws [PaykitRailNotSent] only when nothing went out. */
     suspend fun payHold(bolt11: String)
@@ -74,14 +78,16 @@ class PaykitSpendingOnchain(
     }
 
     /**
-     * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid. Throws [PaykitRailNotSent] only
-     * when nothing went out.
+     * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid; [note] is what a swap's row
+     * shows. Throws [PaykitRailNotSent] only when nothing went out.
      */
+    @Suppress("LongParameterList")
     suspend fun send(
         address: String,
         sats: ULong,
         maxFeeSats: ULong?,
         attemptId: String,
+        note: String,
         onTxid: suspend (String) -> Unit,
     ): String {
         // A fee above the reviewed one is refused, so the most the payment may debit is the amount plus that fee.
@@ -92,7 +98,7 @@ class PaykitSpendingOnchain(
                 // Only a withdrawal Spark never sent falls back to a swap, so the payee is never paid twice.
                 .onFailure { if (it !is PaykitRailNotSent || !swaps.isEnabled) throw it }
         }
-        return sendThroughSwap(address, sats, maxDebitSats, attemptId, onTxid)
+        return sendThroughSwap(address, sats, maxDebitSats, attemptId, note, onTxid)
     }
 
     private suspend fun sendThroughSpark(
@@ -128,11 +134,13 @@ class PaykitSpendingOnchain(
         return sent
     }
 
+    @Suppress("LongParameterList")
     private suspend fun sendThroughSwap(
         address: String,
         sats: ULong,
         maxDebitSats: ULong?,
         attemptId: String,
+        note: String,
         onTxid: suspend (String) -> Unit,
     ): String {
         val identifier = PaykitBitcoin.onchainIdentifier(address)
@@ -153,6 +161,10 @@ class PaykitSpendingOnchain(
             throw PaykitRailNotSent("swap pays another amount or address")
         }
         swaps.watchHold(payment.swapId, requireNotNull(holdHash))
+        // Kept before the hold goes out, so its row never shows the provider's invoice text or the swap fee as paid.
+        runSuspendCatching { holds.labelHold(holdHash, PaykitSwapHold(deliveredSats = sats, note = note)) }.onFailure {
+            Logger.warn("Failed to keep the hold of Pubky Swaps route '${payment.swapId}'", it, context = TAG)
+        }
         // A hold payment left pending or unanswered may still settle once the provider claims, so only a refused one
         // ends the swap.
         runSuspendCatching { holds.payHold(payment.invoice) }.onFailure {
