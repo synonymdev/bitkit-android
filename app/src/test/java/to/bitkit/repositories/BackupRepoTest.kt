@@ -33,6 +33,7 @@ import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Before
@@ -1191,6 +1192,22 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(JsonNull, payments["activeOnchainAttempt"])
         assertEquals(JsonArray(emptyList()), payments["pendingProofs"])
         assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `wallet merge replaces the cleared receive address when nothing was raised here`() = test {
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(false))
+        whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+
+        verify(walletRepo).clearReceiveAddress()
+        verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+        verifyBlocking(privatePaykitAddressReservationRepo, never()) { reconcileReservedIndexesWithLdk() }
     }
 
     @Test
@@ -3613,17 +3630,20 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `the startup merge raises the reservations the other device's wallet copy holds`() = test {
+    fun `the startup merge applies the other device's wallet copy and leaves it for the next write to carry`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
         stubHeldTagRows(emptySet())
         whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
         whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
-        val stored = walletCopy(transfers = emptyList())
+        val exit = TransferEntity(id = "exit", type = TransferType.SPARK_EXIT, amountSats = 2000, createdAt = 1)
+        val stored = walletCopy(transfers = listOf(exit))
         whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
             Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
         )
-        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        // What the client's rules return: raised ceilings, and the keys only the other device holds.
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9},
+            "usdtWallet": "their-usdt", "transfers": [${json.encodeToString(exit)}]}""".toByteArray()
         whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
 
         try {
@@ -3631,18 +3651,31 @@ class BackupRepoTest : BaseUnitTest() {
             runCurrent()
 
             // The address goes before the raised ceilings are saved, so a merge cut short never leaves it cached.
-            inOrder(walletRepo, privatePaykitAddressReservationRepo) {
+            inOrder(cacheStore, walletRepo, privatePaykitAddressReservationRepo) {
+                verifyBlocking(cacheStore) { update(any()) }
                 verify(walletRepo).clearReceiveAddress()
                 verifyBlocking(privatePaykitAddressReservationRepo) {
                     mergeBackup(mapOf("nativeSegwit" to 9), emptySet())
                 }
             }
-            val status = cacheData.value.backupStatuses[BackupCategory.WALLET]
-            assertEquals(3L, status?.mergedVersion)
-            assertEquals(MergedCopy.of(stored, 3).digest, status?.mergedDigest)
+            verifyBlocking(vssBackupClient, never()) { mergeStored(eq(BackupCategory.WALLET.name), any(), any()) }
+            assertNull(cacheData.value.backupStatuses[BackupCategory.WALLET]?.mergedDigest)
         } finally {
             sut.stopObservingBackups()
         }
+
+        // Not counted as seen, so the next write merges that copy again and carries what only the other device holds.
+        storeWalletCopy(stored)
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val seen = argumentCaptor<MergedCopy>()
+        verifyBlocking(vssBackupClient) { putMerged(eq(BackupCategory.WALLET.name), seen.capture(), any(), any()) }
+        assertNull(seen.firstValue.digest)
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
+        assertEquals(json.encodeToJsonElement(listOf(exit)), upload["transfers"])
     }
 
     @Test

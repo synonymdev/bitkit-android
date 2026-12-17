@@ -679,6 +679,20 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an issued receive address a ceiling raised later covers is unavailable`() = test {
+        whenever(lightningRepo.newAddressInfoForType(AddressType.P2WPKH)).thenReturn(
+            Result.success(AddressDerivationInfo(address = "address3", index = 3)),
+        )
+        assertEquals("address3", sut.nextReusableReceiveAddress(AddressType.P2WPKH).getOrThrow())
+        assertFalse(sut.isUnavailableForReusableReceive("address3"))
+
+        sut.mergeBackup(mapOf("nativeSegwit" to 3), emptySet()).getOrThrow()
+
+        assertTrue(sut.isUnavailableForReusableReceive("address3"))
+        verify(lightningRepo, never()).addressInfosForType(any(), any(), any(), any())
+    }
+
+    @Test
     fun `isUnavailableForReusableReceive does not scan restored private receive ceilings by address`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 505),

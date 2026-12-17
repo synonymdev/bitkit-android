@@ -291,7 +291,19 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
                 runSuspendCatching {
                     ensurePublicAddressRestoreComplete()
                     quarantineLegacyPublicAddress()
-                    nextAvailableAddress(addressType).address
+                    val issued = nextAvailableAddress(addressType)
+                    locked { current ->
+                        val next = current.copy(
+                            lastReusableReceive = PrivatePaykitStoredAssignmentData(
+                                addressType = addressType.toSettingsString(),
+                                receiveIndex = issued.index,
+                                address = issued.address,
+                            ),
+                        )
+                        persist(next)
+                        ledger = next
+                    }
+                    issued.address
                 }
             }.onFailure {
                 Logger.error("Failed to create non-reserved receive address", it, context = TAG)
@@ -317,6 +329,11 @@ class PrivatePaykitAddressReservationRepo @Inject constructor(
             if (address.isBlank()) return@withLock false
             if (isQuarantinedPublicAddress(address)) return@withLock true
             if (locked { current -> current.publicAssignments.values.any { it.address == address } }) {
+                return@withLock true
+            }
+            // A ceiling another device's backup raised after this address was issued can cover it.
+            val issued = locked { current -> current.lastReusableReceive?.takeIf { it.address == address } }
+            if (issued != null && isUnavailableForReusableReceive(issued.receiveIndex, issued.addressType)) {
                 return@withLock true
             }
             val addressType = address.addressTypeFromAddress()?.toAddressType() ?: return@withLock false

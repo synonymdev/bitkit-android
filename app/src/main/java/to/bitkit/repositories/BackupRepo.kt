@@ -961,13 +961,18 @@ class BackupRepo @Inject constructor(
         // cached.
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
         walletRepo.get().clearReceiveAddress()
-        val reservations = privatePaykitAddressReservationRepo.get()
-        if (!reservations.mergeBackup(ceilings, addresses).getOrThrow()) return
-        reservations.reconcileReservedIndexesWithLdk()
-        // Outside the wallet backup lock this merge runs under, which the receive state may wait on. A wipe, restore
-        // or stop cancels it.
-        receiveAddressJob?.cancel()
-        receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        try {
+            val reservations = privatePaykitAddressReservationRepo.get()
+            if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
+                reservations.reconcileReservedIndexesWithLdk()
+            }
+        } finally {
+            // Once cleared, Receive always gets a new address, also when nothing was raised here. Outside the wallet
+            // backup lock this merge runs under, which the receive state may wait on. A wipe, restore or stop
+            // cancels it.
+            receiveAddressJob?.cancel()
+            receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        }
     }
 
     /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
@@ -1191,9 +1196,6 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
-            // Under the lock uploads take, so a copy merged here counts as seen and an idle device still avoids the
-            // addresses the other device reserved.
-            Triple(BackupCategory.WALLET, walletBackupMutex, ::mergeStoredWallet),
         )
         var unreadable = false
         for ((category, mutex, merge) in merges) {
@@ -1227,7 +1229,34 @@ class BackupRepo @Inject constructor(
                 }
             }
         }
-        return !unreadable
+        return applyStoredWallet() && !unreadable
+    }
+
+    /**
+     * Applies another device's stored wallet copy, so an idle device still avoids the addresses it reserved. The copy
+     * is read, not merged: one counted as seen would leave the next write uploading this device's copy alone, without
+     * the keys only the other device holds. Returns false to try again.
+     */
+    private suspend fun applyStoredWallet(): Boolean {
+        val category = BackupCategory.WALLET
+        if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
+        runSuspendCatching {
+            walletBackupMutex.withLock {
+                if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                val stored = vssBackupClient.getObject(category.name).getOrThrow() ?: return@withLock
+                if (MergedCopy.of(stored.value, stored.version).digest.contentEquals(mergedCopy(category).digest)) {
+                    return@withLock
+                }
+                if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
+                mergeStoredWallet(stored.value)
+                Logger.info("Applied stored '$category' at version '${stored.version}'", context = TAG)
+            }
+        }.onFailure {
+            Logger.warn("Failed to apply stored '$category'", it, context = TAG)
+            // A copy that can't be decoded stays so on every retry; the next write replaces it.
+            return it is IllegalArgumentException || it is VssMergeHandlerException.Undecodable
+        }
+        return true
     }
 
     private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
