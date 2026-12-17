@@ -26,6 +26,7 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -53,6 +54,7 @@ class ContactPaymentViewModel @Inject constructor(
     private val walletRepo: WalletRepo,
     private val lightningRepo: LightningRepo,
     private val settingsStore: SettingsStore,
+    private val sparkRepo: SparkRepo,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -85,8 +87,24 @@ class ContactPaymentViewModel @Inject constructor(
         val spending = walletRepo.balanceState.value.maxSendLightningSats
         val option = if (spending >= sats) PaymentRequestPayOption.SPENDING else PaymentRequestPayOption.SAVINGS
         _uiState.update {
-            it.copy(sats = sats, option = option, publicEndpoint = null, step = ContactPaymentStep.REVIEW)
+            it.copy(
+                sats = sats,
+                option = option,
+                publicEndpoint = null,
+                spendingOnchainFeeSats = null,
+                step = ContactPaymentStep.REVIEW,
+            )
         }
+        viewModelScope.launch { loadSpendingOnchainFee(sats) }
+    }
+
+    /** What paying an on-chain endpoint from spending costs now, quoted to the wallet's own address. */
+    private suspend fun loadSpendingOnchainFee(sats: ULong) {
+        val address = walletRepo.getOnchainAddress()
+        if (sats == 0uL || address.isBlank() || !sparkRepo.canSend(sats)) return
+        sparkRepo.withdrawalFeeSats(address, sats)
+            .onSuccess { fee -> _uiState.update { if (it.sats == sats) it.copy(spendingOnchainFeeSats = fee) else it } }
+            .onFailure { Logger.warn("Failed to quote a Spark withdrawal for a contact payment", it, context = TAG) }
     }
 
     fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
@@ -217,6 +235,8 @@ data class ContactPaymentUiState(
     val option: PaymentRequestPayOption? = null,
     val speed: TransactionSpeed = TransactionSpeed.default(),
     val satsPerVbyte: UInt? = null,
+    /** The most paying an on-chain endpoint from spending costs, as shown for review. */
+    val spendingOnchainFeeSats: ULong? = null,
     val publicEndpoint: PaykitPublicEndpoint? = null,
     val publicEndpoints: ImmutableList<PaykitPublicEndpoint> = persistentListOf(),
     val isClockBehind: Boolean = false,
@@ -228,7 +248,7 @@ data class ContactPaymentUiState(
         get() {
             if (sats == 0uL) return null
             return when (option) {
-                PaymentRequestPayOption.SPENDING -> PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, sats)
+                PaymentRequestPayOption.SPENDING -> PaykitPaymentPlan.spending(sats, spendingOnchainFeeSats)
                 PaymentRequestPayOption.SAVINGS -> satsPerVbyte?.let {
                     PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it)
                 }
