@@ -25638,6 +25638,38 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a withdrawal succeeding while the next recipient is being typed keeps the send open`() = test {
+        val withdraw = LnurlWithdrawData(
+            uri = "lnurl",
+            callback = "https://lnurl.test/withdraw",
+            k1 = "k1-next-typed",
+            defaultDescription = "withdraw",
+            minWithdrawable = 1_000_000u,
+            maxWithdrawable = 1_000_000u,
+            tag = "withdraw",
+        )
+        val result = CompletableDeferred<Result<LnurlWithdrawResponse>>()
+        whenever(lightningRepo.createInvoiceMsats(any(), any(), any())).thenReturn(Result.success("lnbcrt1withdraw"))
+        whenever(lightningRepo.requestLnurlWithdraw(any(), any(), any())).doSuspendableAnswer { result.await() }
+        sut.showSheet(Sheet.Send(SendRoute.WithdrawConfirm))
+        runCurrent()
+        setSendState(SendUiState(payMethod = SendMethod.LIGHTNING, lnurl = LnurlParams.LnurlWithdraw(withdraw)))
+        sut.onWithdrawConfirmVisit("confirm")
+        clearInvocations(toastManager)
+
+        sut.onConfirmWithdraw()
+        runCurrent()
+        // Back to Recipient, then Enter Manually
+        sut.onWithdrawConfirmVisit(null)
+        sut.onRecipientStepShown(true)
+        result.complete(Result.success(LnurlWithdrawResponse(status = "OK")))
+        runCurrent()
+
+        assertEquals(Sheet.Send(SendRoute.WithdrawConfirm), sut.currentSheet.value)
+        verify(toastManager).enqueue(check { assertEquals(Toast.ToastType.SUCCESS, it.type) })
+    }
+
+    @Test
     fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
         for (replacesSheet in listOf(true, false)) {
             val withdraw = LnurlWithdrawData(

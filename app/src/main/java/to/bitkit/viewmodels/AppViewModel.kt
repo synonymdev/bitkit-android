@@ -521,6 +521,10 @@ class AppViewModel @Inject constructor(
     @Volatile
     private var withdrawConfirmVisit: String? = null
 
+    /** Whether the Send sheet shows a step that picks a recipient; see [onRecipientStepShown]. */
+    @Volatile
+    private var isRecipientStepShown = false
+
     /** The send session and amountless invoice whose amount Continue accepted; see [onAmountShown]. */
     private var acceptedAmountInvoice: Pair<Long, String>? = null
 
@@ -9043,6 +9047,11 @@ class AppViewModel @Inject constructor(
         withdrawConfirmVisit = visit
     }
 
+    /** Records whether the Send sheet is on a step that picks a recipient, such as Enter Manually or Contacts. */
+    fun onRecipientStepShown(isShown: Boolean) {
+        isRecipientStepShown = isShown
+    }
+
     fun onConfirmWithdraw() {
         _sendUiState.update { it.copy(isLoading = true) }
         // A late result belongs to the Send it started in: closing that Send or scanning another one starts a new
@@ -9116,8 +9125,10 @@ class AppViewModel @Inject constructor(
                 )
                 endLoading()
                 // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
-                // A scan of the next payment in this Send holds its session until it resets, and closing would drop it
-                if (!ownsSend() || sendVisitScanJob?.isActive == true) return@onSuccess
+                // The next payment being picked in this Send holds its session until a scan resets it, and closing would
+                // drop what was typed or scanned
+                val isPickingNext = isRecipientStepShown || sendVisitScanJob?.isActive == true
+                if (!ownsSend() || isPickingNext) return@onSuccess
                 hideSheet()
                 mainScreenEffect(MainScreenEffect.Navigate(Routes.Home))
             }.onFailure {

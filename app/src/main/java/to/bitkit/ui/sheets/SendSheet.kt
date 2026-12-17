@@ -339,6 +339,7 @@ fun SendSheet(
     LaunchedEffect(entry != null, withdrawConfirmVisit) {
         if (entry != null) appViewModel.onWithdrawConfirmVisit(withdrawConfirmVisit)
     }
+    LaunchedEffect(isRecipientStep) { appViewModel.onRecipientStepShown(isRecipientStep) }
     val isConfirmStep = entry?.destination?.hasRoute<SendRoute.Confirm>() ?: (startDestination == SendRoute.Confirm)
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
