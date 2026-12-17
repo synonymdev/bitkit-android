@@ -73,8 +73,12 @@ class ContactPaymentViewModel @Inject constructor(
     /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
     private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
 
+    /** What the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
+    private var reviewed: ContactPaymentUiState? = null
+
     fun load(publicKey: String) {
         if (_uiState.value.publicKey == publicKey) return
+        reviewed = null
         _uiState.update { ContactPaymentUiState(publicKey = publicKey) }
         viewModelScope.launch {
             val speed = settingsStore.data.first().defaultTransactionSpeed
@@ -128,9 +132,13 @@ class ContactPaymentViewModel @Inject constructor(
 
     /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
-        confirmed.clear()
         val state = _uiState.value
-        if (state.isPaying || state.publicKey == null || state.plan == null) return
+        if (state.isPaying || state.step != ContactPaymentStep.REVIEW || state.publicKey == null) return
+        if (state.plan == null) return
+        reviewed = state
+        confirmed.clear()
+        // Busy from the tap, so neither a second tap nor Back runs beside the payment check.
+        _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
             if (settings.requiresPaymentAuth) {
@@ -147,9 +155,14 @@ class ContactPaymentViewModel @Inject constructor(
         payWithConfirmed()
     }
 
-    fun onAuthorizationCancelled() = _uiState.update { it.copy(authorization = null) }
+    // Only while the check is open, so a late cancel never frees Pay during the payment it authorized.
+    fun onAuthorizationCancelled() {
+        if (_uiState.value.authorization == null) return
+        _uiState.update { it.copy(authorization = null, isPaying = false) }
+    }
 
     fun confirmPay() {
+        if (_uiState.value.isPaying) return
         val confirmation = _uiState.value.confirmation ?: return
         confirmed += confirmation
         _uiState.update { it.copy(confirmation = null) }
@@ -162,10 +175,9 @@ class ContactPaymentViewModel @Inject constructor(
     }
 
     private fun payWithConfirmed() {
-        val state = _uiState.value
+        val state = reviewed ?: return
         val publicKey = state.publicKey ?: return
         val plan = state.plan ?: return
-        if (state.isPaying) return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             runSuspendCatching {

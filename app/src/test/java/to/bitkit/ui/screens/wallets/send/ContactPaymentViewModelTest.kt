@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.wallets.send
 import android.content.Context
 import app.cash.turbine.test
 import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -11,6 +12,7 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
@@ -118,6 +120,35 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.uiState.value.authorization)
         verify(requests).payContact(any(), any(), anyOrNull(), any())
+    }
+
+    @Test
+    fun `a fee quote landing while the PIN is open pays the reviewed plan and Back stays on review`() = test {
+        whenever(settingsStore.data)
+            .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
+        val fee = CompletableDeferred<ULong?>()
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.pay()
+        assertTrue(sut.back())
+        advanceUntilIdle()
+        fee.complete(300uL)
+        advanceUntilIdle()
+        sut.onAuthorized()
+        advanceUntilIdle()
+
+        assertEquals(300uL, sut.uiState.value.spendingOnchainFeeSats)
+        assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
+        verify(requests).payContact(
+            PUBLIC_KEY,
+            PaykitPaymentPlan.spending(25_000uL, onchainFeeCapSats = null),
+            null,
+            emptyList(),
+        )
     }
 
     @Test

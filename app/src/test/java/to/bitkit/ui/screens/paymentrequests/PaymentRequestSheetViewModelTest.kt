@@ -7,6 +7,7 @@ import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -16,6 +17,7 @@ import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argumentCaptor
 import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
@@ -41,6 +43,7 @@ import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PaymentRequestSheetViewModelTest : BaseUnitTest() {
@@ -149,6 +152,41 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertNull(sut.uiState.value.authorization)
         verify(requests).pay(any(), any(), any())
+    }
+
+    @Test
+    fun `a fee quote landing while the PIN is open pays the reviewed plan, and Decline waits`() = test {
+        whenever(settingsStore.data)
+            .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        val fee = CompletableDeferred<ULong?>()
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).doSuspendableAnswer { fee.await() }
+        val paid = CompletableDeferred<PaykitPayResult>()
+        whenever(requests.pay(any(), any(), any())).doSuspendableAnswer { paid.await() }
+        val sut = createSut()
+        sut.load(request)
+        advanceUntilIdle()
+
+        sut.pay()
+        sut.decline()
+        advanceUntilIdle()
+        fee.complete(300uL)
+        advanceUntilIdle()
+        sut.onAuthorized()
+        advanceUntilIdle()
+        // A cancel the closing check sends late leaves the payment busy.
+        sut.onAuthorizationCancelled()
+        assertTrue(sut.uiState.value.isPaying)
+        paid.complete(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        advanceUntilIdle()
+
+        assertEquals(300uL, sut.uiState.value.spendingOnchainFeeSats)
+        verify(requests, never()).decline(any())
+        verify(requests).pay(
+            request.id,
+            PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
+            emptyList(),
+        )
     }
 
     @Test

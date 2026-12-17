@@ -12,8 +12,8 @@
   <actions>
     <action>On the first device, open Contacts, add the second identity by its Pubky key and save it</action>
     <action>Open the saved contact and tap Pay (testTag "ContactPay"); enter 1000, continue and tap Pay (testTag "ContactPaymentPay")</action>
-    <action>Verify no payment is made and the sheet shows the contact's public endpoints (testTag "ContactPaymentPublicEndpoint"), Lightning first, each as testTag "ContactPaymentPublic-" followed by its identifier</action>
-    <action>Tap the Lightning endpoint and verify the review comes back with Spending selected (testTag "ContactPaymentPayFrom-spending") and nothing paid yet; close the sheet without paying</action>
+    <action>Verify no payment is made and the sheet shows the contact's public endpoints, Lightning first, each as testTag "ContactPaymentPublic-" followed by its identifier</action>
+    <action>Tap the Lightning endpoint and verify the review comes back showing the picked endpoint as Spending (testTag "ContactPaymentPublicEndpoint", in place of the Pay From choice) and nothing paid yet; close the sheet without paying</action>
     <action>On the second device, open Contacts, add the first identity by its Pubky key, save it and keep Bitkit open in the foreground</action>
     <action>On the first device, open the contact, tap Pay, enter 1000 and continue; tap Pay and, if the public endpoints are offered instead, close the sheet and retry every 5 seconds</action>
     <action>Verify the payment goes through the private list once the second identity's list is there (no public endpoints offered, the sheet closes and the second wallet shows 1000 received); record the elapsed time</action>

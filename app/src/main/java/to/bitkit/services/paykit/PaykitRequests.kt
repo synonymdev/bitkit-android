@@ -199,7 +199,6 @@ class PaykitPaymentPlans {
     }
 }
 
-/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
 /**
  * The note travels as Paykit's payment reference, which must be 1 to 256 characters. A request with no note carries a
  * short generated reference instead, which reads back as no note.
@@ -215,6 +214,7 @@ object PaykitPaymentReference {
     fun note(reference: String): String = if (generated.matches(reference)) "" else reference
 }
 
+/** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
 object PaykitRecordReadOwed {
     const val ATTEMPTS = 3
     private const val CODE = "record_read_owed"
