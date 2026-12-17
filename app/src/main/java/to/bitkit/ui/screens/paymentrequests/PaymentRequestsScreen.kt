@@ -97,9 +97,10 @@ internal fun PaymentRequestsContent(
     onRequestPayment: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val activeIncoming = uiState.incoming.filter { PaymentRequestDisplay.isActive(it.status) }
+    val (activeIncoming, pastIncoming) = uiState.incoming.partition {
+        PaymentRequestDisplay.isActive(it.status) || uiState.needsCheck(it)
+    }
     val activeSent = uiState.sent.filter { PaymentRequestDisplay.isActive(it.status) }
-    val pastIncoming = uiState.incoming.filterNot { PaymentRequestDisplay.isActive(it.status) }
     val pastSent = uiState.sent.filterNot { PaymentRequestDisplay.isActive(it.status) }
     Column(
         modifier = modifier
@@ -153,15 +154,24 @@ private fun LazyListScope.incomingCards(
     onDecline: (PaykitIncomingRequest) -> Unit,
 ) {
     items(requests, key = { it.key }) { request ->
+        val needsCheck = uiState.needsCheck(request)
+        // A payment that may already have gone out is never offered again.
+        val isPayable = request.isPayable && !needsCheck
         PaymentRequestCard(
             contact = contacts.contactFor(request.payee),
             amount = request.amount.toPaykitAmount(),
             note = request.note,
-            status = stringResource(PaymentRequestDisplay.statusRes(request.status)),
+            status = stringResource(
+                if (needsCheck) {
+                    R.string.wallet__payment_request_needs_check
+                } else {
+                    PaymentRequestDisplay.statusRes(request.status)
+                }
+            ),
             testTagId = request.id.requestHash.toHex(),
             isBusy = request.key in uiState.busyKeys,
-            onPay = { onPay(request) }.takeIf { request.isPayable },
-            onDecline = { onDecline(request) }.takeIf { request.isPayable },
+            onPay = { onPay(request) }.takeIf { isPayable },
+            onDecline = { onDecline(request) }.takeIf { isPayable },
         )
     }
 }

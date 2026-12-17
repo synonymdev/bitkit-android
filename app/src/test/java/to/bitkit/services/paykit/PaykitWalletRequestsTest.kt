@@ -1,11 +1,13 @@
 package to.bitkit.services.paykit
 
+import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.MessageDelivery
 import com.synonym.paykit.NativeWallet
 import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
+import com.synonym.paykit.PaymentOptions
 import com.synonym.paykit.PaymentOutcome
 import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
@@ -37,6 +39,7 @@ import to.bitkit.models.PubkyPublicKeyFormat
 import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
@@ -62,24 +65,31 @@ class PaykitWalletRequestsTest {
         orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
             emptyList()
         }
-        sut = PaykitWalletRequests(
-            wallet = { wallet },
-            orders = orders,
-            journal = PaykitMethodJournal(
-                PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
-                    emptyList()
-                },
-            ),
-            ledger = PaykitJsonFile(
-                File(folder.root, "outcomes.json"),
-                MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
-            ) { emptyMap() },
-            plans = stage,
-            effects = { null },
-            usdtAddress = { "0xabc" },
-            ioDispatcher = Dispatchers.Unconfined,
-        )
+        sut = createSut()
     }
+
+    private fun createSut(
+        contactPay: PaykitContactPayWallet? = null,
+        canPayWithoutRequest: Boolean = false,
+    ) = PaykitWalletRequests(
+        wallet = { wallet },
+        orders = orders,
+        journal = PaykitMethodJournal(
+            PaykitJsonFile(File(folder.root, "journal.json"), ListSerializer(PaykitMethodAttempt.serializer())) {
+                emptyList()
+            },
+        ),
+        ledger = PaykitJsonFile(
+            File(folder.root, "outcomes.json"),
+            MapSerializer(String.serializer(), PaykitOutcomeRank.serializer()),
+        ) { emptyMap() },
+        plans = stage,
+        effects = { null },
+        usdtAddress = { "0xabc" },
+        ioDispatcher = Dispatchers.Unconfined,
+        contactPay = { contactPay },
+        canPayWithoutRequest = canPayWithoutRequest,
+    )
 
     private fun failure(code: String, refusal: PaymentRefusal? = null) = mock<WalletFailure> {
         on { code() } doReturn code
@@ -239,6 +249,117 @@ class PaykitWalletRequestsTest {
         sut.handleOutcomes(emptyList(), wallet)
 
         verify(wallet, never()).payments()
+    }
+
+    @Test
+    fun `paying a contact without a request is unavailable while the gate is off`() = runTest {
+        val payer = FakeContactPayWallet()
+        val off = createSut(contactPay = payer)
+
+        assertFailsWith<PaykitRequestsError.PayWithoutRequestUnavailable> {
+            off.payContact(PAYER, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+        }
+        assertFailsWith<PaykitRequestsError.PayWithoutRequestUnavailable> { off.publicEndpoints(PAYER) }
+        assertFailsWith<PaykitRequestsError.PayWithoutRequestUnavailable> {
+            createSut(canPayWithoutRequest = true).publicEndpoints(PAYER)
+        }
+        assertTrue(payer.payments.isEmpty())
+    }
+
+    @Test
+    fun `paying a contact pays its private list with the plan staged and handles the outcome`() = runTest {
+        val outcome = PaymentOutcome.Paid("attempt", "message")
+        var staged: PaykitPaymentPlan? = null
+        val payer = FakeContactPayWallet(PaymentResult(PaymentDecision.Outcome(outcome), emptyList())) {
+            staged = stage.current
+        }
+        whenever(wallet.payments()).thenReturn(emptyList())
+        val plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 1_500uL)
+
+        val result = createSut(payer, canPayWithoutRequest = true).payContact(PAYER, plan)
+
+        assertEquals(PaykitPayResult.Outcome(outcome), result)
+        assertEquals(plan, staged)
+        assertNull(stage.current)
+        val (payee, amount, options) = payer.payments.single()
+        assertTrue(payee.contentEquals(PAYER_BYTES))
+        assertEquals(PaykitBitcoin.amount(1_500uL), amount)
+        assertNull(options.endpoint)
+        assertNull(options.listApp)
+        assertFalse(options.publicEndpointsConfirmed)
+        assertFalse(options.unconfirmedIdentityConfirmed)
+        verify(wallet).acknowledgePaymentOutcome(outcome)
+    }
+
+    @Test
+    fun `paying a contact's picked public endpoint confirms public endpoints for that app`() = runTest {
+        val error = WalletException.Permanent(failure("cancelled"))
+        val payer = FakeContactPayWallet(PaymentResult(PaymentDecision.Error(error), emptyList()))
+        val endpoint = PaykitPublicEndpoint(ByteArray(4) { 2 }, PaykitBitcoin.LIGHTNING_LNURL, "lnurl1")
+
+        createSut(payer, canPayWithoutRequest = true).payContact(
+            PAYER,
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL),
+            publicEndpoint = endpoint,
+        )
+
+        val options = payer.payments.single().third
+        assertEquals(PaykitBitcoin.LIGHTNING_LNURL, options.endpoint)
+        assertTrue(checkNotNull(options.listApp).contentEquals(endpoint.appId))
+        assertTrue(options.publicEndpointsConfirmed)
+    }
+
+    @Test
+    fun `a contact waiting for its list is refused with the code that offers public endpoints`() = runTest {
+        val error = WalletException.RetryLater(failure("waiting_for_list"))
+        val payer = FakeContactPayWallet(PaymentResult(PaymentDecision.Error(error), emptyList()))
+
+        val result = createSut(payer, canPayWithoutRequest = true)
+            .payContact(PAYER, PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+
+        assertEquals(PaykitPayResult.Refused("waiting_for_list"), result)
+    }
+
+    @Test
+    fun `a contact's public endpoints are read without confirming an unconfirmed identity`() = runTest {
+        val endpoint = PaykitPublicEndpoint(ByteArray(4), PaykitBitcoin.LIGHTNING_BOLT11, "lnbc")
+        val payer = FakeContactPayWallet(endpoints = listOf(endpoint))
+
+        val endpoints = createSut(payer, canPayWithoutRequest = true).publicEndpoints(PAYER)
+
+        assertEquals(listOf(endpoint), endpoints)
+        assertEquals(listOf(false), payer.endpointReads)
+    }
+
+    @Test
+    fun `paying an invalid contact key fails before Paykit is called`() = runTest {
+        val payer = FakeContactPayWallet()
+
+        assertFailsWith<PaykitRequestsError.InvalidPublicKey> {
+            createSut(payer, canPayWithoutRequest = true)
+                .payContact("not a key", PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 5uL))
+        }
+        assertTrue(payer.payments.isEmpty())
+    }
+
+    private class FakeContactPayWallet(
+        private val result: PaymentResult? = null,
+        private val endpoints: List<PaykitPublicEndpoint> = emptyList(),
+        private val onPay: () -> Unit = {},
+    ) : PaykitContactPayWallet {
+        val payments = mutableListOf<Triple<ByteArray, Amount, PaymentOptions>>()
+        val endpointReads = mutableListOf<Boolean>()
+
+        override suspend fun payWithoutRequest(payee: ByteArray, amount: Amount, options: PaymentOptions) = run {
+            payments += Triple(payee, amount, options)
+            onPay()
+            checkNotNull(result)
+        }
+
+        override suspend fun payeePublicEndpoints(payee: ByteArray, unconfirmedIdentityConfirmed: Boolean) = run {
+            endpointReads += unconfirmedIdentityConfirmed
+            endpoints
+        }
     }
 
     private fun payee(status: PayeeStatus) = PayeeRequest(

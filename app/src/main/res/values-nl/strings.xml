@@ -983,6 +983,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Widgets resetten?</string>
     <string name="settings__widgets__section_display">Weergave</string>
     <string name="settings__widgets__section_reset">Standaardinstellingen herstellen</string>
+    <string name="slashtags__error_pay_not_opened_msg">Er is geen compatibel betaaleindpunt beschikbaar.</string>
+    <string name="slashtags__error_pay_title">Contact kan niet worden betaald</string>
     <string name="usdt__address">Adres ontvanger</string>
     <string name="usdt__amount">Bedrag</string>
     <string name="usdt__bridge_attention">Bridge vereist aandacht</string>
@@ -1182,6 +1184,10 @@
     <string name="wallet__boost_success_title">Geboost!</string>
     <string name="wallet__boost_swipe">Veeg om te boosten</string>
     <string name="wallet__boost_title">Transactie boosten</string>
+    <string name="wallet__contact_pay_clock_behind">De klok van je apparaat loopt achter. Corrigeer die en probeer het opnieuw.</string>
+    <string name="wallet__contact_pay_public_description">{name} kan nu niet privé worden betaald. Je kunt in plaats daarvan een van hun openbare adressen betalen, die iedereen kan zien.</string>
+    <string name="wallet__contact_pay_public_title">Openbaar adres</string>
+    <string name="wallet__contact_pay_refused">Deze betaling kan nu niet worden gedaan. Er is niets verzonden.</string>
     <string name="wallet__details_transfer_subtitle">Inkomende overboeking: </string>
     <string name="wallet__drawer__activity">Activiteit</string>
     <string name="wallet__drawer__contacts">Contacten</string>
@@ -1231,10 +1237,8 @@
     <string name="wallet__payment_request_failed">Je betaling is niet gelukt. Er is niets verzonden.</string>
     <string name="wallet__payment_request_held_after_restore">Dit verzoek werd vastgehouden toen je wallet werd hersteld, en het contact heeft het mogelijk geannuleerd. Toch betalen?</string>
     <string name="wallet__payment_request_may_be_paid">Een eerdere betaling van dit verzoek is mogelijk al gelukt. Opnieuw betalen kan het twee keer betalen.</string>
+    <string name="wallet__payment_request_needs_check">Deze betaling is mogelijk al betaald. Controleer hem voordat je opnieuw betaalt.</string>
     <string name="wallet__payment_request_on_its_way">Je betaling is onderweg.</string>
-    <string name="wallet__payment_request_or_pay">Verzoeken of betalen</string>
-    <string name="wallet__payment_request_or_pay_description">Betaal %1$s of vraag een betaling aan.</string>
-    <string name="wallet__payment_request_or_pay_headline">Verzoek\n&lt;accent&gt;of betaal ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Een andere wallet van je meldde dat zijn betaling van dit verzoek mislukt is. Als die toch gelukt is, betaal je het hier twee keer.</string>
     <string name="wallet__payment_request_paid">Je betaling is gelukt.</string>
     <string name="wallet__payment_request_pay">Betalen</string>
@@ -1252,6 +1256,7 @@
     <string name="wallet__payment_request_sent_description">U hebt een betaalverzoek verzonden</string>
     <string name="wallet__payment_request_sent_headline">Betaling &lt;accent&gt;aangevraagd&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Verzonden</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Kosten bij on-chain betaling</string>
     <string name="wallet__payment_request_status_accepted">Geaccepteerd</string>
     <string name="wallet__payment_request_status_action_required">Actie vereist</string>
     <string name="wallet__payment_request_status_canceled">Geannuleerd</string>
@@ -1306,6 +1311,7 @@
     <string name="wallet__send_clipboard_empty_text">Kopieer een adres of factuur.</string>
     <string name="wallet__send_clipboard_empty_title">Klembord leeg</string>
     <string name="wallet__send_confirming_in">Bevestigt in</string>
+    <string name="wallet__send_contact_empty">U hebt nog geen contacten.</string>
     <string name="wallet__send_details">Details</string>
     <string name="wallet__send_dialog1">Het lijkt erop dat je meer dan $100 verstuurt. Wil je doorgaan?</string>
     <string name="wallet__send_dialog2">Het lijkt erop dat je meer dan 50% van je totale saldo verstuurt. Wil je doorgaan?</string>

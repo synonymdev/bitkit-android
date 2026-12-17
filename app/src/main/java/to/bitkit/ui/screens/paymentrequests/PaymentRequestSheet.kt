@@ -138,7 +138,11 @@ private fun Content(
                 UsdtFee(uiState.usdtFeeCap)
             } else {
                 PayFrom(selected = uiState.option, onSelect = onSelectOption)
-                if (uiState.option == PaymentRequestPayOption.SAVINGS) OnchainFee(uiState)
+                when (uiState.option) {
+                    PaymentRequestPayOption.SAVINGS -> OnchainFee(uiState)
+                    PaymentRequestPayOption.SPENDING -> uiState.spendingOnchainFeeSats?.let { SpendingOnchainFee(it) }
+                    else -> Unit
+                }
             }
         }
         VerticalSpacer(16.dp)
@@ -204,6 +208,20 @@ private fun OnchainFee(uiState: PaymentRequestSheetUiState) {
         ) {
             BodySSB(text = uiState.speed.transactionSpeedUiText(), maxLines = 1, overflow = TextOverflow.Ellipsis)
             uiState.estimatedFeeSats?.let { MoneySSB(sats = it.toLong(), showSymbol = true) }
+        }
+    }
+}
+
+@Composable
+private fun SpendingOnchainFee(feeSats: ULong) {
+    SendCell(caption = stringResource(R.string.wallet__payment_request_spending_onchain_fee)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.testTag("PaymentRequestSpendingOnchainFee")
+        ) {
+            BodySSB(text = "≤")
+            MoneySSB(sats = feeSats.toLong(), showSymbol = true)
         }
     }
 }

@@ -28,6 +28,8 @@ data class PaykitMethodAttempt(
     val satsPerVbyte: UInt? = null,
     /** An on-chain payment made from the spending balance. */
     val viaSpending: Boolean = false,
+    /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
+    val spendingFeeCapSats: ULong? = null,
     /** The most a USDT payment may pay in fees, in atomic units, as the user reviewed it. */
     val usdtFeeCap: ULong? = null,
     /** The USDT transfer sent, saved before it is sent. */

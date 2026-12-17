@@ -1716,7 +1716,13 @@ class AppViewModel @Inject constructor(
                         SendEvent.Contacts -> {
                             cancelSendVisitScan()
                             hasLeftSendRecipient = true
-                            setSendEffect(SendEffect.NavigateToComingSoon)
+                            setSendEffect(
+                                if (PaykitFeatureFlags.canPayContacts(settingsStore.isPaykitEnabled.first())) {
+                                    SendEffect.NavigateToContacts
+                                } else {
+                                    SendEffect.NavigateToComingSoon
+                                },
+                            )
                         }
                     }
                 } catch (_: CancellationException) {
@@ -6702,6 +6708,7 @@ sealed class SendEffect {
     data object NavigateToFee : SendEffect()
     data object NavigateToFeeCustom : SendEffect()
     data object NavigateToComingSoon : SendEffect()
+    data object NavigateToContacts : SendEffect()
     data object PaymentSuccess : SendEffect()
     data class NavigateToError(
         val failure: SendFailureDetails,

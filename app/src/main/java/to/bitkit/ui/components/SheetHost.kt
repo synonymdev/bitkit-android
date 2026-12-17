@@ -68,6 +68,12 @@ sealed interface Sheet {
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
     data class PaymentRequest(val request: PaykitIncomingRequest) : Sheet
+
+    /** Paying a contact without a request. */
+    data class ContactPayment(
+        val publicKey: String,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
     data class Pin(val route: PinRoute = PinRoute.Prompt()) : Sheet
     data object ChangePin : Sheet
     data object DisablePin : Sheet

@@ -988,6 +988,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">Redefinir widgets?</string>
     <string name="settings__widgets__section_display">Exibição</string>
     <string name="settings__widgets__section_reset">Redefinir padrões</string>
+    <string name="slashtags__error_pay_not_opened_msg">Nenhum endpoint de pagamento compatível está disponível.</string>
+    <string name="slashtags__error_pay_title">Não foi Possível Pagar Contato</string>
     <string name="usdt__address">Endereço do destinatário</string>
     <string name="usdt__amount">Valor</string>
     <string name="usdt__bridge_attention">A ponte precisa de atenção</string>
@@ -1187,6 +1189,10 @@
     <string name="wallet__boost_success_title">Acelerado!</string>
     <string name="wallet__boost_swipe">Arraste para acelerar</string>
     <string name="wallet__boost_title">Impulsionar Transação</string>
+    <string name="wallet__contact_pay_clock_behind">O relógio do seu dispositivo está atrasado. Corrija-o e tente de novo.</string>
+    <string name="wallet__contact_pay_public_description">No momento não é possível pagar {name} de forma privada. Você pode pagar para um dos endereços públicos, que qualquer pessoa pode ver.</string>
+    <string name="wallet__contact_pay_public_title">Endereço público</string>
+    <string name="wallet__contact_pay_refused">Este pagamento não pode ser feito agora. Nada foi enviado.</string>
     <string name="wallet__details_transfer_subtitle">Transferência chegando:</string>
     <string name="wallet__drawer__activity">Atividade</string>
     <string name="wallet__drawer__contacts">Contatos</string>
@@ -1236,10 +1242,8 @@
     <string name="wallet__payment_request_failed">Seu pagamento não foi concluído. Nada foi enviado.</string>
     <string name="wallet__payment_request_held_after_restore">Esta solicitação ficou retida quando sua carteira foi restaurada, e o contato pode tê-la cancelado. Pagar mesmo assim?</string>
     <string name="wallet__payment_request_may_be_paid">Um pagamento anterior desta solicitação pode já ter sido concluído. Pagar de novo pode pagá-la duas vezes.</string>
+    <string name="wallet__payment_request_needs_check">Este pagamento pode já ter sido feito. Verifique antes de pagar de novo.</string>
     <string name="wallet__payment_request_on_its_way">Seu pagamento está a caminho.</string>
-    <string name="wallet__payment_request_or_pay">Solicitar ou Pagar</string>
-    <string name="wallet__payment_request_or_pay_description">Pague %1$s ou solicite um pagamento.</string>
-    <string name="wallet__payment_request_or_pay_headline">Solicitar\n&lt;accent&gt;ou Pagar ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Outra das suas carteiras informou que o pagamento desta solicitação falhou. Se ele foi concluído afinal, pagar aqui a pagaria duas vezes.</string>
     <string name="wallet__payment_request_paid">Seu pagamento foi concluído.</string>
     <string name="wallet__payment_request_pay">Pagar</string>
@@ -1257,6 +1261,7 @@
     <string name="wallet__payment_request_sent_description">Você enviou uma solicitação de pagamento</string>
     <string name="wallet__payment_request_sent_headline">Pagamento &lt;accent&gt;Solicitado&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Enviado</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Taxa se pago on-chain</string>
     <string name="wallet__payment_request_status_accepted">Aceita</string>
     <string name="wallet__payment_request_status_action_required">Ação necessária</string>
     <string name="wallet__payment_request_status_canceled">Cancelada</string>
@@ -1312,6 +1317,7 @@
     <string name="wallet__send_clipboard_empty_text">Por favor, copie um endereço ou um invoice.</string>
     <string name="wallet__send_clipboard_empty_title">Área de transferência vazia</string>
     <string name="wallet__send_confirming_in">Confirmando em</string>
+    <string name="wallet__send_contact_empty">Você ainda não tem nenhum contato.</string>
     <string name="wallet__send_details">Detalhes</string>
     <string name="wallet__send_dialog1">Parece que você está enviando mais de US$ 100. Deseja continuar?</string>
     <string name="wallet__send_dialog2">Parece que você está enviando mais de 50% do seu saldo total. Deseja continuar?</string>

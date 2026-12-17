@@ -7,6 +7,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
+import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
@@ -15,8 +16,10 @@ import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.OnchainSendPendingError
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
@@ -54,6 +57,33 @@ class PaykitLivePaymentRails @Inject constructor(
         /** Whether an LNURL-pay endpoint takes exactly [amountMsats], checked in millisats so no rounding widens it. */
         fun lnurlAccepts(data: LnurlPayData, amountMsats: ULong): Boolean =
             amountMsats > 0uL && amountMsats >= data.minSendable && amountMsats <= data.maxSendable
+
+        /**
+         * Where a savings send in doubt stands. While the wallet's on-chain send journal holds it, its evidence
+         * decides; once a later send replaced it or it was released, only a confirmed [candidateTxid] proves it paid,
+         * and a candidate the wallet no longer knows was released unpaid.
+         */
+        fun savingsStatus(
+            candidateTxid: String,
+            current: OnchainSendAttempt?,
+            payments: List<PaymentDetails>?,
+        ): PaykitRailOnchainStatus {
+            val heldTxids = current?.let { listOfNotNull(it.txid) + it.candidateTxids }.orEmpty()
+            val isHeld = heldTxids.any { it.equals(candidateTxid, ignoreCase = true) }
+            if (current != null && isHeld) {
+                val txid = current.txid?.takeIf { current.hasPositiveEvidence }
+                return txid?.let { PaykitRailOnchainStatus.Sent(it) } ?: PaykitRailOnchainStatus.Pending
+            }
+            payments ?: return PaykitRailOnchainStatus.Pending
+            val kind = payments.firstNotNullOfOrNull { payment ->
+                (payment.kind as? PaymentKind.Onchain)?.takeIf { it.txid.equals(candidateTxid, ignoreCase = true) }
+            }
+            return when (kind?.status) {
+                is ConfirmationStatus.Confirmed -> PaykitRailOnchainStatus.Sent(candidateTxid)
+                is ConfirmationStatus.Unconfirmed -> PaykitRailOnchainStatus.Pending
+                null -> PaykitRailOnchainStatus.Failed
+            }
+        }
     }
 
     private val spending by lazy {
@@ -169,10 +199,11 @@ class PaykitLivePaymentRails @Inject constructor(
         sats: ULong,
         satsPerVbyte: UInt,
         viaSpending: Boolean,
+        maxFeeSats: ULong?,
         attemptId: String,
         onTxid: suspend (String) -> Unit,
     ): String {
-        if (viaSpending) return spending.send(address, sats, attemptId, onTxid)
+        if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, onTxid)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,
@@ -183,6 +214,11 @@ class PaykitLivePaymentRails @Inject constructor(
                 onTxid(txid)
             },
         ).getOrElse {
+            // The send may have been dispatched: its candidate is kept, so a later look-up tells whether it paid.
+            if (it is OnchainSendPendingError && broadcast == null) {
+                spending.saveSavingsInDoubt(attemptId, address, sats, it.txid)
+                throw PaykitRailInDoubt()
+            }
             if (it is OnchainSendBlockedError || broadcast == null) {
                 Logger.warn("Refused Paykit on-chain send before broadcast", it, context = TAG)
                 throw PaykitRailNotSent("on-chain send not sent")
@@ -191,14 +227,24 @@ class PaykitLivePaymentRails @Inject constructor(
         }
         return when (outcome) {
             is OnchainSendOutcome.Accepted -> outcome.txid
-            is OnchainSendOutcome.Rejected, is OnchainSendOutcome.Unknown -> throw PaykitRailInDoubt()
+            is OnchainSendOutcome.Rejected, is OnchainSendOutcome.Unknown -> {
+                spending.saveSavingsInDoubt(attemptId, address, sats, outcome.txid)
+                throw PaykitRailInDoubt()
+            }
         }
     }
 
     override suspend fun isOnchainSent(txid: String): Boolean =
         spending.isSent(txid) || lightningService.get().walletKnowsTransaction(txid)
 
-    override suspend fun onchainTxid(attemptId: String): String? = spending.txid(attemptId)
+    override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus =
+        spending.status(attemptId) { send ->
+            val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
+            val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
+                return@status PaykitRailOnchainStatus.Pending
+            }
+            savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
+        }
 
     override suspend fun receivedLightning(paymentHash: String): Long? {
         val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {

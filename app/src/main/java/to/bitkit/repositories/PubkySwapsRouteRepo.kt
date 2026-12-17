@@ -370,14 +370,14 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /**
      * The claim txid once bitkit-core broadcast it, after advancing the swap once; null while it isn't claimed yet.
-     * Fails for a swap bitkit-core failed.
+     * Fails with [PubkySwapFailedException] for a swap bitkit-core failed.
      */
     suspend fun claimTxid(swapId: String): Result<String?> =
         withSecrets { mnemonic, passphrase -> pubkySwapsAdvance(swapId, mnemonic, passphrase) }.mapCatching {
             when (val state = it.state) {
                 is PubkySwapRouteState.Claimed -> state.txid
                 is PubkySwapRouteState.ClaimBroadcast -> state.txid
-                is PubkySwapRouteState.Failed -> throw AppError(state.reason)
+                is PubkySwapRouteState.Failed -> throw PubkySwapFailedException(swapId, state.reason)
                 else -> null
             }
         }
@@ -491,6 +491,9 @@ data class RestoredPubkySwaps(
 
 /** The swap's hold payment failed, so the provider never funds its lockup and the swap is not advanced further. */
 class PubkySwapHoldFailedException(swapId: String) : AppError("Hold payment of swap '$swapId' failed")
+
+/** bitkit-core failed the swap: it never pays its destination. */
+class PubkySwapFailedException(swapId: String, reason: String) : AppError("Swap '$swapId' failed: '$reason'")
 
 /** A claim wait that ran out with the swap still open: its hold payment may yet settle. */
 class PubkySwapClaimTimeoutException(swapId: String, cause: Throwable?) :

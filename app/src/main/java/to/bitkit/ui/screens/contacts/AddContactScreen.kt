@@ -236,6 +236,7 @@ fun AddContactScreen(
     viewModel: AddContactViewModel,
     onBackClick: () -> Unit,
     onContactSaved: (String) -> Unit,
+    onPay: (String) -> Unit = {},
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
 
@@ -252,6 +253,7 @@ fun AddContactScreen(
         onBackClick = onBackClick,
         onSave = { viewModel.saveContact() },
         onRetry = { viewModel.fetchProfile(uiState.publicKeyInput) },
+        onPay = { uiState.fetchedProfile?.publicKey?.let(onPay) },
     )
 }
 
@@ -261,6 +263,7 @@ private fun Content(
     onBackClick: () -> Unit,
     onSave: () -> Unit,
     onRetry: () -> Unit,
+    onPay: () -> Unit = {},
 ) {
     ScreenColumn {
         AppTopBar(
@@ -280,7 +283,9 @@ private fun Content(
             uiState.fetchedProfile != null -> LoadedContent(
                 profile = uiState.fetchedProfile,
                 isLoading = uiState.isLoading,
+                hasPayableEndpoint = uiState.hasPayableEndpoint,
                 onSave = onSave,
+                onPay = onPay,
             )
         }
     }
@@ -453,6 +458,8 @@ private fun LoadedContent(
     profile: PubkyProfile,
     isLoading: Boolean,
     onSave: () -> Unit,
+    hasPayableEndpoint: Boolean = false,
+    onPay: () -> Unit = {},
 ) {
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -477,12 +484,25 @@ private fun LoadedContent(
         )
         VerticalSpacer(16.dp)
 
-        PrimaryButton(
-            text = stringResource(R.string.common__save),
-            onClick = onSave,
-            enabled = !isLoading,
-            modifier = Modifier.testTag("AddContactSave")
-        )
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (hasPayableEndpoint) {
+                SecondaryButton(
+                    text = stringResource(R.string.wallet__payment_request_pay),
+                    onClick = onPay,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("AddContactPay")
+                )
+            }
+            PrimaryButton(
+                text = stringResource(R.string.common__save),
+                onClick = onSave,
+                enabled = !isLoading,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("AddContactSave")
+            )
+        }
         VerticalSpacer(16.dp)
     }
 }

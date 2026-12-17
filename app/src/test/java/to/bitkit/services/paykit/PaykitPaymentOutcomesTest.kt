@@ -1,7 +1,10 @@
 package to.bitkit.services.paykit
 
 import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import org.junit.Rule
@@ -96,14 +99,80 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
-    fun `ranks order open, failed, paid`() {
+    fun `ranks order open, needs check, failed, paid`() {
         assertEquals(PaykitOutcomeRank.OPEN, PaykitOutcomeRank.of(PaymentOutcome.Pending("a")))
-        assertEquals(PaykitOutcomeRank.OPEN, PaykitOutcomeRank.of(PaymentOutcome.Uncertain("a")))
+        assertEquals(PaykitOutcomeRank.NEEDS_CHECK, PaykitOutcomeRank.of(PaymentOutcome.Uncertain("a")))
+        assertEquals(
+            PaykitOutcomeRank.NEEDS_CHECK,
+            PaykitOutcomeRank.of(PaymentOutcome.RecordDivergent("a", byteArrayOf(1))),
+        )
         assertEquals(PaykitOutcomeRank.FAILED, PaykitOutcomeRank.of(PaymentOutcome.Failed("a", "r")))
         assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.PaidUnreported("a")))
-        assertTrue(
-            PaykitOutcomeRank.OPEN < PaykitOutcomeRank.FAILED && PaykitOutcomeRank.FAILED < PaykitOutcomeRank.PAID
-        )
+        assertEquals(PaykitOutcomeRank.PAID, PaykitOutcomeRank.of(PaymentOutcome.RecordHeld("a")))
+        assertTrue(PaykitOutcomeRank.OPEN < PaykitOutcomeRank.NEEDS_CHECK)
+        assertTrue(PaykitOutcomeRank.NEEDS_CHECK < PaykitOutcomeRank.FAILED)
+        assertTrue(PaykitOutcomeRank.FAILED < PaykitOutcomeRank.PAID)
         assertEquals("a", PaykitOutcomeRank.attemptId(PaymentOutcome.Resolved("a")))
+    }
+
+    @Test
+    fun `a ledger saved before needs check still decodes`() {
+        File(folder.root, "outcomes.json").writeText("""{"a":"PAID","b":"FAILED","c":"OPEN"}""")
+
+        assertEquals(
+            mapOf("a" to PaykitOutcomeRank.PAID, "b" to PaykitOutcomeRank.FAILED, "c" to PaykitOutcomeRank.OPEN),
+            ledger.load(),
+        )
+    }
+
+    @Test
+    fun `a payment that may have paid stays a check until a conclusive outcome`() = runTest {
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(File(folder.root, "payment-checks.json"), ListSerializer(PaykitPaymentCheck.serializer())) {
+                emptyList()
+            },
+        )
+        val notices = mutableListOf<PaykitAppOutcomeEffects.Notice>()
+        val effects = PaykitAppOutcomeEffects(checks, linkContact = { _, _ -> }, notify = { notices += it })
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitBitcoin.LIGHTNING_BOLT11,
+            payload = "lnbcrt1",
+            amountValue = "0.00001",
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            createdAtMs = 1,
+            paymentHash = "abcd",
+        )
+
+        effects.apply(PaymentOutcome.Uncertain("a1"), payment = null, attempt = attempt)
+        assertEquals("a1", checks.all().single { it.isFor("ABCD") }.attemptId)
+        assertEquals(listOf(checks.all()), checks.checks.take(1).toList())
+
+        effects.apply(PaymentOutcome.Failed("a1", "no route"), payment = null, attempt = attempt)
+        assertTrue(checks.all().isEmpty())
+        assertEquals(
+            listOf(PaykitAppOutcomeEffects.Notice.NEEDS_CHECK, PaykitAppOutcomeEffects.Notice.FAILED),
+            notices,
+        )
+    }
+
+    @Test
+    fun `a usdt payment links its transfer`() {
+        val attempt = PaykitMethodAttempt(
+            attemptId = "a1",
+            endpoint = PaykitUsdtProfile.IDENTIFIER,
+            payload = "0xabc",
+            amountValue = "1",
+            rail = PaykitMethodAttempt.Rail.USDT,
+            createdAtMs = 1,
+            usdtTransferId = "quote-1",
+        )
+        assertEquals(PaykitAppOutcomeEffects.Activity.Usdt("quote-1"), PaykitAppOutcomeEffects.activity(attempt))
+
+        val file = File(folder.root, "usdt-contacts.json")
+        val serializer = MapSerializer(String.serializer(), String.serializer())
+        PaykitUsdtContacts(PaykitJsonFile(file, serializer) { emptyMap() }).set("quote-1", "pk1")
+
+        assertEquals("pk1", PaykitUsdtContacts(PaykitJsonFile(file, serializer) { emptyMap() }).contact("quote-1"))
     }
 }

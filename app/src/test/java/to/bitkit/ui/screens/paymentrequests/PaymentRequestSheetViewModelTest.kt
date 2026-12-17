@@ -26,6 +26,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitMethodAttempt
@@ -44,10 +45,12 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     private val requests = mock<PaykitWalletRequests>()
     private val walletRepo = mock<WalletRepo> {
         on { balanceState } doReturn MutableStateFlow(BalanceState(maxSendLightningSats = 100_000uL))
+        on { getOnchainAddress() } doReturn ""
     }
     private val lightningRepo = mock<LightningRepo>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+    private val sparkRepo = mock<SparkRepo>()
 
     private val request = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
@@ -66,6 +69,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         settingsStore = settingsStore,
         usdtRail = mock<PaykitUsdtLiveRail>(),
+        sparkRepo = sparkRepo,
         pubkyRepo = pubkyRepo,
     )
 
@@ -90,8 +94,26 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         }
         verify(requests).pay(
             request.id,
-            PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 25_000uL),
+            PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = null),
             emptyList(),
+        )
+    }
+
+    @Test
+    fun `spending carries the spark withdrawal fee quoted to the wallet's own address`() = test {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
+        whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qown")
+        whenever(sparkRepo.canSend(25_000uL)).thenReturn(true)
+        whenever(sparkRepo.withdrawalFeeSats("bcrt1qown", 25_000uL)).thenReturn(Result.success(300uL))
+        val sut = createSut()
+
+        sut.load(request)
+        advanceUntilIdle()
+
+        assertEquals(300uL, sut.uiState.value.spendingOnchainFeeSats)
+        assertEquals(
+            PaykitPaymentPlan.spending(sats = 25_000uL, onchainFeeCapSats = 300uL),
+            sut.uiState.value.plan,
         )
     }
 

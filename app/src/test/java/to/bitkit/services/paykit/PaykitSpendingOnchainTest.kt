@@ -20,6 +20,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.repositories.PubkySwapFailedException
 import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.SparkState
@@ -69,7 +70,7 @@ class PaykitSpendingOnchainTest {
         PaykitJsonFile(file, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() },
     )
 
-    private suspend fun send() = sut.send(ADDRESS, SATS, ATTEMPT) { onTxid += it }
+    private suspend fun send(maxFeeSats: ULong? = null) = sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT) { onTxid += it }
 
     @Test
     fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {
@@ -121,7 +122,7 @@ class PaykitSpendingOnchainTest {
             .thenReturn(SparkWithdrawalOutcome.Sent(TXID))
         val restarted = spending()
 
-        assertEquals(TXID, restarted.txid(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Sent(TXID), restarted.status(ATTEMPT))
         assertTrue(restarted.isSent(TXID))
     }
 
@@ -180,7 +181,7 @@ class PaykitSpendingOnchainTest {
         requireNotNull(onClaim)(CLAIM_TXID)
 
         assertEquals(listOf(CLAIM_TXID), onTxid)
-        assertEquals(CLAIM_TXID, spending().txid(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Sent(CLAIM_TXID), spending().status(ATTEMPT))
         assertTrue(spending().isSent(CLAIM_TXID))
     }
 
@@ -191,9 +192,58 @@ class PaykitSpendingOnchainTest {
         whenever(swaps.claimTxid(SWAP_ID)).thenReturn(Result.success(null), Result.success(CLAIM_TXID))
         val restarted = spending()
 
-        assertNull(restarted.txid(ATTEMPT))
-        assertEquals(CLAIM_TXID, restarted.txid(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Pending, restarted.status(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Sent(CLAIM_TXID), restarted.status(ATTEMPT))
         assertTrue(spending().isSent(CLAIM_TXID))
+    }
+
+    @Test
+    fun `a spark withdrawal that closed unsent fails and stays failed`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.success("spark-payment-id"))
+        assertFailsWith<PaykitRailInDoubt> { send() }
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unsent)
+
+        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unknown)
+        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `a failed swap fails the send, an unreadable one stays pending`() = runTest {
+        stubSwap()
+        assertFailsWith<PaykitRailInDoubt> { send() }
+        whenever(swaps.claimTxid(SWAP_ID)).thenReturn(
+            Result.failure(IllegalStateException("offline")),
+            Result.failure(PubkySwapFailedException(SWAP_ID, "expired")),
+        )
+
+        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+    }
+
+    @Test
+    fun `the reviewed fee caps spark's debit and a fee rise falls back to a swap`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        whenever(
+            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), eq(SATS + 100uL), any(), anyOrNull(), any(), any()),
+        ).thenReturn(Result.failure(SparkError.WithdrawalFeeChanged()))
+        stubSwap()
+
+        assertFailsWith<PaykitRailInDoubt> { send(maxFeeSats = 100uL) }
+
+        verify(swaps).commit("quote")
+    }
+
+    @Test
+    fun `a swap debiting more than the amount plus the reviewed fee commits nothing`() = runTest {
+        stubSwap()
+
+        assertFailsWith<PaykitRailNotSent> { send(maxFeeSats = 99uL) }
+
+        verify(swaps, never()).commit(any())
     }
 
     private fun sparkReady() {

@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import to.bitkit.ext.nowMs
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
+import to.bitkit.models.safe
 import to.bitkit.utils.AppError
 import to.bitkit.utils.Logger
 import kotlin.time.Clock
@@ -47,15 +48,18 @@ interface PaykitPaymentRails {
     suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
 
     /**
-     * Sends on-chain under the attempt's key and returns the txid: from savings, or with [viaSpending] from the
-     * spending balance (a Spark withdrawal, else a Pubky Swaps route). [onTxid] runs with the txid as soon as it is
-     * known, from savings before it is broadcast. Throws [PaykitRailNotSent] only when nothing went out.
+     * Sends on-chain under the attempt's key and returns the txid: from savings at [satsPerVbyte], or with
+     * [viaSpending] from the spending balance (a Spark withdrawal, else a Pubky Swaps route) for at most [maxFeeSats]
+     * in fees. [onTxid] runs with the txid as soon as it is known. Throws [PaykitRailNotSent] only when nothing went
+     * out.
      */
+    @Suppress("LongParameterList")
     suspend fun sendOnchain(
         address: String,
         sats: ULong,
         satsPerVbyte: UInt,
         viaSpending: Boolean,
+        maxFeeSats: ULong?,
         attemptId: String,
         onTxid: suspend (String) -> Unit,
     ): String
@@ -63,8 +67,8 @@ interface PaykitPaymentRails {
     /** Whether [txid] went out: the wallet sees it in the mempool or a block, or it is a spending send's own. */
     suspend fun isOnchainSent(txid: String): Boolean
 
-    /** The txid paying the payee of a spending send made under [attemptId], null while there is none. */
-    suspend fun onchainTxid(attemptId: String): String?
+    /** Where an on-chain send made under [attemptId] without a txid at hand stands. */
+    suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus
 
     /** When this wallet received [paymentHash] over Lightning, in epoch milliseconds; null while not settled here. */
     suspend fun receivedLightning(paymentHash: String): Long?
@@ -79,6 +83,15 @@ data class PaykitRailPayment(val status: Status, val preimage: String?, val time
     enum class Status { PENDING, SUCCEEDED, FAILED }
 }
 
+sealed interface PaykitRailOnchainStatus {
+    /** Not settled yet, or not known here. */
+    data object Pending : PaykitRailOnchainStatus
+    data class Sent(val txid: String) : PaykitRailOnchainStatus
+
+    /** Ended without paying the payee: nothing went out, or what went out came back. */
+    data object Failed : PaykitRailOnchainStatus
+}
+
 /** Nothing went out, and nothing will for this call. */
 class PaykitRailNotSent(val reason: String) : AppError(reason)
 
@@ -87,13 +100,33 @@ data class PaykitPaymentPlan(
     val rail: PaykitMethodAttempt.Rail,
     val amountSats: ULong = 0uL,
     val satsPerVbyte: UInt? = null,
-    /** An on-chain endpoint paid from the spending balance. */
+    /**
+     * An on-chain endpoint paid from the spending balance. With [rail] Lightning, the spending balance pays either kind
+     * of endpoint: Lightning first, an on-chain one within [spendingFeeCapSats].
+     */
     val viaSpending: Boolean = false,
+    /** The most an on-chain payment from spending may pay in fees, as the user reviewed it. */
+    val spendingFeeCapSats: ULong? = null,
     /** The USDT amount in atomic units. */
     val usdtUnits: ULong? = null,
     /** The most the USDT payment may pay in fees, in atomic units: the reviewed quote's maximum fee. */
     val usdtFeeCap: ULong? = null,
-)
+) {
+    companion object {
+        /** Spending as the source: any Lightning endpoint, or an on-chain one within [onchainFeeCapSats]. */
+        fun spending(sats: ULong, onchainFeeCapSats: ULong?) = PaykitPaymentPlan(
+            rail = PaykitMethodAttempt.Rail.LIGHTNING,
+            amountSats = sats,
+            viaSpending = true,
+            spendingFeeCapSats = onchainFeeCapSats,
+        )
+    }
+
+    /** Whether the plan pays an endpoint on [rail]. */
+    fun covers(rail: PaykitMethodAttempt.Rail): Boolean = this.rail == rail ||
+        this.rail == PaykitMethodAttempt.Rail.LIGHTNING && viaSpending && rail == PaykitMethodAttempt.Rail.ONCHAIN &&
+        spendingFeeCapSats != null
+}
 
 /**
  * The wallet's payment method: Lightning (BOLT11 and LNURL), on-chain bitcoin and USDT, journaled per Paykit attempt
@@ -190,10 +223,12 @@ class PaykitWalletPaymentMethod(
         balances: PaykitSpendable,
     ): String? {
         if (sats == null) return "unsupported endpoint"
-        if (plan != null && plan.rail != rail) return "not the rail chosen"
+        if (plan != null && !plan.covers(rail)) return "not the rail chosen"
         val isSpending = rail == PaykitMethodAttempt.Rail.LIGHTNING || plan?.viaSpending == true
+        val fee = plan?.spendingFeeCapSats?.takeIf { rail == PaykitMethodAttempt.Rail.ONCHAIN && isSpending } ?: 0uL
+        val needed = sats.safe() + fee.safe()
         val available = if (isSpending) balances.lightning else balances.onchain
-        return if (available >= sats) null else "balance too low"
+        return if (needed < ULong.MAX_VALUE && available >= needed) null else "balance too low"
     }
 
     private fun usdtFailure(candidate: EndpointCandidate, amount: Amount?, plan: PaykitPaymentPlan?): String? {
@@ -226,7 +261,8 @@ class PaykitWalletPaymentMethod(
         val rail = rail(payment.endpoint) ?: throw MethodException.NotSubmitted("unsupported endpoint")
         if (rail == PaykitMethodAttempt.Rail.USDT) return payUsdt(payment)
         val msats = PaykitBitcoin.msats(payment.amount) ?: throw MethodException.NotSubmitted("unsupported endpoint")
-        val plan = rails.stagedPlan()
+        // The reviewed choice holds only for the rails it covers.
+        val plan = rails.stagedPlan()?.takeIf { it.covers(rail) }
         val fresh = PaykitMethodAttempt(
             attemptId = payment.attemptId,
             endpoint = payment.endpoint,
@@ -235,7 +271,8 @@ class PaykitWalletPaymentMethod(
             rail = rail,
             createdAtMs = clock.nowMs(),
             satsPerVbyte = plan?.satsPerVbyte,
-            viaSpending = plan?.viaSpending ?: false,
+            viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
+            spendingFeeCapSats = plan?.spendingFeeCapSats,
         )
         val (attempt, isNew) = begin(fresh)
         if (!isNew) return outcome(attempt)
@@ -277,13 +314,15 @@ class PaykitWalletPaymentMethod(
     private suspend fun payOnchain(attempt: PaykitMethodAttempt, msats: ULong): MethodOutcome {
         if (msats % MSATS_PER_SAT != 0uL) return markFailed(attempt, "fraction of a sat")
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
-        val satsPerVbyte = attempt.satsPerVbyte ?: return markFailed(attempt, "needs the user")
+        val isReviewed = attempt.satsPerVbyte != null || attempt.viaSpending && attempt.spendingFeeCapSats != null
+        if (!isReviewed) return markFailed(attempt, "needs the user")
         val txid = runSuspendCatching {
             rails.sendOnchain(
                 address = attempt.payload,
                 sats = msats / MSATS_PER_SAT,
-                satsPerVbyte = satsPerVbyte,
+                satsPerVbyte = attempt.satsPerVbyte ?: 0u,
                 viaSpending = attempt.viaSpending,
+                maxFeeSats = attempt.spendingFeeCapSats,
                 attemptId = attempt.attemptId,
             ) { txid -> save(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
@@ -380,9 +419,14 @@ class PaykitWalletPaymentMethod(
 
     private suspend fun onchainOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
         val txid = attempt.txid
-        // A Spark withdrawal or swap claim gets its txid after `pay` answered, so the rail's record has it.
+        // A send in doubt, a Spark withdrawal or a swap claim gets its txid after `pay` answered, so the rail's record
+        // has it, or says the send ended unsent.
         val sent = if (txid == null) {
-            runSuspendCatching { rails.onchainTxid(attempt.attemptId) }.getOrNull()
+            when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
+                is PaykitRailOnchainStatus.Sent -> status.txid
+                PaykitRailOnchainStatus.Failed -> return markFailed(attempt, "on-chain send failed")
+                PaykitRailOnchainStatus.Pending, null -> null
+            }
         } else {
             txid.takeIf { runSuspendCatching { rails.isOnchainSent(it) }.getOrDefault(false) }
         } ?: return MethodOutcome.Pending

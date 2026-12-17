@@ -1,0 +1,205 @@
+package to.bitkit.ui.screens.wallets.send
+
+import android.content.Context
+import app.cash.turbine.test
+import com.synonym.paykit.PaymentOutcome
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.models.BalanceState
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitPayResult
+import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitPublicEndpoint
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.test.BaseUnitTest
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ContactPaymentViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val PUBLIC_KEY = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private val LIGHTNING = PaykitPublicEndpoint(ByteArray(4) { 1 }, PaykitBitcoin.LIGHTNING_BOLT11, "lnbc1")
+        private val ONCHAIN = PaykitPublicEndpoint(
+            ByteArray(4) { 1 },
+            PaykitBitcoin.onchainIdentifiers().first(),
+            "bcrt1q",
+        )
+        private val USDT = PaykitPublicEndpoint(ByteArray(4) { 1 }, "usdt-arbitrum-address", "0xabc")
+    }
+
+    private val context = mock<Context> { on { getString(any()) } doReturn "" }
+    private val requests = mock<PaykitWalletRequests>()
+    private val walletRepo = mock<WalletRepo> {
+        on { balanceState } doReturn MutableStateFlow(BalanceState(maxSendLightningSats = 100_000uL))
+    }
+    private val lightningRepo = mock<LightningRepo>()
+    private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
+    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+
+    private fun createSut() = ContactPaymentViewModel(
+        context = context,
+        requests = requests,
+        walletRepo = walletRepo,
+        lightningRepo = lightningRepo,
+        settingsStore = settingsStore,
+        pubkyRepo = pubkyRepo,
+    )
+
+    private suspend fun reviewing(sats: ULong = 25_000uL): ContactPaymentViewModel {
+        whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(7uL))
+        val sut = createSut()
+        sut.load(PUBLIC_KEY)
+        sut.setAmount(sats)
+        return sut
+    }
+
+    @Test
+    fun `pays the contact's private list from spending and closes`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = reviewing()
+        advanceUntilIdle()
+        assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
+        assertEquals(PaymentRequestPayOption.SPENDING, sut.uiState.value.option)
+
+        sut.effects.test {
+            sut.pay()
+            advanceUntilIdle()
+            assertEquals(ContactPaymentEffect.Close, awaitItem())
+        }
+        verify(requests).payContact(
+            PUBLIC_KEY,
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = 25_000uL),
+            null,
+            emptyList(),
+        )
+    }
+
+    @Test
+    fun `an amount above the spending balance pays from savings at the default speed's rate`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = reviewing(sats = 200_000uL)
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            PUBLIC_KEY,
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 200_000uL, satsPerVbyte = 7u),
+            null,
+            emptyList(),
+        )
+    }
+
+    @Test
+    fun `a contact waiting for its list offers its payable public endpoints, lightning first`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Refused("waiting_for_list"))
+        whenever(requests.publicEndpoints(PUBLIC_KEY)).thenReturn(listOf(USDT, ONCHAIN, LIGHTNING))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        val state = sut.uiState.value
+        assertEquals(ContactPaymentStep.PUBLIC_ENDPOINTS, state.step)
+        assertEquals(listOf(LIGHTNING, ONCHAIN), state.publicEndpoints)
+        assertFalse(state.isClockBehind)
+    }
+
+    @Test
+    fun `a picked public endpoint sets its rail and is paid only after review`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Pending("attempt")))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.selectPublicEndpoint(ONCHAIN)
+        assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
+        assertEquals(PaymentRequestPayOption.SAVINGS, sut.uiState.value.option)
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests).payContact(
+            PUBLIC_KEY,
+            PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 25_000uL, satsPerVbyte = 7u),
+            ONCHAIN,
+            emptyList(),
+        )
+    }
+
+    @Test
+    fun `no payable public endpoint keeps the review and reads no more`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Refused("no_destination"))
+        whenever(requests.publicEndpoints(PUBLIC_KEY)).thenReturn(listOf(USDT))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+
+        assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
+        assertTrue(sut.uiState.value.publicEndpoints.isEmpty())
+    }
+
+    @Test
+    fun `a refused public endpoint payment offers no other endpoints`() = test {
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Refused("waiting_for_list"))
+        val sut = reviewing()
+        advanceUntilIdle()
+        sut.selectPublicEndpoint(LIGHTNING)
+
+        sut.pay()
+        advanceUntilIdle()
+
+        verify(requests, never()).publicEndpoints(any())
+        assertEquals(ContactPaymentStep.REVIEW, sut.uiState.value.step)
+    }
+
+    @Test
+    fun `back steps from public endpoints to review to amount, then leaves`() = test {
+        val sut = reviewing()
+        advanceUntilIdle()
+        sut.selectPublicEndpoint(LIGHTNING)
+
+        assertTrue(sut.back())
+        assertEquals(ContactPaymentStep.AMOUNT, sut.uiState.value.step)
+        assertFalse(sut.back())
+        sut.setAmount(1_000uL)
+        assertNull(sut.uiState.value.publicEndpoint)
+    }
+
+    @Test
+    fun `only the refusals that leave public endpoints offer them`() {
+        assertTrue(ContactPaymentRefusal.offersPublicEndpoints("waiting_for_list"))
+        assertTrue(ContactPaymentRefusal.offersPublicEndpoints(ContactPaymentRefusal.CLOCK_BEHIND))
+        assertTrue(ContactPaymentRefusal.offersPublicEndpoints("no_destination"))
+        assertFalse(ContactPaymentRefusal.offersPublicEndpoints("cancelled"))
+    }
+}

@@ -1302,6 +1302,8 @@
     <string name="settings__widgets__section_display">Display</string>
     <string name="settings__widgets__section_reset">Reset To Defaults</string>
     <string name="settings__widgets__showWidgets">Show Widgets</string>
+    <string name="slashtags__error_pay_not_opened_msg">No compatible payment endpoint is available.</string>
+    <string name="slashtags__error_pay_title">Unable To Pay Contact</string>
     <string name="subscriptions__payment_due_description">Open Bitkit to review payment</string>
     <string name="subscriptions__payment_due_title">Subscription Payment Due</string>
     <string name="subscriptions__review_and_subscribe">Review &amp; Subscribe</string>
@@ -1514,6 +1516,10 @@
     <string name="wallet__boost_success_title">Boosted!</string>
     <string name="wallet__boost_swipe">Swipe To Boost</string>
     <string name="wallet__boost_title">Boost Transaction</string>
+    <string name="wallet__contact_pay_clock_behind">Your device clock is behind. Correct it, then try again.</string>
+    <string name="wallet__contact_pay_public_description">{name} can\'t be paid privately right now. You can pay one of their public addresses instead, which anyone can see.</string>
+    <string name="wallet__contact_pay_public_title">Public Address</string>
+    <string name="wallet__contact_pay_refused">This payment can\'t be made right now. Nothing was sent.</string>
     <string name="wallet__details_transfer_subtitle">Incoming Transfer: </string>
     <string name="wallet__drawer__activity">Activity</string>
     <string name="wallet__drawer__contacts">Contacts</string>
@@ -1569,10 +1575,8 @@
     <string name="wallet__payment_request_failed">Your payment didn\'t go through. Nothing was sent.</string>
     <string name="wallet__payment_request_held_after_restore">This request was held when your wallet was restored, and the contact may have canceled it. Pay it anyway?</string>
     <string name="wallet__payment_request_may_be_paid">An earlier payment of this request may already have gone through. Paying again could pay it twice.</string>
+    <string name="wallet__payment_request_needs_check">This payment may already have been paid. Check it before paying again.</string>
     <string name="wallet__payment_request_on_its_way">Your payment is on its way.</string>
-    <string name="wallet__payment_request_or_pay">Request Or Pay</string>
-    <string name="wallet__payment_request_or_pay_description">Pay %1$s or request a payment.</string>
-    <string name="wallet__payment_request_or_pay_headline"><![CDATA[Request\n<accent>Or Pay ₿</accent>]]></string>
     <string name="wallet__payment_request_other_wallet_failed">Another of your wallets reported that its payment of this request failed. If it went through after all, paying here would pay it twice.</string>
     <string name="wallet__payment_request_paid">Your payment went through.</string>
     <string name="wallet__payment_request_pay">Pay</string>
@@ -1590,6 +1594,7 @@
     <string name="wallet__payment_request_sent_description">You have sent a payment request</string>
     <string name="wallet__payment_request_sent_headline"><![CDATA[Payment <accent>Requested</accent>]]></string>
     <string name="wallet__payment_request_sent_title">Sent</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Fee if paid on-chain</string>
     <string name="wallet__payment_request_status_accepted">Accepted</string>
     <string name="wallet__payment_request_status_action_required">Action required</string>
     <string name="wallet__payment_request_status_canceled">Canceled</string>
@@ -1662,6 +1667,7 @@
     <string name="wallet__send_clipboard_empty_text">Please copy an address or an invoice.</string>
     <string name="wallet__send_clipboard_empty_title">Clipboard Empty</string>
     <string name="wallet__send_confirming_in">Confirming in</string>
+    <string name="wallet__send_contact_empty">You don\'t have any contacts yet.</string>
     <string name="wallet__send_details">Details</string>
     <string name="wallet__send_dialog1">It appears you are sending over $100. Do you want to continue?</string>
     <string name="wallet__send_dialog2">It appears you are sending over 50% of your total balance. Do you want to continue?</string>

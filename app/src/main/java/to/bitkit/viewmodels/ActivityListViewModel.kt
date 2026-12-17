@@ -7,10 +7,13 @@ import com.synonym.bitkitcore.ActivityFilter
 import com.synonym.bitkitcore.PaymentType
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.FlowPreview
@@ -21,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -41,6 +45,9 @@ import to.bitkit.models.WalletScope
 import to.bitkit.repositories.ActivityRepo
 import to.bitkit.repositories.HwWalletRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.services.paykit.PaykitPaymentCheck
+import to.bitkit.services.paykit.PaykitPaymentChecks
+import to.bitkit.services.paykit.PaykitUsdtContacts
 import to.bitkit.ui.screens.wallets.activity.components.ActivityTab
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -52,6 +59,8 @@ class ActivityListViewModel @Inject constructor(
     private val hwWalletRepo: HwWalletRepo,
     pubkyRepo: PubkyRepo,
     settingsStore: SettingsStore,
+    paykitPaymentChecks: PaykitPaymentChecks,
+    paykitUsdtContacts: PaykitUsdtContacts,
 ) : ViewModel() {
     private val _filteredActivities = MutableStateFlow<ImmutableList<Activity>?>(null)
     val filteredActivities = _filteredActivities.asStateFlow()
@@ -93,6 +102,22 @@ class ActivityListViewModel @Inject constructor(
         ) { contacts, isPaykitEnabled ->
             if (isPaykitEnabled) contacts.toImmutableList() else persistentListOf<PubkyProfile>()
         }.stateInScope(persistentListOf())
+
+    private val arePaykitPaymentsOn = settingsStore.isPaykitEnabled.map {
+        PaykitFeatureFlags.isUiEnabled(it) && PaykitFeatureFlags.arePaymentsAvailable
+    }
+
+    /** The payments Paykit keeps as possibly paid, which their activity shows while Paykit payments are on. */
+    val paykitPaymentChecks: StateFlow<ImmutableList<PaykitPaymentCheck>> =
+        combine(paykitPaymentChecks.checks, arePaykitPaymentsOn) { checks, isOn ->
+            if (isOn) checks.toImmutableList() else persistentListOf()
+        }.flowOn(bgDispatcher).stateInScope(persistentListOf())
+
+    /** The contact each USDT transfer paid through Paykit went to, by transfer ID, while Paykit payments are on. */
+    val usdtContacts: StateFlow<ImmutableMap<String, String>> =
+        combine(paykitUsdtContacts.contacts, arePaykitPaymentsOn) { contacts, isOn ->
+            if (isOn) contacts.toImmutableMap() else persistentMapOf()
+        }.flowOn(bgDispatcher).stateInScope(persistentMapOf())
 
     val availableTags: StateFlow<ImmutableList<String>> =
         activityRepo.state.map { it.tags }.stateInScope(persistentListOf())

@@ -987,6 +987,8 @@
     <string name="settings__rgs__button_connect">Connecter</string>
     <string name="settings__rgs__update_success_title">Mise à jour du serveur Rapid-Gossip-Sync</string>
     <string name="settings__rgs__update_success_description">Il se peut que vous deviez redémarrer l\'application une ou deux fois pour que cette modification prenne effet.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Aucun point de paiement compatible n\'est disponible.</string>
+    <string name="slashtags__error_pay_title">Incapable de payer le contact</string>
     <string name="usdt__address">Adresse du destinataire</string>
     <string name="usdt__amount">Montant</string>
     <string name="usdt__bridge_attention">Le pont requiert une action</string>
@@ -1104,6 +1106,10 @@
     <string name="wallet__activity_assign_contact_title">Attribuer un contact</string>
     <string name="wallet__activity_contact">Contact</string>
     <string name="wallet__activity_detach">Détacher</string>
+    <string name="wallet__contact_pay_clock_behind">L\'horloge de votre appareil retarde. Corrigez-la, puis réessayez.</string>
+    <string name="wallet__contact_pay_public_description">{name} ne peut pas être payé en privé pour le moment. Vous pouvez plutôt payer l\'une de ses adresses publiques, visibles par tous.</string>
+    <string name="wallet__contact_pay_public_title">Adresse publique</string>
+    <string name="wallet__contact_pay_refused">Ce paiement ne peut pas être effectué pour le moment. Rien n\'a été envoyé.</string>
     <string name="wallet__drawer__wallet">Wallet</string>
     <string name="wallet__drawer__activity">Activité</string>
     <string name="wallet__drawer__contacts">Contacts</string>
@@ -1128,10 +1134,8 @@
     <string name="wallet__payment_request_failed">Votre paiement n\'a pas abouti. Rien n\'a été envoyé.</string>
     <string name="wallet__payment_request_held_after_restore">Cette demande a été retenue lors de la restauration de votre portefeuille, et le contact l\'a peut-être annulée. La payer quand même ?</string>
     <string name="wallet__payment_request_may_be_paid">Un paiement précédent de cette demande a peut-être déjà abouti. Payer à nouveau pourrait la payer deux fois.</string>
+    <string name="wallet__payment_request_needs_check">Ce paiement a peut-être déjà été effectué. Vérifiez-le avant de payer à nouveau.</string>
     <string name="wallet__payment_request_on_its_way">Votre paiement est en route.</string>
-    <string name="wallet__payment_request_or_pay">Demander ou payer</string>
-    <string name="wallet__payment_request_or_pay_description">Payez %1$s ou demandez un paiement.</string>
-    <string name="wallet__payment_request_or_pay_headline">Demander\n&lt;accent&gt;ou payer ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Un autre de vos portefeuilles a signalé l\'échec de son paiement de cette demande. S\'il a finalement abouti, payer ici la paierait deux fois.</string>
     <string name="wallet__payment_request_paid">Votre paiement a abouti.</string>
     <string name="wallet__payment_request_pay">Payer</string>
@@ -1149,6 +1153,7 @@
     <string name="wallet__payment_request_sent_description">Vous avez envoyé une demande de paiement</string>
     <string name="wallet__payment_request_sent_headline">Paiement &lt;accent&gt;demandé&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Envoyé</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Frais si payé on-chain</string>
     <string name="wallet__payment_request_status_accepted">Acceptée</string>
     <string name="wallet__payment_request_status_action_required">Action requise</string>
     <string name="wallet__payment_request_status_canceled">Annulée</string>
@@ -1176,6 +1181,7 @@
     <string name="wallet__send">Envoyer</string>
     <string name="wallet__receive">Recevoir</string>
     <string name="wallet__send_bitcoin">Envoyer des bitcoins</string>
+    <string name="wallet__send_contact_empty">Vous n\'avez pas encore de contacts.</string>
     <string name="wallet__send_pending__abandon">Annuler le paiement expiré</string>
     <string name="wallet__send_pending__abandon_checking">Vérification du réseau. Cela peut prendre jusqu\'à 30 secondes.</string>
     <string name="wallet__send_pending__abandon_done">Paiement annulé. Les pièces sont de retour dans votre portefeuille.</string>
