@@ -65,6 +65,7 @@ private val REFRESH_INTERVAL = 3.seconds
  * pairing ends on a line that says to set one.
  * A pairing under way is cancelled when the sheet closes, unless the wallet is already on its way. With
  * [pairNodeId], as from the prompt to pair, the sheet opens on a pairing with that watch as if Pair were tapped.
+ * It closes by itself once its watch is unpaired while new pairings are off, as its Settings row goes then too.
  */
 @Composable
 fun WatchSheet(
@@ -77,6 +78,9 @@ fun WatchSheet(
     val isWaitingForWatch = uiState.pairing == null && uiState.paired == null
 
     LaunchedEffect(viewModel) { viewModel.onSheetOpen(pairNodeId) }
+    LaunchedEffect(uiState.isOver) {
+        if (uiState.isOver) app.hideSheet()
+    }
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(viewModel, isWaitingForWatch, lifecycleOwner) {
         if (!isWaitingForWatch) return@LaunchedEffect
