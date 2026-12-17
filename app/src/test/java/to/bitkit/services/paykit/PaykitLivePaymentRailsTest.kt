@@ -2,6 +2,8 @@ package to.bitkit.services.paykit
 
 import com.synonym.bitkitcore.LnurlPayData
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import org.junit.Test
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.PaymentDetails
@@ -31,6 +33,7 @@ import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.CoreService
 import to.bitkit.services.LightningService
 import to.bitkit.utils.AppError
+import java.io.File
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -44,6 +47,9 @@ class PaykitLivePaymentRailsTest {
         private val TXID = "cc".repeat(32)
         private val REPLACEMENT = "dd".repeat(32)
         private val HASH = "aa".repeat(32)
+        private const val ATTEMPT = "attempt"
+        private val SAVINGS_SEND =
+            PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, startedAtMs = 0L)
     }
 
     private fun lnurl(minSendable: ULong, maxSendable: ULong) = LnurlPayData(
@@ -245,6 +251,75 @@ class PaykitLivePaymentRailsTest {
         assertNull(sut.receivedLightning(HASH, 1_000_001uL))
     }
 
+    @Test
+    fun `a savings send the wallet still holds as its own stays pending until it notes a txid`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(attempt(txid = null, candidates = emptyList()))
+        val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
+
+        assertTrue(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND, attempt(null, emptyList())))
+        assertFalse(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND.copy(sats = 999uL), attempt(null, emptyList())))
+        assertFalse(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND, null))
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `a savings send whose wallet record another send took stays pending while no wallet send shows it`() =
+        runTest {
+            val repo = mock<LightningRepo>()
+            whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+            whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
+            val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
+
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+
+            whenever(repo.currentOnchainSendAttempt())
+                .thenReturn(attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT)).copy(address = "bcrt1qother"))
+            whenever(repo.listPaymentsOrNull()).thenReturn(null)
+            assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+        }
+
+    @Test
+    fun `a savings send whose wallet record another send took is settled by the wallet's send to its payee`() =
+        runTest {
+            val repo = mock<LightningRepo>()
+            whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+            val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
+            whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed)))
+            val sut = rails(
+                repo,
+                service = transaction(output("bcrt1qpayee", 1_000L), output("change", 5_000L)),
+                store = sendsStore(SAVINGS_SEND),
+            )
+
+            assertEquals(PaykitRailOnchainStatus.Sent(TXID), sut.onchainSend(ATTEMPT))
+        }
+
+    @Test
+    fun `a wallet send to another amount does not settle a savings send`() = runTest {
+        val repo = mock<LightningRepo>()
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+        val confirmed = ConfirmationStatus.Confirmed("00".repeat(32), height = 1u, timestamp = 7uL)
+        whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(confirmed)))
+        val sut = rails(repo, service = transaction(output("bcrt1qpayee", 999L)), store = sendsStore(SAVINGS_SEND))
+
+        assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
+    }
+
+    @Test
+    fun `an attempt the rail holds no send record of was never sent`() = runTest {
+        val sut = rails(mock(), store = sendsStore())
+
+        assertEquals(PaykitRailOnchainStatus.NeverSent, sut.onchainSend(ATTEMPT))
+    }
+
+    private fun sendsStore(vararg sends: PaykitRailOnchainSend): PaykitWalletStore {
+        val sendsFile = File.createTempFile("onchain-sends", ".json").apply { deleteOnExit() }
+        PaykitJsonFile(sendsFile, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() }
+            .save(sends.associateBy { ATTEMPT })
+        return mock { on { file(any()) } doReturn sendsFile }
+    }
+
     private class TestError : AppError("test")
 
     private fun reservations() = mock<PrivatePaykitAddressReservationRepo> {
@@ -263,6 +338,7 @@ class PaykitLivePaymentRailsTest {
         spark: SparkRepo = mock(),
         service: LightningService = mock(),
         reservations: PrivatePaykitAddressReservationRepo = reservations(),
+        store: PaykitWalletStore = mock(),
     ) =
         PaykitLivePaymentRails(
             lightningRepo = { repo },
@@ -272,13 +348,13 @@ class PaykitLivePaymentRailsTest {
             coreService = { mock<CoreService>() },
             addressReservations = { reservations },
             swaps = { mock<PubkySwapsRouteRepo>() },
-            store = mock<PaykitWalletStore>(),
+            store = store,
             stage = PaykitPaymentPlanStage(),
             cacheStore = mock<CacheStore>(),
         )
 
     private fun attempt(
-        txid: String,
+        txid: String?,
         candidates: List<String>,
         evidence: OnchainSendEvidence = OnchainSendEvidence.Pending,
     ) = OnchainSendAttempt(

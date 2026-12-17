@@ -18,11 +18,17 @@ import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.SentRequest
+import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
+import com.synonym.paykit.WalletReceiveReport
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import kotlinx.serialization.builtins.ListSerializer
@@ -53,6 +59,7 @@ import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class PaykitWalletRequestsTest {
     companion object {
         private val PAYER_BYTES = ByteArray(32) { 4 }
@@ -74,7 +81,19 @@ class PaykitWalletRequestsTest {
         orders = PaykitJsonFile(File(folder.root, "sent.json"), ListSerializer(PaykitSentRequest.serializer())) {
             emptyList()
         }
+        val report = receiveReport()
+        whenever { wallet.receive() }.thenReturn(report)
         sut = createSut()
+    }
+
+    private fun receiveReport(vararg events: WalletEvent) = mock<WalletReceiveReport> {
+        on { this.events } doReturn events.toList()
+    }
+
+    private fun TestScope.changesSeen(): List<Unit> {
+        val seen = mutableListOf<Unit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { sut.changes.collect { seen += it } }
+        return seen
     }
 
     private fun createSut(
@@ -260,6 +279,70 @@ class PaykitWalletRequestsTest {
         assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
 
         assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
+    fun `a request Paykit refused as invalid, closed or not joined leaves no order and reloads the lists`() =
+        runTest {
+            val errors = listOf(
+                WalletException.InvalidInput("amount"),
+                WalletException.Closed(),
+                WalletException.NotJoined(),
+            )
+            var call = 0
+            whenever(wallet.sendRequest(any(), any())).thenAnswer { throw errors[call++] }
+            val changes = changesSeen()
+
+            errors.forEach { error ->
+                val thrown = assertFailsWith<WalletException> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+                assertEquals(error, thrown)
+                assertTrue(orders.load().isEmpty())
+            }
+            assertEquals(errors.size, changes.size)
+        }
+
+    @Test
+    fun `a request that may have gone out keeps its order`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenAnswer { throw WalletException.RetryLater(failure("not_now")) }
+
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+
+        assertEquals(1, orders.load().size)
+    }
+
+    @Test
+    fun `a retry's receive handles what it brought and reloads the lists`() = runTest {
+        var calls = 0
+        // The retry then fails for a reason that keeps the order, so only the receive tells the lists.
+        whenever(wallet.sendRequest(any(), any())).thenAnswer {
+            val code = if (calls++ == 0) "record_read_owed" else "not_now"
+            throw WalletException.RetryLater(failure(code))
+        }
+        val report = receiveReport(mock<WalletEvent>())
+        whenever(wallet.receive()).thenReturn(report)
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        val changes = changesSeen()
+
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+
+        assertEquals(2, calls)
+        verify(wallet).paymentOutcomes()
+        verify(wallet).payeeActivity()
+        assertEquals(1, changes.size)
+    }
+
+    @Test
+    fun `a receive reloads the lists only when it brought events`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        val changes = changesSeen()
+
+        sut.afterReceive(wallet, hasEvents = false)
+        assertTrue(changes.isEmpty())
+
+        sut.afterReceive(wallet, hasEvents = true)
+        assertEquals(1, changes.size)
     }
 
     @Test

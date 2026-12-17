@@ -14,6 +14,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -50,8 +52,8 @@ class PaymentRequestsViewModel @Inject constructor(
 
     init {
         viewModelScope.launch {
-            load()
-            requests.changes.collect { load() }
+            // Subscribed before the first load, so a change during it, as the wallet opening, still reloads.
+            merge(flowOf(Unit), requests.changes).collect { load() }
         }
     }
 
