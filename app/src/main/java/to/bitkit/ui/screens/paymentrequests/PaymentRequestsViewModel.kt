@@ -15,8 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.conflate
-import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -54,8 +53,8 @@ class PaymentRequestsViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             // Subscribed before the first load, so a change during it, as the wallet opening, still reloads; changes
-            // during a load fold into one more.
-            merge(flowOf(Unit), requests.changes).conflate().collect { load() }
+            // during a load fold into one more. Not `merge`: its channel drops no change, conflated or not.
+            requests.changes.onStart { emit(Unit) }.conflate().collect { load() }
         }
     }
 
