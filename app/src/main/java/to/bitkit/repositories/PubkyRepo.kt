@@ -606,7 +606,7 @@ class PubkyRepo @Inject constructor(
                         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, reference)
                         // Before the SDK installs the session, which can be of the same identity: a contact save of the
                         // ending sign-in that the SDK runs after it then fails the sign-in check under the SDK lock.
-                        signInGeneration.incrementAndGet()
+                        moveSignIn(null, publishesKey = false)
                         storedIdentityRevision.incrementAndGet()
                         signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
                         sessionInstalled = true
@@ -637,7 +637,10 @@ class PubkyRepo @Inject constructor(
                         completed = true
                         hasProfile
                     }
-                }.onFailure { clearAdoptedSourceIfMatches(reference) }
+                }.onFailure {
+                    clearAdoptedSourceIfMatches(reference)
+                    initializeMutex.withLock { resumeSignInAfterAdoption() }
+                }
             } catch (error: CancellationException) {
                 if (!completed) rollBackInterruptedAdoption(reference, sessionInstalled)
                 throw error
@@ -651,6 +654,7 @@ class PubkyRepo @Inject constructor(
                 if (keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) != reference) return@withLock
                 if (sessionInstalled && !discardAbandonedSession()) clearLocalState()
                 clearAdoptedSourceIfMatches(reference)
+                resumeSignInAfterAdoption()
             }
         }
     }
@@ -1933,12 +1937,23 @@ class PubkyRepo @Inject constructor(
     }
 
     private fun startSignIn(publicKey: String, restoringStoredIdentity: Boolean = false) {
-        // First, so the sign-in it replaces has ended before the key is published, even when it is the same identity.
-        val generation = signInGeneration.incrementAndGet()
         if (!restoringStoredIdentity) storedIdentityRevision.incrementAndGet()
         invalidateReadOnlyProfile(keepingPublicKey = publicKey)
-        _publicKey.update { publicKey }
-        _signIn.update { PubkySignIn(publicKey, generation) }
+        moveSignIn(publicKey, publishesKey = true)
+    }
+
+    // Every sign-in starts and ends here, so [signIn] shows each change of the generation.
+    private fun moveSignIn(next: String?, publishesKey: Boolean) {
+        // First, so the sign-in it replaces has ended before anything of the next one shows, even for the same
+        // identity.
+        val generation = signInGeneration.incrementAndGet()
+        if (publishesKey) _publicKey.update { next }
+        _signIn.update { next?.let { PubkySignIn(it, generation) } }
+    }
+
+    // An adoption that failed or stopped leaves the identity before it, if any, signed in under a new sign-in.
+    private fun resumeSignInAfterAdoption() {
+        if (_signIn.value == null) _publicKey.value?.let { moveSignIn(it, publishesKey = false) }
     }
 
     private fun continueSignIn(publicKey: String) {
@@ -1957,7 +1972,7 @@ class PubkyRepo @Inject constructor(
         preserveStoredIdentity: Boolean = false,
     ) = withContext(ioDispatcher) {
         // First, so work of the ending sign-in stops before the store reset below, and cannot write after it.
-        signInGeneration.incrementAndGet()
+        moveSignIn(null, publishesKey = false)
         if (!preserveStoredIdentity) storedIdentityRevision.incrementAndGet()
         if (clearCachedProfile) {
             invalidateReadOnlyProfile()
@@ -1966,7 +1981,6 @@ class PubkyRepo @Inject constructor(
             runSuspendCatching { pubkyStore.reset() }
         }
         _publicKey.update { null }
-        _signIn.update { null }
         setProfile(null)
         if (clearRestorationFailure) _sessionRestorationFailed.update { false }
     }

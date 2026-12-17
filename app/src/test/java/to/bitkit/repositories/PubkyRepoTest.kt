@@ -1931,6 +1931,25 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Ring adoption under way shows no sign-in until the adopted one starts`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+        val before = checkNotNull(sut.signIn.value)
+        val signedIn = CompletableDeferred<Unit>()
+        whenever(pubkyService.signIn("ring_secret")).doSuspendableAnswer { signedIn.await() }
+
+        val adoption = async { sut.adoptRingIdentity(identity) }
+        runCurrent()
+
+        assertNull(sut.signIn.value)
+        assertFalse(sut.isCurrent(before))
+        signedIn.complete(Unit)
+        assertTrue(adoption.await().isSuccess)
+        assertEquals(sut.currentSignIn(), sut.signIn.value)
+    }
+
+    @Test
     fun `a Ring adoption that fails to sign in still ends the current sign-in`() = test {
         val identity = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
@@ -1944,6 +1963,9 @@ class PubkyRepoTest : BaseUnitTest() {
         assertFalse(sut.isCurrent(signIn))
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
         assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
+        // The identity before it shows signed in again, under the new sign-in, so its wallet starts again.
+        assertNotEquals(signIn, sut.signIn.value)
+        assertEquals(sut.currentSignIn(), sut.signIn.value)
     }
 
     @Test
