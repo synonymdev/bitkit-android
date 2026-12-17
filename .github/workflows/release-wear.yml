@@ -40,7 +40,12 @@ jobs:
           patch="$(sed -nE 's/^val wearVersionPatch = ([0-9]+)$/\1/p' wear/build.gradle.kts)"
           test -n "$patch"
           expected=0
-          if [[ "$GITHUB_REF_NAME" =~ -wear\.([0-9]+)$ ]]; then expected="${BASH_REMATCH[1]}"; fi
+          if [[ "$GITHUB_REF_NAME" =~ -wear\.([0-9]+)$ ]]; then
+            expected="${BASH_REMATCH[1]}"
+          elif [[ "$GITHUB_REF_NAME" == *-[wW][eE][aA][rR]* ]]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' must end in -wear.<patch>."
+            exit 1
+          fi
           if [ "$patch" != "$expected" ]; then
             echo "::error::Tag '$GITHUB_REF_NAME' needs wearVersionPatch '$expected' in wear/build.gradle.kts, not '$patch'."
             exit 1
