@@ -126,7 +126,10 @@ class PaymentRequestSheetViewModel @Inject constructor(
             .onFailure { Logger.warn("Failed to quote a USDT payment request", it, context = TAG) }
     }
 
-    fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
+    /** Kept while a payment or decline runs, so the balance shown is the one the reviewed plan pays from. */
+    fun selectOption(option: PaymentRequestPayOption) = _uiState.update {
+        if (it.isPaying || it.isDeclining) it else it.copy(option = option)
+    }
 
     /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
