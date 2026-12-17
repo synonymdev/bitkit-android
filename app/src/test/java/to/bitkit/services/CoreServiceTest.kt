@@ -350,6 +350,24 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `a swap hold row synced again without a routing fee counts the swap fee once`() {
+        val description = "pubky-swap reverse f3fd5a9e"
+        val hold = PaykitSwapHold(deliveredSats = 20_000uL, note = "Swap")
+        val stored = failedSend(value = 20_986uL, fee = 2uL, message = description).withSwapHold(hold, description)
+
+        val result = stored.withoutSwapHold(hold, grossSats = 20_986uL).withPaymentUpdate(
+            payment = payment(amountMsat = 20_986_000uL, feePaidMsat = null),
+            kind = bolt11(description = description),
+            state = PaymentState.FAILED,
+            contact = null,
+        ).withSwapHold(hold, description)
+
+        assertEquals(20_000uL, result.value)
+        assertEquals(988uL, result.fee)
+        assertEquals("Swap", result.message)
+    }
+
+    @Test
     fun `a swap hold without a note drops the provider's text, and other payments stay as they are`() {
         val description = "pubky-swap reverse f3fd5a9e"
         val send = failedSend(value = 20_986uL, message = description)
