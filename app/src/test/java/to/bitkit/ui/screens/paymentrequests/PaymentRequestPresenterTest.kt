@@ -10,6 +10,7 @@ import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -60,21 +61,34 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a count refresh updates the payable count and presents nothing, leaving the request for later`() = test {
+    fun `only the first change that finds the wallet open presents, and a reset doesn't arm it again`() = test {
         whenever(requests.changes).thenReturn(MutableSharedFlow())
-        whenever(requests.incomingRequests()).thenReturn(listOf(payable()))
+        var incoming: List<PaykitIncomingRequest>? = null
+        whenever(requests.incomingRequests()).thenAnswer { incoming ?: throw PaykitWalletClosedError() }
         val sut = PaymentRequestPresenter(requests)
         val shown = mutableListOf<PaykitIncomingRequest>()
 
-        sut.refreshCount()
+        sut.onChange({ true }) { shown += it }
+        assertTrue(shown.isEmpty())
 
-        assertEquals(1, sut.payableCount.value)
-        sut.presentNext({ true }) { shown += it }
+        incoming = listOf(payable())
+        sut.onChange({ true }) { shown += it }
         assertEquals(listOf(payable().key), shown.map { it.key })
+
+        incoming = listOf(payable(2))
+        sut.onChange({ true }) { shown += it }
+        assertEquals(1, shown.size)
+        assertEquals(1, sut.payableCount.value)
+
+        sut.reset()
+        sut.onChange({ true }) { shown += it }
+        assertEquals(1, shown.size)
+        sut.presentNext({ true }) { shown += it }
+        assertEquals(listOf(payable().key, payable(2).key), shown.map { it.key })
     }
 
-    private fun payable() = PaykitIncomingRequest(
-        id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
+    private fun payable(seed: Int = 1) = PaykitIncomingRequest(
+        id = RequestId(ByteArray(32), ByteArray(32) { seed.toByte() }),
         payee = "pubky",
         amount = Amount("btc", "0.0001"),
         note = "",
