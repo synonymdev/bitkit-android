@@ -9386,6 +9386,16 @@ class AppViewModel @Inject constructor(
      */
     fun onSendApprovalChange(isPending: Boolean) = isSendApprovalPending.update { isPending }
 
+    /**
+     * Starts the approval as the payer releases the swipe, before its animation ends, so a sync landing meanwhile does
+     * not change the amount or fee on screen. Refuses it if one is already changing them.
+     */
+    fun onSendSwipeRelease(): Boolean {
+        if (!_sendUiState.value.canSwipeToPay()) return false
+        onSendApprovalChange(true)
+        return true
+    }
+
     private fun isSendApprovedOrPending() = isSendApprovalPending.value || isSendSwipeRunning.value
 
     /**
@@ -11504,6 +11514,12 @@ private data class DeferredScan(
 }
 
 // region send contract
+/** Whether the amount and fee on Confirm are final, so a swipe can approve them. */
+internal fun SendUiState.canSwipeToPay() = isAmountInputValid &&
+    !isFundingSourceLoading &&
+    isHardwareReviewReady &&
+    !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
+
 @Stable
 data class SendUiState(
     val address: String = "",

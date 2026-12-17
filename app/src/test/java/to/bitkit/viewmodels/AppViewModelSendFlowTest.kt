@@ -25674,6 +25674,50 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings sync landing as the swipe is released keeps the max amount the payer saw`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(90_000uL))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 50_000u,
+                isAmountInputValid = true,
+                isMaxAmount = true,
+                payMethod = SendMethod.ONCHAIN,
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            ),
+        )
+
+        assertTrue(sut.onSendSwipeRelease())
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertEquals(50_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.onchainFeeUi.isLoading)
+    }
+
+    @Test
+    fun `a swipe released while the fee is estimated again is refused`() = test {
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 50_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                onchainFeeUi = OnchainFeeUi(sats = 141L, isLoading = true),
+            ),
+        )
+
+        assertFalse(sut.onSendSwipeRelease())
+    }
+
+    @Test
     fun `a savings sync ending during a send that pays leaves the paid send alone`() = test {
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)

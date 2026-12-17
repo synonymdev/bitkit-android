@@ -29,6 +29,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,10 +61,15 @@ private val GrabSize = 120.dp
 private val InvisibleBorder = (GrabSize - CircleSize) / 2
 private val Padding = 8.dp
 
+/**
+ * Calls [onRelease] as a full swipe is released, before its animation ends and [onConfirm] runs. If it returns false,
+ * the swipe is refused and the circle goes back.
+ */
 @Composable
 fun SwipeToConfirm(
     onConfirm: () -> Unit,
     modifier: Modifier = Modifier,
+    onRelease: () -> Boolean = { true },
     text: String = stringResource(R.string.other__swipe),
     color: Color = Colors.Brand,
     @DrawableRes icon: Int = R.drawable.ic_arrow_right,
@@ -76,6 +82,7 @@ fun SwipeToConfirm(
     textStyle: TextStyle = LocalTextStyle.current,
 ) {
     val scope = rememberCoroutineScope()
+    val currentOnRelease by rememberUpdatedState(onRelease)
     val trailColor = remember(color) { color.copy(alpha = 0.24f) }
 
     var swiperWidth by remember { mutableFloatStateOf(0f) }
@@ -163,7 +170,7 @@ fun SwipeToConfirm(
                                 },
                                 onDragEnd = {
                                     scope.launch {
-                                        val swiped = panX.value > maxPanX * 0.8f
+                                        val swiped = panX.value > maxPanX * 0.8f && currentOnRelease()
                                         if (swiped) {
                                             panX.animateTo(maxPanX, spring())
                                             onConfirm()

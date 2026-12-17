@@ -108,6 +108,7 @@ import to.bitkit.viewmodels.SanityWarning
 import to.bitkit.viewmodels.SendEvent
 import to.bitkit.viewmodels.SendMethod
 import to.bitkit.viewmodels.SendUiState
+import to.bitkit.viewmodels.canSwipeToPay
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
@@ -147,6 +148,7 @@ fun SendConfirmScreen(
     isSwipeRunning: Boolean = false,
     onLockChange: (Boolean) -> Unit = {},
     onApprovalChange: (Boolean) -> Unit = {},
+    onSwipeRelease: () -> Boolean = { true },
     isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
@@ -154,6 +156,7 @@ fun SendConfirmScreen(
     val scope = rememberCoroutineScope()
     var isLoading by rememberSaveable { mutableStateOf(false) }
     var showBiometrics by remember { mutableStateOf(false) }
+    var isSwipeReleased by remember { mutableStateOf(false) }
     val currentOnEvent by rememberUpdatedState(onEvent)
 
     val settings = settingsViewModel ?: return
@@ -218,7 +221,7 @@ fun SendConfirmScreen(
     }
     BackHandler(enabled = isLocked) {}
 
-    val isApproving = isLocked || showBiometrics || uiState.showSanityWarningDialog != null
+    val isApproving = isSwipeReleased || isLocked || showBiometrics || uiState.showSanityWarningDialog != null
     DisposableEffect(isApproving) {
         onApprovalChange(isApproving)
         onDispose { onApprovalChange(false) }
@@ -240,9 +243,11 @@ fun SendConfirmScreen(
         onClickAddTag = onClickAddTag,
         onClickTag = onClickTag,
         onDismissRetainedSendWarning = { isLoading = false },
+        onSwipeRelease = { onSwipeRelease().also { isSwipeReleased = it } },
         onSwipeToConfirm = {
+            isLoading = true
+            isSwipeReleased = false
             scope.launch {
-                isLoading = true
                 delay(300.milliseconds)
                 onEvent(SendEvent.SwipeToPay)
             }
@@ -323,6 +328,7 @@ internal fun SendConfirmContent(
     onClickTag: (String) -> Unit = {},
     onDismissRetainedSendWarning: () -> Unit = {},
     onSwipeToConfirm: () -> Unit = {},
+    onSwipeRelease: () -> Boolean = { true },
     onBiometricsSuccess: () -> Unit = {},
     onBiometricsFailure: () -> Unit = {},
 ) {
@@ -380,6 +386,7 @@ internal fun SendConfirmContent(
                     onClickAddTag = { if (!isLocked) onClickAddTag() },
                     onClickTag = { if (!isLocked) onClickTag(it) },
                     onSwipeToConfirm = onSwipeToConfirm,
+                    onSwipeRelease = onSwipeRelease,
                 )
             } else {
                 SyncNodeView(
@@ -438,6 +445,7 @@ private fun ContentRunning(
     onClickAddTag: () -> Unit = {},
     onClickTag: (String) -> Unit = {},
     onSwipeToConfirm: () -> Unit = {},
+    onSwipeRelease: () -> Boolean = { true },
 ) {
     var showDetails by rememberSaveable(initialShowDetails) { mutableStateOf(initialShowDetails) }
     val swipeProgress = remember { mutableFloatStateOf(0f) }
@@ -605,6 +613,7 @@ private fun ContentRunning(
             confirmed = !isPreparing && isLoading,
             progress = swipeProgress,
             onConfirm = onSwipeToConfirm,
+            onRelease = onSwipeRelease,
             modifier = if (isPreparing) {
                 Modifier.semantics { disabled() }.testTag("PaymentRequestPreparing")
             } else {
@@ -614,11 +623,6 @@ private fun ContentRunning(
         VerticalSpacer(16.dp)
     }
 }
-
-private fun SendUiState.canSwipeToPay() = isAmountInputValid &&
-    !isFundingSourceLoading &&
-    isHardwareReviewReady &&
-    !(payMethod == SendMethod.ONCHAIN && onchainFeeUi.isLoading)
 
 @Composable
 private fun LnurlCommentSection(
