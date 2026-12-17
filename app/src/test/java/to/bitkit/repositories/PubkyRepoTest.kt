@@ -2020,11 +2020,17 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a Ring adoption stopped after another identity took over leaves that identity alone`() = test {
         val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        var session: String? = null
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
+            session = "adopted_session"
+            Unit
+        }
         val loading = CompletableDeferred<Unit>()
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
-            // Another identity operation replaced the source while the adoption loaded the profile unlocked.
-            adoptedSource = "to.bitkit.other:replacement"
+            // While the adoption loads the profile unlocked, the app is wiped and another identity saves its session.
+            sut.wipeLocalState()
+            session = "replacement_session"
             loading.complete(Unit)
             awaitCancellation()
         }
@@ -2033,16 +2039,15 @@ class PubkyRepoTest : BaseUnitTest() {
 
         adoption.cancelAndJoin()
 
-        assertEquals("to.bitkit.other:replacement", adoptedSource)
+        assertEquals("replacement_session", session)
         verifyBlocking(pubkyService, never()) { signOut() }
-        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        verifyBlocking(keychain, times(1)) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
     @Test
     fun `signing out a Ring identity leaves no Ring source behind`() = test {
-        stubAdoptedRingSource()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        stubAdoptedRingSource()
 
         assertTrue(sut.signOut().isSuccess)
 

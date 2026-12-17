@@ -593,6 +593,8 @@ class PubkyRepo @Inject constructor(
         adoptionMutex.withLock {
             var started = false
             var completed = false
+            // The stored identity's revision as this adoption left it: one that moved since is another identity's.
+            var adoptedRevision = -1L
             try {
                 runSuspendCatching {
                     val publicKey = initializeMutex.withLock {
@@ -605,12 +607,13 @@ class PubkyRepo @Inject constructor(
                         }
                         started = true
                         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, reference)
-                        storedIdentityRevision.incrementAndGet()
+                        adoptedRevision = storedIdentityRevision.incrementAndGet()
                         signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
 
                         val prefixedPublicKey = rawPublicKey.ensurePubkyPrefix()
                         clearProfileIfIdentityChanged(prefixedPublicKey)
                         startSignIn(prefixedPublicKey)
+                        adoptedRevision = storedIdentityRevision.get()
                         notifyBackupStateChanged()
                         Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
                         prefixedPublicKey
@@ -635,26 +638,20 @@ class PubkyRepo @Inject constructor(
                         hasProfile
                     }
                 }.onFailure {
-                    if (started && !completed) abandonAdoption(pubky, reference)
+                    if (started && !completed) abandonAdoption(adoptedRevision)
                 }
             } catch (error: CancellationException) {
-                if (started && !completed) abandonAdoption(pubky, reference)
+                if (started && !completed) abandonAdoption(adoptedRevision)
                 throw error
             }
         }
     }
 
-    private suspend fun abandonAdoption(pubky: String, reference: String) = withContext(NonCancellable + ioDispatcher) {
+    private suspend fun abandonAdoption(adoptedRevision: Long) = withContext(NonCancellable + ioDispatcher) {
         initializeMutex.withLock {
             // Nothing was signed in before the adoption, so what it left is its own and goes. It lets go of the lock
             // while it loads the profile, so another identity may have taken over meanwhile: that one stays.
-            val source = runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
-                .onFailure { Logger.warn("Failed to read the adopted ring source", it, context = TAG) }
-                .getOrNull()
-            val shown = _publicKey.value
-            if (source != reference || shown != null && !PubkyPublicKeyFormat.matches(shown, pubky)) {
-                return@withLock
-            }
+            if (storedIdentityRevision.get() != adoptedRevision) return@withLock
             if (hasSavedSession()) {
                 discardAbandonedSession()
             } else {
@@ -1989,10 +1986,12 @@ class PubkyRepo @Inject constructor(
 
     private suspend fun clearLocalState() = withContext(ioDispatcher) {
         stopPaykitWallet()
-        runCatching { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }
-        runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
         // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
-        runCatching { keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+        val keys = listOf(Keychain.Key.PAYKIT_SESSION, Keychain.Key.PUBKY_SECRET_KEY, Keychain.Key.SHARED_PUBKY_SOURCE)
+        keys.forEach { key ->
+            runSuspendCatching { keychain.delete(key.name) }
+                .onFailure { Logger.warn("Failed to delete '${key.name}'", it, context = TAG) }
+        }
         runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
             .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
         notifyBackupStateChanged()
