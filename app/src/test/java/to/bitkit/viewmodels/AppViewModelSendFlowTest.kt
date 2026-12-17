@@ -25574,6 +25574,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first savings sync reselects coins while the send is still opening over another sheet`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.PaymentRequests)
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+            ),
+        )
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        assertNull(sut.currentSheet.value)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
+        assertEquals(syncedUtxos, sut.sendUiState.value.selectedUtxos)
+    }
+
+    @Test
     fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
         for (replacesSheet in listOf(true, false)) {
             val withdraw = LnurlWithdrawData(

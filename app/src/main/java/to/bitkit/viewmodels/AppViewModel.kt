@@ -9338,7 +9338,7 @@ class AppViewModel @Inject constructor(
      * and a fee above the one swiped is reviewed again.
      */
     private fun refreshSendAfterSavingsSync() {
-        if (_currentSheet.value !is Sheet.Send || swipedSendSession == sendSession) return
+        if (!isSendSheetShownOrPending() || swipedSendSession == sendSession) return
         refreshOnchainSendIfNeeded {
             // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
             if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
@@ -9970,6 +9970,9 @@ class AppViewModel @Inject constructor(
 
     private fun isPubkyAuthSheetShownOrPending() = _currentSheet.value is Sheet.PubkyAuth ||
         (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.PubkyAuth)
+
+    private fun isSendSheetShownOrPending() = _currentSheet.value is Sheet.Send ||
+        (sheetTransitionJob?.isActive == true && transitionSheet is Sheet.Send)
 
     private fun replacesSubscriptionReview(sheet: Sheet): Boolean {
         if (sheet !is Sheet.Send || !_sendUiState.value.isInitialSubscriptionPayment) return false
