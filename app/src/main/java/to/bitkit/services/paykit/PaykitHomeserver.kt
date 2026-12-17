@@ -67,10 +67,6 @@ class PaykitHomeserver(
             else -> HomeserverException.Timeout()
         }
 
-        /** A delete the homeserver answered 404: the file is already gone, which is what the delete asked for. */
-        fun isMissingFile(error: Throwable): Boolean =
-            error is PubkyException.WriteFailed && "responded with an error: 404 " in error.reason
-
         private fun PubkyException.InvalidInput.isOverReadLimit() = " exceeds " in reason && reason.endsWith(" bytes")
 
         private fun publicKey(identity: ByteArray): String =
@@ -95,9 +91,7 @@ class PaykitHomeserver(
 
     override suspend fun delete(identity: ByteArray, path: String) {
         val secret = ownSessionSecret(identity)
-        runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure {
-            if (!isMissingFile(it)) throw writeError(it)
-        }
+        runSuspendCatching { pubkySessionDelete(secret, path) }.onFailure { throw writeError(it) }
     }
 
     private fun ownSessionSecret(identity: ByteArray): String =

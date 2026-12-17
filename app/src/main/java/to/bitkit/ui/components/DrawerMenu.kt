@@ -83,7 +83,7 @@ fun DrawerMenu(
     onOpenWidgetsSheet: () -> Unit = {},
     hasSeenProfileIntro: Boolean = false,
     hasSeenContactsIntro: Boolean = false,
-    areContactsConfirmedEmpty: Boolean = false,
+    hasContacts: Boolean = false,
     isProfileAuthenticated: Boolean = false,
     isPaykitEnabled: Boolean = false,
 ) {
@@ -142,8 +142,7 @@ fun DrawerMenu(
                     !isPaykitEnabled || !PaykitFeatureFlags.arePaymentsAvailable ->
                         rootNavController.navigateIfNotCurrent(Routes.Contacts())
 
-                    // Only once the contacts are known to be none: while they load, the list shows its loading state.
-                    !hasSeenContactsIntro && areContactsConfirmedEmpty ->
+                    !hasSeenContactsIntro && !hasContacts ->
                         rootNavController.navigateIfNotCurrent(Routes.ContactsIntro)
 
                     isProfileAuthenticated -> rootNavController.navigateIfNotCurrent(Routes.Contacts())

@@ -2,10 +2,8 @@ package to.bitkit.ui.screens.contacts
 
 import android.content.Context
 import androidx.lifecycle.SavedStateHandle
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -14,13 +12,10 @@ import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.doSuspendableAnswer
-import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.reset
-import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
-import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyProfile
@@ -73,29 +68,6 @@ class EditContactViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isMissing)
         assertEquals("Alice", sut.uiState.value.name)
-    }
-
-    @Test
-    fun `a relaunch onto the screen loads the contact under the sign-in it restores`() = test {
-        whenever(context.getString(any())).thenReturn("")
-        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
-        whenever(pubkyRepo.contacts).thenReturn(contacts)
-        val initialized = CompletableDeferred<Unit>()
-        whenever(pubkyRepo.awaitInitialization()).doSuspendableAnswer { initialized.await() }
-        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { contacts.value = listOf(createContact()) }
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.success(Unit))
-
-        val sut = createSut(currentSignIn = { signIn.takeIf { initialized.isCompleted } })
-        runCurrent()
-        initialized.complete(Unit)
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isMissing)
-        assertEquals("Alice", sut.uiState.value.name)
-        sut.save()
-        advanceUntilIdle()
-        verify(pubkyRepo).updateContact(eq(signIn), any(), any(), any(), anyOrNull(), any(), any())
     }
 
     @Test
@@ -211,7 +183,7 @@ class EditContactViewModelTest : BaseUnitTest() {
         whenever(context.getString(R.string.contacts__delete_error)).thenReturn("Failed to delete contact")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
         val removal = CompletableDeferred<Result<Unit>>()
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).doSuspendableAnswer { removal.await() }
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).doSuspendableAnswer { removal.await() }
         val sut = createSut()
         advanceUntilIdle()
         val toasts = mutableListOf<Toast>()
@@ -231,55 +203,6 @@ class EditContactViewModelTest : BaseUnitTest() {
         assertEquals(Toast.ToastType.ERROR, toasts.single().type)
         assertEquals("Failed to delete contact", toasts.single().title)
         collectJob.cancel()
-    }
-
-    @Test
-    fun `a second save or delete tapped before the first runs does nothing`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .doSuspendableAnswer { awaitCancellation() }
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).doSuspendableAnswer { awaitCancellation() }
-        val saving = createSut()
-        advanceUntilIdle()
-
-        saving.save()
-        saving.save()
-        saving.deleteContact()
-        runCurrent()
-
-        verify(pubkyRepo, times(1)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
-        verify(pubkyRepo, never()).removeContact(any(), anyOrNull())
-
-        val deleting = createSut()
-        advanceUntilIdle()
-        deleting.deleteContact()
-        deleting.deleteContact()
-        deleting.save()
-        runCurrent()
-
-        verifyBlocking(pubkyRepo, times(1)) { removeContact(TEST_PUBLIC_KEY, this@EditContactViewModelTest.signIn) }
-        verify(pubkyRepo, times(1)).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
-    }
-
-    @Test
-    fun `a retried load cancels the load still under way`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        var cancelled = 0
-        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
-            try {
-                awaitCancellation()
-            } catch (e: CancellationException) {
-                cancelled++
-                throw e
-            }
-        }
-        val sut = createSut()
-        runCurrent()
-
-        sut.retryLoadContact()
-        runCurrent()
-
-        assertEquals(1, cancelled)
     }
 
     @Test
@@ -304,25 +227,6 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a save stopped by a profile deletion while the sign-in lasts frees the form without a toast`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
-        val sut = createSut()
-        advanceUntilIdle()
-        val toasts = mutableListOf<Toast>()
-        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
-
-        sut.save()
-        advanceUntilIdle()
-
-        assertFalse(sut.uiState.value.isSaving)
-        assertTrue(toasts.isEmpty())
-        collectJob.cancel()
-    }
-
-    @Test
     fun `a save of a contact removed meanwhile says so in the user's language`() = test {
         whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
         whenever(context.getString(R.string.contacts__not_saved)).thenReturn("Not saved")
@@ -342,76 +246,10 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact load the sign-in changed under shows nothing of it`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        var current: PubkySignIn? = signIn
-        whenever(pubkyRepo.resolvePendingContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            current = PubkySignIn(publicKey = "pubkyother", generation = 1)
-        }
-
-        val sut = createSut(currentSignIn = { current })
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isMissing)
-        assertEquals("", sut.uiState.value.name)
-    }
-
-    @Test
-    fun `a contact still listed while signed out, as in a sign-out's teardown, never shows`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-
-        val sut = createSut(currentSignIn = { null })
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isMissing)
-        assertEquals("", sut.uiState.value.name)
-    }
-
-    @Test
-    fun `a contact of a sign-in made after the load never shows`() = test {
-        val contacts = MutableStateFlow(listOf(createContact()))
-        whenever(pubkyRepo.contacts).thenReturn(contacts)
-        var current: PubkySignIn? = signIn
-        whenever(pubkyRepo.resolvePendingContactProfile(TEST_PUBLIC_KEY)).doSuspendableAnswer {
-            current = PubkySignIn(publicKey = "pubkyother", generation = 1)
-        }
-        val sut = createSut(currentSignIn = { current })
-        advanceUntilIdle()
-
-        contacts.value = listOf(createContact().copy(name = "Other Alice"))
-        advanceUntilIdle()
-
-        assertTrue(sut.uiState.value.isMissing)
-        assertEquals("", sut.uiState.value.name)
-    }
-
-    @Test
-    fun `a save and a delete belong to the sign-in the contact loaded under`() = test {
-        whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.success(Unit))
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn)).thenReturn(Result.success(Unit))
-        val editor = createSut()
-        val deleter = createSut()
-        advanceUntilIdle()
-        whenever(pubkyRepo.currentSignIn()).thenReturn(PubkySignIn(publicKey = "pubkyother", generation = 1))
-
-        editor.onNameChange("Bob")
-        editor.save()
-        deleter.deleteContact()
-        advanceUntilIdle()
-
-        verify(pubkyRepo).updateContact(eq(signIn), any(), eq("Bob"), any(), anyOrNull(), any(), any())
-        verifyBlocking(pubkyRepo) { removeContact(TEST_PUBLIC_KEY, this@EditContactViewModelTest.signIn) }
-    }
-
-    @Test
     fun `a deletion a sign-out stops ends quietly and frees the form`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
-        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY, signIn))
-            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
+        whenever(pubkyRepo.removeContact(TEST_PUBLIC_KEY)).thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val sut = createSut()
         advanceUntilIdle()
         val toasts = mutableListOf<Toast>()
@@ -440,11 +278,8 @@ class EditContactViewModelTest : BaseUnitTest() {
         assertEquals("", state.name)
     }
 
-    private fun createSut(
-        publicKey: String = TEST_PUBLIC_KEY,
-        currentSignIn: () -> PubkySignIn? = { signIn },
-    ): EditContactViewModel {
-        whenever(pubkyRepo.currentSignIn()).thenAnswer { currentSignIn() }
+    private fun createSut(publicKey: String = TEST_PUBLIC_KEY): EditContactViewModel {
+        whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
         return EditContactViewModel(
             context = context,

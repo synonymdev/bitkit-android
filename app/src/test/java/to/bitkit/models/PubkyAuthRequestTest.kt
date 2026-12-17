@@ -1,5 +1,6 @@
 package to.bitkit.models
 
+import kotlinx.serialization.json.Json
 import to.bitkit.models.PubkyAuthClaim.Item
 import java.net.URLEncoder
 import kotlin.test.Test
@@ -17,12 +18,25 @@ class PubkyAuthRequestTest {
     }
 
     @Test
+    fun `optional USDT omission preserves delegated Paykit authority`() {
+        val claim = requireNotNull(PubkyAuthClaim.fromWireValue("paykit-access-v1.usdt-address-v1"))
+        val payload = PubkyAuthClaimCodec.encode(claim, "{}".encodeToByteArray(), 3uL, ByteArray(32) { 11 })
+        val actual = Json.parseToJsonElement(payload.decodeToString())
+        val expected = Json.parseToJsonElement(
+            """{"paykit_access":{"key_generation":3,"secret":"CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"}}"""
+        )
+        assertEquals(expected, actual)
+        assertTrue(claim.sharesUsdt)
+        assertFalse(claim.sharesBitcoin)
+    }
+
+    @Test
     fun `parse preserves each companion selection and received item order`() {
         val expected = mapOf(
             "watch-only-account-v1" to listOf(Item.WATCH_ONLY_ACCOUNT_V1),
-            "usdt-address-v1" to listOf(Item.USDT_ADDRESS_V1),
-            "watch-only-account-v1.usdt-address-v1" to listOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.USDT_ADDRESS_V1),
-            "usdt-address-v1.watch-only-account-v1" to listOf(Item.USDT_ADDRESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+            "paykit-access-v1" to listOf(Item.PAYKIT_ACCESS_V1),
+            "paykit-access-v1.watch-only-account-v1" to listOf(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+            "watch-only-account-v1.paykit-access-v1" to listOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.PAYKIT_ACCESS_V1),
         )
         for ((wireValue, items) in expected) {
             val claim = requireNotNull(
@@ -33,19 +47,19 @@ class PubkyAuthRequestTest {
             )
             assertEquals(items, claim.items)
             assertEquals(wireValue, claim.wireValue)
-            assertEquals(Item.USDT_ADDRESS_V1 in items, claim.sharesUsdt)
+            assertEquals(Item.PAYKIT_ACCESS_V1 in items, claim.includesPaykitAccess)
             assertEquals(Item.WATCH_ONLY_ACCOUNT_V1 in items, claim.includesWatchOnlyAccount)
         }
     }
 
     @Test
     fun `constructor copies items in canonical order and rejects empty or duplicate selections`() {
-        val items = arrayOf(Item.USDT_ADDRESS_V1, Item.WATCH_ONLY_ACCOUNT_V1)
+        val items = arrayOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.PAYKIT_ACCESS_V1)
         val claim = PubkyAuthClaim(*items)
-        items[0] = Item.WATCH_ONLY_ACCOUNT_V1
+        items[0] = Item.PAYKIT_ACCESS_V1
 
-        assertEquals(listOf(Item.WATCH_ONLY_ACCOUNT_V1, Item.USDT_ADDRESS_V1), claim.items)
-        assertEquals("watch-only-account-v1.usdt-address-v1", claim.wireValue)
+        assertEquals(listOf(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1), claim.items)
+        assertEquals("paykit-access-v1.watch-only-account-v1", claim.wireValue)
         assertFailsWith<IllegalArgumentException> { PubkyAuthClaim() }
         for (item in Item.entries) {
             assertFailsWith<IllegalArgumentException> { PubkyAuthClaim(item, item) }
@@ -53,10 +67,8 @@ class PubkyAuthRequestTest {
     }
 
     @Test
-    fun `parse rejects empty duplicate unknown and removed identifiers`() {
+    fun `parse rejects empty duplicate unknown and combined identifiers`() {
         val invalid = listOf(
-            "paykit-access-v1", "paykit-access-v1.watch-only-account-v1", "watch-only-account-v1.paykit-access-v1",
-            "paykit-access-v1.usdt-address-v1", "usdt-address-v1.watch-only-account-v1.paykit-access-v1",
             "", ".", ".paykit-access-v1", "paykit-access-v1.",
             "paykit-access-v1..watch-only-account-v1",
             "paykit-access-v1.paykit-access-v1", "watch-only-account-v1.watch-only-account-v1",
@@ -688,10 +700,10 @@ class PubkyAuthRequestTest {
     }
 
     private fun companionSelections() = listOf(
+        PubkyAuthClaim(Item.PAYKIT_ACCESS_V1),
         PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1),
-        PubkyAuthClaim(Item.USDT_ADDRESS_V1),
-        PubkyAuthClaim(Item.WATCH_ONLY_ACCOUNT_V1, Item.USDT_ADDRESS_V1),
-        requireNotNull(PubkyAuthClaim.fromWireValue("usdt-address-v1.watch-only-account-v1")),
+        PubkyAuthClaim(Item.PAYKIT_ACCESS_V1, Item.WATCH_ONLY_ACCOUNT_V1),
+        requireNotNull(PubkyAuthClaim.fromWireValue("watch-only-account-v1.paykit-access-v1")),
     )
 
     private fun authUrl(capabilities: String, vararg claimValues: String): String {

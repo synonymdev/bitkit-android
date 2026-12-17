@@ -115,6 +115,8 @@ import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
 import to.bitkit.ui.screens.profile.EditProfileViewModel
+import to.bitkit.ui.screens.profile.PayContactsScreen
+import to.bitkit.ui.screens.profile.PayContactsViewModel
 import to.bitkit.ui.screens.profile.ProfileIntroScreen
 import to.bitkit.ui.screens.profile.ProfileScreen
 import to.bitkit.ui.screens.profile.ProfileViewModel
@@ -557,8 +559,7 @@ fun ContentView(
         val isProfileAuthenticated by settingsViewModel.isPubkyAuthenticated.collectAsStateWithLifecycle()
         val isPaykitEnabled by settingsViewModel.isPaykitEnabled.collectAsStateWithLifecycle()
         val hasSeenContactsIntro by settingsViewModel.hasSeenContactsIntro.collectAsStateWithLifecycle()
-        val arePubkyContactsConfirmedEmpty by settingsViewModel.arePubkyContactsConfirmedEmpty
-            .collectAsStateWithLifecycle()
+        val hasPubkyContacts by settingsViewModel.hasPubkyContacts.collectAsStateWithLifecycle()
         val showWidgets by settingsViewModel.showWidgets.collectAsStateWithLifecycle()
         val currentSheet by appViewModel.currentSheet.collectAsStateWithLifecycle()
         val lifecycleState by lifecycle.currentStateFlow.collectAsState()
@@ -865,7 +866,7 @@ fun ContentView(
                 hasSeenShopIntro = hasSeenShopIntro,
                 hasSeenProfileIntro = hasSeenProfileIntro,
                 hasSeenContactsIntro = hasSeenContactsIntro,
-                areContactsConfirmedEmpty = arePubkyContactsConfirmedEmpty,
+                hasContacts = hasPubkyContacts,
                 isProfileAuthenticated = isProfileAuthenticated,
                 profileIdentityExists = settingsViewModel.pubkyIdentityExists,
                 isPaykitEnabled = isPaykitEnabled,
@@ -1524,7 +1525,6 @@ private fun NavGraphBuilder.contacts(
                         navController.navigateTo(Routes.AddContact(PubkyContactLink.publicKeyOrInput(scannedData)))
                     }
                 },
-                onOpenImport = { navController.navigateTo(Routes.ContactImportOverview) },
                 openAddContactSheet = route.showAddContactSheet,
             )
         }
@@ -1614,7 +1614,7 @@ private fun NavGraphBuilder.contacts(
                 onBackClick = { navController.popBackStack() },
                 onNavigateToSelect = { navController.navigateTo(Routes.ContactImportSelect) },
                 onImportComplete = {
-                    navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
                 },
             )
         }
@@ -1626,8 +1626,20 @@ private fun NavGraphBuilder.contacts(
                 viewModel = viewModel,
                 onBackClick = { navController.popBackStack() },
                 onImportComplete = {
+                    navController.navigateTo(Routes.PayContacts) { popUpTo(Routes.Home) }
+                },
+            )
+        }
+    }
+    deepLinkableComposable<Routes.PayContacts> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            val viewModel: PayContactsViewModel = hiltViewModel()
+            PayContactsScreen(
+                viewModel = viewModel,
+                onContinue = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
+                onBackClick = { navController.popBackStack() },
             )
         }
     }
@@ -1674,9 +1686,6 @@ private fun NavGraphBuilder.profile(
             PubkyChoiceScreen(
                 viewModel = viewModel,
                 onNavigateToCreateProfile = { navController.navigateTo(Routes.CreateProfile) },
-                onNavigateToContactImportOverview = {
-                    navController.navigateTo(Routes.ContactImportOverview) { popUpTo(Routes.Home) }
-                },
                 onNavigateToProfile = {
                     navController.navigateTo(Routes.Profile) { popUpTo(Routes.Home) }
                 },
@@ -2630,6 +2639,9 @@ sealed interface Routes {
 
     @Serializable
     data object EditProfile : Routes.DeepLinkable
+
+    @Serializable
+    data object PayContacts : Routes.DeepLinkable
 
     @Serializable
     data class AddContact(val publicKey: String) : Routes.DeepLinkable
