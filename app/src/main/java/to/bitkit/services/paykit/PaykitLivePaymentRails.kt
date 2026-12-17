@@ -245,7 +245,8 @@ class PaykitLivePaymentRails @Inject constructor(
         onTxid: suspend (String) -> Unit,
     ): String {
         if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
-        // Saved before it goes out, so a restart during the send still finds it.
+        // Saved right before the wallet is asked to send: its record is the marker that the send was dispatched, so
+        // only an attempt without one surely never went out.
         spending.beginSavingsSend(attemptId, address, sats)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
@@ -287,32 +288,13 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            // A restart during the send leaves no candidate: the wallet's own record of the same send has it.
+            // A restart during the send leaves no candidate: the wallet's own record of the same send has it. A send
+            // with neither stays pending: its record was saved right before it went to the wallet, so it may have
+            // gone out, and only a missing record proves it never did.
             val candidate = send.candidateTxid ?: savingsCandidate(send, current)
-            if (candidate == null && isSavingsSend(send, current)) return@status PaykitRailOnchainStatus.Pending
-            val payments = lightningRepo.get().listPaymentsOrNull()
-            // The wallet holds one send at a time, so a later send or a restart can take this one's record. Only the
-            // wallet's own transactions can then show it went out; none proves it never did, so it stays pending.
-            val sent = candidate ?: walletSendOf(send, payments) ?: return@status PaykitRailOnchainStatus.Pending
-            savingsStatus(sent, current, payments)
+                ?: return@status PaykitRailOnchainStatus.Pending
+            savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
-
-    private suspend fun walletSendOf(send: PaykitRailOnchainSend, payments: List<PaymentDetails>?): String? {
-        val service = lightningService.get()
-        return payments.orEmpty()
-            .filter { it.direction == PaymentDirection.OUTBOUND }
-            .filter { it.latestUpdateTimestamp.toLong() >= send.startedAtMs / MS_PER_SECOND }
-            .mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid }
-            .filterNot { spending.isSent(it) }
-            .firstOrNull { txid ->
-                val details = runSuspendCatching { service.getTransactionDetails(txid, service.currentWalletIndex) }
-                    .getOrNull() ?: return@firstOrNull false
-                details.outputs.any {
-                    it.scriptpubkeyAddress.equals(send.address, ignoreCase = true) &&
-                        it.value.coerceAtLeast(0L).toULong() == send.sats
-                }
-            }
-    }
 
     override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
         val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {
