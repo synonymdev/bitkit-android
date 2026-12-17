@@ -89,6 +89,8 @@ fun SwipeToConfirm(
     val maxPanX = (swiperWidth - with(LocalDensity.current) { CircleSize.toPx() }).coerceAtLeast(1f)
 
     val panX = remember { Animatable(0f) }
+    // While a released swipe is animated to its end, touching the circle again does not cancel it
+    var isConfirming by remember { mutableStateOf(false) }
     val startedConfirmed = remember { confirmed }
     val loadingOpacity = remember { Animatable(0f) }
     val contentAlpha = if (enabled || loading || confirmed) 1f else 0.5f
@@ -100,7 +102,9 @@ fun SwipeToConfirm(
         )
     }
 
-    LaunchedEffect(confirmed, maxPanX) {
+    // Keyed by enabled so a drag it interrupts goes back, rather than leaving the circle near the end
+    LaunchedEffect(confirmed, maxPanX, enabled) {
+        if (isConfirming) return@LaunchedEffect
         val target = if (confirmed) maxPanX else 0f
         if (startedConfirmed && confirmed) {
             panX.snapTo(target)
@@ -164,16 +168,20 @@ fun SwipeToConfirm(
                                 onDragStart = { },
                                 onHorizontalDrag = { _, dragAmount ->
                                     scope.launch {
+                                        if (isConfirming) return@launch
                                         val newValue = (panX.value + dragAmount).coerceIn(0f, maxPanX)
                                         panX.snapTo(newValue)
                                     }
                                 },
                                 onDragEnd = {
                                     scope.launch {
+                                        if (isConfirming) return@launch
                                         val swiped = panX.value > maxPanX * 0.8f && currentOnRelease()
                                         if (swiped) {
+                                            isConfirming = true
                                             panX.animateTo(maxPanX, spring())
                                             onConfirm()
+                                            isConfirming = false
                                         } else {
                                             panX.animateTo(0f, spring())
                                         }

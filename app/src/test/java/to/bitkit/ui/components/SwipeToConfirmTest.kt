@@ -1,6 +1,8 @@
 package to.bitkit.ui.components
 
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.State
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -47,6 +49,49 @@ class SwipeToConfirmTest {
         assertEquals(listOf("release"), calls)
     }
 
+    @Test
+    fun `touching the circle again after a release still confirms once`() {
+        render(isAccepted = true)
+        composeRule.mainClock.autoAdvance = false
+
+        swipe()
+        composeRule.mainClock.advanceTimeByFrame()
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(5) { moveBy(Offset(x = -20.dp.toPx(), y = 0f)) }
+            up()
+        }
+        composeRule.mainClock.autoAdvance = true
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("release", "confirm"), calls)
+    }
+
+    @Test
+    fun `a drag interrupted by a refresh starts over`() {
+        val isEnabled = mutableStateOf(true)
+        render(isAccepted = true, isEnabled = isEnabled)
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(10) { moveBy(Offset(x = 21.dp.toPx(), y = 0f)) }
+        }
+        composeRule.waitForIdle()
+        isEnabled.value = false
+        composeRule.waitForIdle()
+        isEnabled.value = true
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("GRAB").performTouchInput { up() }
+
+        composeRule.onNodeWithTag("GRAB").performTouchInput {
+            down(center)
+            repeat(3) { moveBy(Offset(x = 10.dp.toPx(), y = 0f)) }
+            up()
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(emptyList(), calls)
+    }
+
     private fun swipe() {
         composeRule.onNodeWithTag("GRAB").performTouchInput {
             down(center)
@@ -56,7 +101,7 @@ class SwipeToConfirmTest {
         }
     }
 
-    private fun render(isAccepted: Boolean) {
+    private fun render(isAccepted: Boolean, isEnabled: State<Boolean> = mutableStateOf(true)) {
         composeRule.setContent {
             AppThemeSurface {
                 SwipeToConfirm(
@@ -66,6 +111,7 @@ class SwipeToConfirmTest {
                         calls += "release"
                         isAccepted
                     },
+                    enabled = isEnabled.value,
                 )
             }
         }
