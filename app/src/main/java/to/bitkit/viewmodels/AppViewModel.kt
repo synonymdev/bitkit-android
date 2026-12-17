@@ -2370,8 +2370,10 @@ class AppViewModel @Inject constructor(
     val payableRequestCount = paymentRequestPresenter.payableCount
 
     private fun observePaymentRequests() {
-        // Each check runs to its end before the next change is read, so changes during it fold into one more check.
-        viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
+        // A change while the app is in use only updates the bell badge: presenting then could open over a sheet still
+        // closing after a pay or decline. Each count runs to its end before the next change is read.
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { refreshPayableRequestCount() } }
+        // Unlocking presents, like coming to the foreground.
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
         viewModelScope.launch {
             var isFirst = true
@@ -2386,7 +2388,10 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    /** Opens the next payable request not shown before, with the wallet open and nothing else on screen. */
+    /**
+     * Opens the next payable request not shown before, with the wallet open and nothing else on screen. Called as the
+     * app comes to the foreground.
+     */
     fun presentIncomingPaymentRequest() {
         viewModelScope.launch { presentNextPaymentRequest() }
     }
@@ -2397,6 +2402,12 @@ class AppViewModel @Inject constructor(
         paymentRequestPresenter.presentNext(canPresent = { canShowTimedSheet() }) {
             showSheet(Sheet.PaymentRequest(it))
         }
+    }
+
+    private suspend fun refreshPayableRequestCount() {
+        if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
+        if (!walletRepo.walletExists()) return
+        paymentRequestPresenter.refreshCount()
     }
 
     // endregion
