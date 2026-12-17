@@ -10,9 +10,9 @@ on:
         type: boolean
         default: false
       e2e_branch:
-        description: "Ref in synonymdev/bitkit-e2e-tests"
+        description: "E2E branch override (default matches the app branch, then main)"
         type: string
-        default: main
+        default: default-feature-branch
       post_to_slack:
         description: "Post Local E2E Nightly summary to Slack (#bitkit-staging-nightly)"
         type: boolean
@@ -31,15 +31,52 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  e2e-spark:
+  e2e-branch:
+    uses: synonymdev/bitkit-e2e-tests/.github/workflows/determine-e2e-branch.yml@main
+    with:
+      app_branch: ${{ github.ref_name }}
+      e2e_branch_input: ${{ inputs.e2e_branch || 'default-feature-branch' }}
+
+  e2e-source:
+    needs: e2e-branch
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.checkout.outputs.commit }}
+      save-cache: ${{ steps.resolve.outputs.ref == 'main' }}
+    steps:
+      - uses: synonymdev/bitkit-e2e-tests/.github/actions/resolve-e2e-ref@main
+        id: resolve
+        with:
+          selected: ${{ needs.e2e-branch.outputs.branch }}
+          e2e_branch_input: ${{ inputs.e2e_branch || 'default-feature-branch' }}
+
+      - uses: actions/checkout@v7
+        id: checkout
+        with:
+          repository: synonymdev/bitkit-e2e-tests
+          ref: ${{ steps.resolve.outputs.ref }}
+          persist-credentials: false
+
+  e2e:
+    name: E2E (${{ matrix.suite }})
+    needs: e2e-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: spark
+            backend: local
+          - suite: usdt
+            backend: regtest
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    outputs:
-      e2e-sha: ${{ steps.e2e-source.outputs.commit }}
     env:
       COMPOSE_PROJECT_NAME: bitkit-spark-e2e
+      USDT_PROJECT: bitkit-usdt-e2e
+      BACKEND: ${{ matrix.backend }}
     steps:
       - name: Reserve regtest host ports
+        if: matrix.suite == 'spark'
         run: sudo sysctl -w net.ipv4.ip_local_reserved_ports=39388,43782,60001
 
       - uses: actions/checkout@v7
@@ -48,20 +85,11 @@ jobs:
           persist-credentials: false
 
       - uses: actions/checkout@v7
-        id: e2e-source
         with:
           repository: synonymdev/bitkit-e2e-tests
-          ref: ${{ inputs.e2e_branch || 'main' }}
+          ref: ${{ needs.e2e-source.outputs.sha }}
           path: bitkit-e2e-tests
           persist-credentials: false
-
-      - name: Check shared E2E branch for cache writes
-        id: cache-source
-        working-directory: bitkit-e2e-tests
-        run: |
-          if [[ "$(git symbolic-ref --quiet HEAD)" == refs/heads/main ]]; then
-            echo 'save-cache=true' >> "$GITHUB_OUTPUT"
-          fi
 
       - uses: actions/setup-java@v6
         with:
@@ -81,6 +109,7 @@ jobs:
         run: npm ci
 
       - name: Restore pinned Spark images
+        if: matrix.suite == 'spark'
         id: spark-cache
         uses: actions/cache/restore@v6
         continue-on-error: true
@@ -89,6 +118,7 @@ jobs:
           key: spark-images-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bitkit-e2e-tests/BITKIT_DOCKER_REVISION') }}
 
       - name: Start pinned Spark fixture
+        if: matrix.suite == 'spark'
         id: fixture
         working-directory: bitkit-e2e-tests
         env:
@@ -102,7 +132,8 @@ jobs:
 
       - name: Save pinned Spark images
         if: >-
-          steps.cache-source.outputs.save-cache == 'true' && steps.fixture.outputs.cache-ready == 'true' &&
+          matrix.suite == 'spark' && needs.e2e-source.outputs.save-cache == 'true' &&
+          steps.fixture.outputs.cache-ready == 'true' &&
           steps.spark-cache.outputs.cache-hit != 'true' && steps.spark-cache.outputs.cache-primary-key != ''
         uses: actions/cache/save@v6
         continue-on-error: true
@@ -110,7 +141,29 @@ jobs:
           path: ${{ runner.temp }}/bitkit-spark-images.tar
           key: ${{ steps.spark-cache.outputs.cache-primary-key }}
 
-      - name: Build Android Spark app
+      - name: Build pinned USDT fixture
+        if: matrix.suite == 'usdt'
+        uses: ./bitkit-e2e-tests/.github/actions/build-usdt-fixture
+        with:
+          e2e-directory: bitkit-e2e-tests
+          service-token: ${{ secrets.USDT_SERVICE_READ_TOKEN }}
+
+      - name: Export pinned USDT fixture endpoints
+        if: matrix.suite == 'usdt'
+        working-directory: bitkit-e2e-tests
+        run: |
+          settings="$(./scripts/usdt-fixture env)"
+          printf '%s\n' "$settings" | sed 's/^export //' >> "$GITHUB_ENV"
+
+      - name: Start pinned USDT fixture
+        if: matrix.suite == 'usdt'
+        id: usdt
+        working-directory: bitkit-e2e-tests
+        env:
+          ARBITRUM_RPC_URL: ${{ secrets.ARBITRUM_RPC_URL }}
+        run: ./scripts/usdt-fixture ci-up
+
+      - name: Build Android app
         working-directory: bitkit-e2e-tests
         env:
           GITHUB_ACTOR: ${{ github.actor }}
@@ -122,7 +175,7 @@ jobs:
         if: ${{ !inputs.debug_apk }}
         uses: actions/upload-artifact@v7
         with:
-          name: e2e-mapping-${{ github.run_id }}-${{ github.run_attempt }}
+          name: e2e-mapping-${{ matrix.suite }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: bitkit-android/app/build/outputs/mapping/devDebug/mapping.txt
           if-no-files-found: error
 
@@ -143,7 +196,7 @@ jobs:
           avd-name: Pixel_6
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
-          script: cd bitkit-e2e-tests && ./scripts/run-spark-e2e.sh android
+          script: cd bitkit-e2e-tests && ./scripts/run-${{ matrix.suite }}-e2e.sh android
         env:
           RECORD_VIDEO: true
           ATTEMPT: 1
@@ -160,7 +213,7 @@ jobs:
           avd-name: Pixel_6
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
-          script: cd bitkit-e2e-tests && ./scripts/run-spark-e2e.sh android
+          script: cd bitkit-e2e-tests && ./scripts/run-${{ matrix.suite }}-e2e.sh android
         env:
           RECORD_VIDEO: true
           ATTEMPT: 2
@@ -176,23 +229,35 @@ jobs:
           avd-name: Pixel_6
           force-avd-creation: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-front none
-          script: cd bitkit-e2e-tests && ./scripts/run-spark-e2e.sh android
+          script: cd bitkit-e2e-tests && ./scripts/run-${{ matrix.suite }}-e2e.sh android
         env:
           RECORD_VIDEO: true
           ATTEMPT: 3
 
       - name: Collect Spark logs
-        if: failure() || steps.test1.outcome == 'failure' || steps.test2.outcome == 'failure'
+        if: matrix.suite == 'spark' && (failure() || steps.test1.outcome == 'failure' || steps.test2.outcome == 'failure')
         working-directory: bitkit-e2e-tests
         run: |
           mkdir -p artifacts
           ./scripts/local-backend spark-logs --timestamps > artifacts/spark-docker.log 2>&1 || true
 
+      - name: Collect USDT fixture logs
+        if: matrix.suite == 'usdt' && (failure() || steps.test1.outcome == 'failure' || steps.test2.outcome == 'failure')
+        working-directory: bitkit-e2e-tests
+        run: |
+          mkdir -p artifacts
+          ./scripts/usdt-fixture ci-logs > artifacts/usdt-docker.log 2>&1 || true
+
+      - name: Stop USDT fixture
+        if: always() && matrix.suite == 'usdt' && steps.usdt.outcome != 'skipped'
+        working-directory: bitkit-e2e-tests
+        run: ./scripts/usdt-fixture down
+
       # Preserve logs and recordings from failed attempts even when a retry passes.
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: spark-android-${{ github.run_number }}
+          name: ${{ matrix.suite }}-android-${{ github.run_number }}
           path: bitkit-e2e-tests/artifacts/
           retention-days: 7
 
@@ -201,7 +266,7 @@ jobs:
       always() &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.post_to_slack == true))
-    needs: e2e-spark
+    needs: [e2e-source, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -219,8 +284,9 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL_STAGING }}
           PLATFORM: android
-          LOCAL_NIGHTLY_RESULT: ${{ needs.e2e-spark.result }}
-          E2E_TESTS_REF: ${{ needs.e2e-spark.outputs.e2e-sha || inputs.e2e_branch || 'main' }}
-          E2E_TESTS_RESULT: ${{ needs.e2e-spark.result }}
+          LOCAL_NIGHTLY_RESULT: ${{ needs.e2e.result }}
+          E2E_TESTS_REF: ${{ needs.e2e-source.outputs.sha || 'unknown' }}
+          E2E_TESTS_JOB: e2e-spark-and-usdt
+          E2E_TESTS_RESULT: ${{ needs.e2e.result }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
