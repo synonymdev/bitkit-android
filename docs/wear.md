@@ -22,8 +22,14 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   everyone until #2152 is resolved. `Env.IS_MAINNET_ENABLED` is the switch, set from the `WEAR_MAINNET` environment
   variable or Gradle property (off unless `true`): while it is off, `WatchSparkService.sparkNetwork` offers no network
   on mainnet, so the app can neither restore nor connect a wallet there, and the build leaves the Breez API key out
-  of the watch app. With it on, the build puts the key in, and mainnet needs it. Only `release-wear.yml` turns it on,
-  for Play's Wear OS testing track, whose testers know about #2152.
+  of the watch app. With it on, the `mainnet` build puts the key in, and mainnet needs it; `dev`
+  and `tnet` builds ignore the switch. Only `release-wear.yml` turns it on, for Play's Wear OS testing track, whose
+  testers know about #2152.
+- **No leaf optimization on the watch.** The phone stops Spark's automatic leaf swaps during an emergency exit, since a
+  swap takes a leaf out of the exit. The watch cannot see that exit, so it never optimizes on its own
+  (`WatchSparkService.configure`), on any network; the phone optimizes after its own payments and
+  deposits. The watch still sends and receives during an exit (#2412): a payment without exact leaves swaps whole ones
+  first, so a small one can take a large leaf out of the exit, and what the watch receives stays on Spark.
 - **Version.** The watch app shares the phone app's application id, so Play would reject a watch build whose
   version code the phone has used or will use, and takes each version code once. The watch's version code is
   1 000 000 000 plus the phone's code times 100 plus `wearVersionPatch` (phone 201 gives watch 1 000 020 100), and
@@ -52,8 +58,8 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
 - **Build settings.** `gradle/bitkit-env.gradle.kts` holds the BuildConfig fields `:app` and `:wear` share
   (`BREEZ_API_KEY` with its length check, `NETWORK`, `E2E`, `E2E_BACKEND`, `E2E_LOCAL_HOST`,
   `SPARK_LOCAL_CONFIG_B64`, `SPARK_LOCAL_CHAIN_URL`), read from the same sources as the phone build.
-  The watch app's `BREEZ_API_KEY` is empty unless `WEAR_MAINNET` is on: regtest needs no key, so the key stays out
-  of the watch APK except in the mainnet testing build (see Mainnet is off by default).
+  The watch app's `BREEZ_API_KEY` is empty except in a `mainnet` build with `WEAR_MAINNET` on: regtest needs no key,
+  so the key stays out of every other watch APK (see Mainnet is off by default).
 - **Locales.** The watch app ships the phone app's locales (`localeFilters`) and generates its locale config from
   them, with English as the default (`res/resources.properties`).
 - **Play services components.** The Breez SDK's dependencies bring Play services' sign-in and credential
@@ -81,8 +87,8 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   (screen lock state) and `Bip39`, the one interface every BIP39 call goes through. `CoreBip39` backs it with
   bitkit-core, as on the phone.
 - `services`: `WatchSparkService` (connect, disconnect, sync, info, storage wipe, invoices, sends and the payment
-  list, with the phone's SDK settings and the local regtest fixture), `SparkSendKey` (the idempotency keys of
-  sends, a copy of the phone's), `InputDecoder` (bitkit-core's reader of payment inputs), `SelfSendGuard` and
+  list, with the phone's SDK settings but no leaf optimization, and the local regtest fixture),
+  `SparkSendKey` (the idempotency keys of sends, a copy of the phone's), `InputDecoder` (bitkit-core's reader of payment inputs), `SelfSendGuard` and
   `PhoneBackupReader`, the read-only way to the phone's backups on VSS.
 - `repositories`: `WalletRepo` (wallet state and balance, restore, start, lock, background and network handling,
   wipe and its recovery at launch), `PaymentsRepo` (receive, read an input, price, send, recent payments; see

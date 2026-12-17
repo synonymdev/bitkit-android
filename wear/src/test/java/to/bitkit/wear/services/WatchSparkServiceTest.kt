@@ -28,6 +28,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.yield
 import org.junit.Assume.assumeFalse
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -64,7 +65,7 @@ class WatchSparkServiceTest {
     }
 
     @Test
-    fun `config turns off breez data sync, the lightning address server and default parsers on every network`() {
+    fun `config turns off breez data sync, lnurl, default parsers and leaf optimization on every network`() {
         Network.entries.forEach { network ->
             val config = WatchSparkService.configure(defaults(network), apiKey = "key")
 
@@ -72,7 +73,7 @@ class WatchSparkServiceTest {
             assertNull(config.lnurlDomain, "$network")
             assertFalse(config.useDefaultExternalInputParsers, "$network")
             assertNotNull(config.maxDepositClaimFee, "$network")
-            assertTrue(config.leafOptimizationConfig.autoEnabled, "$network")
+            assertFalse(config.leafOptimizationConfig.autoEnabled, "$network")
             assertEquals("key", config.apiKey)
         }
     }
@@ -103,6 +104,13 @@ class WatchSparkServiceTest {
         assertFalse(Env.IS_MAINNET_ENABLED)
         assertEquals("", BuildConfig.BREEZ_API_KEY)
         assertNull(WatchSparkService.sparkNetwork(WalletNetwork.BITCOIN, "key"))
+    }
+
+    @Test
+    fun `only a mainnet build turns mainnet on or carries a breez key`() {
+        assumeTrue(Env.network != WalletNetwork.BITCOIN)
+        assertFalse(BuildConfig.IS_MAINNET_ENABLED)
+        assertEquals("", BuildConfig.BREEZ_API_KEY)
     }
 
     @Test
@@ -538,7 +546,7 @@ class WatchSparkServiceTest {
         useDefaultExternalInputParsers = true,
         realTimeSyncServerUrl = "https://datasync.breez.technology",
         privateEnabledDefault = true,
-        leafOptimizationConfig = LeafOptimizationConfig(autoEnabled = false, multiplicity = 1u),
+        leafOptimizationConfig = LeafOptimizationConfig(autoEnabled = true, multiplicity = 1u),
         tokenOptimizationConfig = TokenOptimizationConfig(
             autoEnabled = true,
             targetOutputCount = 1u,

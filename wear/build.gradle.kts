@@ -48,7 +48,8 @@ val wearVersionCodeOffset = 1_000_000_000
 val wearVersionPatch = 0
 
 // Mainnet on the watch, for the Play testing track (WEAR_MAINNET=true in release-wear.yml). Off unless set, so a
-// local or CI build opens no mainnet wallet; with it on, the watch app carries the Breez API key.
+// local or CI build opens no mainnet wallet; with it on, the mainnet flavor carries the Breez API
+// key and the other flavors stay as they are.
 val isWearMainnetEnabled = providers.environmentVariable("WEAR_MAINNET")
     .orElse(providers.gradleProperty("WEAR_MAINNET"))
     .map {
@@ -237,15 +238,16 @@ androidComponents {
         val buildConfigFields = requireNotNull(variant.buildConfigFields) {
             "buildFeatures.buildConfig must stay enabled for '${variant.name}'."
         }
+        val isMainnetOn = isWearMainnetEnabled && variant.flavorName == "mainnet"
         // The watch runs no on-chain wallet, so it reads no Esplora URL.
         sparkBuildConfig(variant.flavorName).filterKeys { it != "ESPLORA_URL" }.forEach { (name, field) ->
-            // Regtest needs no Breez API key, so the key stays out of the watch app unless mainnet is on.
-            val value = if (name == "BREEZ_API_KEY" && !isWearMainnetEnabled) provider { "\"\"" } else field.second
+            // Regtest needs no Breez API key, so the key stays out of every build but a mainnet one with mainnet on.
+            val value = if (name == "BREEZ_API_KEY" && !isMainnetOn) provider { "\"\"" } else field.second
             buildConfigFields.put(name, value.map { BuildConfigField(type = field.first, value = it, comment = null) })
         }
         buildConfigFields.put(
             "IS_MAINNET_ENABLED",
-            BuildConfigField(type = "boolean", value = isWearMainnetEnabled.toString(), comment = null),
+            BuildConfigField(type = "boolean", value = isMainnetOn.toString(), comment = null),
         )
     }
 }
