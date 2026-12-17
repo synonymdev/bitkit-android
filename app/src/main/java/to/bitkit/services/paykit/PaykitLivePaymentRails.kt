@@ -287,16 +287,32 @@ class PaykitLivePaymentRails @Inject constructor(
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
-            // A restart during the send leaves no candidate: the wallet's own record of the same send has it. With
-            // neither, the wallet never dispatched it, as it keeps a dispatched send until its txid is noted.
+            // A restart during the send leaves no candidate: the wallet's own record of the same send has it.
             val candidate = send.candidateTxid ?: savingsCandidate(send, current)
-                ?: return@status if (isSavingsSend(send, current)) {
-                    PaykitRailOnchainStatus.Pending
-                } else {
-                    PaykitRailOnchainStatus.NeverSent
-                }
-            savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
+            if (candidate == null && isSavingsSend(send, current)) return@status PaykitRailOnchainStatus.Pending
+            val payments = lightningRepo.get().listPaymentsOrNull()
+            // The wallet holds one send at a time, so a later send or a restart can take this one's record. Only the
+            // wallet's own transactions can then show it went out; none proves it never did, so it stays pending.
+            val sent = candidate ?: walletSendOf(send, payments) ?: return@status PaykitRailOnchainStatus.Pending
+            savingsStatus(sent, current, payments)
         }
+
+    private suspend fun walletSendOf(send: PaykitRailOnchainSend, payments: List<PaymentDetails>?): String? {
+        val service = lightningService.get()
+        return payments.orEmpty()
+            .filter { it.direction == PaymentDirection.OUTBOUND }
+            .filter { it.latestUpdateTimestamp.toLong() >= send.startedAtMs / MS_PER_SECOND }
+            .mapNotNull { (it.kind as? PaymentKind.Onchain)?.txid }
+            .filterNot { spending.isSent(it) }
+            .firstOrNull { txid ->
+                val details = runSuspendCatching { service.getTransactionDetails(txid, service.currentWalletIndex) }
+                    .getOrNull() ?: return@firstOrNull false
+                details.outputs.any {
+                    it.scriptpubkeyAddress.equals(send.address, ignoreCase = true) &&
+                        it.value.coerceAtLeast(0L).toULong() == send.sats
+                }
+            }
+    }
 
     override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
         val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {

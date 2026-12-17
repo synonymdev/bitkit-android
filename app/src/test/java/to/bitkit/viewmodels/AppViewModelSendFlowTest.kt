@@ -193,6 +193,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastQueueManager
 import to.bitkit.ui.sheets.SendRoute
@@ -279,6 +280,11 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private val walletState = MutableStateFlow(WalletState())
     private val nodeEventUpdates = MutableSharedFlow<NodeEventUpdate>()
     private val pubkyPublicKey = MutableStateFlow<String?>(null)
+    private val pubkySignIn = MutableStateFlow<PubkySignIn?>(null)
+    private val paymentRequestPresenter = mock<PaymentRequestPresenter> {
+        on { changes } doReturn MutableSharedFlow()
+        on { payableCount } doReturn MutableStateFlow(0)
+    }
     private val isRestoringPubkySession = MutableStateFlow(false)
     private val sparkWithdrawalSettlements = MutableSharedFlow<SparkWithdrawalSettlement>(extraBufferCapacity = 8)
     private val surfacedPaykitPaymentRequestIds = mutableSetOf<PaykitPaymentRequestId>()
@@ -531,6 +537,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         whenever(pubkyRepo.adoptedSourceLost).thenReturn(MutableStateFlow(false))
         whenever(pubkyRepo.contactImportFailure).thenReturn(MutableStateFlow(null))
         whenever(pubkyRepo.publicKey).thenReturn(pubkyPublicKey)
+        whenever(pubkyRepo.signIn).thenReturn(pubkySignIn)
         whenever(pubkyRepo.isRestoringSession).thenReturn(isRestoringPubkySession)
         whenever(pubkyRepo.currentSignIn()).thenAnswer { pubkyPublicKey.value?.let { PubkySignIn(it, 0L) } }
         whenever(pubkyRepo.isCurrent(any())).thenAnswer {
@@ -645,10 +652,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         pubkyRepo = pubkyRepo,
         sparkExitRepo = sparkExitRepo,
-        paymentRequestPresenter = mock {
-            on { changes } doReturn MutableSharedFlow()
-            on { payableCount } doReturn MutableStateFlow(0)
-        },
+        paymentRequestPresenter = paymentRequestPresenter,
     )
 
     private suspend fun emitNodeEvent(
@@ -2289,6 +2293,25 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         verify(pubkyRepo, never()).hasSecretKey()
         verify(toastManager, never()).enqueue(any())
     }
+
+    @Test
+    fun `payment request prompts reset on a sign-out and a new sign-in, not on the session restored at launch`() =
+        test {
+            pubkySignIn.value = PubkySignIn(testPublicKey, 1L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, never()).reset()
+
+            // The same key signed in again, as a Ring adoption does, with no sign-out between.
+            pubkySignIn.value = PubkySignIn(testPublicKey, 2L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, times(1)).reset()
+
+            pubkySignIn.value = null
+            advanceUntilIdle()
+            pubkySignIn.value = PubkySignIn(testPublicKey, 3L)
+            advanceUntilIdle()
+            verify(paymentRequestPresenter, times(2)).reset()
+        }
 
     @Test
     fun `cold pubky auth deeplink stops when Paykit is disabled during initialization`() = test {

@@ -2373,8 +2373,13 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentIncomingPaymentRequest() } }
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentIncomingPaymentRequest() } }
         viewModelScope.launch {
-            // Any change of identity, a sign-out or a switch with no sign-out between, leaves nothing of the last one.
-            pubkyRepo.publicKey.drop(1).collect { paymentRequestPresenter.reset() }
+            var last = pubkyRepo.signIn.value
+            pubkyRepo.signIn.drop(1).collect { signIn ->
+                // A sign-out, or a sign-in with none between, as a switch or a same-key adoption, leaves nothing of
+                // the last. The session restored at launch, or a sign-in after a sign-out, follows no shown request.
+                if (signIn == null || last != null) paymentRequestPresenter.reset()
+                last = signIn
+            }
         }
     }
 
