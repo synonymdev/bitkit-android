@@ -9570,7 +9570,8 @@ class AppViewModel @Inject constructor(
             return
         }
 
-        val isAmountInputValid = state.amount <= max && validateAmount(state.amount, state.payMethod)
+        // Not the cached max, which is updated only after the sync that can have started this refresh
+        val isAmountInputValid = state.amount > Defaults.dustLimit.toULong() && state.amount <= max
         _sendUiState.update {
             if (generation != sendStateGeneration || it.divergedFrom(state)) return@update it
             it.copy(isAmountInputValid = isAmountInputValid)

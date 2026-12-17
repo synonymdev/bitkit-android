@@ -25639,6 +25639,33 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first savings sync lets a savings send be swiped before the cached balance is updated`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).thenReturn(Result.success(99_000uL))
+        balanceState.value = BalanceState(maxSendOnchainSats = 0u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        // Switched to Savings from a hardware wallet before the sync found its coins
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                isAmountInputValid = false,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAmountInputValid)
+        assertTrue(sut.onSendSwipeRelease())
+    }
+
+    @Test
     fun `the first savings sync shows the fee as loading until it is estimated again`() = test {
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
