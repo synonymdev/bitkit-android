@@ -109,7 +109,10 @@ class ContactPaymentViewModel @Inject constructor(
         _uiState.update { if (it.sats == sats) it.copy(spendingOnchainFeeSats = fee) else it }
     }
 
-    fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
+    /** Kept while a payment runs, so the balance shown is the one the reviewed plan pays from. */
+    fun selectOption(option: PaymentRequestPayOption) = _uiState.update {
+        if (it.isPaying) it else it.copy(option = option)
+    }
 
     /** The rail follows the endpoint; the user reviews it, and the fee for an on-chain one, before paying. */
     fun selectPublicEndpoint(endpoint: PaykitPublicEndpoint) {

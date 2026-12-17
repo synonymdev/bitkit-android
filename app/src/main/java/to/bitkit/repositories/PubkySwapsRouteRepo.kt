@@ -384,7 +384,7 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
 
     private fun advanceInBackground(swapId: String, job: Job = walletJob) {
-        if (advancing.containsKey(swapId) || swapId in dropped) return
+        if (!job.isActive || advancing.containsKey(swapId) || swapId in dropped) return
         val loop = scope.launch(job, start = CoroutineStart.LAZY) { awaitConfirmation(swapId) }
         if (advancing.putIfAbsent(swapId, loop) != null) {
             loop.cancel()
