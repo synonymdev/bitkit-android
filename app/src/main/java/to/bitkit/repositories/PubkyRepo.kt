@@ -78,9 +78,9 @@ import com.synonym.bitkitcore.PubkyProfileLink as CorePubkyProfileLink
 /**
  * One sign-in of a Pubky identity. Work the user starts in it, such as a profile edit, checks [PubkyRepo.isCurrent]
  * before it writes, so it stops once that identity signs out or the next sign-in starts. Every sign-in starts a new
- * one, even when it signs in the same identity again. Adopting a Ring identity ends the current one before it installs
- * the adopted session, so an adoption that fails at sign-in ends it too. Restoring or refreshing the session of the
- * identity already signed in keeps it. It holds no secret.
+ * one, even when it signs in the same identity again. A Ring identity is adopted only with no identity in the app, so
+ * its sign-in follows none. Restoring or refreshing the session of the identity already signed in keeps it. It holds no
+ * secret.
  */
 class PubkySignIn internal constructor(val publicKey: String, internal val generation: Long) {
     override fun equals(other: Any?): Boolean =
@@ -635,35 +635,34 @@ class PubkyRepo @Inject constructor(
                         hasProfile
                     }
                 }.onFailure {
-                    if (started && !completed) abandonAdoption(reference)
+                    if (started && !completed) abandonAdoption(pubky, reference)
                 }
             } catch (error: CancellationException) {
-                if (started && !completed) abandonAdoption(reference)
+                if (started && !completed) abandonAdoption(pubky, reference)
                 throw error
             }
         }
     }
 
-    // Nothing was signed in before the adoption, so whatever it left is its own and goes.
-    private suspend fun abandonAdoption(reference: String) = withContext(NonCancellable + ioDispatcher) {
+    private suspend fun abandonAdoption(pubky: String, reference: String) = withContext(NonCancellable + ioDispatcher) {
         initializeMutex.withLock {
+            // Nothing was signed in before the adoption, so what it left is its own and goes. It lets go of the lock
+            // while it loads the profile, so another identity may have taken over meanwhile: that one stays.
+            val source = runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
+                .onFailure { Logger.warn("Failed to read the adopted ring source", it, context = TAG) }
+                .getOrNull()
+            val shown = _publicKey.value
+            if (source != reference || shown != null && !PubkyPublicKeyFormat.matches(shown, pubky)) {
+                return@withLock
+            }
             if (hasSavedSession()) {
                 discardAbandonedSession()
             } else {
                 runSuspendCatching { pubkyService.clearSessionAccess() }
                     .onFailure { Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG) }
             }
-            clearAdoptedSourceIfMatches(reference)
             clearLocalState()
         }
-    }
-
-    private suspend fun clearAdoptedSourceIfMatches(reference: String) {
-        runSuspendCatching {
-            if (keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) == reference) {
-                keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name)
-            }
-        }.onFailure { Logger.warn("Failed to clear adopted ring source", it, context = TAG) }
     }
 
     private suspend fun signInOrSignUpAdoptedIdentity(secretKeyHex: String, publicKey: String) {
@@ -1992,6 +1991,8 @@ class PubkyRepo @Inject constructor(
         stopPaykitWallet()
         runCatching { keychain.delete(Keychain.Key.PAYKIT_SESSION.name) }
         runCatching { keychain.delete(Keychain.Key.PUBKY_SECRET_KEY.name) }
+        // A Ring source left after its session would bring the signed-out identity back as lost or read-only.
+        runCatching { keychain.delete(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
         runSuspendCatching { settingsStore.setPubkyProfileSetupPending(false) }
             .onFailure { Logger.warn("Failed to clear pending profile setup", it, context = TAG) }
         notifyBackupStateChanged()

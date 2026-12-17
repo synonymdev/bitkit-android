@@ -2018,6 +2018,38 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a Ring adoption stopped after another identity took over leaves that identity alone`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        val loading = CompletableDeferred<Unit>()
+        whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).doSuspendableAnswer {
+            // Another identity operation replaced the source while the adoption loaded the profile unlocked.
+            adoptedSource = "to.bitkit.other:replacement"
+            loading.complete(Unit)
+            awaitCancellation()
+        }
+        val adoption = async { sut.adoptRingIdentity(identity) }
+        loading.await()
+
+        adoption.cancelAndJoin()
+
+        assertEquals("to.bitkit.other:replacement", adoptedSource)
+        verifyBlocking(pubkyService, never()) { signOut() }
+        verifyBlocking(keychain, never()) { delete(Keychain.Key.PAYKIT_SESSION.name) }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+    }
+
+    @Test
+    fun `signing out a Ring identity leaves no Ring source behind`() = test {
+        stubAdoptedRingSource()
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertTrue(sut.signOut().isSuccess)
+
+        assertNull(adoptedSource)
+    }
+
+    @Test
     fun `a Ring adoption whose source can't be saved leaves the app signed out without signing in`() = test {
         val identity = stubRingCredential()
         whenever(keychain.upsertString(eq(Keychain.Key.SHARED_PUBKY_SOURCE.name), any()))
