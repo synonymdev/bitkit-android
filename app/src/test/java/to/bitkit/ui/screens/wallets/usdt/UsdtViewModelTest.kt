@@ -1199,6 +1199,8 @@ class UsdtViewModelTest : BaseUnitTest() {
     fun `max goes on from spending when usdt can't quote it`() = test {
         offerSpending()
         val viewModel = createViewModel()
+        // Spending's maximum needs no exchange rate.
+        currencyState.value = CurrencyState()
         whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
         Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
             core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
@@ -1211,6 +1213,39 @@ class UsdtViewModelTest : BaseUnitTest() {
             assertEquals("1", amount)
             // An Orchestra deposit never pays Spark's Lightning fee, so Max spends the whole balance.
             verify(sparkRepo).quoteUsdt(any(), any(), any(), any(), eq(100_000uL), eq(true))
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a spending max quoted again after it expired is the max continue reuses`() = test {
+        offerSpending()
+        val expiresAt = nowTimestamp().epochSecond.toULong() + 600u
+        val first = spendingQuote.copy(id = "max-1", isMaximum = true, expiresAt = expiresAt)
+        val second = first.copy(id = "max-2", usdtAmount = 999_000uL)
+        whenever(sparkRepo.quoteUsdt(any(), any(), any(), any(), any(), eq(true)))
+            .thenReturn(Result.success(first), Result.success(second))
+        whenever(sparkRepo.sendUsdt(any())).thenReturn(Result.failure(UsdtSpendingError.QuoteExpired()))
+        val viewModel = createViewModel()
+        whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(first.usdtAmount) }.thenReturn("1")
+            core.`when`<String> { usdtFormatAmount(second.usdtAmount) }.thenReturn("0.999")
+            viewModel.quoteMaximum(quote.recipient, quote.destination) {}.join()
+            viewModel.quote(quote.recipient, "1", quote.destination).join()
+            advanceUntilIdle()
+            viewModel.confirm().join()
+            viewModel.authenticationVerified()
+            advanceUntilIdle()
+            assertEquals(second, viewModel.state.value.spendingQuote)
+
+            viewModel.edit()
+            viewModel.quote(quote.recipient, "0.999", quote.destination).join()
+            advanceUntilIdle()
+
+            assertEquals(second, viewModel.state.value.spendingQuote)
+            verify(sparkRepo, never()).quoteUsdt(any(), any(), any(), any(), any(), eq(false))
         }
     }
 

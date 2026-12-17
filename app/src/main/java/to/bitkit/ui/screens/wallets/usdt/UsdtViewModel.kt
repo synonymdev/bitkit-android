@@ -568,8 +568,9 @@ class UsdtViewModel @Inject constructor(
     }
 
     /**
-     * Quotes all of Spending, its fees included, for the USDT it is worth now, rounded down. An Orchestra deposit is a
-     * Spark transfer, which never pays the Lightning service fee, so none of the balance is kept back for it.
+     * Quotes all of Spending, its fees included; the quote's USDT amount is what the recipient gets plus the fee, so
+     * no exchange rate is needed. An Orchestra deposit is a Spark transfer, which never pays the Lightning service
+     * fee, so none of the balance is kept back for it.
      */
     private suspend fun quoteSpendingMaximum(
         recipient: String,
@@ -577,8 +578,7 @@ class UsdtViewModel @Inject constructor(
     ): Result<UsdtSpendingQuote> = runSuspendCatching {
         val route = spendingRoute(recipient, destination) ?: throw UsdtSpendingError.Unavailable()
         val sats = sparkRepo.state.value.spendingSats
-        val usdtAmount = satsToUsdt(sats, currencyRepo.currencyState.value.paykitRate, nowMillis())
-        sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount, sats, isMaximum = true).getOrThrow()
+        sparkRepo.quoteUsdt(recipient, destination, route, usdtAmount = 0uL, sats, isMaximum = true).getOrThrow()
     }
 
     private suspend fun confirmSpending(quote: UsdtSpendingQuote) {
@@ -682,6 +682,7 @@ class UsdtViewModel @Inject constructor(
             }
         }
         result.onSuccess { quote ->
+            if (quote.isMaximum) maximumSpendingQuote = quote
             _state.update {
                 // The new quote's fee or debit may be higher, so its warnings are confirmed again.
                 it.copy(
