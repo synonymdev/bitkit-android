@@ -13563,7 +13563,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a unified replay that crosses a lock falls back to savings when spending cannot pay`() = test {
+    fun `a unified rescan of an open QuickPay payment that crosses a lock never offers savings`() = test {
         val bolt11 = "lnbcrt1quickpayopenlocked"
         val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
         // A stopped node would keep the invoice without checking it
@@ -13576,7 +13576,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         enableQuickPay()
         stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 5_000u, payeeNodeId = null)
         whenever(lightningRepo.canSend(5_000uL)).thenReturn(false)
+        whenever(formatMoneyValue(any())).thenReturn("5000 sats")
         sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
         whenever { quickPayRepo.hasOpen(any()) }.doSuspendableAnswer {
             sut.setIsAuthenticated(false)
             sut.setIsAuthenticated(true)
@@ -13586,8 +13589,36 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.onScanResult(uri)
         advanceUntilIdle()
 
+        verify(toastManager).enqueue(check { assertEquals("InsufficientSpendingToast", it.testTag) })
         assertNull(sut.quickPayData.value)
-        assertEquals(SendMethod.ONCHAIN, sut.sendUiState.value.payMethod)
+        assertNull(sut.currentSheet.value)
+    }
+
+    @Test
+    fun `a unified code of an open QuickPay payment scanned while locked never offers savings`() = test {
+        val bolt11 = "lnbcrt1quickpayopendeferred"
+        val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
+        whenever(lightningRepo.lightningState).thenReturn(
+            MutableStateFlow(
+                LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L),
+            ),
+        )
+        sut = createViewModel()
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 5_000u, payeeNodeId = null)
+        whenever(lightningRepo.canSend(5_000uL)).thenReturn(false)
+        whenever(formatMoneyValue(any())).thenReturn("5000 sats")
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        sut.setIsAuthenticated(true)
+        runCurrent()
+        clearInvocations(toastManager)
+
+        // What a scan deferred while locked carries once the wallet is unlocked
+        sut.onScannerSheetResult(uri, suppressQuickPay = true)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("InsufficientSpendingToast", it.testTag) })
+        assertNull(sut.currentSheet.value)
     }
 
     @Test
