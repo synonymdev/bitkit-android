@@ -1786,9 +1786,12 @@ class PubkyRepo @Inject constructor(
         awaitInitialization()
         val owner = _publicKey.value ?: return false
         if (paykitWalletService.isOpen.value) return true
-        if (paykitWalletService.signerTakeoverNeeded.value || isRingAdoptedIdentity()) return false
-        val starts = paykitWalletService.startsInProgress
-        if (starts.value > 0) starts.first { it == 0 } else paykitWalletService.launchStart().join()
+        if (isRingAdoptedIdentity()) return false
+        // Read after the suspension above, so a takeover question a start raised meanwhile starts nothing.
+        if (paykitWalletService.signerTakeoverNeeded.value) return false
+        // A start of its own: one under way may be of an identity or generation that has ended. A start that finds the
+        // wallet open, or opening, ends without opening another.
+        paykitWalletService.launchStart().join()
         return paykitWalletService.isOpen.value && _publicKey.value == owner
     }
 

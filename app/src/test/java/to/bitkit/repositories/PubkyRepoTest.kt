@@ -143,7 +143,6 @@ class PubkyRepoTest : BaseUnitTest() {
     private var adoptedSource: String? = null
     private val walletOpen = MutableStateFlow(false)
     private val signerTakeoverNeeded = MutableStateFlow(false)
-    private val walletStarts = MutableStateFlow(0)
     private var walletStart: () -> Job = { Job().apply { complete() } }
     private val clock = object : Clock {
         override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
@@ -156,7 +155,6 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(paykitWalletService.isOpen).thenReturn(walletOpen)
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
-        whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
@@ -3392,17 +3390,27 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contacts wait for a start already under way and start no other`() = test {
+    fun `contacts wait on a wallet start of their own, never on one under way that may be of an ended sign-in`() =
+        test {
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            walletStart = {
+                walletOpen.value = true
+                Job().apply { complete() }
+            }
+
+            assertTrue(sut.awaitContactsAvailable())
+            verify(paykitWalletService).launchStart()
+        }
+
+    @Test
+    fun `contacts start no wallet when a takeover question opens while the identity is checked`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        walletStarts.value = 1
-        val wait = async { sut.awaitContactsAvailable() }
-        runCurrent()
-        assertFalse(wait.isCompleted)
+        whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name)).thenAnswer {
+            signerTakeoverNeeded.value = true
+            null
+        }
 
-        walletOpen.value = true
-        walletStarts.value = 0
-
-        assertTrue(wait.await())
+        assertFalse(sut.awaitContactsAvailable())
         verify(paykitWalletService, never()).launchStart()
     }
 
@@ -4495,17 +4503,18 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a sign-in taken while a sign-out resets the store ends once the identity is restored`() = test {
+    fun `no sign-in shows while a sign-out resets the store, and the one before stays ended once restored`() = test {
         val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
-        var signInDuringSignOut: PubkySignIn? = null
+        val signIn = checkNotNull(sut.currentSignIn())
+        var signInDuringSignOut: PubkySignIn? = signIn
         whenever(pubkyStore.reset()).thenAnswer {
             signInDuringSignOut = sut.currentSignIn()
             store.data = PubkyStoreData()
             Unit
         }
         assertTrue(sut.signOut().isSuccess)
-        val signIn = checkNotNull(signInDuringSignOut)
+        assertNull(signInDuringSignOut)
 
         authenticateForTesting(publicKey = VALID_SELF_KEY)
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
