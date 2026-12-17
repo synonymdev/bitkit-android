@@ -13,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -62,6 +63,8 @@ class WipeCoordinator @Inject constructor(
         /** Reasons whose completion is announced, as the user is not the one who started the wipe from a screen. */
         private val ANNOUNCED_REASONS = setOf(WipeReason.PIN_ATTEMPTS_EXCEEDED, WipeReason.RECOVERY_RESET)
     }
+
+    internal val pinAttempts = PinAttemptCounter(keychain)
 
     private val scope = appScope(bgDispatcher, TAG)
 
@@ -264,6 +267,7 @@ class WipeCoordinator @Inject constructor(
     }
 
     private suspend fun complete(reason: WipeReason?, isIncomplete: Boolean) {
+        pinAttempts.mutex.withLock { pinAttempts.forgetMatch() }
         forcedWipeReason = null
         _state.update { WipeState.Idle }
         Logger.info("Completed wallet wipe for reason '$reason'", context = TAG)
@@ -297,7 +301,7 @@ class WipeCoordinator @Inject constructor(
         }.onFailure { Logger.warn("Failed to record wipe step '$step'", it, context = TAG) }
     }
 
-    private fun applyPinAttemptsState(): PinAttemptsState = readPinAttemptsState().also { attempts ->
+    private suspend fun applyPinAttemptsState(): PinAttemptsState = readPinAttemptsState().also { attempts ->
         when (attempts) {
             PinAttemptsState.NotExhausted -> Unit
             PinAttemptsState.Exhausted -> {
@@ -313,8 +317,10 @@ class WipeCoordinator @Inject constructor(
         }
     }
 
-    private fun readPinAttemptsState(): PinAttemptsState = runCatching {
-        keychain.exists(Keychain.Key.PIN.name) && keychain.loadPinAttemptsRemaining() <= 0
+    private suspend fun readPinAttemptsState(): PinAttemptsState = runSuspendCatching {
+        pinAttempts.mutex.withLock {
+            keychain.exists(Keychain.Key.PIN.name) && pinAttempts.remaining() <= 0
+        }
     }.fold(
         onSuccess = { isExhausted -> if (isExhausted) PinAttemptsState.Exhausted else PinAttemptsState.NotExhausted },
         onFailure = { PinAttemptsState.Unreadable(it) },

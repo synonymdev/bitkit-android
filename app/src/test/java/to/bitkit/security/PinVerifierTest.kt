@@ -88,13 +88,91 @@ class PinVerifierTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a correct PIN cannot unlock if the counter reset and fallback both fail`() = test {
+    fun `a correct last PIN can be retried when both counter repairs failed`() = test {
         store.attempts = "1"
         store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
 
         assertEquals(PinResult.Unavailable, sut.verify(PIN))
         assertFalse(sut.canUseBiometrics.first())
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        assertEquals("0", store.attempts)
+        store.beforeWrite = {}
+
+        assertEquals(PinResult.Correct, sut.verify(PIN))
+        assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
+        assertNull(store.wipePending)
         verify(walletRepo, never()).wipeWallet(any())
+    }
+
+    @Test
+    fun `repairing a verified last attempt does not authenticate the next entry`() = test {
+        store.attempts = "1"
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        store.beforeWrite = {}
+
+        assertEquals(PinResult.Incorrect(Env.PIN_ATTEMPTS - 1), sut.verify(WRONG_PIN))
+        assertEquals(Env.PIN_ATTEMPTS - 1, keychain.loadPinAttemptsRemaining())
+        verify(walletRepo, never()).wipeWallet(any())
+        store.attempts = "1"
+        assertEquals(PinResult.LockedOut, sut.verify(WRONG_PIN))
+        testScheduler.runCurrent()
+        verify(walletRepo).wipeWallet(any())
+    }
+
+    @Test
+    fun `gate recovery retries a verified reset after an unreadable intent`() = test {
+        store.attempts = "1"
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        var unreadable = true
+        whenever(keychain.loadWipePending()).thenAnswer {
+            if (unreadable) throw KeychainError.FailedToLoad("flag")
+            store.wipePending
+        }
+
+        assertEquals(PinResult.LockedOut, sut.verify(PIN))
+        testScheduler.runCurrent()
+        assertIs<WipeState.Blocked>(coordinator.state.value)
+        unreadable = false
+        coordinator.retry()
+        testScheduler.runCurrent()
+        assertIs<WipeState.Blocked>(coordinator.state.value)
+        store.beforeWrite = {}
+        coordinator.retry()
+        testScheduler.runCurrent()
+
+        assertEquals(WipeState.Idle, coordinator.state.value)
+        assertEquals(Env.PIN_ATTEMPTS, keychain.loadPinAttemptsRemaining())
+        assertEquals(PinResult.Incorrect(Env.PIN_ATTEMPTS - 1), sut.verify(WRONG_PIN))
+        verify(walletRepo, never()).wipeWallet(any())
+    }
+
+    @Test
+    fun `a failed counter repair never exempts a cold launch from lockout`() = test {
+        store.attempts = "1"
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        store.beforeWrite = {}
+
+        val restarted = WipeCoordinator(context, testDispatcher, keychain, Provider { walletRepo }, Clock.System)
+        restarted.resumeAtLaunch()
+        testScheduler.runCurrent()
+
+        verify(walletRepo).wipeWallet(any())
+    }
+
+    @Test
+    fun `another wallet cannot use a pending counter repair`() = test {
+        store.attempts = "1"
+        store.beforeWrite = { if (it == ATTEMPTS_KEY && store.attempts == "0") throw IOException() }
+        assertEquals(PinResult.Unavailable, sut.verify(PIN))
+        store.beforeWrite = {}
+        whenever(keychain.currentWalletIndex()).thenReturn(1)
+
+        assertEquals(PinResult.LockedOut, sut.verify(PIN))
+        assertEquals("0", store.attempts)
+        verify(walletRepo).wipeWallet(any())
     }
 
     @Test

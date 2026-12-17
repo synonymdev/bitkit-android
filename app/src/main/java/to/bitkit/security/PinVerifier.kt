@@ -12,7 +12,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.retryWhen
-import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import to.bitkit.data.keychain.Keychain
@@ -42,7 +41,7 @@ class PinVerifier @Inject constructor(
         private val ATTEMPTS_RETRY_DELAY = 5.seconds
     }
 
-    private val mutex = Mutex()
+    private val counter = wipeCoordinator.pinAttempts
 
     val storedAttempts: Flow<Int> = flow {
         var isReadFailing = false
@@ -66,7 +65,7 @@ class PinVerifier @Inject constructor(
 
     /** Runs to completion once started, so an attempt that was compared is always recorded. */
     suspend fun verify(pin: String): PinResult = withContext(ioDispatcher + NonCancellable) {
-        mutex.withLock { verifyLocked(pin) }
+        counter.mutex.withLock { verifyLocked(pin) }
     }
 
     private suspend fun verifyLocked(pin: String): PinResult {
@@ -83,8 +82,8 @@ class PinVerifier @Inject constructor(
             .getOrElse { return unavailable("Failed to read PIN presence", it) }
         // Without a PIN there is nothing to check, and an entry must not count towards a wipe
         if (!hasPin) return unavailable("Found no PIN to check", AppError("No PIN set"))
-        val attemptsRemaining = runSuspendCatching { keychain.loadPinAttemptsRemaining() }
-            .getOrElse { return unavailable("Failed to read PIN attempts", it) }
+        val attemptsRemaining = runSuspendCatching { counter.remaining() }
+            .getOrElse { return unavailable("Failed to read or repair PIN attempts", it) }
         if (attemptsRemaining <= 0) return beginForcedWipe()
 
         // A PIN that cannot be read is not counted, as a correct entry could never succeed against it
@@ -92,21 +91,13 @@ class PinVerifier @Inject constructor(
             .getOrElse { return unavailable("Failed to read PIN", it) }
             ?: return unavailable("PIN disappeared during verification", AppError("No PIN set"))
         // Recorded before comparing, so no guess is ever compared without counting
-        runSuspendCatching { saveAttempts(attemptsRemaining - 1) }
+        val remaining = attemptsRemaining - 1
+        val lastAttemptWallet = runSuspendCatching { counter.record(remaining) }
             .getOrElse { return unavailable("Failed to record PIN attempt", it) }
-        return if (storedPin == pin) accept() else reject(attemptsRemaining - 1)
-    }
+        if (storedPin != pin) return reject(remaining)
 
-    private suspend fun accept(): PinResult {
-        runSuspendCatching { saveAttempts(Env.PIN_ATTEMPTS) }.onFailure { error ->
-            Logger.warn("Failed to reset PIN attempts", error, context = TAG)
-            // A missing counter grants the full allowance. Deletion does not need encryption and
-            // avoids accepting a correct last PIN with a persisted zero that would wipe on restart.
-            runSuspendCatching {
-                keychain.delete(Keychain.Key.PIN_ATTEMPTS_REMAINING.name)
-                check(keychain.loadPinAttemptsRemaining() == Env.PIN_ATTEMPTS)
-            }.getOrElse { return unavailable("Failed to clear PIN attempts", it) }
-        }
+        runSuspendCatching { counter.resetAfterMatch(lastAttemptWallet) }
+            .getOrElse { return unavailable("Failed to clear PIN attempts", it) }
         return PinResult.Correct
     }
 
@@ -120,9 +111,6 @@ class PinVerifier @Inject constructor(
         wipeCoordinator.begin(WipeReason.PIN_ATTEMPTS_EXCEEDED)
         return PinResult.LockedOut
     }
-
-    private suspend fun saveAttempts(attemptsRemaining: Int) =
-        keychain.upsertString(Keychain.Key.PIN_ATTEMPTS_REMAINING.name, attemptsRemaining.toString())
 
     private fun unavailable(message: String, error: Throwable): PinResult {
         Logger.error(message, error, context = TAG)

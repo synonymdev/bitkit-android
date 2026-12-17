@@ -84,7 +84,7 @@ internal open class App : Application(), Configuration.Provider {
         // Before anything can start the node or show the wallet, in every process including background ones
         wipeCoordinator.resumeAtLaunch()
         SingletonImageLoader.setSafe { imageLoader }
-        currentActivity = CurrentActivity().also { registerActivityLifecycleCallbacks(it) }
+        currentActivity = CurrentActivity(wipeCoordinator::retry).also { registerActivityLifecycleCallbacks(it) }
         appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_START)
         sparkExitWork.ensureScheduled()
         // Initialize btleplug for Bluetooth support (required before any BLE usage)
@@ -111,10 +111,7 @@ internal open class App : Application(), Configuration.Provider {
         ProcessLifecycleOwner.get().lifecycle.addObserver(
             LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_START -> {
-                        hwWalletRepo.get().onAppForegrounded()
-                        wipeCoordinator.retry()
-                    }
+                    Lifecycle.Event.ON_START -> hwWalletRepo.get().onAppForegrounded()
                     Lifecycle.Event.ON_STOP -> hwWalletRepo.get().onAppBackgrounded()
                     else -> Unit
                 }
@@ -138,7 +135,7 @@ internal open class App : Application(), Configuration.Provider {
     }
 }
 
-class CurrentActivity : ActivityLifecycleCallbacks {
+class CurrentActivity(private val onForeground: () -> Unit = {}) : ActivityLifecycleCallbacks {
     var value: Activity? = null
         private set
 
@@ -153,8 +150,8 @@ class CurrentActivity : ActivityLifecycleCallbacks {
 
     override fun onActivityCreated(activity: Activity, bundle: Bundle?) = Unit
     override fun onActivityStarted(activity: Activity) = run {
-        startedCount.incrementAndGet()
         this.value = activity
+        if (startedCount.incrementAndGet() == 1) onForeground()
     }
     override fun onActivityResumed(activity: Activity) = run { this.value = activity }
     override fun onActivityPaused(activity: Activity) = clearIfCurrent(activity)
