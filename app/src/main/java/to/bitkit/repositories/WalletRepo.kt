@@ -773,6 +773,17 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /** Replaces the receive address, once another device's backup reserved indexes it may sit at or below. */
+    suspend fun replaceReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
+        runSuspendCatching {
+            replaceReusableOnchainAddress().getOrThrow()
+            updateBip21Url()
+            Unit
+        }.onFailure {
+            Logger.error("Failed to replace reserved receive address", it, context = TAG)
+        }
+    }
+
     private suspend fun replaceReusableOnchainAddress(): Result<String> {
         clearReusableOnchainAddress()
         return newAddress()

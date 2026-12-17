@@ -4,6 +4,7 @@ import android.content.Context
 import com.synonym.bitkitcore.UsdtException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandlerException
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -37,8 +38,12 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import to.bitkit.R
@@ -113,6 +118,7 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.ExperimentalTime
+import kotlin.time.Instant
 
 /**
  * Manages backup & restore of wallet metadata to a remote VSS server.
@@ -167,6 +173,7 @@ class BackupRepo @Inject constructor(
     private val clock: Clock,
     private val db: AppDb,
     private val connectionRecovery: WalletConnectionRecovery,
+    private val walletRepo: Provider<WalletRepo>,
 ) {
     private val walletBackupMutex = Mutex()
     private val usdtBackupMutex = Mutex()
@@ -871,48 +878,100 @@ class BackupRepo @Inject constructor(
      * Applies the fields the client's WALLET rules merge from another device's stored copy: transfers, reserved address
      * indexes and public address exclusions, watch-only account indexes, allowance checks and sent receipts. The rest,
      * such as the Paykit SDK state, the USDT export and the active on-chain send with its proof, stays this device's.
+     * A field or entry this build can't read is skipped, so it never gets the stored copy written over unmerged.
      */
     private suspend fun mergeStoredWallet(dataBytes: ByteArray) {
         val local = localForMerge { walletMergeFields() }
-        val merged = mergeByRules(BackupCategory.WALLET, local, dataBytes)
+        val merged = mergeByRules(BackupCategory.WALLET, json.encodeToJsonElement(local), dataBytes)
         val localTransferIds = local.transfers.mapTo(mutableSetOf()) { it.id }
-        merged.transfers.filter { it.id !in localTransferIds }.takeIf { it.isNotEmpty() }?.let {
-            db.transferDao().upsert(it)
-        }
-        val reservations = privatePaykitAddressReservationRepo.get()
-        val ceilings = merged.privatePaykitHighestReservedReceiveIndexByAddressType.orEmpty()
-        val addresses = merged.publicPaykitLegacyAddresses.orEmpty().toSet()
-        if (ceilings != local.privatePaykitHighestReservedReceiveIndexByAddressType.orEmpty() ||
-            addresses != local.publicPaykitLegacyAddresses.orEmpty().toSet()
-        ) {
-            val raised = reservations.mergeBackup(ceilings, addresses).getOrThrow()
-            if (raised) reservations.reconcileReservedIndexesWithLdk()
-        }
-        val accountIndexes = merged.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()
+        merged.read<List<JsonElement>>("transfers").orEmpty()
+            .mapNotNull { it.readAs<TransferEntity>() }
+            .filter { it.id !in localTransferIds }
+            .takeIf { it.isNotEmpty() }
+            ?.let { db.transferDao().upsert(it) }
+        mergeStoredReservations(
+            local = local,
+            ceilings = merged.read<Map<String, Int>>("privatePaykitHighestReservedReceiveIndexByAddressType").orEmpty(),
+            addresses = merged.read<Set<String>>("publicPaykitLegacyAddresses").orEmpty(),
+        )
+        val accountIndexes = merged.read<JsonObject>("watchOnlyAccountAllocationState")
+            .read<Map<String, Int>>("highestAccountIndexByWallet").orEmpty()
         if (accountIndexes != local.watchOnlyAccountAllocationState?.highestAccountIndexByWallet.orEmpty()) {
             watchOnlyAccountStore.raiseHighestAccountIndexes(accountIndexes)
         }
-        val payments = merged.paykitPaymentState ?: return
+        val payments = merged.read<JsonObject>("paykitPaymentState") ?: return
         val executor = paykitAllowanceExecutor.get()
-        payments.allowances.orEmpty().forEach { (identity, state) ->
-            // An entry this build can't read is skipped: failing would write over the rest of the stored copy.
-            val theirs = runCatching { state.restored() }
-                .onFailure { Logger.warn("Skipped stored allowance checks this build can't read", it, context = TAG) }
-                .getOrNull() ?: return@forEach
+        payments.read<Map<String, JsonElement>>("allowances").orEmpty().forEach { (identity, state) ->
+            val theirs = state.allowanceChecks() ?: return@forEach
             val current = executor.localState(identity)
             if (current.withChecksFrom(theirs) == current) return@forEach
             executor.updateLocalStateDurably(identity) { it.withChecksFrom(theirs) }
         }
-        val receipts = payments.sentReceipts.orEmpty()
+        val receipts = payments.read<Map<String, Set<String>>>("sentReceipts").orEmpty()
         if (receipts != local.paykitPaymentState?.sentReceipts.orEmpty()) {
             paykitOutboundDeliveryStore.restoreBackup(receipts)
         }
     }
 
-    private inline fun <reified T> mergeByRules(category: BackupCategory, local: T, stored: ByteArray): T {
-        val merged = vssBackupClient.mergeJson(category.name, json.encodeToString(local).toByteArray(), stored)
-        return json.decodeFromString(String(merged))
+    /**
+     * Raises the reserved index ceilings and adds the public address exclusions. When either changes, the cached
+     * receive address is replaced as a restore does, since it may sit at or below an index the other device reserved.
+     */
+    private suspend fun mergeStoredReservations(
+        local: WalletMergeFields,
+        ceilings: Map<String, Int>,
+        addresses: Set<String>,
+    ) {
+        if (ceilings == local.privatePaykitHighestReservedReceiveIndexByAddressType.orEmpty() &&
+            addresses == local.publicPaykitLegacyAddresses.orEmpty().toSet()
+        ) {
+            return
+        }
+        val reservations = privatePaykitAddressReservationRepo.get()
+        if (!reservations.mergeBackup(ceilings, addresses).getOrThrow()) return
+        reservations.reconcileReservedIndexesWithLdk()
+        cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
+        // Outside the wallet backup lock this merge runs under, which the receive state may wait on.
+        scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
     }
+
+    /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
+    private fun JsonElement.allowanceChecks(): PaykitAllowanceLocalState? {
+        val checks = readAs<StoredAllowanceChecks>() ?: return null
+        val spends = checks.automaticSpends.mapNotNull { spend ->
+            spend.readAs<PaykitAllowanceStateBackup.AutomaticSpend>()?.let {
+                runCatching {
+                    PaykitAllowanceLocalState.AutomaticSpend(
+                        attemptId = it.attemptId,
+                        counterparty = it.counterparty,
+                        allowanceId = it.allowanceId,
+                        amountSats = it.amountSats,
+                        admittedAtMillis = Instant.parse(it.admittedAt).toEpochMilliseconds(),
+                    )
+                }.getOrNull()
+            }
+        }
+        return PaykitAllowanceLocalState(
+            ledgerRevisionFloor = checks.ledgerRevisionFloor,
+            automaticSpends = spends,
+            endedAllowanceIds = checks.endedAllowanceIds,
+        )
+    }
+
+    private fun mergeByRules(category: BackupCategory, local: JsonElement, stored: ByteArray): JsonObject {
+        val merged = vssBackupClient.mergeJson(category.name, local.toString().toByteArray(), stored)
+        return json.parseToJsonElement(String(merged)).jsonObject
+    }
+
+    private inline fun <reified T> JsonObject?.read(field: String): T? {
+        val element = this?.get(field)?.takeIf { it !is JsonNull } ?: return null
+        return element.readAs<T>().also {
+            if (it == null) Logger.warn("Skipped merged field '$field' this build can't read", context = TAG)
+        }
+    }
+
+    private inline fun <reified T> JsonElement.readAs(): T? =
+        runCatching { json.decodeFromJsonElement<T>(this) }.getOrNull()
 
     private suspend fun walletMergeFields(): WalletMergeFields {
         val reservations = privatePaykitAddressReservationRepo.get()
@@ -922,7 +981,8 @@ class BackupRepo @Inject constructor(
             publicPaykitLegacyAddresses = reservations.quarantinedPublicAddressesSnapshot().toList(),
             watchOnlyAccountAllocationState = watchOnlyAccountStore.backupSnapshot().allocationState,
             paykitPaymentState = PaykitMergeFields(
-                allowances = paykitAllowanceStore.backupSnapshot().mapValues { PaykitAllowanceStateBackup(it.value) },
+                allowances = paykitAllowanceStore.backupSnapshot()
+                    .mapValues { json.encodeToJsonElement(PaykitAllowanceStateBackup(it.value)) },
                 sentReceipts = paykitOutboundDeliveryStore.backupSnapshot(),
             ),
         )
@@ -1115,7 +1175,10 @@ class BackupRepo @Inject constructor(
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without
                 // it; otherwise metadata waits for its activities, so its tag rows find them.
                 when (it) {
-                    is IllegalArgumentException, is VssMergeException.Read -> unreadable = true
+                    is IllegalArgumentException,
+                    is VssMergeException.Read,
+                    is VssMergeHandlerException.Undecodable,
+                    -> unreadable = true
                     else -> return false
                 }
             }
@@ -1163,21 +1226,33 @@ class BackupRepo @Inject constructor(
                 hwWalletNames = hwWalletStore.backupSnapshot(),
             )
         }
-        val merged = mergeByRules(BackupCategory.METADATA, local, dataBytes)
-        merged.cache?.takeIf { it != local.cache }?.let { theirs ->
+        val merged = mergeByRules(BackupCategory.METADATA, json.encodeToJsonElement(local), dataBytes)
+        val cache = merged.read<JsonObject>("cache")
+        val theirs = CacheMergeFields(
+            deletedActivities = cache.read<List<String>>("deletedActivities").orEmpty(),
+            addressSearchLastUsedReceiveIndexes = cache.read<Map<String, Int>>("addressSearchLastUsedReceiveIndexes")
+                .orEmpty(),
+            addressSearchLastUsedChangeIndexes = cache.read<Map<String, Int>>("addressSearchLastUsedChangeIndexes")
+                .orEmpty(),
+            sparkExitNextFundingIndexes = cache.read<Map<String, Int>>("sparkExitNextFundingIndexes").orEmpty(),
+        )
+        if (theirs != local.cache) {
             cacheStore.update {
+                val funding = it.sparkExitNextFundingIndexes.raisedTo(theirs.sparkExitNextFundingIndexes)
                 it.copy(
                     deletedActivities = (it.deletedActivities + theirs.deletedActivities).distinct(),
                     addressSearchLastUsedReceiveIndexes = it.addressSearchLastUsedReceiveIndexes
                         .raisedTo(theirs.addressSearchLastUsedReceiveIndexes),
                     addressSearchLastUsedChangeIndexes = it.addressSearchLastUsedChangeIndexes
                         .raisedTo(theirs.addressSearchLastUsedChangeIndexes),
-                    sparkExitNextFundingIndexes = it.sparkExitNextFundingIndexes
-                        .raisedTo(theirs.sparkExitNextFundingIndexes),
+                    sparkExitNextFundingIndexes = funding,
+                    // As a restore does: the exit then looks once for funding the other device's exits left.
+                    sparkExitFundingRecoveryPending = it.sparkExitFundingRecoveryPending +
+                        funding.keys.filter { key -> funding[key] != it.sparkExitNextFundingIndexes[key] },
                 )
             }
         }
-        val names = merged.hwWalletNames.orEmpty() - local.hwWalletNames.orEmpty().keys
+        val names = merged.read<Map<String, String>>("hwWalletNames").orEmpty() - local.hwWalletNames.orEmpty().keys
         if (names.isNotEmpty()) hwWalletStore.restoreNames(names)
     }
 
@@ -1461,8 +1536,12 @@ class BackupRepo @Inject constructor(
                         keychain.delete(Keychain.Key.PAYKIT_PENDING_BACKUP_RESTORE.name)
                     }
                 } else {
-                    val createdAt = restoreWalletBackup(retainedWalletBackup.toByteArray())
-                    updateRestoredBackupStatus(BackupCategory.WALLET, createdAt)
+                    val retained = retainedWalletBackup.toByteArray()
+                    val createdAt = restoreWalletBackup(retained)
+                    // The retained copy is the stored one as read, so the first upload doesn't merge it back in. Its
+                    // version is unknown: the digest is what tells the client the copy is held here.
+                    vssBackupClient.markSeen(BackupCategory.WALLET.name, retained)
+                    updateRestoredBackupStatus(BackupCategory.WALLET, createdAt, MergedCopy.of(retained, 0))
                     Logger.info("Restore success for: '${BackupCategory.WALLET}'", context = TAG)
                 }
                 performRestore(BackupCategory.BLOCKTANK, failedCategories) { dataBytes ->
@@ -1988,7 +2067,7 @@ private data class RestoredCoreBackup(
 private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
 
 private fun Map<String, Int>.raisedTo(other: Map<String, Int>): Map<String, Int> =
-    this + other.filter { (key, index) -> index > (this[key] ?: Int.MIN_VALUE) }
+    this + other.filter { (key, index) -> index >= 0 && index > (this[key] ?: -1) }
 
 private class LocalMergeStateUnavailable(cause: Throwable) : AppError("Failed to read the state to merge into", cause)
 
@@ -2004,14 +2083,22 @@ private data class WalletMergeFields(
 
 @Serializable
 private data class PaykitMergeFields(
-    val allowances: Map<String, PaykitAllowanceStateBackup>? = null,
+    val allowances: Map<String, JsonElement>? = null,
     val sentReceipts: Map<String, Set<String>>? = null,
+)
+
+/** The allowance checks another device's entry holds; the rest of the entry stays that device's. */
+@Serializable
+private data class StoredAllowanceChecks(
+    val ledgerRevisionFloor: ULong? = null,
+    val automaticSpends: List<JsonElement> = emptyList(),
+    val endedAllowanceIds: Set<String> = emptySet(),
 )
 
 /** The METADATA fields the client's rules merge that this app keeps, as the backup spells them. */
 @Serializable
 private data class MetadataMergeFields(
-    val cache: CacheMergeFields? = null,
+    val cache: CacheMergeFields = CacheMergeFields(),
     val hwWalletNames: Map<String, String>? = null,
 )
 

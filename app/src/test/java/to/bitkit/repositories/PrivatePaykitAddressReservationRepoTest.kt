@@ -618,6 +618,35 @@ class PrivatePaykitAddressReservationRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `mergeBackup raises ceilings and adds exclusions while keeping assignments`() = test {
+        val assignment = PrivatePaykitStoredAssignmentData(
+            addressType = "nativeSegwit",
+            receiveIndex = 1,
+            address = PRIVATE_ADDRESS,
+        )
+        reservationData.value = PrivatePaykitReservationData(
+            reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+            contactAssignments = mapOf(CONTACT_KEY to assignment),
+            restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6),
+        )
+
+        assertTrue(sut.mergeBackup(mapOf("nativeSegwit" to 4, "taproot" to 2), setOf("old")).getOrThrow())
+
+        assertEquals(
+            PrivatePaykitReservationData(
+                reservedReceiveIndexesByAddressType = mapOf("nativeSegwit" to setOf(1)),
+                contactAssignments = mapOf(CONTACT_KEY to assignment),
+                quarantinedPublicAddresses = setOf("old"),
+                restoredReservedReceiveIndexCeilingsByAddressType = mapOf("taproot" to 6, "nativeSegwit" to 4),
+            ),
+            reservationData.value,
+        )
+        val version = sut.backupStateVersion.value
+        assertFalse(sut.mergeBackup(mapOf("nativeSegwit" to 1), setOf("old")).getOrThrow())
+        assertEquals(version, sut.backupStateVersion.value)
+    }
+
+    @Test
     fun `nextReusableReceiveAddress skips restored private receive indexes`() = test {
         reservationData.value = PrivatePaykitReservationData(
             restoredReservedReceiveIndexCeilingsByAddressType = mapOf("nativeSegwit" to 2),
