@@ -89,6 +89,7 @@ import to.bitkit.models.SettingsBackupV1
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.SparkExitEarlierAddressBackupV1
 import to.bitkit.models.Toast
+import to.bitkit.models.TransferType
 import to.bitkit.models.WalletBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.models.WidgetsBackupV1
@@ -856,8 +857,10 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * Uploads the wallet over the stored copy, merged first with one another device wrote. The upload is this device's
-     * copy merged by the client's field rules with that stored copy, so it keeps what only the other device holds.
+     * Uploads the wallet over the stored copy, merged first with one another device wrote. The write that merges that
+     * copy uploads this device's copy merged with it by the client's field rules, so it keeps what only the other
+     * device holds. Later writes find the copy seen and upload this device's copy alone: the other device's keys this
+     * device never applies then follow last-writer-wins.
      */
     private suspend fun uploadWalletBackup(): Result<Unit> = withContext(ioDispatcher) {
         runSuspendCatching {
@@ -912,6 +915,8 @@ class BackupRepo @Inject constructor(
         merged.read<List<JsonElement>>("transfers").orEmpty()
             .mapNotNull { it.readAs<TransferEntity>() }
             .filter { it.id !in localTransferIds }
+            // An exit still running on the other device has no record here to settle it, so it would stay counted.
+            .filterNot { it.type == TransferType.SPARK_EXIT && !it.isSettled }
             .takeIf { it.isNotEmpty() }
             ?.let { db.transferDao().upsert(it) }
         mergeStoredReservations(
@@ -939,7 +944,7 @@ class BackupRepo @Inject constructor(
     }
 
     /**
-     * Raises the reserved index ceilings and adds the public address exclusions. When either changes, the cached
+     * Raises the reserved index ceilings and adds the public address exclusions. When either differs, the cached
      * receive address is replaced as a restore does, since it may sit at or below an index the other device reserved.
      */
     private suspend fun mergeStoredReservations(
@@ -952,11 +957,13 @@ class BackupRepo @Inject constructor(
         ) {
             return
         }
+        // Cleared before the ceilings are saved, so a merge cut short between the two never leaves a reserved address
+        // cached.
+        cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
+        walletRepo.get().clearReceiveAddress()
         val reservations = privatePaykitAddressReservationRepo.get()
         if (!reservations.mergeBackup(ceilings, addresses).getOrThrow()) return
         reservations.reconcileReservedIndexesWithLdk()
-        cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        walletRepo.get().clearReceiveAddress()
         // Outside the wallet backup lock this merge runs under, which the receive state may wait on. A wipe, restore
         // or stop cancels it.
         receiveAddressJob?.cancel()
@@ -1184,6 +1191,9 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
+            // Under the lock uploads take, so a copy merged here counts as seen and an idle device still avoids the
+            // addresses the other device reserved.
+            Triple(BackupCategory.WALLET, walletBackupMutex, ::mergeStoredWallet),
         )
         var unreadable = false
         for ((category, mutex, merge) in merges) {

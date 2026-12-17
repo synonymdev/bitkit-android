@@ -1241,6 +1241,20 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `wallet merge leaves out the other device's running spark exit and adds its other transfers`() = test {
+        val transfer = TransferEntity(id = "theirs", type = TransferType.TO_SPENDING, amountSats = 1000, createdAt = 1)
+        val running = TransferEntity(id = "exit", type = TransferType.SPARK_EXIT, amountSats = 2000, createdAt = 1)
+        val ended = running.copy(id = "ended-exit", isSettled = true, settledAt = 2)
+        val merged = walletCopy(transfers = listOf(transfer, running, ended))
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao) { upsert(listOf(transfer, ended)) }
+    }
+
+    @Test
     fun `wallet merge skips the stored entries this build can't read and merges the rest`() = test {
         val identity = "pubky" + "z".repeat(52)
         val other = "pubky" + "x".repeat(52)
@@ -3593,6 +3607,39 @@ class BackupRepoTest : BaseUnitTest() {
             assertEquals(setOf("k1", "k2"), cacheData.value.sparkExitFundingRecoveryPending)
             assertEquals(emptyList(), cacheData.value.sparkSendHashes)
             verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `the startup merge raises the reservations the other device's wallet copy holds`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
+        whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
+        val stored = walletCopy(transfers = emptyList())
+        whenever(vssBackupClient.getObject(BackupCategory.WALLET.name)).thenReturn(
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
+        )
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            // The address goes before the raised ceilings are saved, so a merge cut short never leaves it cached.
+            inOrder(walletRepo, privatePaykitAddressReservationRepo) {
+                verify(walletRepo).clearReceiveAddress()
+                verifyBlocking(privatePaykitAddressReservationRepo) {
+                    mergeBackup(mapOf("nativeSegwit" to 9), emptySet())
+                }
+            }
+            val status = cacheData.value.backupStatuses[BackupCategory.WALLET]
+            assertEquals(3L, status?.mergedVersion)
+            assertEquals(MergedCopy.of(stored, 3).digest, status?.mergedDigest)
         } finally {
             sut.stopObservingBackups()
         }
