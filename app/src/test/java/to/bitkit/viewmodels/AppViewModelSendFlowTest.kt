@@ -13543,6 +13543,26 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a rescan of a unified code with an open QuickPay payment replays it without waiting for the node`() = test {
+        val bolt11 = "lnbcrt1quickpayopenunified"
+        val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true, false)
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 500u, payeeNodeId = null)
+        whenever(lightningRepo.canSend(500uL)).thenReturn(false)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(uri)
+        advanceUntilIdle()
+
+        assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
+        assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value)
+        verify(lightningRepo, never()).awaitPendingNodeStart()
+        verify(lightningRepo, never()).waitForUsableChannels(any())
+        verify(lightningRepo, never()).awaitNodeId()
+    }
+
+    @Test
     fun `a suppressed scan of an open QuickPay payment that spending cannot cover shows the shortfall`() = test {
         val bolt11 = "lnbcrt1quickpayopensuppressed"
         enableQuickPay()

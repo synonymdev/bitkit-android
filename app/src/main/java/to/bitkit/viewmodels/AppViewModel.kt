@@ -4068,9 +4068,14 @@ class AppViewModel @Inject constructor(
         }
     }
 
+    /**
+     * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
+     * the node nor its channels.
+     */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
         walletGeneration: Long? = connectionRecovery.currentGeneration(),
+        replaysOpenQuickPay: suspend (LightningInvoice) -> Boolean = { false },
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
             ?.takeIf { lnInv ->
@@ -4081,6 +4086,9 @@ class AppViewModel @Inject constructor(
                     )
                     return@takeIf false
                 }
+                val isReplay = replaysOpenQuickPay(lnInv)
+                requireCurrentPaymentPreparation(walletGeneration)
+                if (isReplay) return@takeIf true
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -6504,8 +6512,14 @@ class AppViewModel @Inject constructor(
         )
 
         val incomingPaymentRequest = activeIncomingPaymentRequest()
+        // A scan that QuickPay would not handle still needs the checks of an ordinary payment
+        val mayReplayQuickPay = !suppressQuickPay && !scanCrossedLock() && !hasActiveContactPaymentContext()
+        var hasOpenQuickPay = false
         val lnInvoice = if (hardwareWalletId == null) {
-            extractViableLightningInvoice(invoice.params, walletGeneration)?.takeIf {
+            extractViableLightningInvoice(invoice.params, walletGeneration) {
+                hasOpenQuickPay = mayReplayQuickPay && it.amountSatoshis > 0uL && it.hasOpenQuickPay()
+                hasOpenQuickPay
+            }?.takeIf {
                 incomingPaymentRequest?.acceptsLightningInvoiceAmountSats(it.amountSatoshis) != false
             }
         } else {
@@ -6626,7 +6640,7 @@ class AppViewModel @Inject constructor(
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
-                hasOpenQuickPay = lnInvoice?.hasOpenQuickPay() == true,
+                hasOpenQuickPay = hasOpenQuickPay,
                 fromMainScanner = fromMainScanner,
                 suppressQuickPay = suppressQuickPay,
                 walletGeneration = walletGeneration,
