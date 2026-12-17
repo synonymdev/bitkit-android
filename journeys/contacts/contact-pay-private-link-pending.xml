@@ -1,23 +1,21 @@
 <journey name="contact pay private link pending">
   <description>
-    A saved contact that supports private payments is only paid privately. While the private
-    connection with that contact is still being set up, Pay explains that and opens no payment,
-    instead of paying the contact's public payment details; once both sides have saved each other,
-    Pay works again. Requires two disposable Bitkit identities with contact payment sharing enabled.
-    The second identity publishes public payment endpoints and must not have the first identity
-    saved or linked. The message is a toast, which the UI tree does not expose: read it from a
-    screenshot taken right after the tap. No payment is sent.
+    A saved contact is paid through its private list first. While that list is not there yet (the
+    contact has not saved this wallet back), Paykit answers waiting_for_list or no_destination, and
+    the contact payment sheet offers the contact's public payment endpoints instead; one is paid only
+    after the user picks and reviews it. Requires two disposable Bitkit identities; the second
+    publishes public payment endpoints and must not have the first identity saved. Needs a build with
+    `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries
+    pay-without-request (pubky/paykit-rs#956); with the flag off Pay is hidden and this journey does
+    not apply. One 1000 sat payment is sent at the end.
   </description>
   <actions>
-    <action>On the first device, open Contacts and add the second identity by its Pubky key</action>
-    <action>Verify the Add Contact notice reads "Please note that you and &lt;name&gt; must add each other as contacts before you can pay each other privately. If you pay without saving, the payment is visible publicly."</action>
-    <action>Save the contact and verify the contact's detail screen opens with the second identity's name and Pay (testTag "ContactPay")</action>
-    <action>Open the saved contact from Contacts and tap Pay (testTag "ContactPay")</action>
-    <action>Verify the send amount screen (testTag "send_amount_screen") does not open and a toast titled "Unable To Pay Contact" reads "Bitkit is still setting up a private connection with this contact. Make sure they've added you as a contact too, or ask them to send you a payment request."</action>
-    <action>Open Send and choose Contact, tap the second identity's row and verify the same toast appears, no amount screen opens and contact selection becomes available again</action>
+    <action>On the first device, open Contacts, add the second identity by its Pubky key and save it</action>
+    <action>Open the saved contact and tap Pay (testTag "ContactPay"); enter 1000, continue and tap Pay (testTag "ContactPaymentPay")</action>
+    <action>Verify no payment is made and the sheet shows the contact's public endpoints (testTag "ContactPaymentPublicEndpoint"), Lightning first, each as testTag "ContactPaymentPublic-" followed by its identifier</action>
+    <action>Tap the Lightning endpoint and verify the review comes back with Spending selected (testTag "ContactPaymentPayFrom-spending") and nothing paid yet; close the sheet without paying</action>
     <action>On the second device, open Contacts, add the first identity by its Pubky key, save it and keep Bitkit open in the foreground</action>
-    <action>On the first device, open the saved contact from Contacts and tap Pay; if the Request or Pay sheet (testTag "RequestOrPaySheet") appears, tap Pay on the sheet. If the private connection message appears instead of a payment, close any payment flow without paying and retry after 5 seconds, and keep retrying every 5 seconds</action>
-    <action>Verify the send amount screen (testTag "send_amount_screen") opens; record the elapsed time, or report a failure if it does not open during the run</action>
-    <action>Close the payment flow without paying</action>
+    <action>On the first device, open the contact, tap Pay, enter 1000 and continue; tap Pay and, if the public endpoints are offered instead, close the sheet and retry every 5 seconds</action>
+    <action>Verify the payment goes through the private list once the second identity's list is there (no public endpoints offered, the sheet closes and the second wallet shows 1000 received); record the elapsed time</action>
   </actions>
 </journey>
