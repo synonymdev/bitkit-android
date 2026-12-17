@@ -365,6 +365,16 @@ internal fun LightningActivity.withSwapHold(hold: PaykitSwapHold?, description: 
     )
 }
 
+/**
+ * Undoes [withSwapHold] on a stored row, back to the hold payment's [grossSats] and its own fee, so a payment update
+ * that keeps the stored fee doesn't count the swap fee twice.
+ */
+internal fun LightningActivity.withoutSwapHold(hold: PaykitSwapHold?, grossSats: ULong?): LightningActivity {
+    if (hold == null || grossSats == null || value != hold.deliveredSats) return this
+    val swapFee = grossSats.safe() - hold.deliveredSats.safe()
+    return copy(value = grossSats, fee = (fee ?: 0uL).safe() - swapFee.safe())
+}
+
 private val DESCRIPTION_HASH = Regex("[0-9a-f]{64}")
 
 private fun String.isDescriptionHash() = DESCRIPTION_HASH.matches(this)
@@ -976,8 +986,9 @@ class ActivityService(
             ?.takeIf { it is Activity.Lightning }
             ?.let { (it as Activity.Lightning).v1.contact }
 
+        val swapHold = cacheStore.data.first().paykitSwapHolds[payment.id.lowercase()]
         val ln = if (existingActivity is Activity.Lightning) {
-            existingActivity.v1.withPaymentUpdate(
+            existingActivity.v1.withoutSwapHold(swapHold, payment.amountSats).withPaymentUpdate(
                 payment = payment,
                 kind = kind,
                 state = state,
@@ -998,7 +1009,7 @@ class ActivityService(
                 seenAt = null,
             )
         }.withPendingMessage(pendingMessage = pendingMessage, description = kind.description)
-            .withSwapHold(cacheStore.data.first().paykitSwapHolds[payment.id.lowercase()], kind.description)
+            .withSwapHold(swapHold, kind.description)
 
         if (getActivityById(walletId = defaultWalletId, activityId = payment.id) != null) {
             updateActivity(activityId = payment.id, activity = Activity.Lightning(ln))

@@ -80,6 +80,7 @@ import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
 import to.bitkit.data.MAX_SPARK_SEND_HASHES
+import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.SettingsData
 import to.bitkit.data.SettingsStore
 import to.bitkit.data.SparkPayoutChain
@@ -1134,6 +1135,26 @@ class SparkRepoTest : BaseUnitTest() {
         val activity = argumentCaptor<Activity>()
         verify(activityRepo).upsertActivity(activity.capture())
         assertEquals("for coffee", (activity.firstValue as Activity.Lightning).v1.message)
+    }
+
+    @Test
+    fun `a spark-paid swap hold shows the delivered amount, the swap fee and the payment's note`() = test {
+        cacheData.value = AppCacheData(paykitSwapHolds = mapOf("hash" to PaykitSwapHold(deliveredSats = 100uL, "Swap")))
+        val hold = sentPayment(fees = 2).let {
+            it.copy(details = (it.details as PaymentDetails.Lightning).copy(description = "pubky-swap reverse id"))
+        }
+        whenever { activityRepo.getActivity(eq("hash"), any()) }.thenReturn(Result.success(null))
+        whenever { sparkService.listPayments() }.thenReturn(listOf(hold))
+        whenever(sparkService.isConnected).thenReturn(true)
+
+        createSut().start(0).getOrThrow()
+
+        val activity = argumentCaptor<Activity>()
+        verify(activityRepo).upsertActivity(activity.capture())
+        val row = (activity.firstValue as Activity.Lightning).v1
+        assertEquals(100uL, row.value)
+        assertEquals(30uL, row.fee)
+        assertEquals("Swap", row.message)
     }
 
     @Test
