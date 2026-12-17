@@ -91,6 +91,8 @@ class ContactsViewModel @Inject constructor(
      */
     fun refresh() {
         viewModelScope.launch {
+            // The identity is known only once the repository has initialized; before, every one reads as not Ring's.
+            pubkyRepo.awaitInitialization()
             val isRing = pubkyRepo.isRingAdoptedIdentity()
             isRingAdopted.update { isRing }
             if (isRing) return@launch

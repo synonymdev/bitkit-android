@@ -80,6 +80,8 @@ class ContactActivityViewModel @Inject constructor(
 
     private fun loadContact() {
         viewModelScope.launch {
+            // A saved contact is read from the wallet, which a relaunch onto this screen may not have opened yet.
+            if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
             pubkyRepo.contacts.value.matchingContact()?.let { cached ->
                 _uiState.update { it.copy(profile = cached) }
                 return@launch

@@ -109,7 +109,6 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         whenever(paykitWalletService.isOpen).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
-        whenever(paykitWalletService.startsInProgress).thenReturn(MutableStateFlow(0))
         whenever { paykitWalletService.contacts() }.thenAnswer { walletContacts[walletIdentity].orEmpty() }
         repo = PubkyRepo(
             ioDispatcher = testDispatcher,

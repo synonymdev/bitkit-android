@@ -12,8 +12,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.withContext
 import org.junit.Test
+import org.mockito.kotlin.any
 import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.ActivityRepo
@@ -90,5 +93,26 @@ class ContactActivityViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals("Alice", sut.uiState.value.profile?.name)
+    }
+
+    @Test
+    fun `a saved contact not yet loaded is read from the wallet, not looked up`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        whenever(activityRepo.activitiesChanged).thenReturn(MutableStateFlow(0L))
+        whenever { activityRepo.contactActivities(CONTACT) }.thenReturn(Result.success(emptyList()))
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
+            contacts.value = listOf(PubkyProfile.placeholder(CONTACT).copy(name = "Alice"))
+        }
+        val sut = ContactActivityViewModel(
+            context = mock<Context>(),
+            activityRepo = activityRepo,
+            pubkyRepo = pubkyRepo,
+            savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
+        )
+        advanceUntilIdle()
+
+        assertEquals("Alice", sut.uiState.value.profile?.name)
+        verifyBlocking(pubkyRepo, never()) { fetchContactProfile(any()) }
     }
 }

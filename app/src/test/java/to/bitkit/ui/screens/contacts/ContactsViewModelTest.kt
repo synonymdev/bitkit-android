@@ -1,15 +1,18 @@
 package to.bitkit.ui.screens.contacts
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
+import org.mockito.kotlin.doSuspendableAnswer
 import org.mockito.kotlin.inOrder
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
@@ -139,6 +142,23 @@ class ContactsViewModelTest : BaseUnitTest() {
 
         assertTrue(sut.uiState.value.isIdentityChecked)
         assertFalse(sut.uiState.value.isUnavailable)
+    }
+
+    @Test
+    fun `refresh checks for a Ring identity only once the repository has initialized`() = test {
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+        whenever { pubkyRepo.isRingAdoptedIdentity() }.thenReturn(true)
+        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
+        backgroundScope.launch { sut.uiState.collect {} }
+
+        sut.refresh()
+        advanceUntilIdle()
+        verifyBlocking(pubkyRepo, never()) { isRingAdoptedIdentity() }
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        assertTrue(sut.uiState.value.isUnavailable)
     }
 
     @Test
