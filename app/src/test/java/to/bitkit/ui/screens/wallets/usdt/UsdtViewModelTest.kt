@@ -973,6 +973,40 @@ class UsdtViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a new amount goes on from spending after a picked usdt can't quote`() = test {
+        offerSpending()
+        val viewModel = createViewModel()
+        whenever(repo.quote(any(), any(), any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+        Mockito.mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt")).use { core ->
+            core.`when`<String> { usdtFormatAmount(spendingQuote.usdtAmount) }.thenReturn("1")
+            viewModel.quote(quote.recipient, "10", quote.destination).join()
+            advanceUntilIdle()
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            viewModel.selectSource(UsdtPaySource.USDT, quote.recipient, "10", quote.destination)
+            advanceUntilIdle()
+            assertEquals(R.string.usdt__error_balance, viewModel.state.value.error)
+
+            // The amount page has no Pay from, so only Continue can reach Spending again.
+            viewModel.edit()
+            viewModel.quote(quote.recipient, "12", quote.destination).join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+            assertEquals(spendingQuote, viewModel.state.value.spendingQuote)
+            assertNull(viewModel.state.value.error)
+
+            // Going on from Spending drops the USDT pick, so Max goes on from Spending too.
+            whenever(repo.quoteMaximum(any(), any())).thenReturn(Result.failure(UsdtException.InsufficientBalance()))
+            viewModel.edit()
+            viewModel.quoteMaximum(quote.recipient, quote.destination) {}.join()
+            advanceUntilIdle()
+
+            assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
+        }
+    }
+
+    @Test
     fun `paykit payments never offer spending`() = test {
         offerSpending()
         val viewModel = createViewModel()

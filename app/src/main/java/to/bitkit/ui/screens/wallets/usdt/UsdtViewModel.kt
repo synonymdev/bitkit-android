@@ -130,7 +130,7 @@ class UsdtViewModel @Inject constructor(
     private var spendingRoute: SpendingRoute? = null
     private var routeRetry: Job? = null
 
-    /** The recipient and network the user picked USDT for, so neither Continue nor Max goes on from Spending. */
+    /** The recipient and network the user picked USDT for, so Max doesn't go on from Spending. */
     private var usdtPickedFor: Pair<String, UsdtDestination>? = null
     private var isSendingFromSpending = false
     private var spendingTracking: Job? = null
@@ -260,10 +260,11 @@ class UsdtViewModel @Inject constructor(
             else -> repo.quoteMaximum(recipient, destination)
         }
         // When USDT can't quote it, as with too little USDT, a payment Spending can make goes on from Spending.
-        if (!isSourcePicked && !isUsdtPicked(recipient, destination) &&
+        if (!isSourcePicked &&
             result.exceptionOrNull().fallsBackToSpending(recipient, wallet.value.address) &&
             spendingOption.await() && generation == quoteGeneration
         ) {
+            usdtPickedFor = null
             _state.update { it.copy(source = UsdtPaySource.SPENDING, canPayFromSpending = true) }
             quoteSpending(recipient, amount, destination)
             return@launch
@@ -301,8 +302,7 @@ class UsdtViewModel @Inject constructor(
             return@launch
         }
         val usdtMaximum = repo.quoteMaximum(recipient, destination)
-        // As with a typed amount, Max goes on from Spending when USDT can't quote it and Spending can pay, unless the
-        // user picked USDT.
+        // Max goes on from Spending when USDT can't quote it and Spending can pay, unless the user picked USDT.
         if (!isUsdtPicked(recipient, destination) &&
             usdtMaximum.exceptionOrNull().fallsBackToSpending(recipient, wallet.value.address) &&
             canPayFromSpending(recipient, destination)
