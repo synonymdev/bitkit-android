@@ -78,6 +78,18 @@ class CreatePaymentRequestViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a request started from contacts keeps nothing from an invoice edited before`() = test {
+        val sut = createSut()
+        sut.prefill(25_000uL, "Dinner")
+
+        sut.startFromContacts()
+
+        assertEquals(false, sut.uiState.value.hasPrefilledAmount)
+        assertEquals(0uL, sut.uiState.value.amount.atomic)
+        assertEquals("", sut.uiState.value.note)
+    }
+
+    @Test
     fun `a USDT request goes through the USDT host call`() = test {
         val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 0uL, note = "", createdAtMs = 0)
         whenever(requests.sendUsdtRequest(any(), any(), any(), anyOrNull())).thenReturn(sent)

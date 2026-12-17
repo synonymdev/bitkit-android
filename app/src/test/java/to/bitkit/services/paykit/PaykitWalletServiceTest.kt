@@ -660,6 +660,8 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         requests = Lazy { requests },
         rails = Lazy { mock<PaykitLivePaymentRails>() },
         usdtRail = Lazy { mock<PaykitUsdtLiveRail>() },
+        paymentChecks = Lazy { mock<PaykitPaymentChecks>() },
+        usdtContacts = Lazy { mock<PaykitUsdtContacts>() },
         ioDispatcher = ioDispatcher,
     )
 }

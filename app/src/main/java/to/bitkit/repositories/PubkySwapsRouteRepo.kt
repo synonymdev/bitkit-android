@@ -275,10 +275,12 @@ class PubkySwapsRouteRepo @Inject constructor(
      */
     fun resumeUnfinishedSwaps() {
         watchHoldFailures()
-        scope.launch {
+        // Under the wallet's job, so a wipe meanwhile stops it and any swap of the wiped wallet it would advance.
+        val job = walletJob
+        scope.launch(job) {
             cacheStore.data.first().unfinishedPubkySwaps
                 .filterNot { it in claiming }
-                .forEach { advanceInBackground(it) }
+                .forEach { advanceInBackground(it, job) }
         }
     }
 
@@ -382,9 +384,9 @@ class PubkySwapsRouteRepo @Inject constructor(
             }
         }
 
-    private fun advanceInBackground(swapId: String) {
-        if (advancing.containsKey(swapId) || swapId in dropped) return
-        val loop = scope.launch(start = CoroutineStart.LAZY) {
+    private fun advanceInBackground(swapId: String, job: Job = walletJob) {
+        if (!job.isActive || advancing.containsKey(swapId) || swapId in dropped) return
+        val loop = scope.launch(job, start = CoroutineStart.LAZY) {
             try {
                 awaitConfirmation(swapId)
             } finally {

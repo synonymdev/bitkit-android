@@ -76,7 +76,10 @@ object PaykitBitcoin {
     }?.let { units(it.value, LIGHTNING_FRACTION_DIGITS) }
 
     /** The whole sats [amount] pays, rounded up, for a rail that pays only whole sats. */
-    fun satsRoundedUp(amount: Amount): ULong? = msats(amount)?.let { (it + MSATS_PER_SAT - 1uL) / MSATS_PER_SAT }
+    fun satsRoundedUp(amount: Amount): ULong? = msats(amount)?.let { satsRoundedUp(it) }
+
+    /** The whole sats [msats] pays, rounded up, without overflowing near [ULong.MAX_VALUE]. */
+    fun satsRoundedUp(msats: ULong): ULong = msats / MSATS_PER_SAT + if (msats % MSATS_PER_SAT == 0uL) 0uL else 1uL
 
     /** The count of 10^-[digits] units in a plain decimal; null when it has more fraction digits or overflows. */
     fun units(value: String, digits: Int): ULong? {

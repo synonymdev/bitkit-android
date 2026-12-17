@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -41,6 +42,7 @@ import to.bitkit.ui.components.Caption
 import to.bitkit.ui.components.MoneySSB
 import to.bitkit.ui.components.NumberPadActionButton
 import to.bitkit.ui.components.PaykitAmountDisplay
+import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.PubkyContactAvatar
 import to.bitkit.ui.components.SendCell
@@ -81,34 +83,42 @@ fun ContactPaymentSheet(
     BackHandler { if (!viewModel.back()) onClose() }
 
     val modifier = Modifier
-        .sheetHeight()
+        .fillMaxSize()
         .testTag("ContactPaymentSheet")
-    when (uiState.step) {
-        ContactPaymentStep.AMOUNT -> PaymentRequestAmountContent(
-            amountInputViewModel = amountInputViewModel,
-            initialAmount = PaykitAmount(PaykitAsset.BTC, uiState.sats),
-            contact = contact,
-            onBack = onClose,
-            onContinue = { viewModel.setAmount(it.atomic) },
-            modifier = modifier
-        )
+    PaymentAuthorizationHost(
+        useBiometrics = uiState.authorization,
+        pinDescriptionRes = R.string.security__pin_send,
+        onCancel = viewModel::onAuthorizationCancelled,
+        onVerify = viewModel::onAuthorized,
+        modifier = Modifier.sheetHeight()
+    ) {
+        when (uiState.step) {
+            ContactPaymentStep.AMOUNT -> PaymentRequestAmountContent(
+                amountInputViewModel = amountInputViewModel,
+                initialAmount = PaykitAmount(PaykitAsset.BTC, uiState.sats),
+                contact = contact,
+                onBack = onClose,
+                onContinue = { viewModel.setAmount(it.atomic) },
+                modifier = modifier
+            )
 
-        ContactPaymentStep.REVIEW -> ReviewContent(
-            uiState = uiState,
-            contact = contact,
-            onBack = { viewModel.back() },
-            onSelectOption = viewModel::selectOption,
-            onPay = viewModel::pay,
-            modifier = modifier
-        )
+            ContactPaymentStep.REVIEW -> ReviewContent(
+                uiState = uiState,
+                contact = contact,
+                onBack = { viewModel.back() },
+                onSelectOption = viewModel::selectOption,
+                onPay = viewModel::pay,
+                modifier = modifier
+            )
 
-        ContactPaymentStep.PUBLIC_ENDPOINTS -> PublicEndpointsContent(
-            uiState = uiState,
-            contact = contact,
-            onBack = { viewModel.back() },
-            onSelect = viewModel::selectPublicEndpoint,
-            modifier = modifier
-        )
+            ContactPaymentStep.PUBLIC_ENDPOINTS -> PublicEndpointsContent(
+                uiState = uiState,
+                contact = contact,
+                onBack = { viewModel.back() },
+                onSelect = viewModel::selectPublicEndpoint,
+                modifier = modifier
+            )
+        }
     }
 
     uiState.confirmation?.let {

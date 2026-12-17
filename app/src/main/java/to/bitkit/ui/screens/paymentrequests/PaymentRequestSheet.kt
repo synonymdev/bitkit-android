@@ -3,6 +3,7 @@ package to.bitkit.ui.screens.paymentrequests
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -35,6 +36,7 @@ import to.bitkit.ui.components.BottomSheetPreview
 import to.bitkit.ui.components.MoneySSB
 import to.bitkit.ui.components.NumberPadActionButton
 import to.bitkit.ui.components.PaykitAmountDisplay
+import to.bitkit.ui.components.PaymentAuthorizationHost
 import to.bitkit.ui.components.PaymentRequestSummary
 import to.bitkit.ui.components.PrimaryButton
 import to.bitkit.ui.components.SecondaryButton
@@ -67,15 +69,23 @@ fun PaymentRequestSheet(
         }
     }
 
-    Content(
-        uiState = uiState,
-        request = request,
-        contact = contacts.contactFor(request.payee),
-        onSelectOption = viewModel::selectOption,
-        onPay = viewModel::pay,
-        onDecline = viewModel::decline,
+    PaymentAuthorizationHost(
+        useBiometrics = uiState.authorization,
+        pinDescriptionRes = R.string.security__pin_send,
+        onCancel = viewModel::onAuthorizationCancelled,
+        onVerify = viewModel::onAuthorized,
         modifier = Modifier.sheetHeight()
-    )
+    ) {
+        Content(
+            uiState = uiState,
+            request = request,
+            contact = contacts.contactFor(request.payee),
+            onSelectOption = viewModel::selectOption,
+            onPay = viewModel::pay,
+            onDecline = viewModel::decline,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
 
     uiState.confirmation?.let {
         AppAlertDialog(

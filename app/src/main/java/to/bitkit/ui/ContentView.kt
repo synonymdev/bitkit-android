@@ -661,7 +661,7 @@ fun ContentView(
                         is Sheet.PaymentRequest -> PaymentRequestSheet(
                             request = sheet.request,
                             onClose = { appViewModel.hideSheet() },
-                            viewModel = hiltViewModel(key = sheet.request.key),
+                            viewModel = hiltViewModel(key = "PaymentRequestSheet-${sheet.presentationId}"),
                         )
 
                         is Sheet.ContactPayment -> ContactPaymentSheet(

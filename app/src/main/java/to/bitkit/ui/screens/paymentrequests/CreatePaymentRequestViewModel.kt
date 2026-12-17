@@ -101,6 +101,9 @@ class CreatePaymentRequestViewModel @Inject constructor(
         )
     }
 
+    /** Starts a request from Receive's contacts, with nothing kept from an invoice edited before. */
+    fun startFromContacts() = _uiState.update { CreatePaymentRequestUiState(isUsdtEnabled = it.isUsdtEnabled) }
+
     fun selectRecipient(publicKey: String) = _uiState.update { it.copy(payer = publicKey) }
 
     fun setAmount(amount: PaykitAmount) = _uiState.update {

@@ -37,6 +37,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -151,13 +152,13 @@ internal fun PaymentRequestAmountContent(
     val currencies = LocalCurrencies.current
     val amountState by amountInputViewModel.uiState.collectAsStateWithLifecycle()
 
-    var asset by remember(initialAmount.asset) { mutableStateOf(initialAmount.asset) }
-    var dollars by remember(initialAmount) {
+    var asset by rememberSaveable(initialAmount.asset) { mutableStateOf(initialAmount.asset) }
+    var dollars by rememberSaveable(initialAmount) {
         mutableStateOf(
             if (initialAmount.asset != PaykitAsset.BTC && initialAmount.atomic != 0uL) initialAmount.inputValue else ""
         )
     }
-    var conversionError by remember { mutableStateOf(false) }
+    var conversionError by rememberSaveable { mutableStateOf(false) }
     var isNumberPadFocused by remember { mutableStateOf(false) }
     val defaultBringIntoView = LocalBringIntoViewSpec.current
     val bringIntoView = remember(defaultBringIntoView) {
@@ -614,7 +615,7 @@ internal fun PaymentRequestRecipientContent(
     onSelect: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var query by remember { mutableStateOf("") }
+    var query by rememberSaveable { mutableStateOf("") }
     val recipients = remember(contacts, query) {
         val trimmed = query.trim()
         contacts.filter {

@@ -3,6 +3,7 @@ package to.bitkit.services.paykit
 import com.synonym.paykit.Amount
 import com.synonym.paykit.ListEndpoint
 import com.synonym.paykit.NativeWallet
+import com.synonym.paykit.PayeeRequest
 import com.synonym.paykit.PayeeStatus
 import com.synonym.paykit.PaymentDecision
 import com.synonym.paykit.PaymentEntry
@@ -19,6 +20,8 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.MapSerializer
@@ -111,6 +114,7 @@ class PaykitWalletRequests internal constructor(
     )
 
     private val ordersLock = Any()
+    private val outcomesMutex = Mutex()
     private val _changes = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
     /** Emits when a request or a payment changed, so screens that show them reload. */
@@ -277,7 +281,7 @@ class PaykitWalletRequests internal constructor(
         val draft = RequestDraft(
             amount = amount,
             destination = RequestDestination.Endpoints(endpoints),
-            paymentReference = order.note,
+            paymentReference = PaykitPaymentReference.of(order.note, order.id),
             proposalExpiresAtMs = order.expiresAtMs?.toULong(),
             paymentDeadlineMs = null,
             acceptedEndpointIdentifiers = null,
@@ -291,7 +295,11 @@ class PaykitWalletRequests internal constructor(
         val sent = runSuspendCatching {
             PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) { wallet.sendRequest(peer, draft) }
         }.getOrElse { error ->
-            runCatching { mutateOrders { orders -> orders.filterNot { it.id == order.id } } }
+            // Only a request Paykit didn't send loses its order; any other may still land, and the feed matches the
+            // order to its record.
+            if (error is WalletException.NotSent) {
+                runCatching { mutateOrders { orders -> orders.filterNot { it.id == order.id } } }
+            }
             throw error
         }
         val saved = order.copy(
@@ -308,19 +316,21 @@ class PaykitWalletRequests internal constructor(
     }
 
     suspend fun cancelSentRequest(id: String) = withContext(ioDispatcher) {
-        val order = synchronized(ordersLock) { orders.load() }.firstOrNull { it.id == id }
-            ?: throw PaykitRequestsError.UnknownRequest()
-        order.record?.let { record ->
-            val wallet = openWallet()
-            PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) {
-                wallet.cancelSentRequest(record.fromHex(), null)
-            }
+        val wallet = openWallet()
+        if (order(id).record == null) followOrders(wallet)
+        // A request whose record isn't known yet can't be cancelled at the payer, so it isn't shown cancelled either.
+        val record = order(id).record ?: throw PaykitRequestsError.UnknownRequest()
+        PaykitRecordReadOwed.retrying(receive = { wallet.receive() }) {
+            wallet.cancelSentRequest(record.fromHex(), null)
         }
         mutateOrders { orders ->
             orders.map { if (it.id == id) it.copy(status = PaykitSentRequest.Status.CANCELLED) else it }
         }
         notifyChanged()
     }
+
+    private fun order(id: String): PaykitSentRequest = synchronized(ordersLock) { orders.load() }
+        .firstOrNull { it.id == id } ?: throw PaykitRequestsError.UnknownRequest()
 
     // endregion
 
@@ -342,8 +352,9 @@ class PaykitWalletRequests internal constructor(
         }
     }
 
-    suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) {
-        if (outcomes.isEmpty()) return
+    // The feed and a payment's own answer both hand outcomes over, so the ledger is read and written by one at a time.
+    suspend fun handleOutcomes(outcomes: List<PaymentOutcome>, wallet: NativeWallet) = outcomesMutex.withLock {
+        if (outcomes.isEmpty()) return@withLock
         val payments = wallet.payments()
         val handler = PaykitPaymentOutcomes(
             ledger = ledger,
@@ -376,13 +387,36 @@ class PaykitWalletRequests internal constructor(
             }
         val current = if (isChanged) wallet.payeeActivity() else records
         mutateOrders { orders ->
-            orders.map { order ->
-                val hash = order.requestHash ?: return@map order
-                val record = current.firstOrNull { it.requestHash?.toHex() == hash } ?: return@map order
-                order.copy(record = record.record.toHex(), status = status(record.status, order.status))
+            orders.indices.fold(orders) { updated, index ->
+                val order = updated[index].let {
+                    if (it.requestHash != null) it else it.copy(requestHash = unlinkedRecord(it, current, updated))
+                }
+                val hash = order.requestHash ?: return@fold updated
+                val record = current.firstOrNull { it.requestHash?.toHex() == hash } ?: return@fold updated
+                val followed = order.copy(record = record.record.toHex(), status = status(record.status, order.status))
+                updated.toMutableList().apply { set(index, followed) }
             }
         }
         notifyChanged()
+    }
+
+    /**
+     * The record an order whose send went unanswered made: the only one to that payer for that amount that no other
+     * order holds.
+     */
+    private fun unlinkedRecord(
+        order: PaykitSentRequest,
+        records: List<PayeeRequest>,
+        orders: List<PaykitSentRequest>,
+    ): String? {
+        val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: return null
+        val amount = order.usdtUnits?.let(PaykitUsdtProfile::amount) ?: PaykitBitcoin.amount(order.sats)
+        val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
+        val matches = records.filter {
+            val hash = it.requestHash?.toHex()
+            it.payer.contentEquals(peer) && it.amount == amount && !it.recurring && hash != null && hash !in linked
+        }
+        return matches.singleOrNull()?.requestHash?.toHex()
     }
 
     // endregion

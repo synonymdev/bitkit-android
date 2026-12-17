@@ -65,6 +65,8 @@ class PaykitWalletService @Inject constructor(
     private val requests: Lazy<PaykitWalletRequests>,
     private val rails: Lazy<PaykitLivePaymentRails>,
     private val usdtRail: Lazy<PaykitUsdtLiveRail>,
+    private val paymentChecks: Lazy<PaykitPaymentChecks>,
+    private val usdtContacts: Lazy<PaykitUsdtContacts>,
     @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) {
     companion object {
@@ -496,7 +498,13 @@ class PaykitWalletService @Inject constructor(
         shutdownLocked()
         synchronized(takeoverLock) { takeoverYeses.clear() }
         _signerTakeoverNeeded.update { false }
+        deleteStore()
+    }
+
+    private fun deleteStore() {
         store.delete()
+        paymentChecks.get().reload()
+        usdtContacts.get().reload()
     }
 
     /** Keeps the wallet closed, and every start refused, until [block] has removed the identity's state. */
@@ -549,12 +557,7 @@ class PaykitWalletService @Inject constructor(
         val state = loaded?.takeIf { it.scopes == PaykitEnrollmentState.SCOPES }
         if (loaded != null && state == null) keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
         // No marker on this device: the store was copied or restored, so it never goes live; enroll anew.
-        if (state == null && store.exists) store.delete()
-        // An installed enrollment whose store is gone, as after a wipe cut short, can't load: enroll anew.
-        if (state?.appId != null && !store.exists) {
-            stateStore.delete()
-            return null
-        }
+        if (state == null && store.exists) deleteStore()
         return state
     }
 

@@ -70,8 +70,11 @@ interface PaykitPaymentRails {
     /** Where an on-chain send made under [attemptId] without a txid at hand stands. */
     suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus
 
-    /** When this wallet received [paymentHash] over Lightning, in epoch milliseconds; null while not settled here. */
-    suspend fun receivedLightning(paymentHash: String): Long?
+    /**
+     * When this wallet received [paymentHash] over Lightning for at least [msats], in epoch milliseconds; null while
+     * not settled here or for less.
+     */
+    suspend fun receivedLightning(paymentHash: String, msats: ULong): Long?
 
     /** When [txid] paying at least [sats] to [address] confirmed, in epoch milliseconds; null before it confirms. */
     suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long?
@@ -190,8 +193,8 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    // USDT attempts whose `pay` is still running in this process.
-    private val sendingUsdt = mutableSetOf<String>()
+    // Attempts whose `pay` is still running in this process.
+    private val paying = mutableSetOf<String>()
 
     // region Selection
 
@@ -274,11 +277,16 @@ class PaykitWalletPaymentMethod(
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
         )
-        val (attempt, isNew) = begin(fresh)
-        if (!isNew) return outcome(attempt)
-        return when (rail) {
-            PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
-            else -> payOnchain(attempt, msats)
+        synchronized(paying) { paying += payment.attemptId }
+        try {
+            val (attempt, isNew) = begin(fresh)
+            if (!isNew) return outcome(attempt)
+            return when (rail) {
+                PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
+                else -> payOnchain(attempt, msats)
+            }
+        } finally {
+            synchronized(paying) { paying -= payment.attemptId }
         }
     }
 
@@ -346,13 +354,13 @@ class PaykitWalletPaymentMethod(
             createdAtMs = clock.nowMs(),
             usdtFeeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT },
         )
-        synchronized(sendingUsdt) { sendingUsdt += payment.attemptId }
+        synchronized(paying) { paying += payment.attemptId }
         try {
             val (attempt, isNew) = begin(fresh)
             if (!isNew) return outcome(attempt)
             return sendUsdt(usdt, attempt, units, plan)
         } finally {
-            synchronized(sendingUsdt) { sendingUsdt -= payment.attemptId }
+            synchronized(paying) { paying -= payment.attemptId }
         }
     }
 
@@ -401,7 +409,8 @@ class PaykitWalletPaymentMethod(
     }
 
     private suspend fun lightningOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
-        val paymentHash = attempt.paymentHash ?: return MethodOutcome.Pending
+        // Nothing is sent before the payment hash is saved, so once `pay` stopped without one nothing went out.
+        val paymentHash = attempt.paymentHash ?: return neverSent(attempt)
         val payment = runSuspendCatching { rails.lightningPayment(paymentHash) }.getOrNull()
             ?: return MethodOutcome.Pending
         return when (payment.status) {
@@ -437,9 +446,9 @@ class PaykitWalletPaymentMethod(
     private suspend fun usdtOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
         val usdt = usdt ?: return MethodOutcome.Pending
         // Nothing is sent before the transfer ID is saved, so once `pay` stopped without one nothing went out.
-        val transferId = attempt.usdtTransferId ?: return neverSentUsdt(attempt)
+        val transferId = attempt.usdtTransferId ?: return neverSent(attempt)
         val transfer = runSuspendCatching { usdt.transfer(transferId) }.getOrElse { return MethodOutcome.Pending }
-            ?: return neverSentUsdt(attempt)
+            ?: return neverSent(attempt)
         return when (transfer.status) {
             PaykitUsdtTransfer.Status.FAILED -> markFailed(attempt, "usdt transfer failed")
             PaykitUsdtTransfer.Status.PENDING -> MethodOutcome.Pending
@@ -458,8 +467,8 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    private fun neverSentUsdt(attempt: PaykitMethodAttempt): MethodOutcome {
-        if (synchronized(sendingUsdt) { attempt.attemptId in sendingUsdt }) return MethodOutcome.Pending
+    private fun neverSent(attempt: PaykitMethodAttempt): MethodOutcome {
+        if (synchronized(paying) { attempt.attemptId in paying }) return MethodOutcome.Pending
         return markFailed(attempt, "never sent")
     }
 
@@ -475,14 +484,16 @@ class PaykitWalletPaymentMethod(
         val parsed = PaykitBitcoin.Proof.parse(proof.proofJson) ?: return null
         val receivedAt = when (rail(proof.endpoint)) {
             PaykitMethodAttempt.Rail.LIGHTNING if parsed.type == PaykitBitcoin.Proof.LIGHTNING_TYPE -> {
+                // The preimage proves a payment of the hash, not its amount, which the received payment must cover.
                 val hash = parsed.settlementId?.toHex() ?: return null
+                val msats = PaykitBitcoin.msats(proof.amount) ?: return null
                 val invoice = proof.payload
                 if (invoice != null && proof.endpoint == PaykitBitcoin.LIGHTNING_BOLT11 &&
                     rails.paymentHash(invoice)?.lowercase() != hash
                 ) {
                     return null
                 }
-                runSuspendCatching { rails.receivedLightning(hash) }.getOrNull()
+                runSuspendCatching { rails.receivedLightning(hash, msats) }.getOrNull()
             }
 
             PaykitMethodAttempt.Rail.ONCHAIN if parsed.type == PaykitBitcoin.Proof.ONCHAIN_TYPE -> {
