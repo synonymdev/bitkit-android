@@ -202,6 +202,29 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
+    fun `putMerged reports a copy the merge rules cannot decode as undecodable`() = test {
+        setUpClient()
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setup().isSuccess)
+            whenever(vssPutMerged(any(), any(), anyOrNull(), any())).thenAnswer { call ->
+                val handler = call.getArgument<VssMergeHandler>(3)
+                assertFailsWith<VssMergeHandlerException.Undecodable> { handler.merge("[1]".toByteArray()) }
+                VssMerged(2L, byteArrayOf())
+            }
+
+            val result = sut.putMerged(
+                "WALLET",
+                seen = MergedCopy(1),
+                merge = { throw VssMergeHandlerException.Undecodable("The backup is not a JSON object") }
+            ) {
+                "new".toByteArray()
+            }
+
+            assertEquals(2L, result.getOrNull()?.version)
+        }
+    }
+
+    @Test
     fun `putMerged fails with the exception merge throws`() = test {
         setUpClient()
         val error = IllegalStateException("activity upload failed")

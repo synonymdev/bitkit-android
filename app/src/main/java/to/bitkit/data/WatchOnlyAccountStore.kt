@@ -84,6 +84,16 @@ class WatchOnlyAccountStore @Inject constructor(
         Unit
     }
 
+    /** Raises each wallet's highest allocated account index to [indexes] where they are higher. */
+    suspend fun raiseHighestAccountIndexes(indexes: Map<String, Int>) = withContext(ioDispatcher) {
+        store.updateData { current ->
+            val highest = current.highestAccountIndexByWallet
+            val raised = indexes.filter { (wallet, index) -> index > (highest[wallet] ?: 0) }
+            if (raised.isEmpty()) current else current.copy(highestAccountIndexByWallet = highest + raised)
+        }
+        Unit
+    }
+
     suspend fun clear() = withContext(ioDispatcher) {
         store.updateData { WatchOnlyAccountData() }
         Unit

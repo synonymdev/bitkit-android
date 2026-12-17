@@ -7,6 +7,7 @@ import com.synonym.paykit.PaykitException
 import com.synonym.vssclient.VssException
 import com.synonym.vssclient.VssItem
 import com.synonym.vssclient.VssMergeException
+import com.synonym.vssclient.VssMergeHandlerException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -164,6 +165,7 @@ class BackupRepoTest : BaseUnitTest() {
     private val paykitPaymentRequestRepo = mock<PaykitPaymentRequestRepo>()
     private val paykitPresentationStore = mock<PaykitPaymentRequestPresentationStore>()
     private val paykitAllowanceStore = mock<PaykitAllowanceStore>()
+    private val paykitAllowanceExecutor = mock<PaykitAllowanceExecutor>()
     private val paykitOutboundDeliveryStore = mock<PaykitOutboundDeliveryStore>()
     private val keychain = mock<Keychain>()
     private val onchainSendAttemptStore = mock<OnchainSendAttemptStore>()
@@ -243,6 +245,8 @@ class BackupRepoTest : BaseUnitTest() {
                 MergedCopy.of(stored.value, stored.version)
             }
         }
+        // The field rules run in the native client, so a merge here keeps this device's copy unless a test stubs it.
+        whenever(vssBackupClient.mergeJson(any(), any(), any())).thenAnswer { it.getArgument<ByteArray>(1) }
         whenever { vssBackupClient.setupWithRetry(any(), any(), any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClient.setup(any()) }.thenReturn(Result.success(Unit))
         whenever { vssBackupClientLdk.setup() }.thenReturn(Result.success(Unit))
@@ -1023,6 +1027,108 @@ class BackupRepoTest : BaseUnitTest() {
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
         val payload = json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString())
         assertEquals(listOf(transfer), payload.transfers)
+    }
+
+    @Test
+    fun `wallet backup keeps both devices' transfers and allowance spends`() = test {
+        val identity = "pubky" + "z".repeat(52)
+        val mine = TransferEntity(
+            id = "mine",
+            type = to.bitkit.models.TransferType.TO_SPENDING,
+            amountSats = 1000,
+            createdAt = 1,
+        )
+        val theirs = mine.copy(id = "theirs")
+        val mySpend = PaykitAllowanceStateBackup.AutomaticSpend(
+            attemptId = "attempt-mine",
+            counterparty = "pubky" + "y".repeat(52),
+            allowanceId = "allowance-1",
+            amountSats = 1_000uL,
+            admittedAt = "2026-10-27T01:00:00.000Z",
+        )
+        val theirSpend = mySpend.copy(attemptId = "attempt-theirs")
+        val myAllowances = PaykitAllowanceStateBackup(automaticSpends = listOf(mySpend)).restored()
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        whenever(paykitAllowanceStore.backupSnapshot()).thenReturn(mapOf(identity to myAllowances))
+        whenever(paykitAllowanceExecutor.localState(identity)).thenReturn(myAllowances)
+        whenever(paykitAllowanceExecutor.updateLocalStateDurably(eq(identity), any())).doSuspendableAnswer {
+            it.getArgument<(PaykitAllowanceLocalState) -> PaykitAllowanceLocalState>(1)(myAllowances)
+        }
+        // What the client's rules return: transfers by id and spends by attempt id from both devices.
+        val merged = walletCopy(
+            transfers = listOf(mine, theirs),
+            allowances = mapOf(identity to PaykitAllowanceStateBackup(automaticSpends = listOf(mySpend, theirSpend))),
+        )
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(walletCopy(transfers = listOf(theirs)))
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(transferDao) { upsert(listOf(theirs)) }
+        val change = argumentCaptor<(PaykitAllowanceLocalState) -> PaykitAllowanceLocalState>()
+        verifyBlocking(paykitAllowanceExecutor) { updateLocalStateDurably(eq(identity), change.capture()) }
+        assertEquals(
+            listOf("attempt-mine", "attempt-theirs"),
+            change.firstValue(myAllowances).automaticSpends.map { it.attemptId },
+        )
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertTrue(data.firstValue.contentEquals(merged))
+    }
+
+    @Test
+    fun `wallet merge never applies the other device's Paykit state, USDT export or payment guards`() = test {
+        // A key only the stored copy has is taken by the rules, so the merged copy carries the other device's state.
+        val merged = json.encodeToString(
+            WalletBackupV1(
+                createdAt = 1,
+                transfers = emptyList(),
+                paykitSdkBackupState = "their-paykit-state",
+                usdtWallet = "their-usdt-export",
+                paykitPaymentState = PaykitPaymentStateBackup(
+                    subscriptions = mapOf(
+                        "subscription" to PaykitPaymentStateBackup.Subscription(emptyList(), emptySet()),
+                    ),
+                    pendingProofs = emptyList(),
+                    usdt = PaykitUsdtStateBackup(emptyList(), emptyList()),
+                ),
+            )
+        ).toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        verifyBlocking(privatePaykitRepo, never()) { restoreBackup(anyOrNull()) }
+        verifyBlocking(usdtRepo, never()) { restoreBackup(any()) }
+        verifyBlocking(paykitUsdtPaymentRepo, never()) { restoreBackup(any()) }
+        verifyBlocking(onchainSendAttemptStore, never()) { restoreActive(any()) }
+        verifyBlocking(paykitPaymentProofRepo, never()) { restoreBackup(any()) }
+        verifyBlocking(paykitPresentationStore, never()) { restoreBackup(any()) }
+        verifyBlocking(paykitAllowanceStore, never()) { restoreBackup(any()) }
+        verifyBlocking(watchOnlyAccountRepo, never()) { restore(anyOrNull(), anyOrNull()) }
+        verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
+    }
+
+    @Test
+    fun `wallet backup writes over a stored copy the merge rules can't decode`() = test {
+        val mine = TransferEntity(
+            id = "mine",
+            type = to.bitkit.models.TransferType.TO_SPENDING,
+            amountSats = 1000,
+            createdAt = 1,
+        )
+        whenever(transferDao.getAll()).thenReturn(listOf(mine))
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any()))
+            .thenAnswer { throw VssMergeHandlerException.Undecodable("The backup is not a JSON object") }
+        storeWalletCopy("[1]".toByteArray())
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        assertEquals(listOf(mine), json.decodeFromString<WalletBackupV1>(data.firstValue.decodeToString()).transfers)
+        verifyBlocking(transferDao, never()) { upsert(any<List<TransferEntity>>()) }
     }
 
     @Test
@@ -3228,6 +3334,46 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the startup merge applies the cache fields and names the rules merge, and no send holds`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        stubStoredMetadataMerge()
+        cacheData.update {
+            it.copy(deletedActivities = listOf("a"), addressSearchLastUsedReceiveIndexes = mapOf("w" to 3))
+        }
+        whenever { cacheStore.update(any()) }.doSuspendableAnswer {
+            cacheData.update(it.getArgument<(AppCacheData) -> AppCacheData>(0))
+        }
+        whenever { hwWalletStore.backupSnapshot() }.thenReturn(mapOf("w1" to "Mine"))
+        val stored = metadataEnvelope(
+            cache = AppCacheData(deletedActivities = listOf("b"), sparkSendHashes = listOf("their-hold")),
+            hwWalletNames = mapOf("w1" to "Theirs", "w2" to "Other"),
+        )
+        whenever(vssBackupClient.getObject(BackupCategory.METADATA.name)).thenReturn(
+            Result.success(VssItem(key = BackupCategory.METADATA.name, value = stored.toByteArray(), version = 2))
+        )
+        // What the client's rules return: tombstones unioned, indexes raised, names this device lacks, and the stored
+        // copy's other cache fields, which only the other device holds.
+        val merged = """{"cache": {"deletedActivities": ["a", "b"], "addressSearchLastUsedReceiveIndexes": {"w": 7},
+            "sparkSendHashes": ["their-hold"]}, "hwWalletNames": {"w1": "Mine", "w2": "Other"}}"""
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.METADATA.name), any(), any()))
+            .thenReturn(merged.toByteArray())
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            assertEquals(listOf("a", "b"), cacheData.value.deletedActivities)
+            assertEquals(mapOf("w" to 7), cacheData.value.addressSearchLastUsedReceiveIndexes)
+            assertEquals(emptyList(), cacheData.value.sparkSendHashes)
+            verifyBlocking(hwWalletStore) { restoreNames(mapOf("w2" to "Other")) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `the startup merge holds the stored copy's rows while the held rows are unknown`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
@@ -4442,6 +4588,35 @@ class BackupRepoTest : BaseUnitTest() {
         verify(vssBackupClient, never()).getObject(any())
     }
 
+    private fun walletCopy(
+        transfers: List<TransferEntity>,
+        allowances: Map<String, PaykitAllowanceStateBackup>? = null,
+    ) = json.encodeToString(
+        WalletBackupV1(
+            createdAt = 1,
+            transfers = transfers,
+            paykitPaymentState = PaykitPaymentStateBackup(
+                subscriptions = emptyMap(),
+                pendingProofs = emptyList(),
+                allowances = allowances,
+            ),
+        )
+    ).toByteArray()
+
+    /** Stores [stored] as another device's WALLET copy, which uploads merge first, as the client's loop does. */
+    private fun storeWalletCopy(stored: ByteArray) {
+        whenever { vssBackupClient.putMerged(eq(BackupCategory.WALLET.name), any(), any(), any()) }
+            .doSuspendableAnswer {
+                // A copy the merge can't decode is written over.
+                runSuspendCatching { it.getArgument<suspend (ByteArray) -> Unit>(2)(stored) }.onFailure { e ->
+                    if (e !is IllegalArgumentException && e !is VssMergeHandlerException.Undecodable) throw e
+                }
+                val value = it.getArgument<suspend () -> ByteArray>(3)()
+                vssBackupClient.putObject(BackupCategory.WALLET.name, value)
+                    .map { item -> MergedCopy.of(value, item.version) }
+            }
+    }
+
     private fun createSut(
         reservationRepo: PrivatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
         ioDispatcher: CoroutineDispatcher = testDispatcher,
@@ -4470,6 +4645,7 @@ class BackupRepoTest : BaseUnitTest() {
         paykitPaymentRequestRepo = Provider { paykitPaymentRequestRepo },
         paykitPresentationStore = paykitPresentationStore,
         paykitAllowanceStore = paykitAllowanceStore,
+        paykitAllowanceExecutor = Provider { paykitAllowanceExecutor },
         paykitOutboundDeliveryStore = paykitOutboundDeliveryStore,
         keychain = keychain,
         onchainSendAttemptStore = onchainSendAttemptStore,
