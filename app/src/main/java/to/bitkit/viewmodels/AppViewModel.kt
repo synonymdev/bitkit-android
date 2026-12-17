@@ -2370,14 +2370,17 @@ class AppViewModel @Inject constructor(
     val payableRequestCount = paymentRequestPresenter.payableCount
 
     private fun observePaymentRequests() {
-        viewModelScope.launch { paymentRequestPresenter.changes.collect { presentIncomingPaymentRequest() } }
-        viewModelScope.launch { isAuthenticated.filter { it }.collect { presentIncomingPaymentRequest() } }
+        // Each check runs to its end before the next change is read, so changes during it fold into one more check.
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { presentNextPaymentRequest() } }
+        viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
         viewModelScope.launch {
-            var last = pubkyRepo.signIn.value
-            pubkyRepo.signIn.drop(1).collect { signIn ->
+            var isFirst = true
+            var last: PubkySignIn? = null
+            pubkyRepo.signIn.collect { signIn ->
                 // A sign-out, or a sign-in with none between, as a switch or a same-key adoption, leaves nothing of
                 // the last. The session restored at launch, or a sign-in after a sign-out, follows no shown request.
-                if (signIn == null || last != null) paymentRequestPresenter.reset()
+                if (!isFirst && (signIn == null || last != null)) paymentRequestPresenter.reset()
+                isFirst = false
                 last = signIn
             }
         }
@@ -2385,12 +2388,14 @@ class AppViewModel @Inject constructor(
 
     /** Opens the next payable request not shown before, with the wallet open and nothing else on screen. */
     fun presentIncomingPaymentRequest() {
-        viewModelScope.launch {
-            if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return@launch
-            if (!walletRepo.walletExists()) return@launch
-            paymentRequestPresenter.presentNext(canPresent = { canShowTimedSheet() }) {
-                showSheet(Sheet.PaymentRequest(it))
-            }
+        viewModelScope.launch { presentNextPaymentRequest() }
+    }
+
+    private suspend fun presentNextPaymentRequest() {
+        if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
+        if (!walletRepo.walletExists()) return
+        paymentRequestPresenter.presentNext(canPresent = { canShowTimedSheet() }) {
+            showSheet(Sheet.PaymentRequest(it))
         }
     }
 

@@ -402,12 +402,15 @@ class PaykitWalletRequests internal constructor(
     suspend fun followOrders(wallet: NativeWallet) {
         val records = wallet.payeeActivity()
         var isChanged = false
+        var hasReceived = false
         records.filter { it.status == PayeeStatus.PROOF_RECEIVED && !it.recurring && it.requestHash != null }
             .forEach { record ->
                 runSuspendCatching {
-                    PaykitRecordReadOwed.retrying(receive = { receiveForRetry(wallet, followsOrders = false) }) {
-                        wallet.confirmPayment(record.record, null)
+                    val receive: suspend () -> Unit = {
+                        hasReceived = true
+                        receiveForRetry(wallet, followsOrders = false)
                     }
+                    PaykitRecordReadOwed.retrying(receive = receive) { wallet.confirmPayment(record.record, null) }
                 }.onSuccess { isChanged = true }.onFailure {
                     Logger.warn(
                         "Failed to credit a Paykit payment: '${PaykitWalletService.describe(it)}'",
@@ -415,7 +418,8 @@ class PaykitWalletRequests internal constructor(
                     )
                 }
             }
-        val current = if (isChanged) wallet.payeeActivity() else records
+        // A confirmation, or a retry's receive even when the retry then failed, leaves the records read above stale.
+        val current = if (isChanged || hasReceived) wallet.payeeActivity() else records
         val isFollowed = mutateOrders { orders ->
             orders.indices.fold(orders) { updated, index ->
                 val order = updated[index].let {

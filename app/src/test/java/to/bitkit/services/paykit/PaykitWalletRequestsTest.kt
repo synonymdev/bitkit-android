@@ -22,6 +22,7 @@ import com.synonym.paykit.WalletEvent
 import com.synonym.paykit.WalletException
 import com.synonym.paykit.WalletFailure
 import com.synonym.paykit.WalletReceiveReport
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -394,6 +395,45 @@ class PaykitWalletRequestsTest {
         val order = orders.load().single()
         assertEquals(PaykitSentRequest.Status.PAID, order.status)
         assertEquals(RECORD.toHex(), order.record)
+    }
+
+    @Test
+    fun `an order follows the records a retry's receive brought, even when the confirmation then fails`() = runTest {
+        orders.save(listOf(PaykitSentRequest("id", PAYER, 1uL, "", 0L, requestHash = HASH.toHex())))
+        var calls = 0
+        whenever(wallet.confirmPayment(RECORD, null)).thenAnswer {
+            val code = if (calls++ == 0) "record_read_owed" else "not_now"
+            throw WalletException.RetryLater(failure(code))
+        }
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity())
+            .thenReturn(listOf(payee(PayeeStatus.PROOF_RECEIVED)), listOf(payee(PayeeStatus.RECEIPTED)))
+
+        sut.followOrders(wallet)
+
+        assertEquals(2, calls)
+        assertEquals(PaykitSentRequest.Status.PAID, orders.load().single().status)
+    }
+
+    @Test
+    fun `changes that arrive while a reader is busy fold into one`() = runTest {
+        whenever(wallet.paymentOutcomes()).thenReturn(emptyList())
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+        val busy = CompletableDeferred<Unit>()
+        var seen = 0
+        val reader = launch(UnconfinedTestDispatcher(testScheduler)) {
+            sut.changes.collect {
+                if (seen++ == 0) busy.await()
+            }
+        }
+        sut.afterReceive(wallet, hasEvents = true)
+
+        repeat(3) { sut.afterReceive(wallet, hasEvents = true) }
+        busy.complete(Unit)
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(2, seen)
+        reader.cancel()
     }
 
     @Test
