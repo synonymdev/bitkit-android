@@ -181,6 +181,9 @@ class BackupRepo @Inject constructor(
 
     @Volatile
     private var mergeJob: Job? = null
+
+    @Volatile
+    private var receiveAddressJob: Job? = null
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -931,8 +934,10 @@ class BackupRepo @Inject constructor(
         if (!reservations.mergeBackup(ceilings, addresses).getOrThrow()) return
         reservations.reconcileReservedIndexesWithLdk()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        // Outside the wallet backup lock this merge runs under, which the receive state may wait on.
-        scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
+        // Outside the wallet backup lock this merge runs under, which the receive state may wait on. A wipe, restore
+        // or stop cancels it.
+        receiveAddressJob?.cancel()
+        receiveAddressJob = scope.launch { walletRepo.get().replaceReusableReceiveAddress() }
     }
 
     /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
@@ -1134,6 +1139,12 @@ class BackupRepo @Inject constructor(
     private fun cancelMerge() {
         mergeJob?.cancel()
         mergeJob = null
+        cancelReceiveAddressReplacement()
+    }
+
+    private fun cancelReceiveAddressReplacement() {
+        receiveAddressJob?.cancel()
+        receiveAddressJob = null
     }
 
     private suspend fun mergeStoredCopiesWithRetry() {
@@ -1446,6 +1457,7 @@ class BackupRepo @Inject constructor(
         Logger.debug("Full restore starting", context = TAG)
 
         _isRestoring.update { true }
+        cancelReceiveAddressReplacement()
         clearUploadedActivityDigest()
 
         // Mutated only by the sequential restore steps below, inside this single coroutine.

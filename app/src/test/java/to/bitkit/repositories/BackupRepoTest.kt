@@ -1164,6 +1164,30 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `a wipe cancels the receive address replacement a wallet merge started`() = test {
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
+        var cancelled = false
+        whenever(walletRepo.replaceReusableReceiveAddress()).doSuspendableAnswer {
+            try {
+                awaitCancellation()
+            } finally {
+                cancelled = true
+            }
+        }
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+        runCurrent()
+        verifyBlocking(walletRepo) { replaceReusableReceiveAddress() }
+        sut.setWiping(true)
+        runCurrent()
+
+        assertTrue(cancelled)
+    }
+
+    @Test
     fun `wallet merge skips the stored entries this build can't read and merges the rest`() = test {
         val identity = "pubky" + "z".repeat(52)
         val other = "pubky" + "x".repeat(52)

@@ -773,9 +773,15 @@ class WalletRepo @Inject constructor(
         }
     }
 
-    /** Replaces the receive address, once another device's backup reserved indexes it may sit at or below. */
+    /**
+     * Replaces the receive address, once another device's backup reserved indexes it may sit at or below. Skipped with
+     * no wallet, while wiping or during a restore, which sets its own address.
+     */
     suspend fun replaceReusableReceiveAddress(): Result<Unit> = updateReceiveState(trackPending = false) {
         runSuspendCatching {
+            if (!walletExists() || backupRepo.isWiping.value || backupRepo.isRestoreInProgress()) {
+                return@runSuspendCatching
+            }
             replaceReusableOnchainAddress().getOrThrow()
             updateBip21Url()
             Unit

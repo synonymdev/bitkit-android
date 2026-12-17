@@ -1858,6 +1858,49 @@ class WalletRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `replaceReusableReceiveAddress replaces the cached address`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        sut = createSut()
+        sut.loadFromCache()
+
+        val result = sut.replaceReusableReceiveAddress()
+
+        assertTrue(result.isSuccess)
+        assertEquals(ADDRESS_NEW, sut.walletState.value.onchainAddress)
+        assertEquals(INVOICE, sut.walletState.value.bolt11)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+        verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+    }
+
+    @Test
+    fun `replaceReusableReceiveAddress keeps the address with no wallet, while wiping or restoring`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
+        val wiping = MutableStateFlow(false)
+        var hasWallet = false
+        var restoring = false
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenAnswer { hasWallet }
+        whenever(backupRepo.isWiping).thenReturn(wiping)
+        whenever(backupRepo.isRestoreInProgress()).thenAnswer { restoring }
+        sut = createSut()
+        sut.loadFromCache()
+
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+        hasWallet = true
+        wiping.value = true
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+        wiping.value = false
+        restoring = true
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+
+        assertEquals(ADDRESS, sut.walletState.value.onchainAddress)
+        verify(privatePaykitAddressReservationRepo, never()).nextReusableReceiveAddress()
+        verify(cacheStore, never()).setOnchainAddress(any())
+    }
+
+    @Test
     fun `refreshReusableReceiveAddressIfReserved clears unavailable cached address when replacement fails`() = test {
         whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS, bolt11 = INVOICE)))
         whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }
