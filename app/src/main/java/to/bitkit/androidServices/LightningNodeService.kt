@@ -176,10 +176,8 @@ class LightningNodeService : Service() {
         Logger.debug("Received start command action '$action'", context = TAG)
         when (action) {
             ACTION_STOP_SERVICE_AND_APP -> {
-                appWidgetRefreshScheduler.runInBackground {
-                    ensureScheduled(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
-                    requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
-                }
+                appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
+                appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
                 stopForegroundService(startId) { Logger.debug("Received stop service action", context = TAG) }
                 activityManager.appTasks.forEach { it.finishAndRemoveTask() }
                 // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.

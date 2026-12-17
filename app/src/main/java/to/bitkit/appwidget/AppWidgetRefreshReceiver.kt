@@ -40,7 +40,6 @@ class AppWidgetRefreshReceiver : BroadcastReceiver() {
         }
     }
 
-    /** Runs [block] off the main thread, keeping the process alive until it is done. */
     private fun runHoldingBroadcast(context: Context, block: AppWidgetRefreshScheduler.() -> Unit) {
         // Null outside a system delivery, as in unit tests
         val pending: PendingResult? = goAsync()
