@@ -217,6 +217,7 @@ class UsdtViewModel @Inject constructor(
     ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true) }
+        routeRetry?.cancel()
         val generation = ++quoteGeneration
         // Paying from USDT doesn't wait for the route lookup, which only decides whether the review offers Spending.
         val spendingOption = async { !isAmountFixed && canPayFromSpending(recipient, destination) }
@@ -283,6 +284,7 @@ class UsdtViewModel @Inject constructor(
     ) = viewModelScope.launch {
         if (!_state.value.canQuote) return@launch
         _state.update { it.reset(busy = true, preparingMaximum = true) }
+        routeRetry?.cancel()
         quoteGeneration++
         preparedQuote = null
         if (_state.value.source == UsdtPaySource.SPENDING && !canPayFromSpending(recipient, destination)) {
@@ -494,26 +496,28 @@ class UsdtViewModel @Inject constructor(
 
     private suspend fun spendingRoute(recipient: String, destination: UsdtDestination): CrossChainRoutePair? {
         spendingRoute?.takeIf { it.recipient == recipient && it.destination == destination }?.let { return it.route }
+        val generation = quoteGeneration
         val result = sparkRepo.usdtRoute(recipient, destination)
             .onFailure { Logger.warn("Failed to load the USDT route from Spending", it, context = TAG) }
         val route = result.getOrNull()
         if (route != null) spendingRoute = SpendingRoute(recipient, destination, route)
-        if (result.isFailure) retrySpendingRoute(recipient, destination)
+        if (result.isFailure && generation == quoteGeneration) retrySpendingRoute(recipient, destination, generation)
         return route
     }
 
     /**
      * Asks again for a Spending route whose lookup failed, as while offline, until one answers, so the review offers
-     * Spending once it can pay. A new quote, or leaving the review, ends it.
+     * Spending once it can pay. A new quote, a payment sent, or no review shown ends it.
      */
-    private fun retrySpendingRoute(recipient: String, destination: UsdtDestination) {
+    private fun retrySpendingRoute(recipient: String, destination: UsdtDestination, generation: Long) {
         routeRetry?.cancel()
-        val generation = quoteGeneration
         routeRetry = viewModelScope.launch {
             var wait = ROUTE_RETRY_DELAY
-            while (generation == quoteGeneration) {
+            while (generation == quoteGeneration && !_state.value.submitted) {
                 delay(wait)
-                if (generation != quoteGeneration) return@launch
+                val state = _state.value
+                val isReviewGone = !state.busy && state.quote == null && state.spendingQuote == null
+                if (generation != quoteGeneration || state.submitted || isReviewGone) return@launch
                 val result = sparkRepo.usdtRoute(recipient, destination)
                 if (result.isFailure) {
                     wait = minOf(wait * 2, ROUTE_RETRY_MAX_DELAY)
@@ -521,7 +525,9 @@ class UsdtViewModel @Inject constructor(
                 }
                 val route = result.getOrNull() ?: return@launch
                 spendingRoute = SpendingRoute(recipient, destination, route)
-                if (generation == quoteGeneration && !requiresPaymentContext && sparkRepo.canPayUsdt()) {
+                if (generation == quoteGeneration && !_state.value.submitted && !requiresPaymentContext &&
+                    sparkRepo.canPayUsdt()
+                ) {
                     _state.update { it.copy(canPayFromSpending = true) }
                 }
                 return@launch

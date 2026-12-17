@@ -368,6 +368,17 @@ class CoreServiceTest {
     }
 
     @Test
+    fun `a delivered usdt send still pending takes the stored status and the transaction it lacks`() {
+        val stored = usdtSend(PaymentState.SUCCEEDED, CrossChainTransferRecordStatus.COMPLETED, "9800000", "0xabc")
+        val local = usdtSend(PaymentState.PENDING, CrossChainTransferRecordStatus.COMPLETED, "9800000")
+
+        val merged = assertNotNull(local.withSettledUsdtDelivery(stored))
+
+        assertEquals(PaymentState.SUCCEEDED, merged.status)
+        assertEquals("0xabc", merged.crossChain?.txHash)
+    }
+
+    @Test
     fun `missing pending message keeps the stored message`() {
         val descriptionHash = "a".repeat(64)
         val created = failedSend(message = descriptionHash)

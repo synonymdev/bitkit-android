@@ -323,12 +323,24 @@ internal fun usdtSpendingActivity(
 )
 
 /**
- * The cross-chain record to store: [transfer] as read, keeping the [stored] wallet key when the read has none, or
- * [stored] when there is no read or the read is behind an ended delivery.
+ * The cross-chain record to store: [transfer] as read, keeping the [stored] wallet key, and for the same ended order
+ * the delivered amount and transaction, the read lacks, or [stored] when there is no read or the read is behind an
+ * ended delivery.
  */
 private fun storedCrossChain(transfer: CrossChainTransferRecord?, stored: CrossChainTransfer?): CrossChainTransfer? {
-    if (transfer == null || (stored?.toRecord()?.isEnded == true && !transfer.isEnded)) return stored
-    return transfer.toCore().let { it.copy(sourcePubkey = it.sourcePubkey ?: stored?.sourcePubkey) }
+    val previous = stored?.toRecord()
+    if (transfer == null || (previous?.isEnded == true && !transfer.isEnded)) return stored
+    return transfer.keepingDelivery(previous).toCore()
+        .let { it.copy(sourcePubkey = it.sourcePubkey ?: stored?.sourcePubkey) }
+}
+
+/**
+ * This read of a delivery with the delivered amount and transaction it lacks taken from [previous], a read of the same
+ * ended order, as one another device backed up.
+ */
+internal fun CrossChainTransferRecord.keepingDelivery(previous: CrossChainTransferRecord?): CrossChainTransferRecord {
+    if (previous == null || !previous.isEnded || !isEnded || previous.orderId != orderId) return this
+    return copy(deliveredAmount = deliveredAmount ?: previous.deliveredAmount, txHash = txHash ?: previous.txHash)
 }
 
 /** The cross-chain record stored on an activity, as the app's record. */

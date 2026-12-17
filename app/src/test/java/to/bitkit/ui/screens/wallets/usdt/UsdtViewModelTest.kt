@@ -1175,6 +1175,8 @@ class UsdtViewModelTest : BaseUnitTest() {
 
             assertEquals(UsdtPaySource.SPENDING, viewModel.state.value.source)
             assertEquals("1", amount)
+            // An Orchestra deposit never pays Spark's Lightning fee, so Max spends the whole balance.
+            verify(sparkRepo).quoteUsdt(any(), any(), any(), any(), eq(100_000uL), eq(true))
         }
     }
 

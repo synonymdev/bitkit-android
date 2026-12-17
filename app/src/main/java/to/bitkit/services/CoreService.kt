@@ -359,17 +359,24 @@ internal fun LightningActivity.withStoredNote(note: String): LightningActivity {
 /**
  * This USDT send from Spending with the settled delivery another device backed up in [stored], or null when [stored]
  * settles nothing this row still holds open: a delivery pending, or missing, here takes the stored settled delivery,
- * its status, delivered amount and transaction, and never the reverse.
+ * its status, delivered amount and transaction, and never the reverse; one settled here takes the payment status and
+ * the delivered amount or transaction it still lacks.
  */
 internal fun LightningActivity.withSettledUsdtDelivery(stored: LightningActivity): LightningActivity? {
     if (txType != PaymentType.SENT || !invoice.lowercase().startsWith("ethereum:")) return null
     val delivery = stored.crossChain?.takeIf { it.status !in OPEN_DELIVERY } ?: return null
     val own = crossChain
-    if (own != null && (own.orderId != delivery.orderId || own.status !in OPEN_DELIVERY)) return null
-    return copy(
-        crossChain = delivery.copy(sourcePubkey = delivery.sourcePubkey ?: own?.sourcePubkey),
-        status = if (status == PaymentState.PENDING) stored.status else status,
-    )
+    if (own != null && own.orderId != delivery.orderId) return null
+    val merged = if (own == null || own.status in OPEN_DELIVERY) {
+        delivery.copy(sourcePubkey = delivery.sourcePubkey ?: own?.sourcePubkey)
+    } else {
+        own.copy(
+            deliveredAmount = own.deliveredAmount ?: delivery.deliveredAmount,
+            txHash = own.txHash ?: delivery.txHash,
+        )
+    }
+    return copy(crossChain = merged, status = if (status == PaymentState.PENDING) stored.status else status)
+        .takeIf { it != this }
 }
 
 private val OPEN_DELIVERY = setOf(CrossChainTransferStatus.PENDING, CrossChainTransferStatus.REFUND_NEEDED)

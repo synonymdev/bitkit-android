@@ -1193,11 +1193,13 @@ class ActivityRepo @Inject constructor(
             val noted = (notes + missingNotes).filter {
                 coreService.activity.setStoredNoteIfEmpty(it.rawId(), it.walletId(), it.v1.message)
             }
-            // A USDT send another device saw delivered keeps that settled delivery over this device's pending copy.
+            // A USDT send another device saw delivered keeps that settled delivery over this device's pending copy;
+            // a payment sync can store a missing one pending first, so those are offered too.
             val settled = stored.activities.filterIsInstance<Activity.Lightning>()
                 .filter { remote ->
                     val own = local[remote.scopedId()] as? Activity.Lightning
-                    own?.v1?.withSettledUsdtDelivery(remote.v1) != null
+                    own?.v1?.withSettledUsdtDelivery(remote.v1) != null ||
+                        own == null && remote in missing && remote.v1.crossChain != null
                 }
                 .filter { coreService.activity.setStoredSettledUsdtDelivery(it.v1) }
             if (noted.isNotEmpty() || settled.isNotEmpty()) notifyActivitiesChanged()
