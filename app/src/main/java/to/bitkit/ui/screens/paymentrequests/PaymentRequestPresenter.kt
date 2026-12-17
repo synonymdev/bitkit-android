@@ -4,12 +4,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.services.paykit.PaykitIncomingRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.utils.Logger
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -30,7 +31,9 @@ class PaymentRequestPresenter @Inject constructor(
     }
 
     private val presented = mutableSetOf<String>()
-    private val isChecking = AtomicBoolean(false)
+
+    // A check asked while one runs waits for it and reads again, so a change seen during the first is never lost.
+    private val checkMutex = Mutex()
     private var generation = 0
 
     private val _payableCount = MutableStateFlow(0)
@@ -42,8 +45,7 @@ class PaymentRequestPresenter @Inject constructor(
 
     /** Reads the requests and, when [canPresent] still holds, presents the next one not shown before. */
     suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
-        if (!isChecking.compareAndSet(false, true)) return
-        try {
+        checkMutex.withLock {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(presented) { generation }
             val incoming = runSuspendCatching { requests.incomingRequests() }.getOrElse {
@@ -61,8 +63,6 @@ class PaymentRequestPresenter @Inject constructor(
                 (generation == started).also { if (it) presented += request.key }
             }
             if (isCurrent) present(request)
-        } finally {
-            isChecking.set(false)
         }
     }
 
