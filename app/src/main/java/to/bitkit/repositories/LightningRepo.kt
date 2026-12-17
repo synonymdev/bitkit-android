@@ -3574,6 +3574,9 @@ class LightningRepo @Inject constructor(
     /** Spark's record of the Lightning send with [paymentHash], for recovery after its completion event was missed. */
     suspend fun sparkLightningSend(paymentHash: String): SparkLightningSend = sparkRepo.lightningSend(paymentHash)
 
+    /** Spark's Lightning sends that may have paid, or null while Spark can't list them yet. */
+    suspend fun sparkLightningSends(): List<SparkSentLightning>? = sparkRepo.lightningSends()
+
     /** False while Spark is supported but its payment list is not complete yet, so a missing payment proves nothing. */
     fun canListSparkPayments(): Boolean = sparkRepo.canListPayments()
 

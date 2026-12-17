@@ -183,8 +183,8 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /**
      * The listing does not carry the contact's address, so a restored swap claims to a fresh Savings address.
-     * bitkit-core checks each listed lockup against the Lightning payment this node sent for its hash. Swaps already on
-     * record keep the destination they were committed with.
+     * bitkit-core checks each listed lockup against the Lightning payment this wallet sent for its hash. Swaps already
+     * on record keep the destination they were committed with.
      */
     private suspend fun restoreSwaps(
         run: RestoreRun
@@ -234,8 +234,18 @@ class PubkySwapsRouteRepo @Inject constructor(
         return key.removePrefix("pubky").takeIf { it.length == PUBKY_KEY_LENGTH } ?: key
     }
 
-    /** The Lightning payments this node sent, pending or settled, by hash and the amount paid to the payee. */
-    private suspend fun sentPayments(): List<PubkySwapSentPayment> =
+    /**
+     * The Lightning payments this wallet sent, pending or settled, by hash and the amount paid to the payee: the
+     * node's and Spark's, as a swap's hold invoice may have gone out through either.
+     */
+    private suspend fun sentPayments(): List<PubkySwapSentPayment> {
+        val spark = lightningRepo.sparkLightningSends() ?: throw SparkSendsUnlistedError()
+        return nodeSentPayments() + spark.map {
+            PubkySwapSentPayment(paymentHashHex = it.paymentHash, amountSat = it.sats, settled = it.settled)
+        }
+    }
+
+    private suspend fun nodeSentPayments(): List<PubkySwapSentPayment> =
         lightningRepo.getPayments().getOrThrow().mapNotNull { payment ->
             val kind = payment.kind as? PaymentKind.Bolt11 ?: return@mapNotNull null
             val amountMsat = payment.amountMsat ?: return@mapNotNull null
@@ -517,3 +527,5 @@ private class RestoreRun {
     val reportedSwaps = mutableSetOf<String>()
     var payoutAddress: String? = null
 }
+
+private class SparkSendsUnlistedError : AppError("Spark can't list its sends yet")

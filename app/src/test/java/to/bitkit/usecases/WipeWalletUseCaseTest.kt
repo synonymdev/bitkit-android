@@ -33,6 +33,7 @@ import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.LightningState
 import to.bitkit.repositories.PrivatePaykitAddressReservationRepo
 import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.UsdtRepo
 import to.bitkit.repositories.WakeRepo
 import to.bitkit.repositories.WatchLinkRepo
@@ -55,6 +56,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
 
     private val backupRepo = mock<BackupRepo>()
     private val keychain = mock<Keychain>()
+    private val pubkySwapsRouteRepo = mock<PubkySwapsRouteRepo>()
     private val coreService = mock<CoreService>()
     private val usdtRepo = mock<UsdtRepo>()
     private val db = mock<AppDb>()
@@ -116,7 +118,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             hwWalletRepo = hwWalletRepo,
             lightningRepo = lightningRepo,
             pubkyRepo = pubkyRepo,
-            pubkySwapsRouteRepo = mock(),
+            pubkySwapsRouteRepo = pubkySwapsRouteRepo,
             privatePaykitAddressReservationRepo = privatePaykitAddressReservationRepo,
             paykitWalletService = paykitWalletService,
             firebaseMessaging = firebaseMessaging,
@@ -152,6 +154,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
             pubkyRepo,
             privatePaykitAddressReservationRepo,
             paykitWalletService,
+            pubkySwapsRouteRepo,
             migrationService,
             wakeRepo,
             watchLinkRepo,
@@ -170,6 +173,7 @@ class WipeWalletUseCaseTest : BaseUnitTest() {
         inOrder.verify(privatePaykitAddressReservationRepo).clear()
         inOrder.verify(pubkyRepo).wipeLocalState()
         inOrder.verify(paykitWalletService).wipe()
+        inOrder.verify(pubkySwapsRouteRepo).resetForWipe()
         inOrder.verify(usdtRepo).wipe(any())
         inOrder.verify(keychain).wipe()
         inOrder.verify(backupRepo).reset()

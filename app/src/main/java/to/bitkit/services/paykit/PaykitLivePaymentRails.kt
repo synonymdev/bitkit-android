@@ -14,7 +14,6 @@ import org.lightningdevkit.ldknode.PaymentStatus
 import to.bitkit.data.CacheStore
 import to.bitkit.data.PaykitSwapHold
 import to.bitkit.data.paykit.PaykitWalletStore
-import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.LightningRepo
@@ -59,6 +58,14 @@ class PaykitLivePaymentRails @Inject constructor(
         private const val MS_PER_SECOND = 1000L
         private const val ONCHAIN_SENDS_FILE = "paykit-onchain-sends.json"
 
+        /**
+         * Whether a refused send went nowhere: neither rail knows it, or, for an invoice paid only this once such as a
+         * swap's hold, its one try failed. A user's own invoice may be tried again under the same hash, so a failure
+         * there can be an older try's.
+         */
+        fun isUnsent(known: PaykitRailPayment?, isFreshInvoice: Boolean): Boolean =
+            known == null || isFreshInvoice && known.status == PaykitRailPayment.Status.FAILED
+
         /** Whether an LNURL-pay endpoint takes exactly [amountMsats], checked in millisats so no rounding widens it. */
         fun lnurlAccepts(data: LnurlPayData, amountMsats: ULong): Boolean =
             amountMsats > 0uL && amountMsats >= data.minSendable && amountMsats <= data.maxSendable
@@ -89,6 +96,10 @@ class PaykitLivePaymentRails @Inject constructor(
                 null -> PaykitRailOnchainStatus.Failed
             }
         }
+
+        /** The txid of the wallet's on-chain send of [send], when the wallet still holds it. */
+        fun savingsCandidate(send: PaykitRailOnchainSend, current: OnchainSendAttempt?): String? =
+            current?.takeIf { it.address == send.address && it.amountSats == send.sats && !it.isTransfer }?.txid
 
         /**
          * One outcome from both rails, since an invoice retried on the other rail is listed by each: a settled payment
@@ -164,14 +175,15 @@ class PaykitLivePaymentRails @Inject constructor(
     override suspend fun labelHold(paymentHash: String, hold: PaykitSwapHold) =
         cacheStore.addPaykitSwapHold(paymentHash, hold)
 
-    override suspend fun payHold(bolt11: String) = submit(bolt11, sats = null, reason = "swap hold invoice refused")
+    override suspend fun payHold(bolt11: String) =
+        submit(bolt11, sats = null, reason = "swap hold invoice refused", isFreshInvoice = true)
 
-    private suspend fun submit(bolt11: String, sats: ULong?, reason: String) {
+    private suspend fun submit(bolt11: String, sats: ULong?, reason: String, isFreshInvoice: Boolean = false) {
         val hash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         lightningRepo.get().payInvoice(bolt11, sats).onFailure { error ->
             // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
             val known = runSuspendCatching { lightningPayment(hash) }.getOrElse { throw error }
-            if (known == null && lightningRepo.get().canListSparkPayments()) {
+            if (isUnsent(known, isFreshInvoice) && lightningRepo.get().canListSparkPayments()) {
                 Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
                 throw PaykitRailNotSent(reason)
             }
@@ -209,7 +221,7 @@ class PaykitLivePaymentRails @Inject constructor(
                     SparkPaymentStatus.PENDING -> PaykitRailPayment.Status.PENDING
                 },
                 preimage = send.preimage,
-                timestampMs = nowMillis(),
+                timestampMs = send.timestampSeconds?.let { it.toLong() * MS_PER_SECOND },
             )
 
             SparkLightningSend.NotFound -> null
@@ -229,6 +241,8 @@ class PaykitLivePaymentRails @Inject constructor(
         onTxid: suspend (String) -> Unit,
     ): String {
         if (viaSpending) return spending.send(address, sats, maxFeeSats, attemptId, note, onTxid)
+        // Saved before it goes out, so a restart during the send still finds it.
+        spending.beginSavingsSend(attemptId, address, sats)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,
@@ -236,6 +250,7 @@ class PaykitLivePaymentRails @Inject constructor(
             speed = TransactionSpeed.Custom(satsPerVbyte),
             onBroadcast = { txid ->
                 broadcast = txid
+                spending.noteSavingsBroadcast(attemptId, txid)
                 onTxid(txid)
             },
         ).getOrElse {
@@ -245,6 +260,7 @@ class PaykitLivePaymentRails @Inject constructor(
                 throw PaykitRailInDoubt()
             }
             if (it is OnchainSendBlockedError || broadcast == null) {
+                spending.noteSavingsUnsent(attemptId)
                 Logger.warn("Refused Paykit on-chain send before broadcast", it, context = TAG)
                 throw PaykitRailNotSent("on-chain send not sent")
             }
@@ -264,10 +280,12 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun onchainSend(attemptId: String): PaykitRailOnchainStatus =
         spending.status(attemptId) { send ->
-            val candidate = send.candidateTxid ?: return@status PaykitRailOnchainStatus.Pending
             val current = runSuspendCatching { lightningRepo.get().currentOnchainSendAttempt() }.getOrElse {
                 return@status PaykitRailOnchainStatus.Pending
             }
+            // A restart during the send leaves no candidate: the wallet's own record of the same send has it.
+            val candidate = send.candidateTxid ?: savingsCandidate(send, current)
+                ?: return@status PaykitRailOnchainStatus.Pending
             savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
 
@@ -279,11 +297,9 @@ class PaykitLivePaymentRails @Inject constructor(
         if (node != null) {
             return node.latestUpdateTimestamp.toLong().times(MS_PER_SECOND).takeIf { (node.amountMsat ?: 0uL) >= msats }
         }
-        // An approximation: Spark lists no settle time with the hash, so the check's own time stands in for it. It is
-        // later than the settlement, by up to the time between two receives, which Paykit's 2 h payment time tolerance
-        // absorbs; replace it once Spark reports when a payment settled.
-        val sparkSats = sparkRepo.get().receivedLightningSats()[paymentHash.lowercase()] ?: return null
-        return nowMillis().takeIf { sparkSats >= PaykitBitcoin.satsRoundedUp(msats) }
+        val spark = sparkRepo.get().receivedLightning()[paymentHash.lowercase()] ?: return null
+        if (spark.sats < PaykitBitcoin.satsRoundedUp(msats)) return null
+        return spark.timestampSeconds.toLong() * MS_PER_SECOND
     }
 
     override suspend fun receivedOnchain(txid: String, address: String?, sats: ULong): Long? {
