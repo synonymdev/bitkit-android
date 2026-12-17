@@ -57,11 +57,19 @@ class SendSheetSyncOverlayTest {
     }
 
     @Test
-    fun `savings confirm shows the overlay until the first sync, except for a contact payment`() {
-        assertTrue(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = true, isContactPayment = false))
-        assertFalse(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = false, isContactPayment = false))
-        assertFalse(waitsForSavingsSync(isConfirmStep = false, awaitsSavingsSync = true, isContactPayment = false))
-        assertFalse(waitsForSavingsSync(isConfirmStep = true, awaitsSavingsSync = true, isContactPayment = true))
+    fun `savings confirm shows the overlay until the first sync, unless another source can be picked there`() {
+        fun waits(
+            isConfirmStep: Boolean = true,
+            awaitsSavingsSync: Boolean = true,
+            isContactPayment: Boolean = false,
+            canSwitchFundingSource: Boolean = false,
+        ) = waitsForSavingsSync(isConfirmStep, awaitsSavingsSync, isContactPayment, canSwitchFundingSource)
+
+        assertTrue(waits())
+        assertFalse(waits(awaitsSavingsSync = false))
+        assertFalse(waits(isConfirmStep = false))
+        assertFalse(waits(isContactPayment = true))
+        assertFalse(waits(canSwitchFundingSource = true))
     }
 
     @Test

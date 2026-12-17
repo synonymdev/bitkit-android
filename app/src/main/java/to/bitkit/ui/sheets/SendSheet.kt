@@ -192,14 +192,16 @@ internal fun waitsForNode(
 
 /**
  * Savings Confirm has no coins or fee to approve before the node's first on-chain sync, so it waits behind the overlay.
- * A contact payment stays on Confirm, where the payer can pick another funding source; its swipe waits instead.
+ * Confirm stays open when the payer can pick another funding source there, as for a contact payment or with a funded
+ * hardware wallet; its swipe waits instead.
  */
 internal fun waitsForSavingsSync(
     isConfirmStep: Boolean,
     awaitsSavingsSync: Boolean,
     isContactPayment: Boolean,
+    canSwitchFundingSource: Boolean,
 ): Boolean =
-    isConfirmStep && awaitsSavingsSync && !isContactPayment
+    isConfirmStep && awaitsSavingsSync && !isContactPayment && !canSwitchFundingSource
 
 /** The steps that pick a recipient, which never wait for the node. Coming Soon is Contact's Paykit-off fallback. */
 private val recipientRoutes = setOf(
@@ -346,6 +348,7 @@ fun SendSheet(
         isConfirmStep = isConfirmStep,
         awaitsSavingsSync = awaitsSavingsSync,
         isContactPayment = sendUiState.contactPaymentProfile != null,
+        canSwitchFundingSource = sendUiState.canSwitchConfirmFundingSource,
     )
     val isWaitingForNodeOverlay = !isOverlayExempt && waitsForNode(
         isNodeRunning = lightningState.nodeLifecycleState.isRunning(),
