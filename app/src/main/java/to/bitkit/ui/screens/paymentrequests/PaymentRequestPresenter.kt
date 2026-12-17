@@ -15,8 +15,9 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 /**
- * Opens the sheet for each new payable request once in this process, when nothing else is on screen. The app asks
- * only as it comes to the foreground or is unlocked; a request that arrives while it is in use only updates the count.
+ * Opens the sheet for each new payable request once in this process, when nothing else is on screen. The app asks as it
+ * comes to the foreground or is unlocked, and once as the wallet first opens after launch; a request that arrives
+ * while it is in use only updates the count.
  */
 @Singleton
 class PaymentRequestPresenter @Inject constructor(
@@ -38,6 +39,7 @@ class PaymentRequestPresenter @Inject constructor(
     // A check asked while one runs waits for it and reads again, so a change seen during the first is never lost.
     private val checkMutex = Mutex()
     private var generation = 0
+    private var hasReadOpenWallet = false
 
     private val _payableCount = MutableStateFlow(0)
 
@@ -50,10 +52,19 @@ class PaymentRequestPresenter @Inject constructor(
     suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) =
         check(canPresent, present)
 
-    /** Reads the requests for [payableCount] only, presenting none. */
-    suspend fun refreshCount() = check(canPresent = { false }, present = {})
+    /**
+     * On a requests change: the first read in this process that finds the wallet open presents, since on a cold start
+     * the foreground and unlock came before the wallet opened. Every later one, after a sign-out too, only updates
+     * [payableCount].
+     */
+    suspend fun onChange(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) =
+        check(canPresent, present, onFirstOpenOnly = true)
 
-    private suspend fun check(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
+    private suspend fun check(
+        canPresent: suspend () -> Boolean,
+        present: (PaykitIncomingRequest) -> Unit,
+        onFirstOpenOnly: Boolean = false,
+    ) {
         checkMutex.withLock {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(presented) { generation }
@@ -65,6 +76,9 @@ class PaymentRequestPresenter @Inject constructor(
             val request = synchronized(presented) {
                 if (generation != started) return
                 _payableCount.update { incoming.count { it.isPayable } }
+                val isFirstOpen = !hasReadOpenWallet
+                hasReadOpenWallet = true
+                if (onFirstOpenOnly && !isFirstOpen) return
                 next(incoming, presented)
             } ?: return
             if (!canPresent()) return
