@@ -2570,6 +2570,7 @@ class LightningRepo @Inject constructor(
         approvedMiningFeeSats: ULong? = null,
         reviewHigherFee: (suspend (OnchainPreparedReceipt) -> Unit)? = null,
         recheckBeforeSubmission: suspend () -> Unit = {},
+        onPrepared: suspend (Txid) -> Unit = {},
     ): Result<OnchainSendOutcome> = executeWhenNodeRunning("sendOnChain") {
         requireWalletRestoreComplete()
         require(address.isNotEmpty()) { "Send address cannot be empty" }
@@ -2653,6 +2654,8 @@ class LightningRepo @Inject constructor(
                         var isAuthorized = false
                         try {
                             recheckBeforeSubmission()
+                            // Its txid is known before it goes out, so a caller can find it after a crash.
+                            onPrepared(prepared.receipt.txid)
                             isAuthorized = true
                         } finally {
                             // A refused send frees its inputs and change now, not when its handle is collected.
