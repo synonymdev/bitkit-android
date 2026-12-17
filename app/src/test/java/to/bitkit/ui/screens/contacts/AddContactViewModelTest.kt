@@ -231,6 +231,7 @@ class AddContactViewModelTest : BaseUnitTest() {
         return AddContactViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            requests = mock(),
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to publicKey)),
         )
     }

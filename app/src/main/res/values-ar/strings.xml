@@ -972,6 +972,8 @@
     <string name="settings__widgets__reset_widgets_dialog_title">إعادة تعيين الأدوات؟</string>
     <string name="settings__widgets__section_display">العرض</string>
     <string name="settings__widgets__section_reset">إعادة التعيين إلى الافتراضي</string>
+    <string name="slashtags__error_pay_not_opened_msg">لا تتوفر نقطة دفع متوافقة.</string>
+    <string name="slashtags__error_pay_title">تعذر الدفع لجهة الاتصال</string>
     <string name="usdt__address">عنوان المستلم</string>
     <string name="usdt__amount">المبلغ</string>
     <string name="usdt__bridge_attention">الجسر بحاجة إلى متابعة</string>
@@ -1166,6 +1168,10 @@
     <string name="wallet__boost_success_title">تم التعزيز!</string>
     <string name="wallet__boost_swipe">اسحب للتعزيز</string>
     <string name="wallet__boost_title">تعزيز المعاملة</string>
+    <string name="wallet__contact_pay_clock_behind">ساعة جهازك متأخرة. صحّحها ثم حاول مرة أخرى.</string>
+    <string name="wallet__contact_pay_public_description">لا يمكن الدفع إلى {name} بشكل خاص الآن. يمكنك بدلًا من ذلك الدفع إلى أحد عناوينه العامة، التي يمكن لأي شخص رؤيتها.</string>
+    <string name="wallet__contact_pay_public_title">عنوان عام</string>
+    <string name="wallet__contact_pay_refused">لا يمكن إجراء هذه الدفعة الآن. لم يتم إرسال أي شيء.</string>
     <string name="wallet__details_transfer_subtitle">تحويل وارد: </string>
     <string name="wallet__drawer__activity">النشاط</string>
     <string name="wallet__drawer__contacts">جهات الاتصال</string>
@@ -1215,10 +1221,8 @@
     <string name="wallet__payment_request_failed">لم تكتمل دفعتك. لم يتم إرسال أي شيء.</string>
     <string name="wallet__payment_request_held_after_restore">تم تعليق هذا الطلب عند استعادة محفظتك، وربما ألغته جهة الاتصال. هل تريد دفعه على أي حال؟</string>
     <string name="wallet__payment_request_may_be_paid">ربما اكتملت دفعة سابقة لهذا الطلب بالفعل. قد يؤدي الدفع مرة أخرى إلى دفعه مرتين.</string>
+    <string name="wallet__payment_request_needs_check">ربما تم دفع هذه الدفعة بالفعل. تحقق منها قبل الدفع مرة أخرى.</string>
     <string name="wallet__payment_request_on_its_way">دفعتك في الطريق.</string>
-    <string name="wallet__payment_request_or_pay">طلب أو دفع</string>
-    <string name="wallet__payment_request_or_pay_description">ادفع لـ %1$s أو اطلب دفعة.</string>
-    <string name="wallet__payment_request_or_pay_headline">اطلب\n&lt;accent&gt;أو ادفع ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">أبلغت إحدى محافظك الأخرى بأن دفعتها لهذا الطلب فشلت. إذا اكتملت في النهاية، فسيؤدي الدفع هنا إلى دفعه مرتين.</string>
     <string name="wallet__payment_request_paid">اكتملت دفعتك.</string>
     <string name="wallet__payment_request_pay">دفع</string>
@@ -1236,6 +1240,7 @@
     <string name="wallet__payment_request_sent_description">لقد أرسلت طلب دفع</string>
     <string name="wallet__payment_request_sent_headline">تم &lt;accent&gt;طلب الدفع&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">مُرسل</string>
+    <string name="wallet__payment_request_spending_onchain_fee">الرسوم إذا دُفعت على السلسلة</string>
     <string name="wallet__payment_request_status_accepted">مقبول</string>
     <string name="wallet__payment_request_status_action_required">مطلوب إجراء</string>
     <string name="wallet__payment_request_status_canceled">ملغى</string>
@@ -1294,6 +1299,7 @@
     <string name="wallet__send_clipboard_empty_text">يرجى نسخ عنوان أو فاتورة.</string>
     <string name="wallet__send_clipboard_empty_title">الحافظة فارغة</string>
     <string name="wallet__send_confirming_in">يتأكد خلال</string>
+    <string name="wallet__send_contact_empty">ليس لديك أي جهات اتصال بعد.</string>
     <string name="wallet__send_details">التفاصيل</string>
     <string name="wallet__send_dialog1">يبدو أنك ترسل أكثر من 100$. هل تريد المتابعة؟</string>
     <string name="wallet__send_dialog2">يبدو أنك ترسل أكثر من 50% من إجمالي رصيدك. هل تريد المتابعة؟</string>

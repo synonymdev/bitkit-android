@@ -10,15 +10,20 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import to.bitkit.di.BgDispatcher
 import to.bitkit.ext.runSuspendCatching
+import to.bitkit.ext.toHex
 import to.bitkit.models.PubkyProfile
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitPaymentChecks
 import to.bitkit.services.paykit.PaykitSentRequest
 import to.bitkit.services.paykit.PaykitWalletClosedError
 import to.bitkit.services.paykit.PaykitWalletRequests
@@ -29,7 +34,9 @@ import javax.inject.Inject
 /** The requests this identity received and sent, reloaded when they change. */
 @HiltViewModel
 class PaymentRequestsViewModel @Inject constructor(
+    @BgDispatcher private val bgDispatcher: CoroutineDispatcher,
     private val requests: PaykitWalletRequests,
+    private val checks: PaykitPaymentChecks,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -52,8 +59,13 @@ class PaymentRequestsViewModel @Inject constructor(
         runSuspendCatching {
             val incoming = requests.incomingRequests()
             val sent = requests.sentRequests()
+            val checked = withContext(bgDispatcher) { checks.all().mapNotNull { it.requestHash } }
             _uiState.update {
-                it.copy(incoming = incoming.toImmutableList(), sent = sent.toImmutableList())
+                it.copy(
+                    incoming = incoming.toImmutableList(),
+                    sent = sent.toImmutableList(),
+                    checkedHashes = checked.toImmutableSet(),
+                )
             }
         }.onFailure {
             // The wallet opens after the node; the next change notification loads it.
@@ -87,4 +99,8 @@ data class PaymentRequestsUiState(
     val hasLoaded: Boolean = false,
     /** Requests with a decline or cancel in flight, by incoming key or sent ID. */
     val busyKeys: ImmutableSet<String> = persistentSetOf(),
-)
+    /** Incoming requests whose payment may already have been paid and needs checking, by request hash hex. */
+    val checkedHashes: ImmutableSet<String> = persistentSetOf(),
+) {
+    fun needsCheck(request: PaykitIncomingRequest): Boolean = request.id.requestHash.toHex() in checkedHashes
+}

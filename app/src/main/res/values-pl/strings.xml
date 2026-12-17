@@ -988,6 +988,8 @@
     <string name="settings__rgs__button_connect">Połącz</string>
     <string name="settings__rgs__update_success_title">Rapid-Gossip-Sync zaktualizowany</string>
     <string name="settings__rgs__update_success_description">Zmiana może wymagać ponownego uruchomienia aplikacji raz lub dwa razy.</string>
+    <string name="slashtags__error_pay_not_opened_msg">Brak dostępnego zgodnego punktu płatności.</string>
+    <string name="slashtags__error_pay_title">Brak możliwości zapłaty Kontaktowi</string>
     <string name="usdt__address">Adres odbiorcy</string>
     <string name="usdt__amount">Kwota</string>
     <string name="usdt__bridge_attention">Most wymaga uwagi</string>
@@ -1105,6 +1107,10 @@
     <string name="wallet__activity_assign_contact_title">Przypisz kontakt</string>
     <string name="wallet__activity_contact">Kontakt</string>
     <string name="wallet__activity_detach">Odłącz</string>
+    <string name="wallet__contact_pay_clock_behind">Zegar Twojego urządzenia się spóźnia. Popraw go i spróbuj ponownie.</string>
+    <string name="wallet__contact_pay_public_description">Nie można teraz zapłacić {name} prywatnie. Zamiast tego możesz zapłacić na jeden z publicznych adresów, które każdy może zobaczyć.</string>
+    <string name="wallet__contact_pay_public_title">Adres publiczny</string>
+    <string name="wallet__contact_pay_refused">Tej płatności nie można teraz wykonać. Nic nie zostało wysłane.</string>
     <string name="wallet__drawer__wallet">Portfel</string>
     <string name="wallet__drawer__activity">Aktywność</string>
     <string name="wallet__drawer__contacts">Kontakty</string>
@@ -1129,10 +1135,8 @@
     <string name="wallet__payment_request_failed">Twoja płatność nie doszła. Nic nie zostało wysłane.</string>
     <string name="wallet__payment_request_held_after_restore">To żądanie zostało wstrzymane podczas przywracania portfela, a kontakt mógł je anulować. Mimo to zapłacić?</string>
     <string name="wallet__payment_request_may_be_paid">Wcześniejsza płatność tego żądania mogła już zostać zrealizowana. Ponowna płatność może opłacić je dwa razy.</string>
+    <string name="wallet__payment_request_needs_check">Ta płatność mogła już zostać zrealizowana. Sprawdź ją przed ponowną płatnością.</string>
     <string name="wallet__payment_request_on_its_way">Twoja płatność jest w drodze.</string>
-    <string name="wallet__payment_request_or_pay">Zażądaj lub zapłać</string>
-    <string name="wallet__payment_request_or_pay_description">Zapłać %1$s lub zażądaj płatności.</string>
-    <string name="wallet__payment_request_or_pay_headline">Zażądaj\n&lt;accent&gt;lub zapłać ₿&lt;/accent&gt;</string>
     <string name="wallet__payment_request_other_wallet_failed">Inny z Twoich portfeli zgłosił, że jego płatność tego żądania nie powiodła się. Jeśli jednak doszła, płatność tutaj opłaci je dwa razy.</string>
     <string name="wallet__payment_request_paid">Twoja płatność doszła.</string>
     <string name="wallet__payment_request_pay">Zapłać</string>
@@ -1150,6 +1154,7 @@
     <string name="wallet__payment_request_sent_description">Wysłano żądanie płatności</string>
     <string name="wallet__payment_request_sent_headline">Płatność &lt;accent&gt;zażądana&lt;/accent&gt;</string>
     <string name="wallet__payment_request_sent_title">Wysłano</string>
+    <string name="wallet__payment_request_spending_onchain_fee">Opłata przy płatności on-chain</string>
     <string name="wallet__payment_request_status_accepted">Zaakceptowane</string>
     <string name="wallet__payment_request_status_action_required">Wymagane działanie</string>
     <string name="wallet__payment_request_status_canceled">Anulowane</string>
@@ -1178,6 +1183,7 @@
     <string name="wallet__send">Wyślij</string>
     <string name="wallet__receive">Otrzymaj</string>
     <string name="wallet__send_bitcoin">Wyślij Bitcoin</string>
+    <string name="wallet__send_contact_empty">Nie masz jeszcze żadnych kontaktów.</string>
     <string name="wallet__send_pending__abandon">Anuluj wygasłą płatność</string>
     <string name="wallet__send_pending__abandon_checking">Trwa sprawdzanie sieci. Może to potrwać do 30 sekund.</string>
     <string name="wallet__send_pending__abandon_done">Płatność została anulowana. Monety wróciły do Twojego portfela.</string>

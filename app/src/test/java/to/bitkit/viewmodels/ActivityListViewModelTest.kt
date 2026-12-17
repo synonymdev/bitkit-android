@@ -7,12 +7,14 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceUntilIdle
 import org.junit.Before
 import org.junit.Test
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.whenever
 import to.bitkit.data.SettingsStore
@@ -74,6 +76,8 @@ class ActivityListViewModelTest : BaseUnitTest() {
         hwWalletRepo = hwWalletRepo,
         pubkyRepo = pubkyRepo,
         settingsStore = settingsStore,
+        paykitPaymentChecks = mock { on { checks } doReturn flowOf(emptyList()) },
+        paykitUsdtContacts = mock { on { contacts } doReturn flowOf(emptyMap()) },
     )
 
     @Test
