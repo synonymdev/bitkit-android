@@ -286,4 +286,39 @@ class KnownDeviceTest {
         walletId = walletId,
         vendor = HwWalletVendor.BLOCKSTREAM,
     )
+
+    @Test
+    fun `older jade ids without a filter are every all-accounts id but the wallet's own`() {
+        val xpubs = mapOf("nativeSegwit" to "ns", "taproot" to "tr")
+        val derive = { accounts: Map<String, String> -> "jade:" + accounts.values.sorted().joinToString("+") }
+
+        val all = legacyJadeWalletIds(xpubs, walletId = "jade:ns", keptWalletIds = null, derive = derive)
+        val kept = legacyJadeWalletIds(
+            xpubs,
+            walletId = "jade:ns",
+            keptWalletIds = setOf("jade:ns+tr"),
+            derive = derive
+        )
+
+        assertEquals(listOf("jade:ns+tr"), all)
+        assertEquals(listOf("jade:ns+tr"), kept)
+        assertEquals(
+            emptyList<String>(),
+            legacyJadeWalletIds(xpubs, "jade:ns", keptWalletIds = emptySet(), derive = derive)
+        )
+    }
+
+    @Test
+    fun `a qr export conflicts with a paired jade only when their keys disagree`() {
+        val paired = device(vendor = HwWalletVendor.BLOCKSTREAM, walletId = "jade:wallet")
+            .copy(xpubs = mapOf("nativeSegwit" to "ns", "taproot" to "tr"), masterFingerprint = "deadbeef")
+        fun conflict(xpubs: Map<String, String>, fingerprint: String = "deadbeef") =
+            listOf(paired).conflictingJade(xpubs, fingerprint)
+
+        assertEquals(paired, conflict(mapOf("nativeSegwit" to "tr", "taproot" to "ns")))
+        assertEquals(paired, conflict(mapOf("nativeSegwit" to "ns", "taproot" to "other")))
+        assertEquals(paired, conflict(mapOf("nativeSegwit" to "ns"), fingerprint = "0badf00d"))
+        assertNull(conflict(mapOf("nativeSegwit" to "ns"), fingerprint = "DEADBEEF"))
+        assertNull(conflict(mapOf("nativeSegwit" to "fresh", "taproot" to "fresh-tr"), fingerprint = "0badf00d"))
+    }
 }

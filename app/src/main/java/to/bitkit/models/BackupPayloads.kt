@@ -44,6 +44,12 @@ data class MetadataBackupV1(
      * `sparkExitNextFundingIndexes`. Null in envelopes written before this field.
      */
     val sparkExitEarlierAddresses: Map<String, List<SparkExitEarlierAddressBackupV1>>? = null,
+    /**
+     * Native segwit ids of Jade wallets removed without keeping their data, so a restore drops what an older version
+     * kept under their all-accounts ids on the first wired connect instead of adopting it. Null in envelopes written
+     * before this field. Shared with bitkit-ios, which spells the key the same way.
+     */
+    val droppedJadeWalletIds: List<String>? = null,
 )
 
 /**
