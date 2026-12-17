@@ -81,7 +81,7 @@ class PaymentRequestsScreenTest {
             onCancel = { cancelled = it },
         )
 
-        composeTestRule.onNodeWithText("Earlier").assertIsDisplayed()
+        composeTestRule.onNodeWithText("EARLIER").assertIsDisplayed()
         composeTestRule.onNodeWithText("Paid").assertIsDisplayed()
         composeTestRule.onNodeWithText("Rejected").assertIsDisplayed()
         composeTestRule.onNodeWithTag("PaymentRequestCancel-done").assertDoesNotExist()
