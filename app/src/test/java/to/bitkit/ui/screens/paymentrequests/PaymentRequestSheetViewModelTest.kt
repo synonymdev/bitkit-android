@@ -155,7 +155,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a fee quote landing while the PIN is open pays the reviewed plan, and Decline waits`() = test {
+    fun `a fee quote or balance tap while the PIN is open pays the reviewed plan, and Decline waits`() = test {
         whenever(settingsStore.data)
             .thenReturn(flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true)))
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
@@ -169,6 +169,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
 
         sut.pay()
         sut.decline()
+        sut.selectOption(PaymentRequestPayOption.SAVINGS)
         advanceUntilIdle()
         fee.complete(300uL)
         advanceUntilIdle()
@@ -181,6 +182,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals(300uL, sut.uiState.value.spendingOnchainFeeSats)
+        assertEquals(PaymentRequestPayOption.SPENDING, sut.uiState.value.option)
         verify(requests, never()).decline(any())
         verify(requests).pay(
             request.id,
