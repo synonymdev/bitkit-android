@@ -47,19 +47,24 @@ interface PaykitPaymentRails {
     suspend fun lightningPayment(paymentHash: String): PaykitRailPayment?
 
     /**
-     * Sends on-chain and returns the txid, from savings or with [viaSpending] from the spending balance. [onTxid] runs
-     * with the txid before it is broadcast. Throws [PaykitRailNotSent] only when nothing went out.
+     * Sends on-chain under the attempt's key and returns the txid: from savings, or with [viaSpending] from the
+     * spending balance (a Spark withdrawal, else a Pubky Swaps route). [onTxid] runs with the txid as soon as it is
+     * known, from savings before it is broadcast. Throws [PaykitRailNotSent] only when nothing went out.
      */
     suspend fun sendOnchain(
         address: String,
         sats: ULong,
         satsPerVbyte: UInt,
         viaSpending: Boolean,
+        attemptId: String,
         onTxid: suspend (String) -> Unit,
     ): String
 
-    /** Whether the wallet sees [txid] in the mempool or a block, so it went out. */
+    /** Whether [txid] went out: the wallet sees it in the mempool or a block, or it is a spending send's own. */
     suspend fun isOnchainSent(txid: String): Boolean
+
+    /** The txid paying the payee of a spending send made under [attemptId], null while there is none. */
+    suspend fun onchainTxid(attemptId: String): String?
 
     /** When this wallet received [paymentHash] over Lightning, in epoch milliseconds; null while not settled here. */
     suspend fun receivedLightning(paymentHash: String): Long?
@@ -274,9 +279,13 @@ class PaykitWalletPaymentMethod(
         // Only the user picks an on-chain fee, so an on-chain payment nobody reviewed is not made.
         val satsPerVbyte = attempt.satsPerVbyte ?: return markFailed(attempt, "needs the user")
         val txid = runSuspendCatching {
-            rails.sendOnchain(attempt.payload, msats / MSATS_PER_SAT, satsPerVbyte, attempt.viaSpending) { txid ->
-                save(attempt.attemptId) { it.copy(txid = txid) }
-            }
+            rails.sendOnchain(
+                address = attempt.payload,
+                sats = msats / MSATS_PER_SAT,
+                satsPerVbyte = satsPerVbyte,
+                viaSpending = attempt.viaSpending,
+                attemptId = attempt.attemptId,
+            ) { txid -> save(attempt.attemptId) { it.copy(txid = txid) } }
         }.getOrElse {
             if (it is PaykitRailNotSent) return markFailed(attempt, it.reason)
             throw MethodException.Unknown("on-chain send unanswered")
@@ -370,11 +379,15 @@ class PaykitWalletPaymentMethod(
     }
 
     private suspend fun onchainOutcome(attempt: PaykitMethodAttempt): MethodOutcome {
-        val txid = attempt.txid ?: return MethodOutcome.Pending
-        val isSent = runSuspendCatching { rails.isOnchainSent(txid) }.getOrDefault(false)
-        if (!isSent) return MethodOutcome.Pending
-        return save(attempt.attemptId) { it.copy(state = PaykitMethodAttempt.State.PAID) }?.let(::paidOutcome)
-            ?: MethodOutcome.Pending
+        val txid = attempt.txid
+        // A Spark withdrawal or swap claim gets its txid after `pay` answered, so the rail's record has it.
+        val sent = if (txid == null) {
+            runSuspendCatching { rails.onchainTxid(attempt.attemptId) }.getOrNull()
+        } else {
+            txid.takeIf { runSuspendCatching { rails.isOnchainSent(it) }.getOrDefault(false) }
+        } ?: return MethodOutcome.Pending
+        return save(attempt.attemptId) { it.copy(txid = sent, state = PaykitMethodAttempt.State.PAID) }
+            ?.let(::paidOutcome) ?: MethodOutcome.Pending
     }
 
     private suspend fun usdtOutcome(attempt: PaykitMethodAttempt): MethodOutcome {

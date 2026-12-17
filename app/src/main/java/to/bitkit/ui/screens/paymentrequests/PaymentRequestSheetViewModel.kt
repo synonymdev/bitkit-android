@@ -1,0 +1,224 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import android.content.Context
+import androidx.compose.runtime.Stable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import to.bitkit.R
+import to.bitkit.data.SettingsStore
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.models.PubkyProfile
+import to.bitkit.models.Toast
+import to.bitkit.models.TransactionSpeed
+import to.bitkit.models.USat
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitOutcomeRank
+import to.bitkit.services.paykit.PaykitPayResult
+import to.bitkit.services.paykit.PaykitPaymentConfirmation
+import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitUsdtLiveRail
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.ui.shared.toast.ToastEventBus
+import to.bitkit.utils.Logger
+import javax.inject.Inject
+
+/** Reviews an incoming request and pays it from the balance the user picks, with that choice staged for Paykit. */
+@HiltViewModel
+class PaymentRequestSheetViewModel @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val requests: PaykitWalletRequests,
+    private val walletRepo: WalletRepo,
+    private val lightningRepo: LightningRepo,
+    private val settingsStore: SettingsStore,
+    private val usdtRail: PaykitUsdtLiveRail,
+    pubkyRepo: PubkyRepo,
+) : ViewModel() {
+    companion object {
+        private const val TAG = "PaymentRequestSheetViewModel"
+
+        /**
+         * A one-input, two-output native SegWit spend: the payee's address is known only once Paykit picks the
+         * endpoint, so the fee shown for review is the rate times this size.
+         */
+        const val ESTIMATED_VBYTES = 141uL
+
+        fun defaultOption(request: PaykitIncomingRequest, spendingSats: ULong): PaymentRequestPayOption {
+            if (request.isUsdt) return PaymentRequestPayOption.USDT
+            val sats = request.sats ?: return PaymentRequestPayOption.SPENDING
+            return if (spendingSats >= sats) PaymentRequestPayOption.SPENDING else PaymentRequestPayOption.SAVINGS
+        }
+    }
+
+    val contacts: StateFlow<List<PubkyProfile>> = pubkyRepo.contacts
+
+    private val _uiState = MutableStateFlow(PaymentRequestSheetUiState())
+    val uiState: StateFlow<PaymentRequestSheetUiState> = _uiState.asStateFlow()
+
+    private val _effects = MutableSharedFlow<PaymentRequestSheetEffect>(extraBufferCapacity = 1)
+    val effects = _effects.asSharedFlow()
+
+    /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
+    private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
+
+    fun load(request: PaykitIncomingRequest) {
+        if (_uiState.value.request?.key == request.key) return
+        val option = defaultOption(request, walletRepo.balanceState.value.maxSendLightningSats)
+        _uiState.update { PaymentRequestSheetUiState(request = request, option = option) }
+        viewModelScope.launch {
+            if (request.isUsdt) loadUsdtFee(request) else loadFeeRate()
+        }
+    }
+
+    private suspend fun loadFeeRate() {
+        val speed = settingsStore.data.first().defaultTransactionSpeed
+        lightningRepo.getFeeRateForSpeed(speed).onSuccess { rate ->
+            _uiState.update { it.copy(speed = speed, satsPerVbyte = rate.toUInt()) }
+        }
+    }
+
+    private suspend fun loadUsdtFee(request: PaykitIncomingRequest) {
+        val units = request.usdtUnits ?: return
+        // The request names no endpoint before Paykit picks one, so the fee is quoted to this wallet's own address.
+        runSuspendCatching { usdtRail.quote(usdtRail.ownAddress(), units) }
+            .onSuccess { quote -> _uiState.update { it.copy(usdtFeeCap = quote.maximumFee) } }
+            .onFailure { Logger.warn("Failed to quote a USDT payment request", it, context = TAG) }
+    }
+
+    fun selectOption(option: PaymentRequestPayOption) = _uiState.update { it.copy(option = option) }
+
+    fun pay() {
+        confirmed.clear()
+        payWithConfirmed()
+    }
+
+    fun confirmPay() {
+        val confirmation = _uiState.value.confirmation ?: return
+        confirmed += confirmation
+        _uiState.update { it.copy(confirmation = null) }
+        payWithConfirmed()
+    }
+
+    fun dismissConfirmation() {
+        confirmed.clear()
+        _uiState.update { it.copy(confirmation = null) }
+    }
+
+    private fun payWithConfirmed() {
+        val state = _uiState.value
+        val request = state.request ?: return
+        val plan = state.plan ?: return
+        if (state.isPaying) return
+        _uiState.update { it.copy(isPaying = true) }
+        viewModelScope.launch {
+            runSuspendCatching { requests.pay(request.id, plan, confirmed.map { it.refusal }) }
+                .onSuccess { onPayResult(it) }
+                .onFailure {
+                    confirmed.clear()
+                    Logger.error("Failed to pay a payment request", it, context = TAG)
+                    ToastEventBus.send(it)
+                }
+            _uiState.update { it.copy(isPaying = false) }
+        }
+    }
+
+    private suspend fun onPayResult(result: PaykitPayResult) = when (result) {
+        is PaykitPayResult.Outcome -> {
+            // A paid or failed outcome is shown by the app's outcome effects; one still open is on its way.
+            if (PaykitOutcomeRank.of(result.outcome) == PaykitOutcomeRank.OPEN) {
+                toast(Toast.ToastType.INFO, R.string.wallet__payment_request_on_its_way)
+            }
+            _effects.emit(PaymentRequestSheetEffect.Close)
+        }
+
+        is PaykitPayResult.NeedsConfirmation -> _uiState.update { it.copy(confirmation = result.confirmation) }
+
+        is PaykitPayResult.Refused -> {
+            confirmed.clear()
+            toast(Toast.ToastType.ERROR, R.string.wallet__payment_request_refused)
+        }
+    }
+
+    fun decline() {
+        val request = _uiState.value.request ?: return
+        if (_uiState.value.isDeclining) return
+        _uiState.update { it.copy(isDeclining = true) }
+        viewModelScope.launch {
+            runSuspendCatching { requests.decline(request.id) }
+                .onSuccess { _effects.emit(PaymentRequestSheetEffect.Close) }
+                .onFailure {
+                    Logger.error("Failed to decline a payment request", it, context = TAG)
+                    ToastEventBus.send(it)
+                }
+            _uiState.update { it.copy(isDeclining = false) }
+        }
+    }
+
+    private suspend fun toast(type: Toast.ToastType, description: Int) = ToastEventBus.send(
+        type = type,
+        title = context.getString(R.string.wallet__payment_request),
+        description = context.getString(description),
+    )
+}
+
+/** Which balance pays a request. */
+enum class PaymentRequestPayOption { SPENDING, SAVINGS, USDT }
+
+@Stable
+data class PaymentRequestSheetUiState(
+    val request: PaykitIncomingRequest? = null,
+    val option: PaymentRequestPayOption? = null,
+    val speed: TransactionSpeed = TransactionSpeed.default(),
+    val satsPerVbyte: UInt? = null,
+    val usdtFeeCap: ULong? = null,
+    val isPaying: Boolean = false,
+    val isDeclining: Boolean = false,
+    val confirmation: PaykitPaymentConfirmation? = null,
+) {
+    /** The plan staged while Paykit pays, null until the choice it needs is known. */
+    val plan: PaykitPaymentPlan?
+        get() {
+            val request = request ?: return null
+            return when (option) {
+                PaymentRequestPayOption.SPENDING -> request.payableSats?.let {
+                    PaykitPaymentPlan(PaykitMethodAttempt.Rail.LIGHTNING, amountSats = it)
+                }
+
+                PaymentRequestPayOption.SAVINGS -> request.payableSats?.let { sats ->
+                    satsPerVbyte?.let { PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, sats, satsPerVbyte = it) }
+                }
+
+                PaymentRequestPayOption.USDT -> request.usdtUnits?.let { units ->
+                    usdtFeeCap?.let {
+                        PaykitPaymentPlan(PaykitMethodAttempt.Rail.USDT, usdtUnits = units, usdtFeeCap = it)
+                    }
+                }
+
+                null -> null
+            }
+        }
+
+    /** The on-chain fee shown for review: the rate times [PaymentRequestSheetViewModel.ESTIMATED_VBYTES]. */
+    val estimatedFeeSats: ULong?
+        get() = satsPerVbyte?.let { USat(it.toULong()) * USat(PaymentRequestSheetViewModel.ESTIMATED_VBYTES) }
+}
+
+private val PaykitIncomingRequest.payableSats: ULong?
+    get() = sats ?: amount.toPaykitAmount()?.takeUnless { isUsdt }?.atomic
+
+sealed interface PaymentRequestSheetEffect {
+    data object Close : PaymentRequestSheetEffect
+}

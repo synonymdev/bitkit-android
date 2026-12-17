@@ -1,0 +1,243 @@
+package to.bitkit.services.paykit
+
+import com.synonym.bitkitcore.PaykitEndpoint
+import com.synonym.bitkitcore.PaykitRoute
+import com.synonym.bitkitcore.PubkySwapRoutePayment
+import com.synonym.bitkitcore.PubkySwapRouteQuote
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.repositories.PubkySwapsRouteRepo
+import to.bitkit.repositories.SparkRepo
+import to.bitkit.repositories.SparkState
+import to.bitkit.repositories.SparkWithdrawalOutcome
+import to.bitkit.services.SparkError
+import java.io.File
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class PaykitSpendingOnchainTest {
+    companion object {
+        private const val ADDRESS = "bcrt1qpayee"
+        private const val SATS = 20_000uL
+        private const val ATTEMPT = "attempt"
+        private const val SWAP_ID = "swap"
+        private const val HOLD = "lnbcrt1hold"
+        private const val HOLD_HASH = "hold-hash"
+        private val TXID = "cc".repeat(32)
+        private val CLAIM_TXID = "dd".repeat(32)
+    }
+
+    @get:Rule
+    val folder = TemporaryFolder()
+
+    private val sparkState = MutableStateFlow(SparkState())
+    private val sparkRepo = mock<SparkRepo> { on { state } doReturn sparkState }
+    private val swaps = mock<PubkySwapsRouteRepo>()
+    private val holds = mock<PaykitHoldPayer>()
+    private val onTxid = mutableListOf<String>()
+    private lateinit var file: File
+    private lateinit var sut: PaykitSpendingOnchain
+
+    @Before
+    fun setUp() {
+        file = File(folder.root, "onchain-sends.json")
+        sut = spending()
+        whenever(holds.lightningSpendableSats()).thenReturn(SATS * 2uL)
+        whenever(holds.paymentHash(HOLD)).thenReturn(HOLD_HASH)
+    }
+
+    private fun spending() = PaykitSpendingOnchain(sparkRepo, swaps, holds, sends())
+
+    private fun sends() = PaykitRailOnchainSends(
+        PaykitJsonFile(file, MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer())) { emptyMap() },
+    )
+
+    private suspend fun send() = sut.send(ADDRESS, SATS, ATTEMPT) { onTxid += it }
+
+    @Test
+    fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.success(TXID))
+
+        assertEquals(TXID, send())
+        assertEquals(listOf(TXID), onTxid)
+        assertTrue(spending().isSent(TXID))
+        verify(swaps, never()).route(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a spark withdrawal that sent nothing falls back to a swap`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.failure(SparkError.WithdrawalNotSent()))
+        stubSwap()
+
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        verify(holds).payHold(HOLD)
+        verify(swaps).watchHold(SWAP_ID, HOLD_HASH)
+        assertEquals(PaykitRailOnchainSend.Route.SWAP, sends().send(ATTEMPT)?.route)
+    }
+
+    @Test
+    fun `a spark withdrawal in doubt never falls back to a swap`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())
+        stubWithdraw(Result.failure(SparkError.WithdrawalNotCompleted()))
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, emptySet())).thenReturn(SparkWithdrawalOutcome.Unknown)
+        whenever(swaps.isEnabled).thenReturn(true)
+
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        verify(swaps, never()).route(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `a spark withdrawal returning its payment id is found by txid after a restart`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(setOf("earlier"))
+        stubWithdraw(Result.success("spark-payment-id"))
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        whenever(sparkRepo.withdrawalOutcome(ADDRESS, SATS, setOf("earlier")))
+            .thenReturn(SparkWithdrawalOutcome.Sent(TXID))
+        val restarted = spending()
+
+        assertEquals(TXID, restarted.txid(ATTEMPT))
+        assertTrue(restarted.isSent(TXID))
+    }
+
+    @Test
+    fun `without spark or swaps nothing goes out`() = runTest {
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        assertNull(sends().send(ATTEMPT))
+    }
+
+    @Test
+    fun `a quote for another amount or address commits nothing`() = runTest {
+        whenever(swaps.isEnabled).thenReturn(true)
+        whenever(swaps.route(eq(SATS), any(), any(), eq(0uL))).thenReturn(Result.success(swapRoute(SATS - 1uL)))
+
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        verify(swaps, never()).commit(any())
+    }
+
+    @Test
+    fun `a refused hold invoice drops the swap and its record`() = runTest {
+        stubSwap()
+        whenever(holds.payHold(HOLD)).thenAnswer { throw PaykitRailNotSent("refused") }
+
+        assertFailsWith<PaykitRailNotSent> { send() }
+
+        verify(swaps).dropFailedSwap(SWAP_ID)
+        assertNull(sends().send(ATTEMPT))
+    }
+
+    @Test
+    fun `a hold payment left pending keeps the swap claiming`() = runTest {
+        stubSwap()
+        whenever(holds.payHold(HOLD)).thenAnswer { throw IllegalStateException("payment pending") }
+
+        assertFailsWith<PaykitRailInDoubt> { send() }
+
+        verify(swaps, never()).dropFailedSwap(any())
+        verify(swaps).claimInBackground(eq(SWAP_ID), any())
+        assertEquals(SWAP_ID, sends().send(ATTEMPT)?.swapId)
+    }
+
+    @Test
+    fun `a swap's claim txid is saved once claimed and read after a restart`() = runTest {
+        stubSwap()
+        var onClaim: (suspend (String) -> Unit)? = null
+        whenever(swaps.claimInBackground(eq(SWAP_ID), any())).thenAnswer {
+            @Suppress("UNCHECKED_CAST")
+            onClaim = it.arguments[1] as suspend (String) -> Unit
+            Unit
+        }
+        assertFailsWith<PaykitRailInDoubt> { send() }
+        assertFalse(spending().isSent(CLAIM_TXID))
+
+        requireNotNull(onClaim)(CLAIM_TXID)
+
+        assertEquals(listOf(CLAIM_TXID), onTxid)
+        assertEquals(CLAIM_TXID, spending().txid(ATTEMPT))
+        assertTrue(spending().isSent(CLAIM_TXID))
+    }
+
+    @Test
+    fun `a swap claimed while the app was closed is read from bitkit-core`() = runTest {
+        stubSwap()
+        assertFailsWith<PaykitRailInDoubt> { send() }
+        whenever(swaps.claimTxid(SWAP_ID)).thenReturn(Result.success(null), Result.success(CLAIM_TXID))
+        val restarted = spending()
+
+        assertNull(restarted.txid(ATTEMPT))
+        assertEquals(CLAIM_TXID, restarted.txid(ATTEMPT))
+        assertTrue(spending().isSent(CLAIM_TXID))
+    }
+
+    private fun sparkReady() {
+        sparkState.value = SparkState(isReady = true, balanceSats = SATS * 2uL)
+    }
+
+    private suspend fun stubWithdraw(result: Result<String>) {
+        whenever(
+            sparkRepo.withdraw(eq(ADDRESS), eq(SATS), anyOrNull(), anyOrNull(), any(), anyOrNull(), any(), any()),
+        ).thenReturn(result)
+    }
+
+    private suspend fun stubSwap() {
+        whenever(swaps.isEnabled).thenReturn(true)
+        whenever(swaps.route(eq(SATS), any(), any(), eq(0uL))).thenReturn(Result.success(swapRoute(SATS)))
+        whenever(swaps.commit("quote")).thenReturn(Result.success(swapPayment()))
+    }
+
+    private fun swapRoute(deliveredSat: ULong) = PaykitRoute.Swap(
+        PubkySwapRouteQuote(
+            providerPubky = "provider",
+            quoteId = "quote",
+            endpoint = PaykitEndpoint(requireNotNull(PaykitBitcoin.onchainIdentifier(ADDRESS)), ADDRESS),
+            deliveredSat = deliveredSat,
+            lockSat = deliveredSat,
+            debitSat = deliveredSat + 100uL,
+            serviceFeeSat = 50uL,
+            providerOnchainFeeSat = 25uL,
+            claimFeeSat = 25uL,
+            totalFeeSat = 100uL,
+            atomicity = "hold",
+            validUntilUnix = 0uL,
+            providersQuoted = 1u,
+        ),
+    )
+
+    private fun swapPayment() = PubkySwapRoutePayment(
+        swapId = SWAP_ID,
+        invoice = HOLD,
+        debitSat = SATS + 100uL,
+        deliveredSat = SATS,
+        destinationAddress = ADDRESS,
+        htlcAddress = "htlc",
+        timeoutBlockHeight = 0u,
+        providerTakesWake = false,
+    )
+}

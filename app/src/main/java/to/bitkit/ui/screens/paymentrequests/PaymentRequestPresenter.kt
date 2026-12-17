@@ -1,0 +1,65 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import to.bitkit.ext.runSuspendCatching
+import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitWalletClosedError
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.utils.Logger
+import java.util.concurrent.atomic.AtomicBoolean
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/** Opens the sheet for each new payable request once in this process, when nothing else is on screen. */
+@Singleton
+class PaymentRequestPresenter @Inject constructor(
+    private val requests: PaykitWalletRequests,
+) {
+    companion object {
+        private const val TAG = "PaymentRequestPresenter"
+
+        /**
+         * The first request nothing has paid yet that wasn't shown before. A request that may already be paid waits in
+         * the list, where the user opens it on purpose.
+         */
+        fun next(requests: List<PaykitIncomingRequest>, presented: Set<String>): PaykitIncomingRequest? =
+            requests.firstOrNull { it.status == PaykitIncomingRequest.Status.PAYABLE && it.key !in presented }
+    }
+
+    private val presented = mutableSetOf<String>()
+    private val isChecking = AtomicBoolean(false)
+
+    private val _payableCount = MutableStateFlow(0)
+
+    /** How many incoming requests the user can pay now, as of the last check. */
+    val payableCount: StateFlow<Int> = _payableCount.asStateFlow()
+
+    val changes = requests.changes
+
+    /** Reads the requests and, when [canPresent] still holds, presents the next one not shown before. */
+    suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
+        if (!isChecking.compareAndSet(false, true)) return
+        try {
+            val incoming = runSuspendCatching { requests.incomingRequests() }.getOrElse {
+                // The wallet opens after the node; the next change notification checks again.
+                if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
+                return
+            }
+            _payableCount.update { incoming.count { it.isPayable } }
+            val request = synchronized(presented) { next(incoming, presented) } ?: return
+            if (!canPresent()) return
+            synchronized(presented) { presented += request.key }
+            present(request)
+        } finally {
+            isChecking.set(false)
+        }
+    }
+
+    fun reset() {
+        synchronized(presented) { presented.clear() }
+        _payableCount.update { 0 }
+    }
+}
