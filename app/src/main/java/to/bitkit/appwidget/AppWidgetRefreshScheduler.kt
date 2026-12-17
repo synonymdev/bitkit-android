@@ -20,12 +20,16 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.launch
 import to.bitkit.appwidget.model.AppWidgetType
 import to.bitkit.appwidget.ui.blocks.BlocksGlanceReceiver
 import to.bitkit.appwidget.ui.facts.FactsGlanceReceiver
 import to.bitkit.appwidget.ui.headlines.HeadlinesGlanceReceiver
 import to.bitkit.appwidget.ui.price.PriceGlanceReceiver
 import to.bitkit.appwidget.ui.weather.WeatherGlanceReceiver
+import to.bitkit.async.appScope
+import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.alarmManager
 import to.bitkit.utils.Logger
 import to.bitkit.utils.logBatterySettings
@@ -42,7 +46,20 @@ class AppWidgetRefreshScheduler @Inject constructor(
     private val workClient: AppWidgetWorkClient,
     private val alarmClient: AppWidgetAlarmClient,
     private val elapsedRealtimeProvider: ElapsedRealtimeProvider,
+    @IoDispatcher ioDispatcher: CoroutineDispatcher,
 ) {
+    /** One at a time, so a later call never overtakes an earlier one. */
+    private val scope = appScope(ioDispatcher.limitedParallelism(1), TAG)
+
+    /**
+     * Runs [block] off the caller's thread: each widget check is a Binder call to the system, which can block app
+     * startup or a widget broadcast on the main thread long enough for an ANR. Receivers do not hold the broadcast
+     * for it: Glance forbids `goAsync` in its receivers, and it is broken on some OEMs.
+     */
+    fun runInBackground(block: AppWidgetRefreshScheduler.() -> Unit) {
+        scope.launch { block() }
+    }
+
     fun ensureScheduled(reason: AppWidgetRefreshReason) {
         if (!activeWidgets.hasActiveWidgets()) {
             cancelAll(reason)

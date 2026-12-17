@@ -24,7 +24,9 @@ class AppWidgetRefreshReceiver : BroadcastReceiver() {
                     "Received widget refresh alarm (${context.logBatterySettings()})",
                     context = TAG,
                 )
-                context.appWidgetRefreshScheduler.handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
+                context.appWidgetRefreshScheduler.runInBackground {
+                    handleCatchUpAlarm(AppWidgetRefreshReason.CATCH_UP_ALARM)
+                }
             }
         }
     }
@@ -34,8 +36,10 @@ class AppWidgetRefreshReceiver : BroadcastReceiver() {
             "Received widget refresh event for '${reason.name}' (${context.logBatterySettings()})",
             context = TAG,
         )
-        context.appWidgetRefreshScheduler.ensureScheduled(reason)
-        context.appWidgetRefreshScheduler.requestCatchUp(reason)
+        context.appWidgetRefreshScheduler.runInBackground {
+            ensureScheduled(reason)
+            requestCatchUp(reason)
+        }
     }
 
     private companion object {
