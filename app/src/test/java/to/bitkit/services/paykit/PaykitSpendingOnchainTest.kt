@@ -93,6 +93,13 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
+    fun `a send whose record can't be read stays pending`() = runTest {
+        file.writeText("not json")
+
+        assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+    }
+
+    @Test
     fun `a savings send the rail refused before it went out is never sent`() = runTest {
         sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
 
