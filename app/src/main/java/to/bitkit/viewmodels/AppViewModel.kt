@@ -9404,10 +9404,17 @@ class AppViewModel @Inject constructor(
      * before it goes out, with a higher fee reviewed again, and is refreshed here only if the approval ends unpaid.
      */
     private suspend fun refreshSendAfterSavingsSync() {
-        if (isSendApprovedOrPending()) {
-            combine(isSendApprovalPending, isSendSwipeRunning) { _, _ -> isSendApprovedOrPending() }.first { !it }
+        while (true) {
+            if (isSendApprovedOrPending()) {
+                combine(isSendApprovalPending, isSendSwipeRunning) { _, _ -> isSendApprovedOrPending() }.first { !it }
+            }
+            // A running refresh can have more to do than the fee, such as opening Confirm, so it is not replaced
+            val runningRefresh = onchainSendRefreshJob?.takeIf { it.isActive } ?: break
+            runningRefresh.join()
         }
         if (!isSendSheetShownOrPending() || confirmedSendSession == sendSession) return
+        // A hardware wallet's send does not depend on the Savings sync
+        if (_sendUiState.value.hardwareWalletId != null) return
         refreshOnchainSendIfNeeded {
             // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
             if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded

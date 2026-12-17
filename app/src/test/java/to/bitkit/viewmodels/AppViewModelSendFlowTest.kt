@@ -25674,6 +25674,83 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings sync does not interrupt a hardware max send moving to another speed`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        val finishMax = CompletableDeferred<Unit>()
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }.doSuspendableAnswer {
+            finishMax.await()
+            Result.success(48_000uL)
+        }
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(2_000uL))
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = 50_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                speed = TransactionSpeed.Medium,
+                hardwareWalletId = HARDWARE_WALLET_ID,
+                hardwareAvailableSats = 50_000uL,
+                feeRates = FeeRates(fast = 5u, mid = 3u, slow = 1u),
+            ),
+        )
+        sut.setTransactionSpeed(TransactionSpeed.Fast)
+        runCurrent()
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        runCurrent()
+        finishMax.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertEquals(2_000L, sut.sendUiState.value.onchainFeeUi.sats)
+    }
+
+    @Test
+    fun `a savings sync during a coin selection continue still opens confirm and then refreshes it`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        settingsData.value = SettingsData(coinSelectAuto = false)
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.CoinSelection))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = REGTEST_ADDRESS,
+                amount = 10_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+            ),
+        )
+        val finishMax = CompletableDeferred<Unit>()
+        whenever(lightningRepo.estimateMaxSendOnchain(any(), any(), anyOrNull())).doSuspendableAnswer {
+            finishMax.await()
+            Result.success(100_000uL)
+        }
+        clearInvocations(lightningRepo)
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.CoinSelectionContinue(listOf(mock())))
+            runCurrent()
+            nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+            runCurrent()
+            finishMax.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToConfirm, awaitItem())
+            expectNoEvents()
+        }
+        verify(lightningRepo, times(2)).estimateMaxSendOnchain(any(), any(), anyOrNull())
+    }
+
+    @Test
     fun `a savings sync landing as the swipe is released keeps the max amount the payer saw`() = test {
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
