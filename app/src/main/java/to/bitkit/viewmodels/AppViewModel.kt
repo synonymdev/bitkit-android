@@ -11667,8 +11667,9 @@ data class RetainedSendCheck(
 
 /**
  * Whether this Savings send waits for the wallet's first on-chain sync ever: before it the wallet has no coins, so the
- * fee estimate falls back to a placeholder. A wallet synced on an earlier run estimates from its stored coins. A hardware wallet pays from its own coins, a prepared fee review was estimated
- * already, and a USDT payment leaves Savings out.
+ * fee estimate falls back to a placeholder. A wallet synced on an earlier run estimates from its stored coins. A
+ * hardware wallet pays from its own coins, a prepared fee review was estimated already, and a USDT payment leaves
+ * Savings out.
  */
 internal fun SendUiState.awaitsSavingsSync(hasSavingsHistory: Boolean): Boolean =
     payMethod == SendMethod.ONCHAIN && hardwareWalletId == null && !isPreparedFeeReview && !paykitUsesUsdt &&
