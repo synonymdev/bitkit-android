@@ -986,6 +986,8 @@ builds (`assembleDevRelease` of both apps with a local keystore).
     Dev Settings › Watch › Enable Watch on Mainnet on, paired as in test 2 or 3 with a throwaway wallet without funds.
     Turn the switch off, then restart the phone app.
     - Expected: Settings › General › Watch still names the watch, and a settings change such as QuickPay still
-      reaches it. Unpair erases the watch's wallet; the row is gone once the sheet is closed, and no pair prompt shows.
+      reaches it. Unpair erases the watch's wallet; then the sheet closes by itself, the row is gone, and no pair
+      prompt shows.
     - 15a. The same with dev mode turned off instead of the switch.
+    - 15b. Unpair with the watch out of reach, then Stop Waiting: the sheet closes and the row is gone.
     - Not run yet over the Data Layer.

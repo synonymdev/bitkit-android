@@ -197,6 +197,9 @@ class WatchLinkRepo internal constructor(
     private val republish = MutableStateFlow(0)
     private val gate = WatchLinkGate(settingsStore, store)
 
+    /** Whether the link runs; see [WatchLinkGate]. */
+    val isActive: Flow<Boolean> = gate.isActive
+
     private val watchGuards = object : PeerStateListener {
         override suspend fun applyInvoices(invoices: List<PeerInvoice>) {
             store.setWatchInvoices(invoices, clock.now().epochSeconds)
@@ -287,7 +290,7 @@ class WatchLinkRepo internal constructor(
     }
 
     private suspend fun pair(nodeId: String?) = coroutineScope {
-        // The sheet can stay open past an unpair with new pairings off.
+        // With new pairings off the sheet closes after an unpair, but a tap can come first.
         if (!settingsStore.isWatchLinkEnabled.first()) throw WatchLinkError.NoWatch()
         val node = transport.nodes().firstOrNull { it.hasApp && it.isNearby && (nodeId == null || it.id == nodeId) }
             ?: throw WatchLinkError.NoWatch()
