@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.GetAddressesResponse
 import com.synonym.bitkitcore.LightningInvoice
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.OnChainInvoice
+import com.synonym.bitkitcore.PreActivityMetadata
 import com.synonym.bitkitcore.Scanner
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -47,6 +48,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.data.AppCacheData
 import to.bitkit.data.CacheStore
@@ -59,6 +61,7 @@ import to.bitkit.data.keychain.Keychain
 import to.bitkit.ext.nowTimestamp
 import to.bitkit.models.BalanceState
 import to.bitkit.models.NodeLifecycleState
+import to.bitkit.models.WalletScope
 import to.bitkit.services.AddressDerivationInfo
 import to.bitkit.services.CoreService
 import to.bitkit.services.OnchainService
@@ -1865,6 +1868,7 @@ class WalletRepoTest : BaseUnitTest() {
         whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
         sut = createSut()
         sut.loadFromCache()
+        whenever { privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(ADDRESS) }.thenReturn(true)
 
         val result = sut.replaceReusableReceiveAddress()
 
@@ -1873,6 +1877,103 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(INVOICE, sut.walletState.value.bolt11)
         verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
         verify(cacheStore).setOnchainAddress(ADDRESS_NEW)
+    }
+
+    @Test
+    fun `replaceReusableReceiveAddress moves an on-chain request's tags to the new address`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false))
+            .thenReturn(Result.success(taggedMetadata(ADDRESS, "rent")))
+        sut = createSut()
+        sut.loadFromCache()
+        // Another device's backup reserved the address: the merge clears it before the replacement runs.
+        sut.clearReceiveAddress()
+
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
+        assertEquals(listOf("rent"), metadata.firstValue.tags)
+    }
+
+    private fun taggedMetadata(address: String, tag: String) = PreActivityMetadata(
+        walletId = WalletScope.default,
+        paymentId = address,
+        createdAt = 1u,
+        tags = listOf(tag),
+        paymentHash = null,
+        txId = null,
+        address = address,
+        isReceive = true,
+        feeRate = 0u,
+        isTransfer = false,
+        channelId = "",
+    )
+
+    @Test
+    fun `cleared request tags move to the address a refresh takes before the replacement`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false))
+            .thenReturn(Result.success(taggedMetadata(ADDRESS, "rent")))
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+        // A refresh takes the next address before the replacement runs.
+        sut.refreshReusableReceiveAddress().getOrThrow()
+
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
+        assertEquals(listOf("rent"), metadata.firstValue.tags)
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `a new receive sheet takes no tags from a cleared request`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false))
+            .thenReturn(Result.success(taggedMetadata(ADDRESS, "rent")))
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+        // Opening Receive starts a new request.
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+
+        assertTrue(sut.replaceReusableReceiveAddress().isSuccess)
+
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(emptyList(), metadata.firstValue.tags)
+    }
+
+    @Test
+    fun `a receive refresh waits for the reservation import once`() = test {
+        sut.refreshReusableReceiveAddress().getOrThrow()
+
+        verifyBlocking(backupRepo, times(1)) { awaitReservationImport() }
+        verify(privatePaykitAddressReservationRepo).nextReusableReceiveAddress()
+    }
+
+    @Test
+    fun `a new receive address waits for the reservation import first`() = test {
+        sut.newAddress().getOrThrow()
+
+        inOrder(backupRepo, privatePaykitAddressReservationRepo) {
+            verifyBlocking(backupRepo) { awaitReservationImport() }
+            verifyBlocking(privatePaykitAddressReservationRepo) { nextReusableReceiveAddress() }
+        }
     }
 
     @Test

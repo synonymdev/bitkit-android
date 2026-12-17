@@ -36,6 +36,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.yield
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -186,6 +187,12 @@ class BackupRepo @Inject constructor(
 
     @Volatile
     private var receiveAddressJob: Job? = null
+
+    /** Imports of another device's address reservations under way, which a new receive address waits for. */
+    private val reservationImports = MutableStateFlow(0)
+
+    /** This observation's startup import, so a stale one never ends a newer session's. */
+    private val startupImport = AtomicReference<Any?>(null)
     private val usdtRecoveryBackup = UsdtRecoveryBackupStore(vssBackupClient)
     private val scope = appScope(ioDispatcher, TAG)
 
@@ -302,6 +309,9 @@ class BackupRepo @Inject constructor(
 
         isObserving = true
         Logger.debug("Start observing backup statuses and data store changes", context = TAG)
+        // Receive waits for the startup read of the other device's wallet copy, which can hold reservations.
+        val session = Any()
+        if (startupImport.getAndSet(session) == null) reservationImports.update { it + 1 }
 
         scope.launch {
             vssBackupClient.setupWithRetry {
@@ -317,11 +327,15 @@ class BackupRepo @Inject constructor(
                 onExhausted = { maxAttempts ->
                     Logger.warn("VSS client setup failed after $maxAttempts attempts", context = TAG)
                 }
+            }.onFailure {
+                endStartupImport(session)
             }.onSuccess {
                 scope.launch { vssBackupClientLdk.setup() }
-                if (isObserving && !_isWiping.value) {
+                if (isObserving && !_isWiping.value && startupImport.get() === session) {
                     mergeJob?.cancel()
-                    mergeJob = scope.launch { mergeStoredCopiesWithRetry() }
+                    mergeJob = scope.launch { mergeStoredCopiesWithRetry(session) }
+                } else {
+                    endStartupImport(session)
                 }
             }
         }
@@ -959,12 +973,17 @@ class BackupRepo @Inject constructor(
             return
         }
         // Cleared before the ceilings are saved, so a merge cut short between the two never leaves a reserved address
-        // cached.
-        cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
-        walletRepo.get().clearReceiveAddress()
-        val reservations = privatePaykitAddressReservationRepo.get()
-        if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
-            reservations.reconcileReservedIndexesWithLdk()
+        // cached. Receive waits until they are saved, so it takes no address under the old ones.
+        reservationImports.update { it + 1 }
+        try {
+            cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
+            walletRepo.get().clearReceiveAddress()
+            val reservations = privatePaykitAddressReservationRepo.get()
+            if (reservations.mergeBackup(ceilings, addresses).getOrThrow()) {
+                reservations.reconcileReservedIndexesWithLdk()
+            }
+        } finally {
+            reservationImports.update { it - 1 }
         }
         // Once the ceilings are saved, Receive gets a new address, also when nothing was raised here. A failed or
         // cancelled merge leaves the address cleared for the next refresh, rather than taking one under the old
@@ -1174,6 +1193,7 @@ class BackupRepo @Inject constructor(
     private fun cancelMerge() {
         mergeJob?.cancel()
         mergeJob = null
+        endStartupImport(startupImport.get())
         cancelReceiveAddressReplacement()
     }
 
@@ -1182,11 +1202,29 @@ class BackupRepo @Inject constructor(
         receiveAddressJob = null
     }
 
-    private suspend fun mergeStoredCopiesWithRetry() {
+    private suspend fun mergeStoredCopiesWithRetry(session: Any) {
         repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
             if (attempt > 0) delay(STARTUP_MERGE_RETRY_DELAY * (1 shl (attempt - 1)))
-            if (mergeStoredCopies()) return
+            val merged = try {
+                mergeStoredCopies()
+            } finally {
+                endStartupImport(session)
+            }
+            if (merged) return
         }
+    }
+
+    private fun endStartupImport(session: Any?) {
+        if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - 1 }
+    }
+
+    /**
+     * Waits until no import of another device's address reservations is under way, at most [RESERVATION_IMPORT_WAIT],
+     * so a new receive address never takes an index that device reserved. Past the wait it goes on as before.
+     */
+    suspend fun awaitReservationImport() {
+        withTimeoutOrNull(RESERVATION_IMPORT_WAIT) { reservationImports.first { it == 0 } }
+            ?: Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
     }
 
     private suspend fun mergeStoredCopies(): Boolean {
@@ -2054,6 +2092,12 @@ class BackupRepo @Inject constructor(
 
         /** The first wait before a failed startup merge is retried; each later wait doubles it. */
         private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
+
+        /**
+         * How long a new receive address waits for another device's reservations to be imported, so an offline VSS
+         * never holds Receive up.
+         */
+        private val RESERVATION_IMPORT_WAIT = 5.seconds
 
         /**
          * The remote key of exit data Spark can never import, shared with bitkit-ios. A later, different copy goes
