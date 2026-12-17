@@ -32,6 +32,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # A v3.2.0-wear.1 tag needs wearVersionPatch 1; a tag without the suffix needs 0. A mismatch would build a
+      # version code an earlier release may have used up in Play.
+      - name: Check the tag against the watch version patch
+        run: |
+          set -euo pipefail
+          patch="$(sed -nE 's/^val wearVersionPatch = ([0-9]+)$/\1/p' wear/build.gradle.kts)"
+          test -n "$patch"
+          expected=0
+          if [[ "$GITHUB_REF_NAME" =~ -wear\.([0-9]+)$ ]]; then expected="${BASH_REMATCH[1]}"; fi
+          if [ "$patch" != "$expected" ]; then
+            echo "::error::Tag '$GITHUB_REF_NAME' needs wearVersionPatch '$expected' in wear/build.gradle.kts, not '$patch'."
+            exit 1
+          fi
+
       - name: Setup Java
         uses: actions/setup-java@b843ebf9b913146b38da2eaa7aeddf76074ae1ad # v6.1.0
         with:
@@ -40,7 +54,7 @@ jobs:
 
       # No Gradle cache is restored here: signing builds must not run state written by other jobs.
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-disabled: true
 

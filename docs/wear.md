@@ -1,9 +1,9 @@
 # Bitkit on Wear OS
 
-> Do not publish the watch app yet: two live Spark instances on one seed are unsafe until #2152 is resolved. The
-> phone and the watch are opened on one seed together only for the journeys `journeys/wear/README.md` › Two apps on
-> one wallet allows: the pairing journeys on a throwaway wallet with no funds, and the shared-guard journeys on the
-> local `./spark` stack only.
+> Publish the watch app to Play's Wear OS testing track only, to testers who know about #2152: two live Spark
+> instances on one seed are unsafe until it is resolved. In development, the phone and the watch are opened on one
+> seed together only for the journeys `journeys/wear/README.md` › Two apps on one wallet allows: the pairing
+> journeys on a throwaway wallet with no funds, and the shared-guard journeys on the local `./spark` stack only.
 
 The `:wear` module is a standalone Wear OS app (issue #2105, epic #2077). It runs its own Spark wallet through the
 Breez SDK, with no LDK node, no Room database and no Firebase. It needs no phone nearby: it adopts the phone's
@@ -34,7 +34,8 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   code stays under Play's largest, 2 100 000 000, while the phone's stays below 11 000 000, which the build checks.
 - **Release.** `release-wear.yml` builds the signed `mainnet` AAB and APKs with mainnet on, from a `v*` tag (a
   watch-only release takes its own, such as `v3.2.0-wear.1`), in the `release` environment with the phone's release
-  key. Upload the AAB to the Wear OS testing track in the Play Console by hand.
+  key. The `-wear.N` of the tag must match `wearVersionPatch` (0 without it), or the workflow stops. Upload the AAB
+  to the Wear OS testing track in the Play Console by hand.
 - **NFC required.** The manifest requires `android.hardware.nfc` (`android:required="true"`), so Play offers the
   app only to watches with NFC. It is a store filter only: `pm install` ignores it, so `just wear-install` still
   installs on the NFC-less emulators. Host card emulation (`android.hardware.nfc.hce`) is declared but not required
