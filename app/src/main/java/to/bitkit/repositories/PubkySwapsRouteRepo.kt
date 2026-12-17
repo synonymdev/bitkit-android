@@ -322,17 +322,26 @@ class PubkySwapsRouteRepo @Inject constructor(
         swapId: String,
         timeout: Duration = CLAIM_TIMEOUT,
         holdFailure: Job? = null,
-    ): Result<String> = scope.async(walletJob) {
-        if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
-        claiming.add(swapId)
-        try {
-            awaitClaimOnce(swapId, timeout, holdFailure)
-        } finally {
-            claiming.remove(swapId)
-        }
-    }.await()
+    ): Result<String> {
+        // The wallet's job at the call: a wipe meanwhile replaces it, and this swap's loop stays with the wiped wallet.
+        val job = walletJob
+        return scope.async(job) {
+            if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
+            claiming.add(swapId)
+            try {
+                awaitClaimOnce(swapId, timeout, holdFailure, job)
+            } finally {
+                claiming.remove(swapId)
+            }
+        }.await()
+    }
 
-    private suspend fun awaitClaimOnce(swapId: String, timeout: Duration, holdFailure: Job?): Result<String> =
+    private suspend fun awaitClaimOnce(
+        swapId: String,
+        timeout: Duration,
+        holdFailure: Job?,
+        job: Job,
+    ): Result<String> =
         coroutineScope {
             var lastFailure: Throwable? = null
             val poll = async {
@@ -357,10 +366,10 @@ class PubkySwapsRouteRepo @Inject constructor(
             when (val claim = poll.await()) {
                 null -> {
                     // The provider may still settle the hold payment, so the swap keeps advancing towards its claim.
-                    advanceInBackground(swapId)
+                    advanceInBackground(swapId, job)
                     Result.failure(PubkySwapClaimTimeoutException(swapId, lastFailure))
                 }
-                else -> claim.onSuccess { advanceInBackground(swapId) }.onFailure { untrack(swapId) }
+                else -> claim.onSuccess { advanceInBackground(swapId, job) }.onFailure { untrack(swapId) }
             }
         }
 
