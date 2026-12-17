@@ -811,8 +811,9 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching {
                     pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
                 }.onFailure { Logger.warn("Failed to clear adopted contact overrides", it, context = TAG) }
-                startSignIn(publicKey)
             }
+            // Out of the teardown, so work that the new sign-in starts doesn't read it as ended.
+            startSignIn(publicKey)
             notifyBackupStateChanged()
             Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
             val signIn = checkNotNull(currentSignIn())

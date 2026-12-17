@@ -34,6 +34,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.job
@@ -2186,6 +2187,21 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(adoption.await().isSuccess)
         assertEquals(VALID_SELF_KEY, sut.signIn.value?.publicKey)
         assertEquals(sut.currentSignIn(), sut.signIn.value)
+    }
+
+    @Test
+    fun `work the adopted sign-in starts at once does not read the adoption as a teardown`() = test {
+        val identity = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+        whenever { paykitWalletService.deleteContact(any()) }.thenAnswer { throw TestAppError("Wallet busy") }
+        val errors = mutableListOf<Throwable?>()
+        backgroundScope.launch(testDispatcher) {
+            sut.signIn.filterNotNull().collect { errors += sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull() }
+        }
+
+        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
+
+        assertIs<TestAppError>(errors.single())
     }
 
     @Test

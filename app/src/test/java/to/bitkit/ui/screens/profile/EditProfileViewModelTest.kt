@@ -229,6 +229,15 @@ class EditProfileViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a relaunch onto the screen loads the profile once initialized before filling the form`() = test {
+        val sut = createSut(notLoadedFirst = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo) { loadProfile() }
+        assertEquals("Alice", sut.uiState.value.name)
+    }
+
+    @Test
     fun `the ring check waits until the repository has initialized`() = test {
         val initialized = CompletableDeferred<Unit>()
         whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
@@ -333,6 +342,7 @@ class EditProfileViewModelTest : BaseUnitTest() {
         ringCheck: CompletableDeferred<Boolean>? = null,
         links: List<PubkyProfileLink> = listOf(PubkyProfileLink("Website", "https://example.com")),
         signIn: PubkySignIn? = null,
+        notLoadedFirst: Boolean = false,
     ): EditProfileViewModel {
         whenever(context.getString(any<Int>())).thenReturn("")
         if (ringCheck != null) {
@@ -342,8 +352,12 @@ class EditProfileViewModelTest : BaseUnitTest() {
         }
         whenever { pubkyRepo.forgetUnrestoredIdentity() }.thenReturn(Result.success(false))
         whenever(pubkyRepo.profile).thenReturn(MutableStateFlow(createProfile(links)))
-        whenever(pubkyRepo.profileEditBase())
-            .thenReturn(ProfileEditBase(createProfile(links), "revision", signIn = signIn))
+        val loaded = ProfileEditBase(createProfile(links), "revision", signIn = signIn)
+        if (notLoadedFirst) {
+            whenever(pubkyRepo.profileEditBase()).thenReturn(ProfileEditBase(null, null), loaded)
+        } else {
+            whenever(pubkyRepo.profileEditBase()).thenReturn(loaded)
+        }
         whenever(pubkyRepo.publicKey).thenReturn(MutableStateFlow(TEST_PUBLIC_KEY))
 
         return EditProfileViewModel(

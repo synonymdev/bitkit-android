@@ -351,20 +351,26 @@ class PaykitWalletService @Inject constructor(
 
     /** The user's answer to [signerTakeoverNeeded]: a yes lets only the start it triggers restore the signer here. */
     fun answerSignerTakeover(takeOver: Boolean) {
+        // Read now, so a stop before the launch runs voids this yes.
+        val yes = generation.get()
+        // Held before the question closes, so a start in between finds the yes instead of asking again.
+        if (takeOver) holdYes(yes)
         // Counted once and at once: a start that begins after the answer must still be able to ask.
         recordSignerTakeoverAnswer()
         if (!takeOver) return
-        // Read now, so a stop before the launch runs voids this yes.
-        val yes = generation.get()
         // On the service's scope: leaving the screen that asked must not stop the takeover.
         scope.launch { takeOverSigner(yes) { start() } }
     }
 
     @VisibleForTesting
     internal suspend fun answerSignerTakeover(takeOver: Boolean, start: suspend () -> Unit) {
+        val yes = generation.get()
+        if (takeOver) holdYes(yes)
         recordSignerTakeoverAnswer()
-        if (takeOver) takeOverSigner(generation.get(), start)
+        if (takeOver) takeOverSigner(yes, start)
     }
+
+    private fun holdYes(yes: Long) = synchronized(takeoverLock) { takeoverYeses[yes] = (takeoverYeses[yes] ?: 0) + 1 }
 
     private fun recordSignerTakeoverAnswer() {
         _signerTakeoverNeeded.update { false }
@@ -372,7 +378,6 @@ class PaykitWalletService @Inject constructor(
     }
 
     private suspend fun takeOverSigner(yes: Long, start: suspend () -> Unit) {
-        synchronized(takeoverLock) { takeoverYeses[yes] = (takeoverYeses[yes] ?: 0) + 1 }
         try {
             start()
         } finally {

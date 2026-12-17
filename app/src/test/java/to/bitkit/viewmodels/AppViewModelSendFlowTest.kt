@@ -6144,6 +6144,23 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a scanned pubky key is routed only once the identity is initialized`() = test {
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+
+        sut.onScanResult(testPublicKey, routePubkyKeys = true)
+        advanceUntilIdle()
+        verifyBlocking(pubkyRepo) { awaitInitialization() }
+        verify(pubkyRepo, never()).contacts
+
+        initialized.complete(Unit)
+        advanceUntilIdle()
+        verify(pubkyRepo, atLeastOnce()).contacts
+    }
+
+    @Test
     fun `login request from the send scanner opens its sheet`() = test {
         val lnurl = "lnurl1sendscannerauth"
         val data = com.synonym.bitkitcore.LnurlAuthData(uri = lnurl, tag = "login", k1 = "k1", domain = "example.com")

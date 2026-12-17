@@ -3178,6 +3178,8 @@ class AppViewModel @Inject constructor(
         }
 
         if (routePubkyKeys && isPaykitUiEnabledFromSettings()) {
+            // The own key and a Ring identity read right only once the identity is restored.
+            if (PubkyPublicKeyFormat.canonicalized(input) != null) pubkyRepo.awaitInitialization()
             val route = resolvePastedPubkyRoute(
                 input = input,
                 ownPublicKey = pubkyRepo.publicKey.value,
