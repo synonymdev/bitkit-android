@@ -13529,6 +13529,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a rescan whose QuickPay payment ends during the scan never starts a new payment`() = test {
+        val bolt11 = "lnbcrt1quickpayends"
+        enableQuickPay()
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true, false)
+        stubLightningScan(bolt11 = bolt11, amountSats = 500u)
+        sut.setIsAuthenticated(true)
+
+        sut.onScanResult(bolt11)
+        advanceUntilIdle()
+
+        assertEquals(true, sut.quickPayData.value?.replaysOpenPayment)
+    }
+
+    @Test
     fun `a suppressed scan of an open QuickPay payment that spending cannot cover shows the shortfall`() = test {
         val bolt11 = "lnbcrt1quickpayopensuppressed"
         enableQuickPay()

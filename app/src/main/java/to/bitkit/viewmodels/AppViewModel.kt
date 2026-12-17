@@ -4121,6 +4121,9 @@ class AppViewModel @Inject constructor(
     private suspend fun LightningInvoice.isOwnSparkInvoice(): Boolean =
         lightningRepo.isOwnSparkInvoice(bolt11, paymentHash.toHex())
 
+    private suspend fun LightningInvoice.hasOpenQuickPay(): Boolean =
+        paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
+
     private fun LightningInvoice.isPayee(nodeId: String?): Boolean {
         val payee = payeeNodeId?.toHex() ?: return false
         return nodeId != null && payee.equals(nodeId, ignoreCase = true)
@@ -6623,6 +6626,7 @@ class AppViewModel @Inject constructor(
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = lnAmountSats,
                 invoice = lnInvoice,
+                hasOpenQuickPay = lnInvoice?.hasOpenQuickPay() == true,
                 fromMainScanner = fromMainScanner,
                 suppressQuickPay = suppressQuickPay,
                 walletGeneration = walletGeneration,
@@ -6960,7 +6964,7 @@ class AppViewModel @Inject constructor(
         // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
         // channels, so it skips the waits. This wallet is paying it, so it is not the wallet's own invoice either, and
         // the node id that check waits for on a cold start is not needed.
-        val hasOpenQuickPay = invoice.paymentHash.toHex().let { it.isNotBlank() && quickPayRepo.hasOpen(it) }
+        val hasOpenQuickPay = invoice.hasOpenQuickPay()
         requireCurrentPaymentPreparation(walletGeneration)
 
         val isOwnInvoice = !hasOpenQuickPay && invoice.isOwnInvoice()
@@ -6983,9 +6987,11 @@ class AppViewModel @Inject constructor(
         } ?: invoice.amountSatoshis
 
         if (hasOpenQuickPay) {
+            // Read once: if the tracked payment ends meanwhile, this stays its replay and never sends a new payment
             val quickPayHandled = handleQuickPayIfApplicable(
                 amountSats = amount,
                 invoice = invoice,
+                hasOpenQuickPay = true,
                 fromMainScanner = fromMainScanner,
                 suppressQuickPay = suppressQuickPay,
                 walletGeneration = walletGeneration,
@@ -7273,6 +7279,7 @@ class AppViewModel @Inject constructor(
         suppressQuickPay: Boolean,
         lnurlPay: LnurlPayData? = null,
         invoice: LightningInvoice? = null,
+        hasOpenQuickPay: Boolean = false,
         walletGeneration: Long?,
     ): Boolean {
         requireCurrentPaymentPreparation(walletGeneration)
@@ -7285,9 +7292,7 @@ class AppViewModel @Inject constructor(
             return false
         }
         if (hasActiveContactPaymentContext()) return false
-        val invoiceHash = invoice?.paymentHash?.toHex()?.takeIf { it.isNotBlank() }
-        val open = invoiceHash != null && quickPayRepo.hasOpen(invoiceHash)
-        val canApply = open || canApplyQuickPay(amountSats)
+        val canApply = hasOpenQuickPay || canApplyQuickPay(amountSats)
         requireCurrentPaymentPreparation(walletGeneration)
         if (!canApply) return false
         // Checked again: the wallet can lock while the QuickPay checks above suspend.
@@ -7314,7 +7319,7 @@ class AppViewModel @Inject constructor(
                 id = quickPayRequestIds.incrementAndGet(),
                 data = quickPayData,
                 lockGeneration = scanLockGeneration ?: lockGeneration,
-                replaysOpenPayment = open,
+                replaysOpenPayment = hasOpenQuickPay,
             )
         }
 
