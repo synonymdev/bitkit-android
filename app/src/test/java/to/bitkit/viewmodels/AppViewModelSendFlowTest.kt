@@ -25523,6 +25523,57 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `the first savings sync shows the fee as loading until it is estimated again`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        val settings = MutableSharedFlow<SettingsData>()
+        sut = createViewModel()
+        runCurrent()
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(SendUiState(address = "bcrt1qtest", amount = 10_000u, payMethod = SendMethod.ONCHAIN))
+        // The settings read does not return
+        whenever(settingsStore.data).thenReturn(settings)
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        runCurrent()
+
+        assertTrue(sut.sendUiState.value.onchainFeeUi.isLoading)
+    }
+
+    @Test
+    fun `a savings sync ending after the swipe keeps the fee and coins swiped`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        val swipedUtxos = persistentListOf(mock<SpendableUtxo>())
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 10_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = swipedUtxos,
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            ),
+        )
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        runCurrent()
+
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        advanceUntilIdle()
+
+        assertEquals(swipedUtxos, sut.sendUiState.value.selectedUtxos)
+        assertEquals(141L, sut.sendUiState.value.onchainFeeUi.sats)
+        verify(lightningRepo, never()).determineUtxosToSpend(any(), any())
+    }
+
+    @Test
     fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
         for (replacesSheet in listOf(true, false)) {
             val withdraw = LnurlWithdrawData(

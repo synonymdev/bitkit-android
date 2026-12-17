@@ -514,6 +514,9 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
+    /** The last [sendSession] swiped to pay, whose reviewed fee a finished wallet sync must not replace. */
+    private var swipedSendSession: Long? = null
+
     /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
     @Volatile
     private var withdrawConfirmVisit: String? = null
@@ -7355,6 +7358,9 @@ class AppViewModel @Inject constructor(
     private fun onSwipeToPay() {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
+        swipedSendSession = sendSession
+        // The swipe is enabled only on a settled fee, so a refresh running now started after it was made
+        cancelOnchainSendRefresh()
         viewModelScope.launch {
             whileSendSwipeRuns {
                 val review = preparedFeeReview
@@ -9326,18 +9332,18 @@ class AppViewModel @Inject constructor(
         job?.cancel()
     }
 
-    private suspend fun refreshSendAfterSavingsSync() {
-        // Read first: a fee review can start while it suspends, so the checks below come after it
-        val coinSelectAuto = settingsStore.data.first().coinSelectAuto
-        if (_currentSheet.value !is Sheet.Send || _sendUiState.value.isPreparedFeeReview) return
-        // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
-        if (coinSelectAuto) {
-            _sendUiState.update {
-                val picksAgain = it.hardwareWalletId == null && !it.isPreparedFeeReview
-                if (picksAgain) it.copy(selectedUtxos = null) else it
-            }
+    /**
+     * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
+     * swipe cannot confirm the earlier one meanwhile. A send already swiped is left alone: it syncs before it goes out,
+     * and a fee above the one swiped is reviewed again.
+     */
+    private fun refreshSendAfterSavingsSync() {
+        if (_currentSheet.value !is Sheet.Send || swipedSendSession == sendSession) return
+        refreshOnchainSendIfNeeded {
+            // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
+            if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
+            _sendUiState.update { if (it.hardwareWalletId == null) it.copy(selectedUtxos = null) else it }
         }
-        refreshOnchainSendIfNeeded()
     }
 
     /** Recheck the max sendable, reselect utxos for current amount & speed, then refresh fees using updated utxos */
