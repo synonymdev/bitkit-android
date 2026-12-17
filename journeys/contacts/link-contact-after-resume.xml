@@ -2,14 +2,14 @@
   <description>
     Requires two disposable Bitkit identities and a build with PaykitFeatureFlags.arePaymentsAvailable
     set to true. On the second device, save the first identity as a contact and keep Bitkit open. The
-    first device must not already have the second identity saved. No payment is sent.
+    first device must not already have the second identity saved. No payment or request is sent.
   </description>
   <actions>
     <action>On the first device, open Contacts, tap Add (testTag "ContactsAddButton") and add the second identity by its Pubky key</action>
     <action>Save the contact and verify the saved contact screen (titled "Contact") shows the second identity's name (testTag "ContactViewName")</action>
     <action>Immediately press the device Home button, wait 5 seconds, then reopen Bitkit</action>
     <action>Open the saved contact from Contacts (testTag "Contact_&lt;pubky&gt;") without saving it again</action>
-    <action>Verify the contact screen shows the second identity's name</action>
-    <action>Return to Contacts and verify the contact appears only once</action>
+    <action>Tap Request (testTag "ContactRequest") and verify the Payment Request amount screen (testTag "PaymentRequestAmount") opens</action>
+    <action>Close the request flow without sending, return to Contacts and verify the contact appears only once</action>
   </actions>
 </journey>
