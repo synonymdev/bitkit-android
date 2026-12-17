@@ -14,7 +14,10 @@ import to.bitkit.utils.Logger
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Opens the sheet for each new payable request once in this process, when nothing else is on screen. */
+/**
+ * Opens the sheet for each new payable request once in this process, when nothing else is on screen. The app asks
+ * only as it comes to the foreground or is unlocked; a request that arrives while it is in use only updates the count.
+ */
 @Singleton
 class PaymentRequestPresenter @Inject constructor(
     private val requests: PaykitWalletRequests,
@@ -44,7 +47,13 @@ class PaymentRequestPresenter @Inject constructor(
     val changes = requests.changes
 
     /** Reads the requests and, when [canPresent] still holds, presents the next one not shown before. */
-    suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
+    suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) =
+        check(canPresent, present)
+
+    /** Reads the requests for [payableCount] only, presenting none. */
+    suspend fun refreshCount() = check(canPresent = { false }, present = {})
+
+    private suspend fun check(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
         checkMutex.withLock {
             // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
             val started = synchronized(presented) { generation }
