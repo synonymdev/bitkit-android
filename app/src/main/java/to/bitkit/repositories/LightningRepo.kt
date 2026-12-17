@@ -4207,6 +4207,18 @@ data class LightningState(
      */
     val isSyncHealthy: Boolean
         get() = lastSyncError == null && lastSuccessfulSyncAt != null
+
+    /** A node that has not synced since it started still publishes the Savings balance cached from the last run. */
+    val hasSyncedSavings: Boolean
+        get() = nodeLifecycleState.isRunning() && lastSuccessfulSyncAt != null
+
+    /**
+     * Whether the running node knows the wallet's coins, from a sync of this run or an earlier one: ldk-node keeps the
+     * time of its last on-chain sync across restarts. False for a new or restored wallet until its first sync ends.
+     */
+    val hasSavingsHistory: Boolean
+        get() = nodeLifecycleState.isRunning() &&
+            (lastSuccessfulSyncAt != null || nodeStatus?.latestOnchainWalletSyncTimestamp != null)
 }
 
 data class ProbeDispatch(
