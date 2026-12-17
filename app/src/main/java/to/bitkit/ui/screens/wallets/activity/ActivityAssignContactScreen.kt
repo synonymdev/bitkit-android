@@ -103,9 +103,8 @@ class ActivityAssignContactViewModel @Inject constructor(
         refresh()
     }
 
-    /** Opens the wallet again if a start was declined, cancelled or failed, then reloads, as the contacts list does. */
+    /** Reloads the contacts, which opens the wallet again if a start was declined, cancelled or failed. */
     fun refresh() {
-        if (!paykitWalletService.signerTakeoverNeeded.value) paykitWalletService.launchStart()
         viewModelScope.launch { pubkyRepo.loadContacts() }
     }
 

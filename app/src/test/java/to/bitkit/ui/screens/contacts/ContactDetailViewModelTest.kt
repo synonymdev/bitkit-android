@@ -152,6 +152,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
     @Test
     fun `a tag write the repository finds unsaved closes the sheet with an error`() = test {
         whenever(context.getString(any())).thenReturn("")
+        whenever(context.getString(R.string.contacts__not_saved)).thenReturn("Not saved")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
         whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
             .thenReturn(Result.failure(PubkyContactError.NotSaved))
@@ -165,7 +166,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(sut.uiState.value.showAddTagSheet)
-        assertEquals(1, toasts.size)
+        assertEquals("Not saved", toasts.single().description)
         collectJob.cancel()
     }
 
@@ -367,6 +368,20 @@ class ContactDetailViewModelTest : BaseUnitTest() {
         assertEquals(saved, sut.uiState.value.profile)
         assertEquals(listOf("vip"), sut.uiState.value.tags)
         assertFalse(sut.uiState.value.isLoading)
+    }
+
+    @Test
+    fun `a saved contact not yet loaded is read from the wallet with its tags, not looked up`() = test {
+        val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
+        whenever(pubkyRepo.contacts).thenReturn(contacts)
+        val saved = createContact(tags = listOf("vip")).copy(name = "Alice")
+        whenever(pubkyRepo.loadContacts()).doSuspendableAnswer { contacts.value = listOf(saved) }
+        val sut = createSut()
+        advanceUntilIdle()
+
+        assertEquals(saved, sut.uiState.value.profile)
+        assertEquals(listOf("vip"), sut.uiState.value.tags)
+        verify(pubkyRepo, never()).fetchContactProfile(any())
     }
 
     @Test

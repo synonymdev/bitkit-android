@@ -68,6 +68,8 @@ class ContactDetailViewModel @Inject constructor(
         contactLoad?.cancel()
         contactLoad = viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
+            // A saved contact is read from the wallet, which a relaunch onto this screen may not have opened yet.
+            if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
             val cached = pubkyRepo.contacts.value.matchingContact()
             if (cached != null) {
                 _uiState.update {
@@ -241,7 +243,7 @@ class ContactDetailViewModel @Inject constructor(
         ToastEventBus.send(
             type = Toast.ToastType.ERROR,
             title = context.getString(R.string.contacts__edit_save_error),
-            description = PubkyContactError.NotSaved.message,
+            description = context.getString(R.string.contacts__not_saved),
         )
     }
 

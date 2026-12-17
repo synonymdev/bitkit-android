@@ -32,7 +32,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -457,7 +456,7 @@ class PubkyRepo @Inject constructor(
             paykitWalletService.isOpen.collectLatest { isOpen ->
                 if (!isOpen) return@collectLatest
                 initializationReady.await()
-                loadContacts()
+                loadContactRecords()
                 importShopContacts()
             }
         }
@@ -558,7 +557,7 @@ class PubkyRepo @Inject constructor(
     private suspend fun loadIdentityData() {
         coroutineScope {
             launch { loadProfile() }
-            launch { loadContacts() }
+            launch { loadContactRecords() }
         }
     }
 
@@ -824,7 +823,7 @@ class PubkyRepo @Inject constructor(
                 runSuspendCatching { cacheMetadata(handoffProfile) { isCurrent(signIn) } }
                     .onFailure { Logger.warn("Failed to cache adopted profile", it, context = TAG) }
             }
-            loadContacts()
+            loadContactRecords()
             check(isCurrent(signIn)) { "Adopted Pubky identity changed before setup completed" }
             val hasProfile = handoffProfile != null || _profile.value?.publicKey == publicKey
             runSuspendCatching { settingsStore.setPubkyProfileSetupPending(!hasProfile) }
@@ -1103,7 +1102,7 @@ class PubkyRepo @Inject constructor(
         val signIn = currentSignIn()?.takeIf { it.publicKey == publicKey }
         if (signIn != null) {
             scope.launch {
-                if (isCurrent(signIn)) loadContacts()
+                if (isCurrent(signIn)) loadContactRecords()
             }
         }
         return tagError?.let { Result.failure(it) } ?: Result.success(Unit)
@@ -1369,7 +1368,7 @@ class PubkyRepo @Inject constructor(
         }
     }
 
-    private suspend fun deleteAllContacts(signIn: PubkySignIn) {
+    private suspend fun deleteAllContacts(signIn: PubkySignIn) = contactWriteMutex.withLock {
         whileSignedIn(signIn) { deleteWalletContacts(signIn) }
         // A sign-out or switch on the way ends the deletion: the overrides and contacts now are the next identity's.
         requireCurrent(signIn)
@@ -1778,23 +1777,19 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Waits for the Paykit wallet, which holds the contacts, to open; the caller bounds the wait. False at once when
-     * the wallet waits for the user to take signing over, which only the contacts list asks, or when the identity
-     * signed in at the start signs out or another takes its place.
+     * Readies the Paykit wallet, which holds the contacts: after initialization, it starts the wallet when closed and
+     * waits while the start runs, in the service's scope, so a caller that stops leaves it running. False at once for
+     * a Ring-adopted identity, whose wallet can't open here, and while the user is asked to take signing over, which
+     * only the contacts list asks; false too when the start ends without opening it, or the identity changes.
      */
     suspend fun awaitContactsAvailable(): Boolean {
+        awaitInitialization()
         val owner = _publicKey.value ?: return false
-        return combine(
-            paykitWalletService.isOpen,
-            paykitWalletService.signerTakeoverNeeded,
-            _publicKey,
-        ) { isOpen, isTakeoverNeeded, publicKey ->
-            when {
-                publicKey != owner || isTakeoverNeeded -> false
-                isOpen -> true
-                else -> null
-            }
-        }.filterNotNull().first()
+        if (paykitWalletService.isOpen.value) return true
+        if (paykitWalletService.signerTakeoverNeeded.value || isRingAdoptedIdentity()) return false
+        val starts = paykitWalletService.startsInProgress
+        if (starts.value > 0) starts.first { it == 0 } else paykitWalletService.launchStart().join()
+        return paykitWalletService.isOpen.value && _publicKey.value == owner
     }
 
     suspend fun refreshContacts(): Boolean {
@@ -1829,12 +1824,14 @@ class PubkyRepo @Inject constructor(
     }
 
     /**
-     * Publishes the kept peers of the Paykit wallet's allow list without waiting for any profile lookup. A contact
+     * Readies the wallet as [awaitContactsAvailable] does, then publishes the kept peers of the Paykit wallet's allow
+     * list without waiting for any profile lookup. A contact
      * without a profile override shows the profile resolved earlier in this session, else a placeholder, and is then
      * refreshed in the background, its row updating once its lookup finishes, unless its profile was resolved less
      * than [CONTACT_PROFILE_FRESHNESS] ago.
      */
     suspend fun loadContacts() {
+        awaitContactsAvailable()
         loadContactRecords()
     }
 

@@ -117,6 +117,7 @@
     <string name="contacts__intro_title">Динамичные\n&lt;accent&gt;контакты&lt;/accent&gt;</string>
     <string name="contacts__my_profile">МОЙ ПРОФИЛЬ</string>
     <string name="contacts__nav_title">Контакты</string>
+    <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__ring_unavailable">Контакты пока недоступны для профиля, связанного через Pubky Ring: он ещё не может подтверждать платежи Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Использовать это устройство</string>

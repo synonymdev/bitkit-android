@@ -24,7 +24,6 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
-import to.bitkit.services.paykit.PaykitWalletService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.test.forEachCase
 import to.bitkit.ui.shared.toast.ToastEventBus
@@ -37,8 +36,6 @@ import kotlin.test.assertTrue
 class EditContactViewModelTest : BaseUnitTest() {
     private val context: Context = mock()
     private val pubkyRepo: PubkyRepo = mock()
-    private val paykitWalletService: PaykitWalletService = mock()
-    private val signerTakeoverNeeded = MutableStateFlow(false)
     private val signIn = PubkySignIn(publicKey = "pubkyowner", generation = 0)
 
     @Test
@@ -54,37 +51,23 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact not yet loaded starts the wallet and waits for it before it is called missing`() = test {
+    fun `a contact not yet loaded waits for the contacts load before it is called missing`() = test {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
-        val walletOpen = CompletableDeferred<Boolean>()
-        whenever(pubkyRepo.awaitContactsAvailable()).doSuspendableAnswer { walletOpen.await() }
+        val loaded = CompletableDeferred<Unit>()
         whenever(pubkyRepo.loadContacts()).doSuspendableAnswer {
+            loaded.await()
             contacts.value = listOf(createContact())
         }
 
         val sut = createSut()
         runCurrent()
 
-        verify(paykitWalletService).launchStart()
         assertTrue(sut.uiState.value.isLoading)
-        verify(pubkyRepo, never()).loadContacts()
-        walletOpen.complete(true)
+        loaded.complete(Unit)
         advanceUntilIdle()
         assertFalse(sut.uiState.value.isMissing)
         assertEquals("Alice", sut.uiState.value.name)
-    }
-
-    @Test
-    fun `a contact not yet loaded starts no wallet while the takeover question is open`() = test {
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
-        signerTakeoverNeeded.value = true
-
-        val sut = createSut()
-        advanceUntilIdle()
-
-        verify(paykitWalletService, never()).launchStart()
-        assertTrue(sut.uiState.value.isMissing)
     }
 
     @Test
@@ -244,6 +227,25 @@ class EditContactViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a save of a contact removed meanwhile says so in the user's language`() = test {
+        whenever(context.getString(R.string.contacts__edit_save_error)).thenReturn("Failed to save contact")
+        whenever(context.getString(R.string.contacts__not_saved)).thenReturn("Not saved")
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
+        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
+            .thenReturn(Result.failure(PubkyContactError.NotSaved))
+        val sut = createSut()
+        advanceUntilIdle()
+        val toasts = mutableListOf<Toast>()
+        val collectJob = launch { ToastEventBus.events.collect { toasts.add(it) } }
+
+        sut.save()
+        advanceUntilIdle()
+
+        assertEquals("Not saved", toasts.single().description)
+        collectJob.cancel()
+    }
+
+    @Test
     fun `a deletion a sign-out stops ends quietly and frees the form`() = test {
         whenever(context.getString(any())).thenReturn("")
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact())))
@@ -279,11 +281,9 @@ class EditContactViewModelTest : BaseUnitTest() {
     private fun createSut(publicKey: String = TEST_PUBLIC_KEY): EditContactViewModel {
         whenever(pubkyRepo.currentSignIn()).thenReturn(signIn)
         whenever(pubkyRepo.isCurrent(signIn)).thenReturn(true)
-        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
         return EditContactViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
-            paykitWalletService = paykitWalletService,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to publicKey)),
         )
     }

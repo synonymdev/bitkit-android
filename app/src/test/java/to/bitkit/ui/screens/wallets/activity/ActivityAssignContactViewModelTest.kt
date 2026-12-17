@@ -35,40 +35,27 @@ class ActivityAssignContactViewModelTest : BaseUnitTest() {
     private val pubkyRepo = mock<PubkyRepo>()
     private val paykitWalletService = mock<PaykitWalletService>()
     private val walletStarts = MutableStateFlow(0)
-    private val signerTakeoverNeeded = MutableStateFlow(false)
 
     @Before
     fun setUp() {
         whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
         whenever(pubkyRepo.isLoadingContacts).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
-        whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
     }
 
     @Test
-    fun `the list loads while the wallet opens, and opening it starts the wallet`() = test {
+    fun `the list loads while the wallet opens, and opening it loads contacts`() = test {
         walletStarts.value = 1
         val sut = createSut()
         advanceUntilIdle()
 
         assertTrue(sut.uiState.value.isLoading)
-        verify(paykitWalletService).launchStart()
+        verifyBlocking(pubkyRepo) { loadContacts() }
 
         walletStarts.value = 0
         advanceUntilIdle()
 
         assertFalse(sut.uiState.value.isLoading)
-    }
-
-    @Test
-    fun `the list starts no wallet while the takeover question is open, and still loads contacts`() = test {
-        signerTakeoverNeeded.value = true
-
-        createSut()
-        advanceUntilIdle()
-
-        verify(paykitWalletService, never()).launchStart()
-        verifyBlocking(pubkyRepo) { loadContacts() }
     }
 
     @Test
