@@ -99,11 +99,11 @@ class PaykitLivePaymentRailsTest {
     }
 
     @Test
-    fun `a released savings send fails once the wallet no longer knows it`() {
+    fun `a released savings send stays pending until its txid confirms, even once the wallet no longer knows it`() {
         val other = attempt(txid = REPLACEMENT, candidates = listOf(REPLACEMENT))
 
         assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, other, null))
-        assertEquals(PaykitRailOnchainStatus.Failed, PaykitLivePaymentRails.savingsStatus(TXID, null, emptyList()))
+        assertEquals(PaykitRailOnchainStatus.Pending, PaykitLivePaymentRails.savingsStatus(TXID, null, emptyList()))
         assertEquals(
             PaykitRailOnchainStatus.Pending,
             PaykitLivePaymentRails.savingsStatus(TXID, null, listOf(payment(ConfirmationStatus.Unconfirmed))),
@@ -131,15 +131,6 @@ class PaykitLivePaymentRailsTest {
         assertEquals(failed, PaykitLivePaymentRails.combined(failed, null))
         assertEquals(failed, PaykitLivePaymentRails.combined(null, failed))
         assertNull(PaykitLivePaymentRails.combined(null, null))
-    }
-
-    @Test
-    fun `a savings send a restart interrupted takes the txid of the wallet's own send of it`() {
-        val send = PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, "bcrt1qpayee", 1_000uL, 0L)
-
-        assertEquals(TXID, PaykitLivePaymentRails.savingsCandidate(send, attempt(TXID, listOf(TXID))))
-        assertNull(PaykitLivePaymentRails.savingsCandidate(send.copy(sats = 999uL), attempt(TXID, listOf(TXID))))
-        assertNull(PaykitLivePaymentRails.savingsCandidate(send, null))
     }
 
     @Test
@@ -257,9 +248,6 @@ class PaykitLivePaymentRailsTest {
         whenever(repo.currentOnchainSendAttempt()).thenReturn(attempt(txid = null, candidates = emptyList()))
         val sut = rails(repo, store = sendsStore(SAVINGS_SEND))
 
-        assertTrue(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND, attempt(null, emptyList())))
-        assertFalse(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND.copy(sats = 999uL), attempt(null, emptyList())))
-        assertFalse(PaykitLivePaymentRails.isSavingsSend(SAVINGS_SEND, null))
         assertEquals(PaykitRailOnchainStatus.Pending, sut.onchainSend(ATTEMPT))
     }
 
@@ -279,6 +267,11 @@ class PaykitLivePaymentRailsTest {
         // Broadcast with its txid noted, and still unconfirmed.
         whenever(repo.listPaymentsOrNull()).thenReturn(listOf(payment(ConfirmationStatus.Unconfirmed)))
         val broadcast = rails(repo, store = sendsStore(SAVINGS_SEND.copy(candidateTxid = TXID)))
+        assertEquals(PaykitRailOnchainStatus.Pending, broadcast.onchainSend(ATTEMPT))
+
+        // Its txid noted, and the wallet knows no payment of it: still pending, never failed.
+        whenever(repo.currentOnchainSendAttempt()).thenReturn(null)
+        whenever(repo.listPaymentsOrNull()).thenReturn(emptyList())
         assertEquals(PaykitRailOnchainStatus.Pending, broadcast.onchainSend(ATTEMPT))
     }
 
