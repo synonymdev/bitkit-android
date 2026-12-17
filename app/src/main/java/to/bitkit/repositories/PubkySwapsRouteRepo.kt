@@ -322,10 +322,12 @@ class PubkySwapsRouteRepo @Inject constructor(
         swapId: String,
         timeout: Duration = CLAIM_TIMEOUT,
         holdFailure: Job? = null,
-    ): Result<String> {
-        // The wallet's job at the call: a wipe meanwhile replaces it, and this swap's loop stays with the wiped wallet.
-        val job = walletJob
-        return scope.async(job) {
+    ): Result<String> = awaitClaim(swapId, timeout, holdFailure, walletJob)
+
+    // [job] is the wallet's job when the claim was asked for: a wipe meanwhile replaces it, and this swap's loop stays
+    // with the wiped wallet.
+    private suspend fun awaitClaim(swapId: String, timeout: Duration, holdFailure: Job?, job: Job): Result<String> =
+        scope.async(job) {
             if (swapId in dropped) return@async Result.failure(PubkySwapHoldFailedException(swapId))
             claiming.add(swapId)
             try {
@@ -334,7 +336,6 @@ class PubkySwapsRouteRepo @Inject constructor(
                 claiming.remove(swapId)
             }
         }.await()
-    }
 
     private suspend fun awaitClaimOnce(
         swapId: String,
@@ -375,7 +376,8 @@ class PubkySwapsRouteRepo @Inject constructor(
 
     /** Drives the swap to its claim on the app scope, so it advances while nobody awaits it, then runs [onClaim]. */
     fun claimInBackground(swapId: String, onClaim: suspend (String) -> Unit) {
-        scope.launch(walletJob) { awaitClaim(swapId).onSuccess { onClaim(it) } }
+        val job = walletJob
+        scope.launch(job) { awaitClaim(swapId, CLAIM_TIMEOUT, holdFailure = null, job).onSuccess { onClaim(it) } }
     }
 
     /**
@@ -392,7 +394,7 @@ class PubkySwapsRouteRepo @Inject constructor(
             }
         }
 
-    private fun advanceInBackground(swapId: String, job: Job = walletJob) {
+    private fun advanceInBackground(swapId: String, job: Job) {
         if (!job.isActive || advancing.containsKey(swapId) || swapId in dropped) return
         val loop = scope.launch(job, start = CoroutineStart.LAZY) { awaitConfirmation(swapId) }
         if (advancing.putIfAbsent(swapId, loop) != null) {
