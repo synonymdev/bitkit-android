@@ -100,6 +100,13 @@ class PaykitLivePaymentRails @Inject constructor(
         )
     }
 
+    /** The fee paying [sats] on-chain from spending costs now, shown for review and then the payment's cap. */
+    suspend fun spendingOnchainFeeSats(sats: ULong): ULong? {
+        val address = walletRepo.get().getOnchainAddress()
+        if (sats == 0uL || address.isBlank()) return null
+        return spending.quoteFee(address, sats)
+    }
+
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
         PaykitSpendable(lightning = it.maxSendLightningSats, onchain = it.maxSendOnchainSats)
     }
