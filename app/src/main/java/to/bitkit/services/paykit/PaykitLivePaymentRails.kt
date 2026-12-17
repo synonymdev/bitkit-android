@@ -252,7 +252,9 @@ class PaykitLivePaymentRails @Inject constructor(
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         }
         if (node != null) return node.latestUpdateTimestamp.toLong() * MS_PER_SECOND
-        // Spark lists no settle time with the hash, so the check's own time stands in for it.
+        // An approximation: Spark lists no settle time with the hash, so the check's own time stands in for it. It is
+        // later than the settlement, by up to the time between two receives, which Paykit's 2 h payment time tolerance
+        // absorbs; replace it once Spark reports when a payment settled.
         val sparkHashes = sparkRepo.get().receivedLightningPaymentHashes()
         return nowMillis().takeIf { paymentHash.lowercase() in sparkHashes }
     }
