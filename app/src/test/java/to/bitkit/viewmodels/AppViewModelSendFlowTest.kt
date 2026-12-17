@@ -25643,6 +25643,52 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a savings sync ending during a send that pays leaves the paid send alone`() = test {
+        val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
+        whenever(lightningRepo.lightningState).thenReturn(nodeState)
+        sut = createViewModel()
+        runCurrent()
+        whenever(
+            lightningRepo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = anyOrNull(),
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+            ),
+        ).thenReturn(Result.success(OnchainSendOutcome.Accepted("ab".repeat(32))))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        setSendState(
+            SendUiState(
+                address = "bcrt1qtest",
+                amount = 60_000u,
+                isAmountInputValid = true,
+                payMethod = SendMethod.ONCHAIN,
+                selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+                onchainFeeUi = OnchainFeeUi(sats = 141L),
+            ),
+        )
+        sut.onSendApprovalChange(true)
+        nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
+        runCurrent()
+
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+        // What is left after the payment no longer covers the amount paid
+        balanceState.value = BalanceState(maxSendOnchainSats = 39_000u)
+        clearInvocations(lightningRepo)
+        sut.onSendApprovalChange(false)
+        advanceUntilIdle()
+
+        verify(lightningRepo, never()).estimateMaxSendOnchain(any(), any(), anyOrNull())
+        verify(lightningRepo, never()).determineUtxosToSpend(any(), any())
+    }
+
+    @Test
     fun `the first savings sync reselects coins while the send is still opening over another sheet`() = test {
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)

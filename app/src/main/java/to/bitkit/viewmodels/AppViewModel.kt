@@ -517,6 +517,9 @@ class AppViewModel @Inject constructor(
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
     private val isSendApprovalPending = MutableStateFlow(false)
 
+    /** The last [sendSession] whose payment started, so a finished wallet sync no longer estimates it again. */
+    private var confirmedSendSession: Long? = null
+
     /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
     @Volatile
     private var withdrawConfirmVisit: String? = null
@@ -9382,7 +9385,7 @@ class AppViewModel @Inject constructor(
         if (isSendApprovedOrPending()) {
             combine(isSendApprovalPending, isSendSwipeRunning) { _, _ -> isSendApprovedOrPending() }.first { !it }
         }
-        if (!isSendSheetShownOrPending()) return
+        if (!isSendSheetShownOrPending() || confirmedSendSession == sendSession) return
         refreshOnchainSendIfNeeded {
             // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
             if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded
@@ -10286,6 +10289,7 @@ class AppViewModel @Inject constructor(
             return
         }
         isSoftwarePaymentSubmissionActive = true
+        confirmedSendSession = sendSession
         val submission = Any().also { confirmedPaymentSubmission = it }
         viewModelScope.launch(start = CoroutineStart.UNDISPATCHED) {
             val finishSubmission = beginPaymentSubmission()
