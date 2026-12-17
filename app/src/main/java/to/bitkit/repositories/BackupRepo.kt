@@ -1234,14 +1234,22 @@ class BackupRepo @Inject constructor(
         Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
     }
 
-    private suspend fun mergeStoredCopies(session: Any): Boolean {
-        // The wallet copy depends on neither category below, so its reservations are in before Receive goes on, even
-        // when they fail.
-        val wallet = try {
-            applyStoredWallet()
-        } finally {
-            endStartupImport(session)
+    private suspend fun mergeStoredCopies(session: Any): Boolean = coroutineScope {
+        // The wallet copy depends on neither category below, so it is applied alongside the activities: its
+        // reservations are in before Receive goes on even when they fail, and a slow wallet read holds up no
+        // activities. Metadata shares the wallet lock, so it merges once the wallet copy is applied.
+        val wallet = async {
+            try {
+                applyStoredWallet()
+            } finally {
+                endStartupImport(session)
+            }
         }
+        val categories = mergeStoredCategories(wallet)
+        wallet.await() && categories
+    }
+
+    private suspend fun mergeStoredCategories(wallet: Job): Boolean {
         val merges = listOf(
             // Activities first, so a stored tag row finds its activity here. Another device writes them in this order
             // too, so activities are read again after metadata: a tag row this read missed is then in its activity.
@@ -1251,7 +1259,8 @@ class BackupRepo @Inject constructor(
         )
         var unreadable = false
         for ((category, mutex, merge) in merges) {
-            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return wallet
+            if (category == BackupCategory.METADATA) wallet.join()
+            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
                 mutex.withLock {
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
@@ -1268,7 +1277,7 @@ class BackupRepo @Inject constructor(
                 }
             }.onFailure {
                 // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
-                if (it is MergeSkipped) return wallet
+                if (it is MergeSkipped) return true
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without
                 // it; otherwise metadata waits for its activities, so its tag rows find them.
@@ -1281,7 +1290,7 @@ class BackupRepo @Inject constructor(
                 }
             }
         }
-        return wallet && !unreadable
+        return !unreadable
     }
 
     /**

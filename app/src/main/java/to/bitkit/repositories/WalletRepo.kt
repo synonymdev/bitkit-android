@@ -1078,7 +1078,10 @@ class WalletRepo @Inject constructor(
     suspend fun resetPreActivityMetadataTagsForCurrentInvoice() = withContext(bgDispatcher) {
         resetRequestTags()
         val paymentId = paymentId()
-        if (paymentId == null || paymentId.isEmpty()) return@withContext
+        if (paymentId == null || paymentId.isEmpty()) {
+            _walletState.update { it.copy(selectedTags = persistentListOf()) }
+            return@withContext
+        }
 
         preActivityMetadataRepo.resetPreActivityMetadataTags(paymentId).onSuccess {
             // A read between the first reset and this one may hold the tags just removed

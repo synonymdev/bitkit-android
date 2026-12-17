@@ -1913,8 +1913,11 @@ class WalletRepoTest : BaseUnitTest() {
             allocate.await()
             Result.success(ADDRESS_NEW)
         }
+        whenever(preActivityMetadataRepo.addPreActivityMetadataTags(ADDRESS, listOf("rent")))
+            .thenReturn(Result.success(Unit))
         sut = createSut()
         sut.loadFromCache()
+        sut.addTagToSelected("rent").getOrThrow()
         sut.clearReceiveAddress()
 
         val replacing = async { sut.replaceReusableReceiveAddress() }
@@ -1928,6 +1931,7 @@ class WalletRepoTest : BaseUnitTest() {
         verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
         assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
         assertEquals(emptyList(), metadata.firstValue.tags)
+        assertEquals(emptyList(), sut.walletState.value.selectedTags)
     }
 
     private fun taggedMetadata(address: String, tag: String) = PreActivityMetadata(

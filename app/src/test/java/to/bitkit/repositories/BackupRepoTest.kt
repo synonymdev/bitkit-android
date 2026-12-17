@@ -3845,6 +3845,33 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a slow wallet copy read holds up no activity merge`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        whenever { vssBackupClient.mergeStored(any(), any(), any()) }.thenReturn(Result.success(null))
+        val read = CompletableDeferred<Unit>()
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
+            read.await()
+            Result.success(null)
+        }
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+
+            verifyBlocking(vssBackupClient) { mergeStored(eq(BackupCategory.ACTIVITY.name), any(), any()) }
+            // Metadata shares the wallet lock, so it waits for the wallet copy.
+            verifyBlocking(vssBackupClient, never()) { mergeStored(eq(BackupCategory.METADATA.name), any(), any()) }
+            read.complete(Unit)
+            runCurrent()
+            verifyBlocking(vssBackupClient) { mergeStored(eq(BackupCategory.METADATA.name), any(), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `the startup merge goes past a stored metadata copy the merge rules can't decode`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
