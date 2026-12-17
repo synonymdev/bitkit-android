@@ -6161,6 +6161,22 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a scanned pubky key is dropped when the wallet changes while the identity initializes`() = test {
+        enablePaykitUi()
+        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(emptyList()))
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+
+        sut.onScanResult(testPublicKey, routePubkyKeys = true)
+        advanceUntilIdle()
+        walletGeneration++
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
+        verify(pubkyRepo, never()).contacts
+    }
+
+    @Test
     fun `login request from the send scanner opens its sheet`() = test {
         val lnurl = "lnurl1sendscannerauth"
         val data = com.synonym.bitkitcore.LnurlAuthData(uri = lnurl, tag = "login", k1 = "k1", domain = "example.com")

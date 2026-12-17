@@ -34,6 +34,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -2187,6 +2188,25 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(adoption.await().isSuccess)
         assertEquals(VALID_SELF_KEY, sut.signIn.value?.publicKey)
         assertEquals(sut.currentSignIn(), sut.signIn.value)
+    }
+
+    @Test
+    fun `work the sign-in after a failed sign-out starts at once does not read the sign-out as a teardown`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val before = sut.signIn.value
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("offline") }
+        whenever(pubkyService.currentPublicKey()).thenReturn(VALID_SELF_KEY)
+        whenever { paykitWalletService.deleteContact(any()) }.thenAnswer { throw TestAppError("Wallet busy") }
+        val errors = mutableListOf<Throwable?>()
+        backgroundScope.launch(testDispatcher) {
+            sut.signIn.filterNotNull().filter { it != before }.collect {
+                errors += sut.removeContact(VALID_CONTACT_KEY_B).exceptionOrNull()
+            }
+        }
+
+        assertTrue(sut.signOut().isFailure)
+
+        assertIs<TestAppError>(errors.single())
     }
 
     @Test

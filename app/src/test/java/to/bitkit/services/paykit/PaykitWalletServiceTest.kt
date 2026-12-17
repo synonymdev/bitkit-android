@@ -7,7 +7,9 @@ import com.synonym.paykit.ReplyGrant
 import com.synonym.paykit.WalletReceiveReport
 import dagger.Lazy
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
@@ -15,6 +17,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import kotlinx.serialization.json.Json
@@ -39,7 +42,6 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
-import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -61,15 +63,7 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     private val store = mock<PaykitWalletStore>()
     private val keychain = mock<Keychain>()
     private val pubkyRepo = mock<PubkyRepo>()
-    private val sut = PaykitWalletService(
-        store = store,
-        pubkyService = mock<PubkyService>(),
-        keychain = keychain,
-        json = Json,
-        pubkyRepo = Lazy { pubkyRepo },
-        lightningRepo = Lazy { mock<LightningRepo>() },
-        ioDispatcher = Dispatchers.IO,
-    )
+    private val sut = createSut(Dispatchers.IO)
 
     @Test
     fun `a wipe while the dispatch session is extended keeps the wallet closed`() = test {
@@ -439,21 +433,17 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         assertNull(sut.nativeWallet)
     }
 
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `a start right after a yes finds the yes instead of asking again`() = test {
-        // The start the yes triggers stays before its open while the other start checks.
-        val release = CountDownLatch(1)
-        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer {
-            release.await()
-            null
-        }
-        sut.confirmSignerTakeover()
+        // The start the yes launches waits on this dispatcher, so the other start checks before it runs.
+        val service = createSut(StandardTestDispatcher(testScheduler))
+        service.confirmSignerTakeover()
 
-        sut.answerSignerTakeover(true)
+        service.answerSignerTakeover(true)
 
-        assertTrue(sut.confirmSignerTakeover())
-        assertFalse(sut.signerTakeoverNeeded.value)
-        release.countDown()
+        assertTrue(service.confirmSignerTakeover())
+        assertFalse(service.signerTakeoverNeeded.value)
     }
 
     @Test
@@ -574,4 +564,14 @@ class PaykitWalletServiceTest : BaseUnitTest() {
         sut.runWallet(wallet)
         return wallet
     }
+
+    private fun createSut(ioDispatcher: CoroutineDispatcher) = PaykitWalletService(
+        store = store,
+        pubkyService = mock<PubkyService>(),
+        keychain = keychain,
+        json = Json,
+        pubkyRepo = Lazy { pubkyRepo },
+        lightningRepo = Lazy { mock<LightningRepo>() },
+        ioDispatcher = ioDispatcher,
+    )
 }

@@ -2582,18 +2582,20 @@ class PubkyRepo @Inject constructor(
             if (whileSignedOut && _publicKey.value != null) {
                 return@withInitializedLock Result.failure(PubkyContactError.SignInChanged)
             }
-            tearingDown {
+            val result = tearingDown {
                 // Before the session it writes through is revoked.
                 runSuspendCatching { paykitWalletService.shutdown() }
                     .onFailure { Logger.warn("Failed to shut down Paykit wallet", it, context = TAG) }
-                val result = runSuspendCatching {
+                runSuspendCatching {
                     pubkyService.signOut()
                 }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
-                // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet
-                // starts again, as long as its session is still there.
-                if (result.isSuccess) clearLocalState() else resumeAfterFailedSignOut()
-                result
+                    .also { if (it.isSuccess) clearLocalState() }
             }
+            // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet starts
+            // again, as long as its session is still there. Out of the teardown, so work that the new sign-in starts
+            // doesn't read it as ended.
+            if (result.isFailure) resumeAfterFailedSignOut()
+            result
         }
     }
 
