@@ -146,6 +146,7 @@ fun SendConfirmScreen(
     onNavigateToPin: () -> Unit,
     isSwipeRunning: Boolean = false,
     onLockChange: (Boolean) -> Unit = {},
+    onApprovalChange: (Boolean) -> Unit = {},
     isAwaitingSavingsSync: Boolean = false,
     syncNodeVariant: SyncNodeVariant = SyncNodeVariant.LIGHTNING,
     autoPayContent: (@Composable () -> Unit)? = null,
@@ -216,6 +217,12 @@ fun SendConfirmScreen(
         onDispose { onLockChange(false) }
     }
     BackHandler(enabled = isLocked) {}
+
+    val isApproving = isLocked || showBiometrics || uiState.showSanityWarningDialog != null
+    DisposableEffect(isApproving) {
+        onApprovalChange(isApproving)
+        onDispose { onApprovalChange(false) }
+    }
 
     SendConfirmContent(
         uiState = uiState,

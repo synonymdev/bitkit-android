@@ -514,8 +514,8 @@ class AppViewModel @Inject constructor(
     private var sendSession = 0L
     private var maxRoutingFeeJob: Job? = null
 
-    /** The last [sendSession] swiped to pay, whose reviewed fee a finished wallet sync must not replace. */
-    private var swipedSendSession: Long? = null
+    /** Whether the payer is approving the send; see [onSendApprovalChange]. */
+    private val isSendApprovalPending = MutableStateFlow(false)
 
     /** The withdraw Confirm on screen; see [onWithdrawConfirmVisit]. */
     @Volatile
@@ -915,7 +915,7 @@ class AppViewModel @Inject constructor(
             lightningRepo.lightningState.map { it.hasSavingsHistory to it.hasSyncedSavings }
                 .distinctUntilChanged()
                 .filter { (hasSavingsHistory, _) -> hasSavingsHistory }
-                .collect { refreshSendAfterSavingsSync() }
+                .collectLatest { refreshSendAfterSavingsSync() }
         }
         viewModelScope.launch {
             usdtPreferences.enabled.distinctUntilChanged().collect {
@@ -7381,9 +7381,6 @@ class AppViewModel @Inject constructor(
     private fun onSwipeToPay() {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
-        swipedSendSession = sendSession
-        // The swipe is enabled only on a settled fee, so a refresh running now started after it was made
-        cancelOnchainSendRefresh()
         viewModelScope.launch {
             whileSendSwipeRuns {
                 val review = preparedFeeReview
@@ -9364,12 +9361,23 @@ class AppViewModel @Inject constructor(
     }
 
     /**
-     * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
-     * swipe cannot confirm the earlier one meanwhile. A send already swiped is left alone: it syncs before it goes out,
-     * and a fee above the one swiped is reviewed again.
+     * Records whether the payer is approving the send: from the swipe gesture, through its warning, PIN or biometrics,
+     * until the payment starts or Confirm can be swiped again.
      */
-    private fun refreshSendAfterSavingsSync() {
-        if (!isSendSheetShownOrPending() || swipedSendSession == sendSession) return
+    fun onSendApprovalChange(isPending: Boolean) = isSendApprovalPending.update { isPending }
+
+    private fun isSendApprovedOrPending() = isSendApprovalPending.value || isSendSwipeRunning.value
+
+    /**
+     * Estimates the Savings send on screen again from the coins a sync found. The fee shows as loading at once, so a
+     * swipe cannot confirm the earlier one meanwhile. A send being approved keeps the fee the payer saw: it syncs
+     * before it goes out, with a higher fee reviewed again, and is refreshed here only if the approval ends unpaid.
+     */
+    private suspend fun refreshSendAfterSavingsSync() {
+        if (isSendApprovedOrPending()) {
+            combine(isSendApprovalPending, isSendSwipeRunning) { _, _ -> isSendApprovedOrPending() }.first { !it }
+        }
+        if (!isSendSheetShownOrPending()) return
         refreshOnchainSendIfNeeded {
             // Coins auto-selected from the cached wallet may be gone after the sync, so they are picked again
             if (!settingsStore.data.first().coinSelectAuto) return@refreshOnchainSendIfNeeded

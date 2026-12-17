@@ -341,6 +341,13 @@ fun SendSheet(
     }
     LaunchedEffect(isRecipientStep) { appViewModel.onRecipientStepShown(isRecipientStep) }
     val isConfirmStep = entry?.destination?.hasRoute<SendRoute.Confirm>() ?: (startDestination == SendRoute.Confirm)
+    // The steps after the swipe, such as the PIN check, are part of the approval
+    var isConfirmApproving by remember { mutableStateOf(false) }
+    val isSendApproving = isConfirmApproving || !isConfirmStep && entry?.destination?.isPaymentReview() == true
+    DisposableEffect(isSendApproving) {
+        appViewModel.onSendApprovalChange(isSendApproving)
+        onDispose { appViewModel.onSendApprovalChange(false) }
+    }
     // A Spark payment can be submitted before the node runs, and its balance then no longer covers it
     val isPastReview = entry?.destination?.isPastReview() == true
     val isOverlayExempt = preparingRequest != null || sendUiState.paykitUsesUsdt ||
@@ -792,6 +799,7 @@ fun SendSheet(
                         onNavigateToPin = { navController.navigateTo(SendRoute.PinCheck) },
                         isSwipeRunning = isSwipeRunning,
                         onLockChange = onConfirmLockChange,
+                        onApprovalChange = { isApproving -> isConfirmApproving = isApproving },
                         autoPayContent = initialSubscription?.let { subscription ->
                             {
                                 SubscriptionFirstPaymentProgress(

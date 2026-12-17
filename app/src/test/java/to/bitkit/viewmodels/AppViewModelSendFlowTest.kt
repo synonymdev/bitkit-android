@@ -25577,12 +25577,14 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a savings sync ending after the swipe keeps the fee and coins swiped`() = test {
+    fun `a savings sync ending during an approval refreshes the send only once that ends unpaid`() = test {
         val nodeState = MutableStateFlow(LightningState(nodeLifecycleState = NodeLifecycleState.Running))
         whenever(lightningRepo.lightningState).thenReturn(nodeState)
         sut = createViewModel()
         runCurrent()
         val swipedUtxos = persistentListOf(mock<SpendableUtxo>())
+        val syncedUtxos = persistentListOf(mock<SpendableUtxo>())
+        whenever(lightningRepo.determineUtxosToSpend(any(), any())).thenReturn(syncedUtxos)
         balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
         sut.showSheet(Sheet.Send(SendRoute.Confirm))
         runCurrent()
@@ -25596,15 +25598,20 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
                 onchainFeeUi = OnchainFeeUi(sats = 141L),
             ),
         )
-        sut.setSendEvent(SendEvent.SwipeToPay)
-        runCurrent()
+        // The gesture, before its swipe event arrives
+        sut.onSendApprovalChange(true)
 
         nodeState.value = LightningState(nodeLifecycleState = NodeLifecycleState.Running, lastSuccessfulSyncAt = 1L)
         advanceUntilIdle()
-
         assertEquals(swipedUtxos, sut.sendUiState.value.selectedUtxos)
         assertEquals(141L, sut.sendUiState.value.onchainFeeUi.sats)
-        verify(lightningRepo, never()).determineUtxosToSpend(any(), any())
+        assertFalse(sut.sendUiState.value.onchainFeeUi.isLoading)
+
+        // The PIN check is cancelled
+        sut.onSendApprovalChange(false)
+        advanceUntilIdle()
+        assertEquals(syncedUtxos, sut.sendUiState.value.selectedUtxos)
+        assertFalse(sut.sendUiState.value.onchainFeeUi.isLoading)
     }
 
     @Test
