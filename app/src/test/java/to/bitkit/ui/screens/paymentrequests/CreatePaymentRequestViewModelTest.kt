@@ -1,0 +1,94 @@
+package to.bitkit.ui.screens.paymentrequests
+
+import android.content.Context
+import com.synonym.paykit.ListEndpoint
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.advanceUntilIdle
+import org.junit.Test
+import org.mockito.kotlin.any
+import org.mockito.kotlin.anyOrNull
+import org.mockito.kotlin.argumentCaptor
+import org.mockito.kotlin.doReturn
+import org.mockito.kotlin.eq
+import org.mockito.kotlin.mock
+import org.mockito.kotlin.never
+import org.mockito.kotlin.verify
+import org.mockito.kotlin.whenever
+import to.bitkit.data.SettingsData
+import to.bitkit.data.SettingsStore
+import to.bitkit.models.PaykitAmount
+import to.bitkit.models.PaykitAsset
+import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.PubkyRepo
+import to.bitkit.repositories.WalletRepo
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitSentRequest
+import to.bitkit.services.paykit.PaykitWalletRequests
+import to.bitkit.test.BaseUnitTest
+import kotlin.test.assertEquals
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class CreatePaymentRequestViewModelTest : BaseUnitTest() {
+    companion object {
+        private const val PAYER = "pubky3rsduhcxpw74snwyct86m38c63j3pq8x4ycqikxg64roik8yw5xg"
+        private const val INVOICE = "lnbcrt1invoice"
+    }
+
+    private val context = mock<Context> { on { getString(any()) } doReturn "" }
+    private val requests = mock<PaykitWalletRequests> { on { changes } doReturn MutableSharedFlow() }
+    private val lightningRepo = mock<LightningRepo> { on { canReceive() } doReturn true }
+    private val walletRepo = mock<WalletRepo> { on { getOnchainAddress() } doReturn "" }
+    private val settingsStore = mock<SettingsStore> {
+        on { data } doReturn flowOf(SettingsData())
+        on { isPaykitEnabled } doReturn flowOf(true)
+    }
+    private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
+
+    private fun createSut() = CreatePaymentRequestViewModel(
+        context = context,
+        requests = requests,
+        lightningRepo = lightningRepo,
+        walletRepo = walletRepo,
+        settingsStore = settingsStore,
+        pubkyRepo = pubkyRepo,
+    )
+
+    @Test
+    fun `send offers a fresh invoice for the amount on the spending rail`() = test {
+        whenever(lightningRepo.createInvoice(anyOrNull(), any(), any(), any())).thenReturn(Result.success(INVOICE))
+        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 25_000uL, note = "Dinner", createdAtMs = 0)
+        whenever(requests.sendRequest(any(), any(), any(), anyOrNull(), any())).thenReturn(sent)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.BTC, 25_000uL))
+        sut.setNote(" Dinner ")
+        sut.toggleRail(PaymentRequestRail.Savings)
+
+        sut.send()
+        advanceUntilIdle()
+
+        val endpoints = argumentCaptor<List<ListEndpoint>>()
+        verify(requests).sendRequest(eq(PAYER), eq(25_000uL), eq("Dinner"), anyOrNull(), endpoints.capture())
+        assertEquals(listOf(ListEndpoint(PaykitBitcoin.LIGHTNING_BOLT11, INVOICE)), endpoints.firstValue)
+        verify(walletRepo, never()).newAddress()
+        assertEquals(sent, sut.uiState.value.sent)
+    }
+
+    @Test
+    fun `a USDT request goes through the USDT host call`() = test {
+        val sent = PaykitSentRequest(id = "sent", payer = PAYER, sats = 0uL, note = "", createdAtMs = 0)
+        whenever(requests.sendUsdtRequest(any(), any(), any(), anyOrNull())).thenReturn(sent)
+        val sut = createSut()
+        sut.start(PAYER)
+        sut.setAmount(PaykitAmount(PaykitAsset.USDT, 5_000_000uL))
+
+        sut.send()
+        advanceUntilIdle()
+
+        verify(requests).sendUsdtRequest(eq(PAYER), eq(5_000_000uL), eq(""), anyOrNull())
+        verify(lightningRepo, never()).createInvoice(anyOrNull(), any(), any(), any())
+    }
+}

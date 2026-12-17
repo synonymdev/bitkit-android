@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import to.bitkit.R
+import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.setClipboardText
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.PubkyProfileLink
@@ -29,6 +30,10 @@ import to.bitkit.models.Toast
 import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
+import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitMethodAttempt
+import to.bitkit.services.paykit.PaykitPaymentPlan
+import to.bitkit.services.paykit.PaykitWalletRequests
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.utils.Logger
 import javax.inject.Inject
@@ -37,6 +42,7 @@ import javax.inject.Inject
 class ContactDetailViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val pubkyRepo: PubkyRepo,
+    private val requests: PaykitWalletRequests,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -146,6 +152,29 @@ class ContactDetailViewModel @Inject constructor(
 
     fun showDeleteConfirmation() {
         _uiState.update { it.copy(showDeleteDialog = true) }
+    }
+
+    fun showRequestOrPaySheet() = _uiState.update { it.copy(showRequestOrPaySheet = true) }
+
+    fun dismissRequestOrPaySheet() = _uiState.update { it.copy(showRequestOrPaySheet = false, isPayLoading = false) }
+
+    /** Pays the contact without a request; the rc1 host has no such call yet, so this shows why. */
+    fun payWithoutRequest() {
+        if (_uiState.value.isPayLoading) return
+        _uiState.update { it.copy(isPayLoading = true) }
+        viewModelScope.launch {
+            runSuspendCatching {
+                requests.payWithoutRequest(
+                    payee = publicKey,
+                    amount = PaykitBitcoin.amount(0uL),
+                    plan = PaykitPaymentPlan(rail = PaykitMethodAttempt.Rail.LIGHTNING),
+                )
+            }.onFailure {
+                Logger.warn("Failed to pay '$redactedPublicKey' without a request", it, context = TAG)
+                ToastEventBus.send(it)
+            }
+            dismissRequestOrPaySheet()
+        }
     }
 
     fun dismissDeleteConfirmation() {
@@ -274,6 +303,8 @@ data class ContactDetailUiState(
     val isLoading: Boolean = false,
     val showAddTagSheet: Boolean = false,
     val showDeleteDialog: Boolean = false,
+    val showRequestOrPaySheet: Boolean = false,
+    val isPayLoading: Boolean = false,
 )
 
 sealed interface ContactDetailEffect {

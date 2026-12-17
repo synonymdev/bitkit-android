@@ -111,6 +111,8 @@ import to.bitkit.ui.screens.contacts.ContactsViewModel
 import to.bitkit.ui.screens.contacts.EditContactScreen
 import to.bitkit.ui.screens.contacts.EditContactViewModel
 import to.bitkit.ui.screens.contacts.shouldDiscardPendingImport
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestSheet
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestsScreen
 import to.bitkit.ui.screens.profile.CreateProfileScreen
 import to.bitkit.ui.screens.profile.CreateProfileViewModel
 import to.bitkit.ui.screens.profile.EditProfileScreen
@@ -166,6 +168,7 @@ import to.bitkit.ui.screens.wallets.activity.ActivityExploreScreen
 import to.bitkit.ui.screens.wallets.activity.AllActivityScreen
 import to.bitkit.ui.screens.wallets.activity.DateRangeSelectorSheet
 import to.bitkit.ui.screens.wallets.activity.TagSelectorSheet
+import to.bitkit.ui.screens.wallets.receive.ReceiveRoute
 import to.bitkit.ui.screens.wallets.receive.ReceiveSheet
 import to.bitkit.ui.screens.wallets.send.HwSendViewModel
 import to.bitkit.ui.screens.wallets.suggestion.BuyIntroScreen
@@ -322,6 +325,7 @@ fun ContentView(
                     }
 
                     appViewModel.consumePaymentReceivedInBackground()
+                    appViewModel.presentIncomingPaymentRequest()
 
                     appWidgetRefreshScheduler.ensureScheduled(AppWidgetRefreshReason.APP_FOREGROUND)
                     appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.APP_FOREGROUND)
@@ -651,6 +655,12 @@ fun ContentView(
                                 )
                             }
                         }
+
+                        is Sheet.PaymentRequest -> PaymentRequestSheet(
+                            request = sheet.request,
+                            onClose = { appViewModel.hideSheet() },
+                            viewModel = hiltViewModel(key = sheet.request.key),
+                        )
 
                         is Sheet.ActivityDateRangeSelector -> DateRangeSelectorSheet()
                         is Sheet.ActivityTagSelector -> TagSelectorSheet()
@@ -1567,6 +1577,21 @@ private fun NavGraphBuilder.contacts(
                     navController.navigateTo(Routes.Contacts()) { popUpTo(Routes.Home) }
                 },
                 onEditContact = { navController.navigateTo(Routes.EditContact(it)) },
+                onRequestPayment = {
+                    appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestAmount(it)))
+                },
+            )
+        }
+    }
+    composableWithDefaultTransitions<Routes.PaymentRequests> {
+        ContactsRouteGuard(settingsViewModel, navController) {
+            PaymentRequestsScreen(
+                viewModel = hiltViewModel(),
+                onBack = { navController.popBackStack() },
+                onPay = { appViewModel.showSheet(Sheet.PaymentRequest(it)) },
+                onRequestPayment = {
+                    appViewModel.showSheet(Sheet.Receive(route = ReceiveRoute.PaymentRequestRecipient))
+                },
             )
         }
     }
@@ -2624,6 +2649,9 @@ sealed interface Routes {
 
     @Serializable
     data class ContactActivity(val publicKey: String) : Routes.DeepLinkable
+
+    @Serializable
+    data object PaymentRequests : Routes.InternalOnly
 
     @Serializable
     data object Profile : Routes.DeepLinkable

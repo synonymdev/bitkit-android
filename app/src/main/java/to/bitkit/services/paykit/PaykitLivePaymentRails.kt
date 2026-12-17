@@ -1,18 +1,23 @@
 package to.bitkit.services.paykit
 
+import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.Scanner
 import dagger.Lazy
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import org.lightningdevkit.ldknode.Bolt11Invoice
 import org.lightningdevkit.ldknode.ConfirmationStatus
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentKind
 import org.lightningdevkit.ldknode.PaymentStatus
+import to.bitkit.data.paykit.PaykitWalletStore
 import to.bitkit.ext.nowMillis
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.OnchainSendBlockedError
 import to.bitkit.repositories.OnchainSendOutcome
+import to.bitkit.repositories.PubkySwapsRouteRepo
 import to.bitkit.repositories.SparkLightningSend
 import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
@@ -26,7 +31,8 @@ import breez_sdk_spark.PaymentStatus as SparkPaymentStatus
 
 /**
  * The wallet's real rails under the Paykit payment method: Lightning through [LightningRepo] (channels, else Spark),
- * LNURL-pay through bitkit-core and on-chain from savings.
+ * LNURL-pay through bitkit-core, on-chain from savings, or from spending as a Spark withdrawal, else a Pubky Swaps
+ * route.
  */
 @Singleton
 class PaykitLivePaymentRails @Inject constructor(
@@ -35,12 +41,33 @@ class PaykitLivePaymentRails @Inject constructor(
     private val sparkRepo: Lazy<SparkRepo>,
     private val walletRepo: Lazy<WalletRepo>,
     private val coreService: Lazy<CoreService>,
+    private val swaps: Lazy<PubkySwapsRouteRepo>,
+    private val store: PaykitWalletStore,
     private val stage: PaykitPaymentPlanStage,
-) : PaykitPaymentRails {
+) : PaykitPaymentRails, PaykitHoldPayer {
     companion object {
         private const val TAG = "PaykitRails"
         private const val MSATS_PER_SAT = 1000uL
         private const val MS_PER_SECOND = 1000L
+        private const val ONCHAIN_SENDS_FILE = "paykit-onchain-sends.json"
+
+        /** Whether an LNURL-pay endpoint takes exactly [amountMsats], checked in millisats so no rounding widens it. */
+        fun lnurlAccepts(data: LnurlPayData, amountMsats: ULong): Boolean =
+            amountMsats > 0uL && amountMsats >= data.minSendable && amountMsats <= data.maxSendable
+    }
+
+    private val spending by lazy {
+        PaykitSpendingOnchain(
+            sparkRepo = sparkRepo.get(),
+            swaps = swaps.get(),
+            holds = this,
+            sends = PaykitRailOnchainSends(
+                PaykitJsonFile(
+                    store.file(ONCHAIN_SENDS_FILE),
+                    MapSerializer(String.serializer(), PaykitRailOnchainSend.serializer()),
+                ) { emptyMap() },
+            ),
+        )
     }
 
     override fun spendableSats(): PaykitSpendable = walletRepo.get().balanceState.value.let {
@@ -55,7 +82,7 @@ class PaykitLivePaymentRails @Inject constructor(
     override suspend fun invoice(lnurl: String, amountMsats: ULong): String {
         val data = (coreService.get().decode(lnurl) as? Scanner.LnurlPay)?.data
             ?: throw PaykitRailNotSent("not an LNURL-pay endpoint")
-        if (!accepts(data.minSendable, data.maxSendable, amountMsats)) {
+        if (!lnurlAccepts(data, amountMsats)) {
             throw PaykitRailNotSent("amount outside the LNURL limits")
         }
         val invoice = lightningRepo.get().fetchLnurlInvoice(data, amountMsats).getOrThrow()
@@ -63,10 +90,6 @@ class PaykitLivePaymentRails @Inject constructor(
         if (invoiceMsats != amountMsats) throw PaykitRailNotSent("LNURL invoice amount differs")
         return invoice.bolt11
     }
-
-    /** Whether an LNURL-pay endpoint takes exactly [amountMsats], checked in millisats so no rounding widens it. */
-    fun accepts(minSendable: ULong, maxSendable: ULong, amountMsats: ULong): Boolean =
-        amountMsats > 0uL && amountMsats >= minSendable && amountMsats <= maxSendable
 
     override suspend fun payLightning(bolt11: String, amountMsats: ULong) {
         val invoiceMsats = invoiceMsats(bolt11)
@@ -76,13 +99,21 @@ class PaykitLivePaymentRails @Inject constructor(
             amountMsats % MSATS_PER_SAT != 0uL -> throw PaykitRailNotSent("fraction of a sat")
             else -> amountMsats / MSATS_PER_SAT
         }
+        submit(bolt11, sats, reason = "lightning send refused")
+    }
+
+    override fun lightningSpendableSats(): ULong = spendableSats().lightning
+
+    override suspend fun payHold(bolt11: String) = submit(bolt11, sats = null, reason = "swap hold invoice refused")
+
+    private suspend fun submit(bolt11: String, sats: ULong?, reason: String) {
         val hash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         lightningRepo.get().payInvoice(bolt11, sats).onFailure { error ->
             // Only a send neither rail knows of is one that went nowhere.
             val known = runSuspendCatching { lightningPayment(hash) }.getOrElse { throw error }
             if (known == null && lightningRepo.get().canListSparkPayments()) {
                 Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
-                throw PaykitRailNotSent("lightning send refused")
+                throw PaykitRailNotSent(reason)
             }
             throw error
         }
@@ -138,9 +169,10 @@ class PaykitLivePaymentRails @Inject constructor(
         sats: ULong,
         satsPerVbyte: UInt,
         viaSpending: Boolean,
+        attemptId: String,
         onTxid: suspend (String) -> Unit,
     ): String {
-        if (viaSpending) throw PaykitRailNotSent("no spending route")
+        if (viaSpending) return spending.send(address, sats, attemptId, onTxid)
         var broadcast: String? = null
         val outcome = lightningRepo.get().sendOnChain(
             address = address,
@@ -163,7 +195,10 @@ class PaykitLivePaymentRails @Inject constructor(
         }
     }
 
-    override suspend fun isOnchainSent(txid: String): Boolean = lightningService.get().walletKnowsTransaction(txid)
+    override suspend fun isOnchainSent(txid: String): Boolean =
+        spending.isSent(txid) || lightningService.get().walletKnowsTransaction(txid)
+
+    override suspend fun onchainTxid(attemptId: String): String? = spending.txid(attemptId)
 
     override suspend fun receivedLightning(paymentHash: String): Long? {
         val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {
