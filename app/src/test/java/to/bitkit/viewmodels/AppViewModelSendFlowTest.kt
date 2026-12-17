@@ -25759,6 +25759,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
         assertEquals(48_000uL, sut.sendUiState.value.amount)
         assertEquals(2_000L, sut.sendUiState.value.onchainFeeUi.sats)
+        // Not estimated again for a sync it does not depend on
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), any(), any())
     }
 
     @Test
