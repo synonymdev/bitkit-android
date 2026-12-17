@@ -872,9 +872,29 @@ class BackupRepo @Inject constructor(
             putMerged(BackupCategory.WALLET, merge) {
                 val data = getWalletBackupDataBytes()
                 if (shouldSkipBackup()) throw UsdtException.BackupUnavailable()
-                merged.get()?.let { vssBackupClient.mergeJson(BackupCategory.WALLET.name, data, it) } ?: data
+                merged.get()?.let { withStoredWallet(data, it) } ?: data
             }
         }
+    }
+
+    /**
+     * This device's copy merged with another device's stored one, keeping this device's own Paykit SDK state, active
+     * on-chain send and its proofs. Neither device applies those from the other, so a value carried while this device
+     * has none, such as an ended send or the state of a signed-out profile, would come back on every write after the
+     * device that held it cleared it, and a restore would install it.
+     */
+    private fun withStoredWallet(local: ByteArray, stored: ByteArray): ByteArray {
+        val merged = vssBackupClient.mergeJson(BackupCategory.WALLET.name, local, stored)
+        val own = json.parseToJsonElement(String(local)).jsonObject
+        val result = json.parseToJsonElement(String(merged)).jsonObject
+            .withField(PAYKIT_SDK_STATE, own[PAYKIT_SDK_STATE])
+        val payments = result[PAYKIT_PAYMENT_STATE] as? JsonObject ?: return result.toString().toByteArray()
+        val ownPayments = own[PAYKIT_PAYMENT_STATE] as? JsonObject
+        // The rules keep this device's proofs but for the one an attempt they hand over brings.
+        val pinned = payments
+            .withField(ACTIVE_ONCHAIN_ATTEMPT, ownPayments?.get(ACTIVE_ONCHAIN_ATTEMPT))
+            .withField(PENDING_PROOFS, ownPayments?.get(PENDING_PROOFS))
+        return result.withField(PAYKIT_PAYMENT_STATE, pinned).toString().toByteArray()
     }
 
     /**
@@ -934,6 +954,7 @@ class BackupRepo @Inject constructor(
         if (!reservations.mergeBackup(ceilings, addresses).getOrThrow()) return
         reservations.reconcileReservedIndexesWithLdk()
         cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
+        walletRepo.get().clearReceiveAddress()
         // Outside the wallet backup lock this merge runs under, which the receive state may wait on. A wipe, restore
         // or stop cancels it.
         receiveAddressJob?.cancel()
@@ -942,8 +963,8 @@ class BackupRepo @Inject constructor(
 
     /** The allowance checks of another device's entry, or null when this build can't read them; spends likewise. */
     private fun JsonElement.allowanceChecks(): PaykitAllowanceLocalState? {
-        val checks = readAs<StoredAllowanceChecks>() ?: return null
-        val spends = checks.automaticSpends.mapNotNull { spend ->
+        val checks = this as? JsonObject ?: return null
+        val spends = checks.read<List<JsonElement>>("automaticSpends").orEmpty().mapNotNull { spend ->
             spend.readAs<PaykitAllowanceStateBackup.AutomaticSpend>()?.let {
                 runCatching {
                     PaykitAllowanceLocalState.AutomaticSpend(
@@ -957,9 +978,9 @@ class BackupRepo @Inject constructor(
             }
         }
         return PaykitAllowanceLocalState(
-            ledgerRevisionFloor = checks.ledgerRevisionFloor,
+            ledgerRevisionFloor = checks.read<ULong>("ledgerRevisionFloor"),
             automaticSpends = spends,
-            endedAllowanceIds = checks.endedAllowanceIds,
+            endedAllowanceIds = checks.read<Set<String>>("endedAllowanceIds").orEmpty(),
         )
     }
 
@@ -2078,6 +2099,21 @@ private data class RestoredCoreBackup(
 
 private class MergeSkipped : AppError("Skipped merging a stored copy during a restore or wipe")
 
+/** The WALLET key of this device's Paykit SDK state. */
+private const val PAYKIT_SDK_STATE = "paykitSdkBackupState"
+
+/** The WALLET key of the Paykit payment state. */
+private const val PAYKIT_PAYMENT_STATE = "paykitPaymentState"
+
+/** The payment state key of this device's on-chain send in flight. */
+private const val ACTIVE_ONCHAIN_ATTEMPT = "activeOnchainAttempt"
+
+/** The payment state key of the proofs a restore resumes sends with. */
+private const val PENDING_PROOFS = "pendingProofs"
+
+private fun JsonObject.withField(field: String, value: JsonElement?): JsonObject =
+    JsonObject(if (value == null) this - field else this + (field to value))
+
 private fun Map<String, Int>.raisedTo(other: Map<String, Int>): Map<String, Int> =
     this + other.filter { (key, index) -> index >= 0 && index > (this[key] ?: -1) }
 
@@ -2097,14 +2133,6 @@ private data class WalletMergeFields(
 private data class PaykitMergeFields(
     val allowances: Map<String, JsonElement>? = null,
     val sentReceipts: Map<String, Set<String>>? = null,
-)
-
-/** The allowance checks another device's entry holds; the rest of the entry stays that device's. */
-@Serializable
-private data class StoredAllowanceChecks(
-    val ledgerRevisionFloor: ULong? = null,
-    val automaticSpends: List<JsonElement> = emptyList(),
-    val endedAllowanceIds: Set<String> = emptySet(),
 )
 
 /** The METADATA fields the client's rules merge that this app keeps, as the backup spells them. */

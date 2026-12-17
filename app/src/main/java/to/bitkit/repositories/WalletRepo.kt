@@ -773,6 +773,9 @@ class WalletRepo @Inject constructor(
         }
     }
 
+    /** Clears the shown receive address at once, so the next refresh takes a new one; callers hold no receive lock. */
+    fun clearReceiveAddress() = _walletState.update { it.copy(onchainAddress = "", bip21 = "") }
+
     /**
      * Replaces the receive address, once another device's backup reserved indexes it may sit at or below. Skipped with
      * no wallet, while wiping or during a restore, which sets its own address.

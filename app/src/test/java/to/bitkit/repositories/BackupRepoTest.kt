@@ -30,6 +30,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -1076,7 +1078,7 @@ class BackupRepoTest : BaseUnitTest() {
         )
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
-        assertTrue(data.firstValue.contentEquals(merged))
+        assertEquals(json.parseToJsonElement(String(merged)), json.parseToJsonElement(String(data.firstValue)))
     }
 
     @Test
@@ -1164,6 +1166,34 @@ class BackupRepoTest : BaseUnitTest() {
         }
 
     @Test
+    fun `wallet upload keeps this device's own sdk state, on-chain send and proofs over the stored copy's`() = test {
+        // The other device's copy still carries this device's ended send and its proof, and a signed-out profile's
+        // state.
+        val ended = """{"requestId": "r1", "payerIdentity": "me"}"""
+        val stored = """{"createdAt": 1, "transfers": [], "paykitSdkBackupState": "their-sdk",
+            "paykitPaymentState": {"subscriptions": {}, "activeOnchainAttempt": $ended,
+                "pendingProofs": [{"requestId": "r1", "identity": "me"}]}}""".toByteArray()
+        // What the client's rules return: a key this device has as null or none is taken from the stored copy.
+        val merged = """{"createdAt": 2, "transfers": [], "usdtWallet": "their-usdt",
+            "paykitSdkBackupState": "their-sdk",
+            "paykitPaymentState": {"subscriptions": {}, "activeOnchainAttempt": $ended,
+                "pendingProofs": [{"requestId": "r1", "identity": "me"}]}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), eq(stored))).thenReturn(merged)
+        storeWalletCopy(stored)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val data = argumentCaptor<ByteArray>()
+        verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        val payments = upload.getValue("paykitPaymentState").jsonObject
+        assertEquals(JsonNull, upload["paykitSdkBackupState"])
+        assertEquals(JsonNull, payments["activeOnchainAttempt"])
+        assertEquals(JsonArray(emptyList()), payments["pendingProofs"])
+        assertEquals("their-usdt", upload["usdtWallet"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun `a wipe cancels the receive address replacement a wallet merge started`() = test {
         whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenReturn(Result.success(true))
         var cancelled = false
@@ -1185,6 +1215,29 @@ class BackupRepoTest : BaseUnitTest() {
         runCurrent()
 
         assertTrue(cancelled)
+        // The shown address went with the cached one, so a refresh after the cancel takes a new address.
+        verify(walletRepo).clearReceiveAddress()
+    }
+
+    @Test
+    fun `wallet merge applies an allowance entry's readable checks when another is garbled`() = test {
+        val identity = "pubky" + "z".repeat(52)
+        val mine = PaykitAllowanceLocalState()
+        whenever(paykitAllowanceExecutor.localState(any())).thenReturn(mine)
+        whenever(paykitAllowanceExecutor.updateLocalStateDurably(any(), any())).doSuspendableAnswer {
+            it.getArgument<(PaykitAllowanceLocalState) -> PaykitAllowanceLocalState>(1)(mine)
+        }
+        val merged = """{"paykitPaymentState": {"allowances": {
+            "$identity": {"ledgerRevisionFloor": 4, "endedAllowanceIds": "garbled", "automaticSpends": null}}}}"""
+            .toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+        storeWalletCopy(merged)
+
+        sut.triggerBackup(BackupCategory.WALLET).getOrThrow()
+
+        val change = argumentCaptor<(PaykitAllowanceLocalState) -> PaykitAllowanceLocalState>()
+        verifyBlocking(paykitAllowanceExecutor) { updateLocalStateDurably(eq(identity), change.capture()) }
+        assertEquals(mine.copy(ledgerRevisionFloor = 4uL), change.firstValue(mine))
     }
 
     @Test
@@ -1227,9 +1280,16 @@ class BackupRepoTest : BaseUnitTest() {
         assertEquals(3uL, applied.ledgerRevisionFloor)
         assertEquals(listOf("attempt-theirs"), applied.automaticSpends.map { it.attemptId })
         verifyBlocking(paykitAllowanceExecutor, never()) { updateLocalStateDurably(eq(other), any()) }
+        // The upload keeps what it can't read too.
         val data = argumentCaptor<ByteArray>()
         verifyBlocking(vssBackupClient) { putObject(eq(BackupCategory.WALLET.name), data.capture()) }
-        assertTrue(data.firstValue.contentEquals(merged))
+        val expected = json.parseToJsonElement(String(merged)).jsonObject
+        val upload = json.parseToJsonElement(String(data.firstValue)).jsonObject
+        assertEquals(expected["transfers"], upload["transfers"])
+        assertEquals(
+            expected.getValue("paykitPaymentState").jsonObject["allowances"],
+            upload.getValue("paykitPaymentState").jsonObject["allowances"],
+        )
     }
 
     @Test
