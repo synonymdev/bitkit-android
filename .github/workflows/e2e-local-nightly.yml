@@ -266,7 +266,7 @@ jobs:
       always() &&
       (github.event_name == 'schedule' ||
        (github.event_name == 'workflow_dispatch' && inputs.post_to_slack == true))
-    needs: [e2e-source, e2e]
+    needs: [e2e-branch, e2e-source, e2e]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -284,7 +284,9 @@ jobs:
         env:
           SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL_STAGING }}
           PLATFORM: android
-          LOCAL_NIGHTLY_RESULT: ${{ needs.e2e.result }}
+          LOCAL_NIGHTLY_RESULT: >-
+            ${{ contains(needs.*.result, 'failure') && 'failure' ||
+                contains(needs.*.result, 'cancelled') && 'cancelled' || needs.e2e.result }}
           E2E_TESTS_REF: ${{ needs.e2e-source.outputs.sha || 'unknown' }}
           E2E_TESTS_JOB: e2e-spark-and-usdt
           E2E_TESTS_RESULT: ${{ needs.e2e.result }}
