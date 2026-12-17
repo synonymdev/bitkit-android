@@ -9,7 +9,9 @@ import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
@@ -49,6 +51,7 @@ import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
@@ -476,6 +479,33 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `a wipe landing as the claim wait ends leaves the swap for the restored wallet to advance`() = test {
+        // The wait lets go of its hold payment watch once the poll completed, just before it hands the swap over to
+        // advance: the wipe lands there.
+        val holdFailure = mock<Job> {
+            on { invokeOnCompletion(any()) } doReturn DisposableHandle { sut.resetForWipe() }
+        }
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+                .thenReturn(status(PubkySwapRouteState.Claimed(CONFIRMED_CLAIM_TXID)))
+
+            launch { sut.awaitClaim(SWAP_ID, timeout = 1.minutes, holdFailure = holdFailure) }
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(1))
+
+            cacheData.value = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
+            sut.resumeUnfinishedSwaps()
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(2))
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `a wipe landing as resumeUnfinishedSwaps starts leaves the swap for the restored wallet to advance`() = test {
         val stored = AppCacheData(unfinishedPubkySwaps = listOf(SWAP_ID))
         // The wipe lands once the resume read the store, as it hands the swap over to advance.
@@ -527,6 +557,25 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             advancing(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)) { sut.claimTxid(SWAP_ID) },
         )
         assertTrue(advancing(PubkySwapRouteState.Failed("refunded")) { sut.claimTxid(SWAP_ID) }.isFailure)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `claimInBackground stops once a wipe lands and hands over nothing`() = test {
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }
+                .thenReturn(status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u)))
+                .thenReturn(status(PubkySwapRouteState.ClaimBroadcast(CLAIM_TXID)))
+            var claimed: String? = null
+
+            sut.claimInBackground(SWAP_ID) { claimed = it }
+            runCurrent()
+            sut.resetForWipe()
+            advanceUntilIdle()
+
+            core.verify({ runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }, times(1))
+            assertNull(claimed)
+        }
     }
 
     @Test
