@@ -30,6 +30,13 @@ class PaykitIssuerInteropTest {
     }
 
     @Test
+    fun `endpoint value reads the payload's value, even an empty one`() {
+        assertEquals("bc1qexample", PaykitIssuerInterop.endpointValue("""{"value":"bc1qexample"}"""))
+        assertEquals("", PaykitIssuerInterop.endpointValue("""{"value":""}"""))
+        assertEquals("not json", PaykitIssuerInterop.endpointValue("not json"))
+    }
+
+    @Test
     fun `request fixtures match issuer contract`() {
         val fixtures = loadFixtures()
         assertEquals(1, fixtures.schemaVersion)

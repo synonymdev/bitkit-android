@@ -838,7 +838,7 @@ from VSS and never writes there.
   build when the interface gains a call, when another file names the library, or when any source names one of the
   library's store, delete, put, list or LDK calls. The sign-in itself asks the LNURL-auth server for a token and
   changes nothing on VSS; in the library's source the client's constructor and its get make no put or delete
-  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.27-rc1).
+  request (read at the head of synonymdev/vss-rust-client-ffi on 2026-11-28, and unchanged in the shipped 0.5.27).
 - **No client kept.** The library keeps one client for the process, with keys derived from the seed. Each import
   builds it, reads and shuts it down, so nothing of the wallet stays in it once the read is over. The library runs
   each of its calls to the end on the calling thread (`block_on`), so a read cannot be interrupted: one that was
@@ -978,9 +978,9 @@ prompt) and the prompt to pair a watch that has it (Pair prompt).
   filtered to the `wear` scheme and the `/bitkit/v1` path prefix. It handles each event to its end on its own
   thread, so a command also lands while the app is closed. The phone's only writes the link's store and starts
   neither the Lightning node nor Spark.
-- **Release build.** The watch's release build shrinks resources, and nothing in the code refers to the
-  capability array, so `res/raw/keep.xml` keeps it; without that rule the capability would vanish from release
-  builds only. The phone's release build does not shrink resources.
+- **Release build.** Both apps' release builds shrink resources, and nothing in the code refers to the
+  capability array, so each app's `res/raw/keep.xml` keeps it; without that rule the capability would vanish from
+  release builds only.
 - **Opening the watch app.** The phone opens the watch's Pair screen with a `bitkitwear://pair` link through
   `RemoteActivityHelper`, since a listener service may not start an activity on Wear OS. This is the only way to the
   watch's Pair screen: the watch has no button that starts a pairing, the phone always starts it. The link opens the

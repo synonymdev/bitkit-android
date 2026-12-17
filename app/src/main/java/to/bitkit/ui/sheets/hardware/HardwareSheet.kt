@@ -166,6 +166,15 @@ fun HardwareSheet(
             composableWithDefaultTransitions<HardwareRoute.Searching> {
                 HwSearchingSheet(
                     errorMessage = uiState.errorMessage,
+                    onUseQrCode = viewModel::onUseQrCode,
+                    onCancel = appViewModel::hideSheet,
+                )
+            }
+            composableWithDefaultTransitions<HardwareRoute.QrScan> {
+                HwQrScanSheet(
+                    uiState = uiState,
+                    onScan = viewModel::onQrScanned,
+                    onPinReplyDone = viewModel::onQrPinReplyDone,
                     onCancel = appViewModel::hideSheet,
                 )
             }
@@ -262,6 +271,7 @@ private fun ConnectEffectHandler(
         viewModel.effects.collect { effect ->
             when (effect) {
                 HwConnectEffect.NavigateToSearching -> navController.navigateTo(HardwareRoute.Searching)
+                HwConnectEffect.NavigateToQrScan -> navController.navigateTo(HardwareRoute.QrScan)
                 is HwConnectEffect.NavigateToFound -> navController.navigateTo(
                     HardwareRoute.Found(
                         deviceId = effect.deviceId,
@@ -303,6 +313,10 @@ sealed interface HardwareRoute {
         val deviceModel: String = "",
         val vendor: HwWalletVendor = HwWalletVendor.TREZOR,
     ) : InternalOnly
+
+    /** A Jade in QR mode: scan its xpub QR code instead of connecting. */
+    @Serializable
+    data object QrScan : InternalOnly
 
     @Serializable
     data object Paired : InternalOnly

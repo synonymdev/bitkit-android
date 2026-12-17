@@ -49,7 +49,7 @@
     <string name="restore__passphrase_add">Ajouter une phrase secrète</string>
     <string name="restore__passphrase_confirm">Restaurer</string>
     <string name="restore__passphrase_placeholder">Phrase secrète</string>
-    <string name="restore__passphrase_skip">Continue</string>
+    <string name="restore__passphrase_skip">Continuer</string>
     <string name="restore__passphrase_title">Phrase secrète ?</string>
     <string name="restore__passphrase_too_long">Trop long</string>
     <string name="restore__title">Combien de mots ?</string>

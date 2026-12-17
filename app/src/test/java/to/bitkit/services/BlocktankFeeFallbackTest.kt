@@ -51,11 +51,11 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Blocktank info HTML 502 uses the cached schedule`() = test {
+    fun `fee service 502 uses the cached schedule`() = test {
         val error = AppError(
             BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed with status 502 Bad Gateway: <html>Bad Gateway</html>"
+                "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: " +
+                    "<html>Bad Gateway</html>"
             )
         )
         doThrow(error).whenever(service).info(true)
@@ -70,11 +70,10 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
     }
 
     @Test
-    fun `Blocktank info JSON 502 uses the cached schedule`() = test {
+    fun `fee service 503 uses the cached schedule`() = test {
         val error = AppError(
             BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed (502 Bad Gateway): gateway unavailable"
+                "Failed to fetch info from Blocktank: Request failed with status 503 Service Unavailable: "
             )
         )
         doThrow(error).whenever(service).info(true)
@@ -110,7 +109,7 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
 
     @Test
     fun `other typed data errors and unrelated 502 text do not use cached rates`() = test {
-        val prefix = "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: Client error: "
+        val prefix = "Failed to fetch info from Blocktank: "
         val errors = listOf(
             AppError(BlocktankException.DataException(prefix + "Response parsing failed: 502")),
             AppError(
@@ -119,6 +118,9 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
                 )
             ),
             AppError(BlocktankException.DataException(prefix + "Request failed with status 5020: Bad Gateway")),
+            AppError(
+                BlocktankException.DataException(prefix + "Request failed with status 500 Internal Server Error: ")
+            ),
             AppError(BlocktankException.DataException("502 Bad Gateway")),
             AppError(BlocktankException.DataException("Invalid parameters: 502")),
             AppError("Request failed with status 502 Bad Gateway"),
@@ -175,8 +177,7 @@ class BlocktankFeeFallbackTest : BaseUnitTest() {
 
     private fun badGateway() = AppError(
         BlocktankException.DataException(
-            "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                "Client error: Request failed with status 502 Bad Gateway: gateway unavailable"
+            "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: gateway unavailable"
         )
     )
 

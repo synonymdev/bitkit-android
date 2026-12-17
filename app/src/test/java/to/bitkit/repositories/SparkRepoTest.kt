@@ -86,10 +86,13 @@ import to.bitkit.data.SparkPayoutChain
 import to.bitkit.data.SparkSendAttempt
 import to.bitkit.env.Env
 import to.bitkit.ext.create
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.scopedActivityId
 import to.bitkit.models.SparkExitBackupV1
 import to.bitkit.models.WalletScope
 import to.bitkit.services.CoreService
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.OnchainService
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
@@ -165,6 +168,7 @@ class SparkRepoTest : BaseUnitTest() {
         settingsStore = settingsStore,
         payoutChain = payoutChain,
         watchGuards = watchGuards,
+        nodeServiceFgState = NodeServiceFgState(),
     )
 
     @get:Rule
@@ -1343,8 +1347,8 @@ class SparkRepoTest : BaseUnitTest() {
             ServiceRouteLeg(
                 service = "spark",
                 endpoint = contactEndpoint,
-                deliveredSat = 20_000uL,
-                debitSat = 20_500uL,
+                delivered = paykitSats(20_000uL),
+                debit = paykitSats(20_500uL),
                 atomicity = "trusted",
                 validUntilUnix = 1_900_000_000uL,
             ),

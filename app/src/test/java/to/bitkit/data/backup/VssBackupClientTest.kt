@@ -18,6 +18,7 @@ import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.eq
 import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
+import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.data.keychain.Keychain
@@ -61,18 +62,18 @@ class VssBackupClientTest : BaseUnitTest() {
 
         sut.setup()
 
-        verify(vssStoreIdProvider, never()).getVssStoreId(any())
+        verify(vssStoreIdProvider, never()).getVssStoreId(any(), any(), anyOrNull())
     }
 
     @Test
     fun `setup checks mnemonic before proceeding with vss initialization`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any())).thenReturn("test-store-id")
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
 
         // Setup will fail on native VSS calls, but we verify we passed the mnemonic check
         runCatching { sut.setup() }
 
-        verify(vssStoreIdProvider).getVssStoreId(any())
+        verify(vssStoreIdProvider).getVssStoreId(any(), eq(TEST_MNEMONIC), anyOrNull())
     }
 
     @Test
@@ -91,7 +92,7 @@ class VssBackupClientTest : BaseUnitTest() {
         assertIs<MnemonicNotAvailableException>(sut.setup().exceptionOrNull())
 
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any())).thenReturn("test-store-id")
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
 
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setup().isSuccess)
@@ -104,11 +105,68 @@ class VssBackupClientTest : BaseUnitTest() {
     }
 
     @Test
+    fun `setup that a reset overtakes fails and the next setup builds the client again`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenAnswer {
+            sut.reset()
+            "wiped-store-id"
+        }
+
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertIs<VssSetupSuperseded>(sut.setup().exceptionOrNull())
+
+            whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
+            assertTrue(sut.setup().isSuccess)
+            assertTrue(sut.setup().isSuccess)
+        }
+        verify(vssStoreIdProvider, times(2)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
+    }
+
+    @Test
+    fun `setupWithRetry retries a setup that a reset overtook`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull()))
+            .thenAnswer {
+                sut.reset()
+                "wiped-store-id"
+            }
+            .thenReturn("test-store-id")
+
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            assertTrue(sut.setupWithRetry(baseDelayMs = 0L) {}.isSuccess)
+        }
+        verify(vssStoreIdProvider, times(2)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
+    }
+
+    @Test
+    fun `reset clears the store id cache`() {
+        sut.reset()
+
+        verify(vssStoreIdProvider).clearCache()
+    }
+
+    @Test
+    fun `setupWithRetry returns the last error when every setup is overtaken by a reset`() = test {
+        whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenAnswer {
+            sut.reset()
+            "wiped-store-id"
+        }
+
+        mockStatic(Class.forName(VSS_FFI_CLASS)).use {
+            val result = sut.setupWithRetry(maxAttempts = 3, baseDelayMs = 0L) {}
+
+            assertIs<VssSetupSuperseded>(result.exceptionOrNull())
+        }
+        verify(vssStoreIdProvider, times(3)).getVssStoreId(eq(0), eq(TEST_MNEMONIC), anyOrNull())
+    }
+
+    @Test
     fun `setupWithRetry succeeding after a failure leaves the client usable`() = test {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name))
             .thenReturn(null)
             .thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any())).thenReturn("test-store-id")
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
 
         mockStatic(Class.forName(VSS_FFI_CLASS)).use {
             assertTrue(sut.setupWithRetry(baseDelayMs = 0L) {}.isSuccess)
@@ -277,7 +335,7 @@ class VssBackupClientTest : BaseUnitTest() {
 
     private suspend fun setUpClient() {
         whenever(keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(TEST_MNEMONIC)
-        whenever(vssStoreIdProvider.getVssStoreId(any())).thenReturn("test-store-id")
+        whenever(vssStoreIdProvider.getVssStoreId(any(), any(), anyOrNull())).thenReturn("test-store-id")
     }
 
     companion object {

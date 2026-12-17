@@ -19,6 +19,7 @@ import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.QuickPayLedger
 import to.bitkit.models.WalletScope
 import to.bitkit.repositories.PendingSparkWithdrawal
+import to.bitkit.repositories.PendingUsdtSpendingSend
 import to.bitkit.repositories.SentSparkWithdrawal
 import to.bitkit.repositories.SparkSentDeposit
 import to.bitkit.utils.Logger
@@ -453,6 +454,13 @@ data class AppCacheData(
     val sparkExitFundingRecoveryPending: Set<String> = emptySet(),
     /** A Spark withdrawal to a Paykit contact that started, kept until Spark's payment list settles it. */
     val pendingSparkWithdrawal: PendingSparkWithdrawal? = null,
+    /** A payment from Spending to a USDT address that started, kept until Spark lists it. */
+    val pendingUsdtSpendingSend: PendingUsdtSpendingSend? = null,
+    /**
+     * USDT sends from Spending found sent after the user was told the outcome was unknown, as the transfer id of the
+     * send by its lowercase recipient: the next payment to each waits once, so a retry never pays it twice.
+     */
+    val heldUsdtSends: Map<String, String> = emptyMap(),
     /** The latest Spark withdrawals to Paykit contacts that settled as sent, so a restart never reads one as unsent. */
     val sentSparkWithdrawals: List<SentSparkWithdrawal> = listOf(),
     /** Deposits the transfer flow sent that Spark has not claimed yet, by txid, so a relaunch follows each claim. */

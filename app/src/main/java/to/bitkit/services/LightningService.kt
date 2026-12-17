@@ -4,6 +4,7 @@ import android.os.Process
 import androidx.annotation.VisibleForTesting
 import com.synonym.bitkitcore.AddressType
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelAndJoin
@@ -16,6 +17,8 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
@@ -84,6 +87,7 @@ import to.bitkit.models.WatchOnlyAccountRecord
 import to.bitkit.models.WatchOnlyAccountSetupState
 import to.bitkit.models.msatFloorOf
 import to.bitkit.models.toAddressType
+import to.bitkit.repositories.NodeStopWork
 import to.bitkit.repositories.OnchainPreparedReceipt
 import to.bitkit.repositories.OnchainSendAttempt
 import to.bitkit.repositories.OnchainSendInput
@@ -112,6 +116,7 @@ import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
+import kotlin.time.TimeSource
 import org.lightningdevkit.ldknode.AddressType as LdkAddressType
 import org.lightningdevkit.ldknode.LogLevel as LdkLogLevel
 
@@ -214,6 +219,7 @@ class LightningService internal constructor(
     private val clock: Clock = Clock.System,
     private val isAppInBackground: () -> Boolean = ::isProcessInBackground,
     private val exitProcess: () -> Unit = { Process.killProcess(Process.myPid()) },
+    private val cancelNodeStopWork: () -> Unit = {},
 ) : BaseCoroutineScope(bgDispatcher, TAG) {
 
     companion object {
@@ -274,6 +280,7 @@ class LightningService internal constructor(
         watchOnlyAccountStore: WatchOnlyAccountStore,
         loggerLdk: LoggerLdk,
         watchOnlyAccountLifecycleCoordinator: WatchOnlyAccountLifecycleCoordinator,
+        nodeStopWork: NodeStopWork,
         clock: Clock = Clock.System,
     ) : this(
         bgDispatcher = bgDispatcher,
@@ -286,6 +293,7 @@ class LightningService internal constructor(
         watchOnlyAccountLifecycleCoordinator = watchOnlyAccountLifecycleCoordinator,
         ldkQueue = ServiceQueue.LDK.queueContext,
         clock = clock,
+        cancelNodeStopWork = nodeStopWork::cancel,
     )
 
     @Volatile
@@ -303,6 +311,17 @@ class LightningService internal constructor(
     val syncStatusChanged: SharedFlow<Unit> = _syncStatusChanged.asSharedFlow()
 
     private var listenerJob: Job? = null
+
+    // Wallet syncs and address balance lookups run off the LDK queue, so fee and coin-selection calls need not
+    // wait behind their Electrum round trips. ldk-node's stop does not wait for them, so a stop takes this lock too.
+    private val offLdkQueueLock = Mutex()
+
+    // The node a stop waits on offLdkQueueLock to stop: calls queued on the lock skip it instead of delaying the stop.
+    @Volatile
+    private var stoppingNode: Node? = null
+
+    @VisibleForTesting
+    internal val isStopping: Boolean get() = stoppingNode != null
 
     // The Electrum server the node being built syncs from; published to Env once that node starts.
     @Volatile
@@ -404,16 +423,9 @@ class LightningService internal constructor(
                     context = "Migration"
                 )
             }
-
-            val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
-                ?: throw ServiceError.MnemonicNotFound()
-            setEntropyBip39Mnemonic(
-                mnemonic = mnemonic,
-                passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name),
-            )
         }
+        val vssStoreId = applyWalletSecrets(builder, walletIndex)
         try {
-            val vssStoreId = vssStoreIdProvider.getVssStoreId(walletIndex)
             val vssUrl = Env.vssServerUrl
             val lnurlAuthServerUrl = Env.lnurlAuthServerUrl
             val lnurlAuthKeyDomain = Env.lnurlAuthKeyDomain
@@ -441,6 +453,20 @@ class LightningService internal constructor(
         } finally {
             // TODO: cleanup sensitive data after implementing a `SecureString` value holder for Keychain return values
         }
+    }
+
+    /**
+     * Reads the wallet secrets once and gives them to both the node and its VSS store id, so the store always
+     * belongs to the wallet the node is built with.
+     */
+    internal fun applyWalletSecrets(builder: Builder, walletIndex: Int): String {
+        val start = TimeSource.Monotonic.markNow()
+        val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name)
+            ?: throw ServiceError.MnemonicNotFound()
+        val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
+        Logger.debug("Read wallet secrets in '${start.elapsedNow().inWholeMilliseconds}ms'", context = TAG)
+        builder.setEntropyBip39Mnemonic(mnemonic = mnemonic, passphrase = passphrase)
+        return vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase)
     }
 
     private suspend fun Builder.configureGossipSource(customRgsServerUrl: String?) {
@@ -566,9 +592,7 @@ class LightningService internal constructor(
         (retryable ?: failures.firstOrNull())?.let { throw it }
 
         if (syncAfterReconcile && configs.isNotEmpty()) {
-            ServiceQueue.LDK.background(ldkQueue) {
-                if (this@LightningService.node === node && node.status().isRunning) node.syncWallets()
-            }
+            offLdkQueue(node) { if (node.status().isRunning) node.syncWallets() }
         }
         return true
     }
@@ -666,12 +690,19 @@ class LightningService internal constructor(
         Logger.debug("Stopping node…", context = TAG)
         // A node the app stops is not one that stopped itself.
         isStartTried = false
-        ServiceQueue.LDK.background(ldkQueue) {
-            runSuspendCatching { node.stop() }
-                .onFailure {
-                    if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
+        stoppingNode = node
+        try {
+            offLdkQueueLock.withLock {
+                ServiceQueue.LDK.background(ldkQueue) {
+                    runSuspendCatching { node.stop() }
+                        .onFailure {
+                            if (it !is NodeException.NotRunning) Logger.warn("Node stop error", it, context = TAG)
+                        }
+                    this@LightningService.node = null
                 }
-            this@LightningService.node = null
+            }
+        } finally {
+            stoppingNode = null
         }
         // A stop can leave tasks detached, e.g. a VSS write that keeps retrying. ldk-node keeps their runtime
         // alive until they end, but the release returns before that, so a rebuilt node could run while the old
@@ -685,6 +716,8 @@ class LightningService internal constructor(
 
     private suspend fun exitBeforeDetachedWorkOverlaps(): Boolean {
         Logger.warn("Exiting process: node stop left ldk_node tasks detached while in background", context = TAG)
+        // Cancelled before the wait, so WorkManager does not run the killed job again and start the app for it.
+        cancelNodeStopWork()
         delay(EXIT_LOG_FLUSH_DELAY)
         if (!isAppInBackground()) {
             Logger.warn("Cancelled process exit: app returned to foreground", context = TAG)
@@ -716,6 +749,9 @@ class LightningService internal constructor(
         withTimeoutOrNull(NODE_RELEASE_TIMEOUT) { release.join() }
             ?: Logger.warn("Node handle release still pending after $NODE_RELEASE_TIMEOUT", context = TAG)
     }
+
+    /** Whether the previous node's release has not returned yet. */
+    val isNodeReleasePending: Boolean get() = releaseJob?.isActive == true
 
     /**
      * Blocks until the previous node's release ([releaseHandle] / `free_node`) has returned. It does
@@ -763,8 +799,33 @@ class LightningService internal constructor(
         return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("network_graph_cache")
     }
 
+    /** Whether the routing data earlier versions stored was already deleted for the wallet in this storage. */
+    fun isLegacyRoutingDataCleared(walletIndex: Int): Boolean = legacyRoutingDataClearedMarker(walletIndex).exists()
+
+    /** Holds no data: without it the deletion is simply repeated. Wiping the storage removes it with the wallet. */
+    fun markLegacyRoutingDataCleared(walletIndex: Int) {
+        val marker = legacyRoutingDataClearedMarker(walletIndex)
+        marker.parentFile?.mkdirs()
+        marker.createNewFile()
+    }
+
+    /** Counts a cleanup attempt that failed or timed out and returns the count. A wipe removes it with the storage. */
+    fun recordLegacyRoutingDataAttempt(walletIndex: Int): Int {
+        val file = Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_attempts")
+        val attempts = (runCatching { file.readText().trim().toInt() }.getOrDefault(0)) + 1
+        file.parentFile?.mkdirs()
+        file.writeText(attempts.toString())
+        return attempts
+    }
+
+    private fun legacyRoutingDataClearedMarker(walletIndex: Int): File {
+        return Path(Env.ldkStoragePath(walletIndex)).toFile().resolve("legacy_routing_data_cleared")
+    }
+
     fun aresRequiredPeersInNetworkGraph(): Boolean {
         val node = this.node ?: return true
+        // Without a channel the node routes nothing, and an empty graph is expected.
+        if (node.listChannels().isEmpty()) return true
         val graph = node.networkGraph()
 
         val nodes = graph.listNodes().toSet()
@@ -804,14 +865,26 @@ class LightningService internal constructor(
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
         Logger.verbose("Syncing LDK…", context = TAG)
-        ServiceQueue.LDK.background(ldkQueue) {
-            node.syncWallets()
-        }
+        offLdkQueue(node) { node.syncWallets() } ?: throw ServiceError.NodeNotSetup()
 
         _syncStatusChanged.tryEmit(Unit)
 
         Logger.debug("LDK synced", context = TAG)
     }
+
+    private suspend fun <T> offLdkQueue(node: Node, call: () -> T): T? = offLdkQueueLock.withLock {
+        if (this.node !== node || stoppingNode === node) return@withLock null
+        withContext(ioDispatcher) {
+            runSuspendCatching { call() }.getOrElse { throw AppError(it) }
+        }
+    }
+
+    /** Runs [block] on the LDK queue once any wallet sync in progress has ended, for calls using the wallet state. */
+    private suspend fun <T> onLdkQueueAfterWalletSync(node: Node, block: suspend CoroutineScope.() -> T): T =
+        offLdkQueueLock.withLock {
+            if (this.node !== node || stoppingNode === node) throw ServiceError.NodeNotSetup()
+            ServiceQueue.LDK.background(ldkQueue, block)
+        }
 
     suspend fun sign(message: String): String {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
@@ -965,7 +1038,7 @@ class LightningService internal constructor(
     ): Result<OpenChannelResult> {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
 
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
             try {
                 val pushToCounterpartyMsat = pushToCounterpartySats?.let { it * 1000u }
@@ -1108,7 +1181,7 @@ class LightningService internal constructor(
         isMaxAmount: Boolean = false,
         walletIndex: Int = currentWalletIndex,
         paymentDeadlineAt: Instant? = null,
-    ): PreparedOnchainSend = callOnchainSend {
+    ): PreparedOnchainSend = callOnchainSendAfterWalletSync {
         keychain.requireWalletRestoreComplete()
         ensurePaymentDeadline(paymentDeadlineAt)
         require(satsPerVByte > 0uL && satsPerVByte <= UInt.MAX_VALUE.toULong())
@@ -1264,6 +1337,13 @@ class LightningService internal constructor(
     internal suspend fun <T> callOnchainSend(block: suspend () -> T): T =
         ServiceQueue.LDK.background(ldkQueue) { runSuspendCatching { block() } }.getOrThrow()
 
+    /** A send is built from the wallet state, so it waits for a sync in progress, which holds the lock. */
+    private suspend fun <T> callOnchainSendAfterWalletSync(block: suspend () -> T): T =
+        offLdkQueueLock.withLock {
+            if (stoppingNode != null && stoppingNode === node) throw ServiceError.NodeNotSetup()
+            callOnchainSend(block)
+        }
+
     suspend fun send(
         bolt11: String,
         sats: ULong? = null,
@@ -1273,7 +1353,7 @@ class LightningService internal constructor(
 
     /**
      * Like [send], checking [isAuthorizedAtSubmission] on the node's queue right before the payment is submitted,
-     * after any wait behind other node work such as a wallet sync. Throws
+     * after any wait behind other node work such as a node build. Throws
      * [ServiceError.PaymentStoppedAtSubmission] when false.
      */
     suspend fun send(
@@ -1472,9 +1552,9 @@ class LightningService internal constructor(
 
         Logger.info("RBF for txid='$txid' using satsPerVByte='$satsPerVByte'", context = TAG)
 
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
-            return@background try {
+            return@onLdkQueueAfterWalletSync try {
                 node.onchainPayment().bumpFeeByRbf(
                     txid = txid,
                     feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
@@ -1494,9 +1574,9 @@ class LightningService internal constructor(
 
         Logger.info("CPFP for txid='$txid' using satsPerVByte='$satsPerVByte', to address='$toAddress'", context = TAG)
 
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return onLdkQueueAfterWalletSync(node) {
             keychain.requireWalletRestoreComplete()
-            return@background try {
+            return@onLdkQueueAfterWalletSync try {
                 node.onchainPayment().accelerateByCpfp(
                     txid = txid,
                     feeRate = FeeRate.fromSatPerVbUnchecked(satsPerVByte),
@@ -1634,38 +1714,45 @@ class LightningService internal constructor(
     }
     // endregion
 
+    /** Runs off the LDK queue: each lookup is an Electrum round trip, and Paykit checks many addresses in a row. */
     suspend fun getAddressBalance(address: String): ULong {
         val node = this.node ?: throw ServiceError.NodeNotSetup()
-        return ServiceQueue.LDK.background(ldkQueue) {
+        return offLdkQueue(node) {
             runCatching {
                 node.getAddressBalance(addressStr = address)
             }.onFailure {
                 Logger.error("Error getting address balance for address: '$address'", it, context = TAG)
             }.getOrThrow()
-        }
+        } ?: throw ServiceError.NodeNotSetup()
     }
 
-    suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance =
-        ServiceQueue.LDK.background(ldkQueue) {
-            val n = node ?: throw ServiceError.NodeNotSetup()
-            n.getBalanceForAddressType(addressType.toLdkAddressType())
-        }
+    // A sync in flight would apply its result to the wallet these change, or move the balance they read
+    suspend fun getBalanceForAddressType(addressType: AddressType): AddressTypeBalance {
+        val n = node ?: throw ServiceError.NodeNotSetup()
+        return onLdkQueueAfterWalletSync(n) { n.getBalanceForAddressType(addressType.toLdkAddressType()) }
+    }
 
-    suspend fun setPrimaryAddressType(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun setPrimaryAddressType(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         n.setPrimaryAddressTypeWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
     }
 
-    suspend fun addAddressTypeToMonitor(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun addAddressTypeToMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         val mnemonic = keychain.loadString(Keychain.Key.BIP39_MNEMONIC.name) ?: throw ServiceError.MnemonicNotFound()
         val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
         n.addAddressTypeToMonitorWithMnemonic(addressType.toLdkAddressType(), mnemonic, passphrase)
     }
 
-    suspend fun removeAddressTypeFromMonitor(addressType: AddressType) = ServiceQueue.LDK.background(ldkQueue) {
+    suspend fun removeAddressTypeFromMonitor(addressType: AddressType) = onLdkQueueAfterWalletSync(
+        node ?: throw ServiceError.NodeNotSetup(),
+    ) {
         val n = node ?: throw ServiceError.NodeNotSetup()
         n.removeAddressTypeFromMonitor(addressType.toLdkAddressType())
     }
@@ -1694,11 +1781,10 @@ class LightningService internal constructor(
     val peers: List<PeerDetails>? get() = node?.listPeers()
     val channels: List<ChannelDetails>? get() = node?.listChannels()
 
+    /** Lists the payments once any wallet sync in progress has ended, as a sync updates the payments last. */
     suspend fun listPayments(): List<PaymentDetails>? {
         val node = this.node ?: return null
-        return ServiceQueue.LDK.background(ldkQueue) {
-            node.listPayments()
-        }
+        return offLdkQueue(node) { node.listPayments() }
     }
     // endregion
 

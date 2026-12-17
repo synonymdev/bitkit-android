@@ -15,6 +15,8 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
+import to.bitkit.ext.deliveredSat
+import to.bitkit.ext.paykitSats
 import to.bitkit.services.SparkError
 import to.bitkit.test.BaseUnitTest
 import kotlin.test.assertEquals
@@ -35,8 +37,9 @@ class PaykitRouteRepoTest : BaseUnitTest() {
         core = mockStatic(Class.forName("com.synonym.bitkitcore.Bitkitcore_androidKt"))
         core.`when`<PaykitRoute> { paykitRoutePayment(any(), any()) }.thenAnswer {
             val request = it.getArgument<PaykitRouteRequest>(0)
+            val lightning = request.balances.first { b -> b.rail == "lightning" }.amount.atomic
             when {
-                request.lightningSpendableSat >= request.amountSat -> PaykitRoute.Direct(request.contactEndpoints[0])
+                lightning >= request.amount.atomic -> PaykitRoute.Direct(request.contactEndpoints[0])
                 request.serviceLegs.isNotEmpty() -> PaykitRoute.Service(request.serviceLegs[0])
                 else -> PaykitRoute.None("No balance can reach an endpoint this contact accepts.")
             }
@@ -67,8 +70,8 @@ class PaykitRouteRepoTest : BaseUnitTest() {
         val leg = ServiceRouteLeg(
             service = SparkRepo.ROUTE_SERVICE,
             endpoint = onchain,
-            deliveredSat = 10_000uL,
-            debitSat = 10_300uL,
+            delivered = paykitSats(10_000uL),
+            debit = paykitSats(10_300uL),
             atomicity = "trusted",
             validUntilUnix = 0uL,
         )

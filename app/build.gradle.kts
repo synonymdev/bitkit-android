@@ -56,6 +56,16 @@ val envFlag = extra["bitkitEnvFlag"] as (String, Boolean) -> Provider<String>
 @Suppress("UNCHECKED_CAST")
 val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<String, Pair<String, Provider<String>>>
 
+// Tasks of this module that package an app bundle: bundle*, the AAB copy and the bundle-built universal APK.
+val isBuildingBundle = gradle.startParameter.taskNames
+    .map { it.removePrefix(":") }
+    // A project part may be abbreviated (`:a:bundleDevRelease`), as Gradle allows.
+    .filter { project.path.removePrefix(":").startsWith(it.substringBeforeLast(':', "")) }
+    .any {
+        val name = it.substringAfterLast(':')
+        name.startsWith("bundle") || name.startsWith("collectBitkitBundle") || name.endsWith("UniversalApk")
+    }
+
 // Android resource qualifier format for androidResources.localeFilters
 val androidLocales = listOf(
     "en", "ar", "b+es+419", "ca", "cs", "de", "el", "es", "es-rES", "fr", "it", "nl", "pl", "pt", "pt-rBR", "ru"
@@ -169,6 +179,10 @@ val bitkitAndroidTestAnnotation = bitkitAndroidTestAnnotationName?.let {
     "$androidTestAnnotationPackage.$it"
 }
 
+// Instrumentation also selects the E2E backend. Only external Appium builds request R8.
+val shrinkE2e = envFlag("E2E", false).get().toBoolean() &&
+    providers.environmentVariable("E2E_MINIFY").orElse("false").get().toBooleanStrict()
+
 android {
     namespace = "to.bitkit"
     compileSdk = 37
@@ -230,8 +244,23 @@ android {
             keyPassword = keystoreProperties.getProperty("keyPassword")
         }
     }
+    fun com.android.build.api.dsl.ApplicationBuildType.enableReleaseShrinking() {
+        isMinifyEnabled = true
+        isShrinkResources = true
+        proguardFiles(
+            getDefaultProguardFile("proguard-android-optimize.txt"),
+            "proguard-rules.pro",
+        )
+    }
+
     buildTypes {
         debug {
+            if (shrinkE2e) {
+                // AGP disables R8 optimization for debuggable variants. The debug manifest
+                // keeps the installed test APK debuggable for adb run-as diagnostics.
+                isDebuggable = false
+                enableReleaseShrinking()
+            }
             signingConfig = signingConfigs.getByName("debug")
             ndk {
                 // noinspection ChromeOsAbiSupport
@@ -239,12 +268,7 @@ android {
             }
         }
         release {
-            isMinifyEnabled = false
-            isShrinkResources = false
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-            )
+            enableReleaseShrinking()
             signingConfig = signingConfigs.getByName("release")
             ndk {
                 debugSymbolLevel = "FULL"
@@ -276,7 +300,9 @@ android {
     }
     splits {
         abi {
-            isEnable = true
+            // AGP cannot shrink resources for an app bundle while it also builds split APKs
+            // (https://issuetracker.google.com/402800800), and a bundle is split by Play anyway.
+            isEnable = !isBuildingBundle
             reset()
             // Only architectures supported by native libs (ldk-node, bitkit-core)
             // x86 not supported; x86_64 only for debug/emulator
@@ -580,6 +606,7 @@ dependencies {
     nativeDebugSymbols(libs.vss.client.nativeDebugSymbolsArtifact())
     // Firebase
     implementation(platform(libs.firebase.bom))
+    implementation(libs.firebase.installations)
     implementation(libs.firebase.messaging)
     // Lifecycle
     implementation(libs.lifecycle.viewmodel.ktx)

@@ -79,6 +79,7 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `transfer-to-spending.xml` | Happy-path transfer into Spark plus one scoped hardware Transfer activity |
 | `transfer-to-spending-node-warmup.xml` | Transfer started during app/node warm-up; verifies loading recovers into the sign screen |
 | `send-onchain.xml` | Normal Send flow funded by Trezor: source selection, guarded preparation, device signing, broadcast, success, and activity |
+| `send-from-wallet-detail.xml` | Send opened from the detail screen: address Continue without a sync wait, Amount on the cached estimate, AVAILABLE follows the exact maximum into the review, Back keeps the recipient; stops before paying |
 | `scan-onchain-amount-over-spendable.xml` | Scanned on-chain amount the Trezor balance covers but not after fees: Insufficient Savings toast instead of a locked Amount screen |
 | `jade-connect-sign.xml` | Jade emulator: Hardware suggestion → Found (PIN hint) → Paired, receive-address verification, send signed with Jade |
 | `jade-uninitialized.xml` | Jade emulator with no wallet: Found shows the not-set-up message |
@@ -89,6 +90,7 @@ the other three rely on, and `passphrase-settings-remove.xml` removes it again.
 | `jade-sign-on-device.xml` | Interactive Jade: decline on the device keeps the payment unsent, approve sends it |
 | `jade-wallet-mismatch.xml` | Paired Jade reseeded: Verify on Device shows the different-wallet message |
 | `jade-passphrase.xml` | Interactive Jade asking for a passphrase: pairing adds the passphrase wallet next to the Jade's own |
+| `jade-qr-mode.xml` | Interactive Jade in QR mode: QR PIN unlock, add by xpub QR code, receive address checked on the Jade, send signed by QR codes |
 | `receive-onchain.xml` | Trezor Receive tab: current address and QR display plus exact on-device address verification |
 | `passphrase-pairing.xml` | Passphrase button on Paired → Enter Passphrase → Passphrase Funds Found; second home tile, own label, no passphrase in logs |
 | `passphrase-duplicate.xml` | Re-entering a watched passphrase reports "already added" and adds no tile |

@@ -243,6 +243,7 @@ import to.bitkit.ui.sheets.UpdateSheet
 import to.bitkit.ui.sheets.UsdtIntroSheet
 import to.bitkit.ui.sheets.WidgetsSheet
 import to.bitkit.ui.sheets.hardware.HardwareSheet
+import to.bitkit.ui.sheets.hardware.HwQrOverlay
 import to.bitkit.ui.sheets.watch.WatchInstallSheet
 import to.bitkit.ui.sheets.watch.WatchPairSheet
 import to.bitkit.ui.sheets.watch.WatchSheet
@@ -618,6 +619,7 @@ fun ContentView(
         Box(
             modifier = modifier.fillMaxSize()
         ) {
+            HwQrOverlay()
             SheetHost(
                 shouldExpand = currentSheet != null,
                 onDismiss = { appViewModel.hideSheet() },
@@ -864,7 +866,9 @@ fun ContentView(
                         onHomeCalculatorInputActiveChanged = { isHomeCalculatorInputActive = it },
                     )
 
-                    val currentRoute = navBackStackEntry?.destination?.route
+                    val currentDestination = navBackStackEntry?.destination
+                    val currentRoute = currentDestination?.route
+                    val isOnHome = currentDestination?.hasRoute<Routes.Home>() == true
                     LaunchedEffect(
                         isPaykitEnabled,
                         isPubkyProfileSetupPending,
@@ -873,7 +877,7 @@ fun ContentView(
                         currentRoute,
                     ) {
                         val canNavigate = currentSheet == null &&
-                            currentRoute != Routes.CreateProfile::class.qualifiedName
+                            currentDestination?.hasRoute<Routes.CreateProfile>() != true
                         if (pubkyProfileSetupNavigation.shouldNavigate(
                                 isEnabled = isPaykitEnabled,
                                 isPending = isPubkyProfileSetupPending,
@@ -888,17 +892,17 @@ fun ContentView(
                         ?.takeIf { it.destination.hasRoute<Routes.HardwareWallet>() }
                         ?.toRoute<Routes.HardwareWallet>()
                         ?.walletId
-                    val showTabBar = currentRoute in listOf(
-                        Routes.Home::class.qualifiedName,
-                        Routes.AllActivity::class.qualifiedName,
-                        Routes.Savings::class.qualifiedName,
-                        Routes.Spending::class.qualifiedName,
-                    ) || navBackStackEntry?.destination?.hasRoute<Routes.HardwareWallet>() == true
-                    val hideTabBarForCalculator =
-                        currentRoute == Routes.Home::class.qualifiedName && isHomeCalculatorInputActive
+                    val showTabBar = currentDestination != null && (
+                        isOnHome ||
+                            currentDestination.hasRoute<Routes.AllActivity>() ||
+                            currentDestination.hasRoute<Routes.Savings>() ||
+                            currentDestination.hasRoute<Routes.Spending>() ||
+                            currentDestination.hasRoute<Routes.HardwareWallet>()
+                        )
+                    val hideTabBarForCalculator = isOnHome && isHomeCalculatorInputActive
 
-                    LaunchedEffect(currentRoute) {
-                        if (currentRoute != Routes.Home::class.qualifiedName) {
+                    LaunchedEffect(isOnHome) {
+                        if (!isOnHome) {
                             isHomeCalculatorInputActive = false
                         }
                     }
@@ -1398,12 +1402,17 @@ private fun NavGraphBuilder.home(
         UsdtDepositsScreen(onBack = { navController.popBackStack() })
     }
     composableWithDefaultTransitions<Routes.UsdtActivity> { entry ->
-        UsdtWalletScreen(onBack = {
-            navController.popBackStack()
-        }, initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId)
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            initialTransferId = entry.toRoute<Routes.UsdtActivity>().transferId,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     deepLinkableComposable<Routes.UsdtWallet> {
-        UsdtWalletScreen(onBack = { navController.popBackStack() })
+        UsdtWalletScreen(
+            onBack = { navController.popBackStack() },
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
+        )
     }
     composableWithDefaultTransitions<Routes.UsdtPayment> { entry ->
         val payment = entry.toRoute<Routes.UsdtPayment>()
@@ -1411,6 +1420,7 @@ private fun NavGraphBuilder.home(
             onBack = { navController.popBackStack() },
             initialRecipient = payment.recipient,
             initialAmount = payment.amount,
+            onActivityDetail = { navController.navigateTo(Routes.ActivityDetail(it)) },
         )
     }
     deepLinkableComposable<Routes.Savings> {

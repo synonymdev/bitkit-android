@@ -277,6 +277,14 @@ class UsdtRepo @Inject constructor(
         }
     }
 
+    /**
+     * Whether a USDT send to [recipient] is still pending in the wallet's stored history, read now so a relaunch before
+     * the history loads still finds it: a payment from Spending to that recipient waits, as both could deliver.
+     */
+    suspend fun hasPendingSend(recipient: String): Result<Boolean> = operation {
+        wallet().history().hasPendingSend(recipient)
+    }
+
     internal suspend fun <T> operation(block: suspend UsdtService.() -> T): Result<T> = withContext(ioDispatcher) {
         mutex.withLock { runSuspendCatching { block(service) } }
     }
@@ -351,6 +359,18 @@ class UsdtRepo @Inject constructor(
         }.getOrThrow()
     }
 }
+
+/** Whether a send to [recipient] in these transfers is still pending. */
+internal fun List<UsdtTransfer>.hasPendingSend(recipient: String): Boolean = any {
+    // A bridging send, or one needing attention, can still deliver.
+    !it.isIncoming && it.status in UNRESOLVED_SEND_STATUSES && it.recipient.equals(recipient, ignoreCase = true)
+}
+
+private val UNRESOLVED_SEND_STATUSES = setOf(
+    UsdtTransferStatus.PENDING,
+    UsdtTransferStatus.BRIDGING,
+    UsdtTransferStatus.BRIDGE_NEEDS_ATTENTION,
+)
 
 internal fun UsdtQuote.requireValidForSubmission(now: Instant) {
     if (expiresAt <= (now + 5.seconds).epochSeconds.toULong()) throw UsdtException.QuoteExpired()

@@ -96,6 +96,7 @@ class HwSendViewModelTest : BaseUnitTest() {
     @Before
     fun setUp() {
         whenever(coreService.activity).thenReturn(activityService)
+        whenever { hwWalletRepo.isQrWallet(any()) }.thenReturn(false)
         whenever { proofRepo.hasRetainedHardwareOnchainPayment(any()) }.thenReturn(false)
 
         whenever {

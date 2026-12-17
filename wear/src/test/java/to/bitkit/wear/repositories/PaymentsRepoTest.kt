@@ -373,6 +373,20 @@ class PaymentsRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `an address-less request the phone refuses is refused before the decoder`() = test {
+        val refused = listOf(
+            "bitcoin:?lightning=$BOLT11&lightning=$BOLT11",
+            "bitcoin:?amount=0.001BTC&lightning=$BOLT11",
+            "LIGHTNING:BITKIT://BITCOIN:?LIGHTNING=${BOLT11.uppercase()}&LIGHTNING=${BOLT11.uppercase()}",
+        )
+        refused.forEach { decoder.inputs[PaymentsRepo.decoderInput(it)] = lightning(BOLT11, amountSats = 500uL) }
+        decoder.inputs["bitcoin:?lightning=$BOLT11"] = lightning(BOLT11, amountSats = 500uL)
+
+        refused.forEach { assertIs<SendError.Invalid>(sut.parse(it).exceptionOrNull(), it) }
+        assertEquals(SendRequest.Invoice(BOLT11, 500uL, null), sut.parse("bitcoin:?lightning=$BOLT11").getOrThrow())
+    }
+
+    @Test
     fun `a spark address is read by the sdk and never sent to the decoder`() = test {
         whenever(sparkService.parse(SPARK_ADDRESS)).thenReturn(sparkAddressInput(OTHER_IDENTITY))
 

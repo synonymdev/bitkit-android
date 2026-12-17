@@ -57,7 +57,10 @@ class PreActivityMetadataRepo @Inject constructor(
     suspend fun mergeStored(stored: List<PreActivityMetadata>): Result<PreActivityMetadataMerge> =
         withContext(ioDispatcher) {
             runSuspendCatching {
-                coreService.activity.mergePreActivityMetadata { local, apply -> mergedRows(local, stored, apply) }
+                val rows = stored.withoutBlankTags()
+                val folded = mutableMapOf<String, String>()
+                coreService.activity.mergePreActivityMetadata { local, apply -> mergedRows(local, rows, apply, folded) }
+                    .copy(folded = folded)
                     .also { if (it.rowsChanged) notifyChanged() }
             }
         }
@@ -66,6 +69,7 @@ class PreActivityMetadataRepo @Inject constructor(
         local: List<PreActivityMetadata>,
         stored: List<PreActivityMetadata>,
         applyToActivity: (PreActivityMetadata) -> Boolean,
+        folded: MutableMap<String, String>,
     ): List<PreActivityMetadata> {
         val byPaymentId = local.associateBy { it.walletId to it.paymentId }
         // Core keeps one receive row per address and replaces it on upsert, and both devices hand out the same
@@ -80,6 +84,7 @@ class PreActivityMetadataRepo @Inject constructor(
             val own = byId
                 ?: byAddress[remote.walletId to remote.address].takeIf { remote.sharesAddressKey }
                 ?: return@mapNotNull remote
+            if (own.paymentId != remote.paymentId) folded[remote.rowId] = own.rowId
             val tags = (own.tags + remote.tags).distinct()
             if (tags.size == own.tags.size) null else own.copy(tags = tags)
         }
@@ -87,7 +92,11 @@ class PreActivityMetadataRepo @Inject constructor(
         return rows.groupBy {
             if (it.sharesAddressKey) "${it.walletId}:address:${it.address}" else "${it.walletId}:${it.paymentId}"
         }
-            .map { (_, group) -> group.first().copy(tags = group.flatMap { it.tags }.distinct()) }
+            .map { (_, group) ->
+                val into = group.first()
+                group.filter { it.paymentId != into.paymentId }.forEach { folded[it.rowId] = into.rowId }
+                into.copy(tags = group.flatMap { it.tags }.distinct())
+            }
     }
 
     /**
@@ -160,6 +169,21 @@ class PreActivityMetadataRepo @Inject constructor(
         }
     }
 
+    /**
+     * Moves a wallet's tag metadata to another wallet id, such as data kept under a wallet's older id. Returns whether
+     * tags went onto activities, which the activity list then has to show.
+     */
+    suspend fun moveWalletMetadata(fromWalletId: String, toWalletId: String): Result<Boolean> =
+        withContext(ioDispatcher) {
+            runSuspendCatching {
+                val moved = coreService.activity.movePreActivityMetadata(fromWalletId, toWalletId)
+                if (moved.rowsChanged) notifyChanged()
+                moved.tagsApplied
+            }.onFailure { e ->
+                Logger.error("moveWalletMetadata error", e, context = TAG)
+            }
+        }
+
     suspend fun deletePreActivityMetadata(paymentId: String): Result<Unit> = withContext(ioDispatcher) {
         return@withContext runCatching {
             coreService.activity.deletePreActivityMetadata(paymentId)
@@ -217,3 +241,12 @@ class PreActivityMetadataRepo @Inject constructor(
  */
 private val PreActivityMetadata.sharesAddressKey: Boolean
     get() = walletId == WalletScope.default && isReceive && !address.isNullOrEmpty()
+
+/**
+ * Core puts a pending row's tags onto its payment as they are, so blank tags go before a stored row is kept or applied.
+ */
+fun List<PreActivityMetadata>.withoutBlankTags(): List<PreActivityMetadata> =
+    map { row -> row.copy(tags = row.tags.filter { it.isNotBlank() }) }
+
+private val PreActivityMetadata.rowId: String
+    get() = "$walletId/$paymentId"

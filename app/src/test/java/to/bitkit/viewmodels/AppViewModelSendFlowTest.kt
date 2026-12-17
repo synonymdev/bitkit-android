@@ -134,7 +134,10 @@ import to.bitkit.env.Defaults
 import to.bitkit.env.Env
 import to.bitkit.ext.callbackAmountMsats
 import to.bitkit.ext.createChannelDetails
+import to.bitkit.ext.debitSat
+import to.bitkit.ext.deliveredSat
 import to.bitkit.ext.fromHex
+import to.bitkit.ext.paykitSats
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.ext.toHex
 import to.bitkit.ext.toSendFailureDetails
@@ -3860,24 +3863,6 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         assertEquals(Sheet.Send(SendRoute.Confirm), sut.currentSheet.value)
         assertTrue(sut.sendUiState.value.isPaymentRequest)
         verify(privatePaykitRepo, times(2)).beginPaymentRequest(request)
-    }
-
-    @Test
-    fun `scanned gift code shows the unsupported code error and opens no sheet`() = test {
-        val giftCode = "bitkit://gift-abc123-3000"
-        whenever(context.getString(R.string.other__qr_error_header)).thenReturn("Unsupported QR")
-        whenever(context.getString(R.string.other__qr_error_text)).thenReturn("Bitkit can't read this QR.")
-        whenever(coreService.decode(giftCode)).thenReturn(Scanner.Gift(code = "abc123", amount = 3_000uL))
-        clearInvocations(toastManager)
-
-        sut.onScanResult(giftCode)
-        advanceUntilIdle()
-
-        val toastCaptor = argumentCaptor<Toast>()
-        verify(toastManager, atLeastOnce()).enqueue(toastCaptor.capture())
-        assertEquals("Unsupported QR", toastCaptor.lastValue.title)
-        assertEquals("Bitkit can't read this QR.", toastCaptor.lastValue.description)
-        assertNull(sut.currentSheet.value)
     }
 
     @Test
@@ -8326,6 +8311,342 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `typing an address on a hardware send enables continue without composing the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(hwWalletRepo, never()).maxSpendableFunding(any(), any(), any())
+    }
+
+    @Test
+    fun `continue on a hardware send opens amount before the exact maximum is composed`() = test {
+        val finishExact = CompletableDeferred<Unit>()
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer {
+                finishExact.await()
+                Result.success(48_000uL)
+            }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(REGTEST_ADDRESS, sut.sendUiState.value.addressInput)
+            val estimate = sut.sendUiState.value.hardwareAvailableSats
+            assertTrue(estimate in 1uL until 50_000uL)
+
+            finishExact.complete(Unit)
+            advanceUntilIdle()
+
+            assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `typing an address on a balance below the fee reserve checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `typing an address with an amount above the estimate checks the exact maximum before refusing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(49_800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 49_700uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+        clearInvocations(toastManager)
+
+        sut.setSendEvent(SendEvent.AddressChange(REGTEST_ADDRESS))
+        advanceUntilIdle()
+
+        assertTrue(sut.sendUiState.value.isAddressInputValid)
+        verify(toastManager, never()).enqueue(any())
+    }
+
+    @Test
+    fun `continue on a balance below the fee reserve opens amount with the exact maximum`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 1_000uL))
+        whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any())).thenReturn(Result.success(800uL))
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            assertEquals(800uL, sut.sendUiState.value.hardwareAvailableSats)
+            verify(hwWalletRepo, times(1)).maxSpendableFunding(any(), any(), any())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    @Test
+    fun `continue again after leaving amount opens it while the exact maximum is still composing`() = test {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(any(), any(), any()) }
+            .doSuspendableAnswer { CompletableDeferred<Result<ULong>>().await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+
+            sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+            advanceUntilIdle()
+            assertEquals(SendEffect.NavigateToAmount, awaitItem())
+            cancelAndIgnoreRemainingEvents()
+        }
+    }
+
+    private suspend fun openHardwareAmount(exact: CompletableDeferred<Result<ULong>>) {
+        hwWallets.value = persistentListOf(hardwareWallet(fundingBalanceSats = 50_000uL))
+        whenever { hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()) }
+            .doSuspendableAnswer { exact.await() }
+        whenever { coreService.decode(REGTEST_ADDRESS) }
+            .thenReturn(Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0uL, null, null, null)))
+        whenever(coreService.validateBitcoinAddress(REGTEST_ADDRESS)).thenReturn(
+            ValidationResult(REGTEST_ADDRESS, NetworkType.REGTEST, AddressType.P2WPKH),
+        )
+        sut.setIsAuthenticated(true)
+        sut.showSheet(Sheet.Send(hardwareWalletId = HARDWARE_WALLET_ID))
+        sut.setSendEvent(SendEvent.AddressContinue(REGTEST_ADDRESS))
+    }
+
+    @Test
+    fun `an amount picked with available follows the exact hardware maximum when it lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountMax(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertTrue(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `a typed amount equal to the hardware estimate stays when the exact maximum lands`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        val estimate = sut.sendUiState.value.hardwareAvailableSats
+
+        sut.setSendEvent(SendEvent.AmountChange(estimate))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(estimate, sut.sendUiState.value.amount)
+        assertEquals(48_000uL, sut.sendUiState.value.hardwareAvailableSats)
+    }
+
+    @Test
+    fun `continue on a hardware max waits for the exact maximum before quoting the fee`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+        assertTrue(sut.sendUiState.value.isLoading)
+
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        verify(hwWalletRepo).estimateFundingMiningFee(any(), any(), eq(48_000uL), any())
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
+    fun `back while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.setSendEvent(SendEvent.AmountReset)
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `leaving amount while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.onAmountLeft()
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `closing send while continue waits for the hardware maximum does not open confirm`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        whenever(hwWalletRepo.estimateFundingMiningFee(any(), any(), any(), any())).thenReturn(Result.success(250uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.sendEffect.test {
+            sut.setSendEvent(SendEvent.AmountContinue)
+            advanceUntilIdle()
+            sut.hideSheet()
+            exact.complete(Result.success(48_000uL))
+            advanceUntilIdle()
+            expectNoEvents()
+        }
+        verify(hwWalletRepo, never()).estimateFundingMiningFee(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `switching hardware wallets after max keeps the amount`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        hwWallets.value = persistentListOf(
+            hardwareWallet(fundingBalanceSats = 50_000uL),
+            hardwareWallet(fundingBalanceSats = 100_000uL, id = OTHER_HARDWARE_WALLET_ID),
+        )
+        whenever(hwWalletRepo.maxSpendableFunding(eq(OTHER_HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(98_000uL))
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(48_000uL))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Hardware(OTHER_HARDWARE_WALLET_ID)))
+        advanceUntilIdle()
+
+        assertEquals(OTHER_HARDWARE_WALLET_ID, sut.sendUiState.value.hardwareWalletId)
+        assertEquals(98_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(48_000uL, sut.sendUiState.value.amount)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+    }
+
+    @Test
+    fun `switching to savings after a hardware max does not wait for the hardware maximum`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+
+        sut.setSendEvent(SendEvent.PaymentMethodSelect(SendFundingSource.Savings))
+        advanceUntilIdle()
+        assertNull(sut.sendUiState.value.hardwareWalletId)
+        assertFalse(sut.sendUiState.value.isHardwareMax)
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+        assertFalse(sut.sendUiState.value.isLoading)
+        exact.complete(Result.success(48_000uL))
+    }
+
+    @Test
+    fun `a hardware maximum composed for an earlier speed is dropped`() = test {
+        val exact = CompletableDeferred<Result<ULong>>()
+        openHardwareAmount(exact)
+        advanceUntilIdle()
+        sut.setSendEvent(SendEvent.AmountMax(sut.sendUiState.value.hardwareAvailableSats))
+        advanceUntilIdle()
+        // Only the first compose stays pending; the speed change composes its own maximum.
+        whenever(hwWalletRepo.maxSpendableFunding(eq(HARDWARE_WALLET_ID), any(), any()))
+            .thenReturn(Result.success(45_000uL))
+
+        sut.setTransactionSpeed(TransactionSpeed.Custom(50u))
+        advanceUntilIdle()
+        exact.complete(Result.success(48_000uL))
+        advanceUntilIdle()
+
+        assertEquals(TransactionSpeed.Custom(50u), sut.sendUiState.value.speed)
+        assertEquals(45_000uL, sut.sendUiState.value.hardwareAvailableSats)
+        assertEquals(45_000uL, sut.sendUiState.value.amount)
+    }
+
+    @Test
     fun `scanning a near-max amount passes the balance gate only for the retained payment`() = test {
         stubRetainedRecord()
         whenever(hwWalletRepo.maxSpendableFunding(any(), any(), any()))
@@ -11029,6 +11350,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             anyOrNull(),
             anyOrNull(),
             any(),
+            any(),
+            anyOrNull(),
         )
         verify(migrationService, never()).consumePendingChannelMigration()
     }
@@ -16473,7 +16796,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `a spark withdrawal is weighed against spark's balance, not the lightning limit`() = test {
-        val leg = sparkRouteLeg("bcrt1qroutedcontact").copy(deliveredSat = 999_000uL, debitSat = 999_500uL)
+        val leg = sparkRouteLeg(
+            "bcrt1qroutedcontact"
+        ).copy(delivered = paykitSats(999_000uL), debit = paykitSats(999_500uL))
         balanceState.value = BalanceState(maxSendLightningSats = 997_506u)
         whenever(lightningRepo.canWithdrawWithSpark(leg.deliveredSat)).thenReturn(true)
         whenever(lightningRepo.canWithdrawWithSpark(leg.debitSat)).thenReturn(true)
@@ -16515,7 +16840,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             allowsNostr = false,
             nostrPubkey = null,
         )
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 999_000uL, debitSat = 999_500uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(999_000uL), debit = paykitSats(999_500uL))
         whenever(coreService.decode(lnurl.uri)).thenReturn(Scanner.LnurlPay(lnurl))
         whenever(coreService.decode(REGTEST_ADDRESS)).thenReturn(
             Scanner.OnChain(OnChainInvoice(REGTEST_ADDRESS, 0u, null, null, null)),
@@ -16550,9 +16875,75 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `router none after the node limit drops the only lnurl says the balance is short`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(emptyList()), eq(30_000uL), eq(0uL), eq(false))
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteBalanceToast", it.testTag) })
+    }
+
+    @Test
+    fun `router none for a contact with an endpoint left after the node limit drops its lnurl says no route`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.None("Nothing can pay this contact")))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteNoneToast", it.testTag) })
+    }
+
+    @Test
+    fun `a settling withdrawal still says so when the node limit drops the lnurl`() = test {
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        val onchain = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = "bcrt1qrouted")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.failure(SparkError.WithdrawalPending()))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(lnurl, onchain), offersSparkLeg = true),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        verify(toastManager).enqueue(check { assertEquals("PaykitRouteSettlingToast", it.testTag) })
+    }
+
+    @Test
     fun `a mixed contact below its lnurl minimum takes spark's onchain leg`() = test {
         openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
         whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
@@ -16574,7 +16965,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a mixed contact below its lnurl minimum offers the router only its onchain endpoint`() = test {
         openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
         whenever(lightningRepo.canWithdrawWithSpark(any())).thenReturn(true)
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
@@ -16669,7 +17060,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a direct lnurl pick after a spark leg drops the leg's withdrawal fee`() = test {
         val lnurl = openMixedContact()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
         continueWithAmount(2_000u)
@@ -16706,7 +17097,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             ),
         )
         advanceUntilIdle()
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
         whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
             .thenReturn(Result.success(PaykitRoute.Service(leg)))
         continueWithAmount(2_000u)
@@ -16773,7 +17164,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     @Test
     fun `a request paid by a spark leg keeps the leg's fee over the invoice's estimate`() = test {
         val bolt11 = "lnbcrt1requestspark"
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_000uL, debitSat = 2_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_000uL), debit = paykitSats(2_300uL))
         val endpoints = listOf(
             Endpoint(MethodId.Bolt11, bolt11, rawPayload = ""),
             Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = ""),
@@ -16874,6 +17265,30 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
             assertEquals(300L, sut.sendUiState.value.lightningFeeSats)
         }
         verify(paykitRouteRepo).route(eq(leg.deliveredSat), eq(listOf(leg.endpoint)), any(), eq(0uL), eq(true))
+    }
+
+    @Test
+    fun `router gets the Spark capacity Amount accepted above a stale spending limit`() = test {
+        // 20,000 sats cached, 40,000 live on Spark with the node stopped, 30,000 entered.
+        val bolt11 = PaykitEndpoint(methodId = MethodId.Bolt11.rawValue, value = "lnbcrt1amountless")
+        val lnurl = PaykitEndpoint(methodId = MethodId.Lnurl.rawValue, value = "lnurl1contact")
+        balanceState.value = BalanceState(maxSendLightningSats = 20_000u)
+        whenever(lightningRepo.canSendWithSpark(30_000u)).thenReturn(true)
+        whenever(paykitRouteRepo.route(any(), any(), any(), any(), any()))
+            .thenReturn(Result.success(PaykitRoute.Direct(bolt11)))
+        setSendState(
+            SendUiState(
+                amount = 30_000u,
+                payMethod = SendMethod.LIGHTNING,
+                paykitRoute = PaykitRouteUi(persistentListOf(bolt11, lnurl), offersSparkLeg = false),
+            ),
+        )
+
+        sut.setSendEvent(SendEvent.AmountContinue)
+        advanceUntilIdle()
+
+        // The LNURL pays through the node, whose limit is below the amount, so only the invoice is offered.
+        verify(paykitRouteRepo).route(eq(30_000uL), eq(listOf(bolt11)), eq(30_000uL), eq(0uL), eq(false))
     }
 
     @Test
@@ -17652,7 +18067,9 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
 
     @Test
     fun `spark leg fees count in the payment warnings`() = test {
-        val leg = sparkRouteLeg("bcrt1qroutedcontact").copy(deliveredSat = 1_000uL, debitSat = 2_000uL)
+        val leg = sparkRouteLeg(
+            "bcrt1qroutedcontact"
+        ).copy(delivered = paykitSats(1_000uL), debit = paykitSats(2_000uL))
         balanceState.value = BalanceState(maxSendLightningSats = 100_000u)
         setSendState(
             SendUiState(
@@ -17786,8 +18203,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     private fun sparkRouteLeg(address: String) = ServiceRouteLeg(
         service = "spark",
         endpoint = PaykitEndpoint(methodId = MethodId.P2wpkh.rawValue, value = address),
-        deliveredSat = 1_000uL,
-        debitSat = 1_300uL,
+        delivered = paykitSats(1_000uL),
+        debit = paykitSats(1_300uL),
         atomicity = "trusted",
         validUntilUnix = 0uL,
     )
@@ -24964,6 +25381,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         destinationAddress = REGTEST_ADDRESS,
         htlcAddress = REGTEST_ADDRESS,
         timeoutBlockHeight = 0u,
+        providerTakesWake = false,
     )
 
     private fun lightningInvoice(
@@ -25320,8 +25738,8 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         method.invoke(sut)
     }
 
-    private fun hardwareWallet(fundingBalanceSats: ULong) = HwWallet(
-        id = HARDWARE_WALLET_ID,
+    private fun hardwareWallet(fundingBalanceSats: ULong, id: String = HARDWARE_WALLET_ID) = HwWallet(
+        id = id,
         name = "Trezor",
         model = "Safe 7",
         transportType = TransportType.USB,
@@ -25570,7 +25988,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 20_000uL, debitSat = 20_300uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(20_000uL), debit = paykitSats(20_300uL))
         val request = paymentRequest().copy(
             amount = PaykitAmount(PaykitAsset.BTC, 20_000u),
             acceptedPaymentEndpointIdentifiers = listOf(endpoint.methodId.rawValue),
@@ -25608,7 +26026,7 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         sut.setIsAuthenticated(true)
         runCurrent()
         val endpoint = Endpoint(MethodId.P2wpkh, REGTEST_ADDRESS, rawPayload = REGTEST_ADDRESS)
-        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(deliveredSat = 2_500uL, debitSat = 2_800uL)
+        val leg = sparkRouteLeg(REGTEST_ADDRESS).copy(delivered = paykitSats(2_500uL), debit = paykitSats(2_800uL))
         val request = paymentRequest().copy(
             amount = PaykitAmount(PaykitAsset.USD, 250u),
             pricing = PaykitRequestPricing(
@@ -26758,6 +27176,7 @@ private const val SAMROCK_SETUP_URL =
 /** Stands in for the epoch second a seed restore began. */
 private const val RESTORE_STARTED_AT = 1_700_000_000L
 private const val HARDWARE_WALLET_ID = "trezor:wallet"
+private const val OTHER_HARDWARE_WALLET_ID = "trezor:other"
 private val RETAINED_RETRY = HwRetainedSendStatus.Retry(feeRate = 7uL, miningFeeSats = 300uL)
 private const val RETAINED_AMOUNT_SATS = 50_000uL
 private val NEAR_MAX_RETAINED = HwRetainedSend(

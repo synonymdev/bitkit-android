@@ -518,6 +518,7 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
         destinationAddress = "address",
         htlcAddress = "htlc",
         timeoutBlockHeight = 0u,
+        providerTakesWake = false,
     )
 
     private fun report(

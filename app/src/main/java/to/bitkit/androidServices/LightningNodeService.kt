@@ -32,6 +32,7 @@ import to.bitkit.ext.activityManager
 import to.bitkit.models.NewTransactionSheetDetails
 import to.bitkit.models.NotificationDetails
 import to.bitkit.repositories.LightningRepo
+import to.bitkit.repositories.NodeStartYieldedToStopError
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.NodeEventHandler
 import to.bitkit.services.NodeServiceFgState
@@ -74,6 +75,7 @@ class LightningNodeService : Service() {
     @Inject
     lateinit var nodeServiceFgState: NodeServiceFgState
 
+    @Volatile
     private var hasStartedNode = false
 
     private val nodeEventHandler: NodeEventHandler = { event ->
@@ -93,6 +95,9 @@ class LightningNodeService : Service() {
                 walletRepo.setWalletExistsState()
                 walletRepo.refreshBip21()
                 walletRepo.syncBalances()
+            }.onFailure {
+                // The start gave way to a stop, so the next start command starts the node again.
+                if (it is NodeStartYieldedToStopError) hasStartedNode = false
             }
         }
     }
@@ -175,6 +180,10 @@ class LightningNodeService : Service() {
                 appWidgetRefreshScheduler.requestCatchUp(AppWidgetRefreshReason.SERVICE_STOP_ACTION)
                 stopForegroundService(startId) { Logger.debug("Received stop service action", context = TAG) }
                 activityManager.appTasks.forEach { it.finishAndRemoveTask() }
+                // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
+                nodeServiceFgState.setForegroundServiceRunning(false)
+                // A later start command on this instance starts the node again.
+                hasStartedNode = false
                 serviceScope.launch { lightningRepo.stop() }
             }
 
@@ -232,6 +241,10 @@ class LightningNodeService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) {
         Logger.warn("Reached foreground service timeout for type '$fgsType'", context = TAG)
         stopForegroundService(startId)
+        // Cleared before the stop is counted, so a wallet start that still saw the service yields to it.
+        nodeServiceFgState.setForegroundServiceRunning(false)
+        // A later start command on this instance starts the node again.
+        hasStartedNode = false
         stopNodeIfBackgrounded()
         super.onTimeout(startId, fgsType)
     }

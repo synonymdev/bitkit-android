@@ -60,7 +60,7 @@ internal object Env {
     val regtestEsploraUrl: String?
         get() = BuildConfig.ESPLORA_URL.takeIf { it.isNotBlank() && network == Network.REGTEST }
 
-    val isDebug = BuildConfig.DEBUG
+    val isDebug = BuildConfig.BUILD_TYPE == "debug"
 
     const val isE2eTest = BuildConfig.E2E
     val e2eBackend = BuildConfig.E2E_BACKEND.lowercase()
@@ -217,24 +217,20 @@ internal object Env {
             sparkChainServiceUrl(Network.REGTEST, localSpark)
         }
 
-    val blocktankBaseUrl
-        get() = when (network) {
-            Network.BITCOIN -> "https://api1.blocktank.to"
-            else -> "https://api.stag0.blocktank.to"
-        }
+    /** Fee rates base; bitkit-core appends `/info`. */
     val blocktankApiUrl: String
         get() {
             val fixture = BlocktankTestEndpoint.resolve(isDebug && isE2eTest, BuildConfig.E2E_BLOCKTANK_API_URL)
             return fixture ?: when (network) {
-                Network.BITCOIN -> "$blocktankBaseUrl/api"
-                else -> "$blocktankBaseUrl/blocktank/api/v2"
+                Network.BITCOIN -> "https://api1.blocktank.to/api"
+                else -> "https://bitkit.stag0.blocktank.to/rates"
             }
         }
 
     val btcRatesServer
         get() = when (network) {
             Network.BITCOIN -> "https://api1.blocktank.to/api/fx/rates/btc"
-            else -> "https://bitkit.stag0.blocktank.to/fx/rates/btc"
+            else -> "https://bitkit.stag0.blocktank.to/rates/fx/rates/btc"
         }
 
     const val chatwootUrl = "https://synonym.to/api/chatwoot"

@@ -17,10 +17,12 @@ import com.synonym.bitkitcore.LnurlException
 import com.synonym.bitkitcore.LnurlPayData
 import com.synonym.bitkitcore.NetworkType
 import com.synonym.bitkitcore.Scanner
+import com.synonym.vssclient.VssItem
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -31,10 +33,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.launchIn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -43,6 +47,7 @@ import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.withContext
 import org.junit.Before
 import org.junit.Test
 import org.lightningdevkit.ldknode.AddressTypeBalance
@@ -55,6 +60,7 @@ import org.lightningdevkit.ldknode.Node
 import org.lightningdevkit.ldknode.NodeException
 import org.lightningdevkit.ldknode.NodeStatus
 import org.lightningdevkit.ldknode.OnchainWalletAccount
+import org.lightningdevkit.ldknode.OutPoint
 import org.lightningdevkit.ldknode.PaymentDetails
 import org.lightningdevkit.ldknode.PaymentDirection
 import org.lightningdevkit.ldknode.PaymentFailureReason
@@ -65,6 +71,7 @@ import org.lightningdevkit.ldknode.PeerDetails
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.TransactionDetails
 import org.lightningdevkit.ldknode.TxOutput
+import org.mockito.Mockito.after
 import org.mockito.kotlin.any
 import org.mockito.kotlin.anyOrNull
 import org.mockito.kotlin.argThat
@@ -111,6 +118,7 @@ import to.bitkit.services.LightningService
 import to.bitkit.services.LnurlService
 import to.bitkit.services.NetworkGraphInfo
 import to.bitkit.services.NodeEventHandler
+import to.bitkit.services.NodeServiceFgState
 import to.bitkit.services.SparkError
 import to.bitkit.services.SparkService
 import to.bitkit.test.BaseUnitTest
@@ -123,6 +131,8 @@ import to.bitkit.utils.ServiceError
 import to.bitkit.utils.UrlValidator
 import java.io.IOException
 import java.math.BigInteger
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -155,6 +165,17 @@ class LightningRepoTest : BaseUnitTest() {
 
         /** Mirrors the bounded start retry delay `LightningRepo.startNode` waits before its one retry. */
         private const val START_RETRY_DELAY_MS = 2_000L
+
+        /** Mirrors the most `LightningRepo.startNode` waits for the one-time legacy routing data cleanup. */
+        private const val LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS = 5_000L
+
+        /** The most a test's blocked VSS call holds its thread when the test fails before releasing it. */
+        private const val BLOCKED_VSS_CALL_MAX_WAIT_MS = 10_000L
+
+        /** How long a released VSS call gets to return before its cancelled job is checked. */
+        private const val LINGERING_VSS_JOB_SETTLE_MS = 300L
+
+        private val VSS_SCHEMA_V1 = VssItem(key = "vss_schema_version", value = byteArrayOf(1, 0), version = 1)
     }
 
     private lateinit var sut: LightningRepo
@@ -173,6 +194,7 @@ class LightningRepoTest : BaseUnitTest() {
     private val vssBackupClientLdk = mock<VssBackupClientLdk>()
     private val electrumProbeService = mock<ElectrumProbeService>()
     private val watchOnlyAccountsWork = mock<WatchOnlyAccountsWork>()
+    private val nodeStopWork = mock<NodeStopWork>()
     private val urlValidator = UrlValidator { Result.success(Unit) }
     private val probePaymentA = "probe-payment-a"
     private val probePaymentB = "probe-payment-b"
@@ -192,6 +214,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(connectivityRepo.isOnline).thenReturn(isOnline)
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData()))
         whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(true)
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(true)
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
             lightningService = lightningService,
@@ -208,6 +231,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
     }
 
@@ -510,13 +534,13 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(coreService.blocktank).thenReturn(blocktank)
         whenever(blocktank.info(any())).thenReturn(null)
 
-        sut.lightningState.test {
-            assertEquals(NodeLifecycleState.Initializing, awaitItem().nodeLifecycleState)
+        sut.lightningState.map { it.nodeLifecycleState }.distinctUntilChanged().test {
+            assertEquals(NodeLifecycleState.Initializing, awaitItem())
 
             sut.start()
 
-            assertEquals(NodeLifecycleState.Starting, awaitItem().nodeLifecycleState)
-            assertEquals(NodeLifecycleState.Running, awaitItem().nodeLifecycleState)
+            assertEquals(NodeLifecycleState.Starting, awaitItem())
+            assertEquals(NodeLifecycleState.Running, awaitItem())
             cancelAndIgnoreRemainingEvents()
         }
     }
@@ -1068,6 +1092,506 @@ class LightningRepoTest : BaseUnitTest() {
         assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
     }
 
+    @Test
+    fun `stopDebounced queues the work that keeps the network open for the stop`() = test {
+        startNodeForTesting()
+
+        sut.stopDebounced()
+
+        verify(nodeStopWork).schedule()
+    }
+
+    @Test
+    fun `a foreground that cancels the deferred stop cancels its work`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        sut.cancelPendingStop()
+        sut.cancelPendingStop()
+
+        verify(nodeStopWork, times(1)).cancel()
+    }
+
+    @Test
+    fun `the deferred stop cancels its work once it ran`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        runCurrent()
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        verify(nodeStopWork).cancel()
+    }
+
+    @Test
+    fun `a second deferred stop keeps the work it queued`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+        sut.stopDebounced()
+        runCurrent()
+
+        verify(nodeStopWork, times(2)).schedule()
+        verify(nodeStopWork, never()).cancel()
+    }
+
+    @Test
+    fun `a stop keeps whether the last start reached the chain source`() = test {
+        startNodeForTesting()
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+
+        sut.stop()
+
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `a failed start clears that the chain source was reached`() = test {
+        startNodeForTesting()
+        sut.stop()
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        sut.start(shouldRetry = false)
+
+        assertFalse(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `a start told to keep pending stops yields to a stop deferred before it`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verify(nodeStopWork, never()).cancel()
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // The deferred stop found nothing to stop, so a start after it would leave the node running in the background
+    @Test
+    fun `a start told to keep pending stops yields to a deferred stop that already ran`() = test {
+        stubNodeForRestart()
+        sut.stopDebounced()
+        testScheduler.advanceUntilIdle()
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `a restart told to keep pending stops yields to a stop deferred during its own stop`() = test {
+        stubNodeForRestart()
+        var stops = 0
+        whenever { lightningService.stop() }.thenAnswer {
+            if (stops++ == 0) sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a start that keeps pending stops starts the node when none was requested`() = test {
+        stubNodeForRestart()
+
+        assertTrue(sut.start(shouldCancelPendingStop = false).isSuccess)
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false).isSuccess)
+
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `a start told to keep pending stops does not start the node when a stop is deferred during its build`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            sut.stopDebounced()
+            Unit
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred, like the keep-alive service's, leaves no pending job to see
+    @Test
+    fun `a start told to keep pending stops yields to a direct stop requested while it waits for the lock`() = test {
+        stubNodeForRestart()
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+
+        val heldStop = async { sut.stop() }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        val directStop = async { sut.stop() }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        assertTrue(heldStop.await().isSuccess)
+        assertTrue(directStop.await().isSuccess)
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+    }
+
+    // Its own stop finds nothing to stop but still counts, and must not read as another stop
+    @Test
+    fun `a restart told to keep pending stops starts a node that was already stopped`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        sut.stop()
+
+        val result = sut.restartNode(shouldCancelPendingStop = false)
+
+        assertTrue(result.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, never()) { stop() }
+    }
+
+    @Test
+    fun `a start told to keep pending stops does not rebuild after a graph reset once a stop is deferred`() = test {
+        stubNodeForRestart()
+        whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenAnswer {
+            sut.stopDebounced()
+            false
+        }
+
+        val result = sut.start(shouldCancelPendingStop = false)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    // A stop that is not deferred leaves no pending job, so the retry sees it by the count of stops
+    @Test
+    fun `start skips its retry when a direct stop ran during the wait before it`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start() }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+    }
+
+    @Test
+    fun `a node built after an adopted one keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        var isAdopted = true
+        whenever(status.isRunning).thenAnswer { isAdopted }
+        whenever(lightningService.status).thenReturn(status)
+        whenever(lightningService.node).thenAnswer { if (isAdopted) mock<Node>() else null }
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+        whenever { lightningService.stop() }.thenAnswer { isAdopted = false }
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+
+        assertEquals(listOf(true), duringSetup)
+    }
+
+    // The caller checked its own conditions after this reading, so a stop since then wins too
+    @Test
+    fun `a start told to keep pending stops yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+
+        val result = sut.start(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
+    @Test
+    fun `a start retry yields to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+
+        val start = async { sut.start(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()) }
+        runCurrent()
+        sut.stop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+    }
+
+    // The node may be one a server change started since, which this restart must not stop
+    @Test
+    fun `a restart told to keep pending stops yields without stopping to a stop since its caller's reading`() = test {
+        stubNodeForRestart()
+        val seen = sut.stopRequests()
+        sut.stop()
+        clearInvocations(lightningService)
+
+        val result = sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = seen)
+
+        assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        verifyBlocking(lightningService, never()) { stop() }
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertTrue(sut.restartNode(shouldCancelPendingStop = false, stopRequestsSeen = sut.stopRequests()).isSuccess)
+    }
+
+    @Test
+    fun `a node built for the server the last start reached keeps the chain source reached`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        val duringSetup = mutableListOf<Boolean>()
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup += sut.lightningState.value.hasChainSourceConnected
+            Unit
+        }
+
+        sut.start()
+        sut.stop()
+        sut.start()
+        sut.stop()
+        sut.start(customRgsServerUrl = "https://rgs.example")
+        sut.stop()
+        sut.start(customServerUrl = "ssl://other.example:50002")
+
+        assertEquals(listOf(false, true, true, false), duringSetup)
+    }
+
+    @Test
+    fun `adopting a running node marks the chain source reached`() = test {
+        stubNodeForRestart()
+        val status = mock<NodeStatus>()
+        whenever(status.isRunning).thenReturn(true)
+        whenever(lightningService.status).thenReturn(status)
+        whenever { lightningService.startEventListener(any()) }.thenReturn(Result.success(Unit))
+
+        sut.start()
+
+        verifyBlocking(lightningService, never()) { start(anyOrNull(), any()) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        assertTrue(sut.lightningState.value.hasChainSourceConnected)
+    }
+
+    @Test
+    fun `awaitPendingStop returns once the deferred stop ran`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        val waiting = async { sut.awaitPendingStop() }
+        testScheduler.advanceTimeBy(BACKGROUND_STOP_DELAY_MS - 1)
+        runCurrent()
+        assertFalse(waiting.isCompleted)
+
+        testScheduler.advanceTimeBy(1)
+        runCurrent()
+
+        assertTrue(waiting.isCompleted)
+        verify(lightningService).stop()
+    }
+
+    @Test
+    fun `awaitPendingStop returns when a foreground cancels the deferred stop`() = test {
+        startNodeForTesting()
+        sut.stopDebounced()
+
+        val waiting = async { sut.awaitPendingStop() }
+        runCurrent()
+        sut.cancelPendingStop()
+        runCurrent()
+
+        assertTrue(waiting.isCompleted)
+        verify(lightningService, never()).stop()
+    }
+
+    @Test
+    fun `awaitPendingStop returns at once when no stop is deferred`() = test {
+        sut.awaitPendingStop()
+
+        verify(lightningService, never()).stop()
+    }
+
+    // Regression #2220: a failed foreground start must not rebuild the node once the app is in the background
+    @Test
+    fun `start skips its retry when the app went to the background during the failed attempt`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        val error = AppError("Connection failed")
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) {
+                sut.stopDebounced()
+                throw error
+            }
+            Unit
+        }
+
+        val result = sut.start()
+
+        val yieldError = assertIs<NodeStartYieldedToStopError>(result.exceptionOrNull())
+        assertEquals(error, yieldError.cause)
+
+        testScheduler.advanceUntilIdle()
+
+        verifyBlocking(lightningService, times(1)) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+
+        val foregroundResult = sut.start()
+
+        assertTrue(foregroundResult.isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start retries once in the foreground`() = test {
+        stubNodeForRestart()
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) throw AppError("Connection failed")
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+    }
+
+    @Test
+    fun `start retries when a foreground cancels the stop requested during the failed attempt`() = test {
+        stubNodeForRestart()
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            attempts++
+            if (attempts == 1) {
+                sut.stopDebounced()
+                throw AppError("Connection failed")
+            }
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        sut.cancelPendingStop()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService, never()).stop()
+    }
+
+    @Test
+    fun `a start retry does not start the node it built once the app went to the background`() = test {
+        stubNodeForRestart()
+        var builds = 0
+        val builtNode = mock<Node>()
+        whenever(lightningService.node).thenAnswer { builtNode.takeIf { builds == 2 } }
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer { throw AppError("Connection failed") }
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            builds++
+            if (builds == 2) sut.stopDebounced()
+            Unit
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertIs<NodeStartYieldedToStopError>(start.await().exceptionOrNull())
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        assertFalse(sut.lightningState.value.nodeLifecycleState.isRunningOrStarting())
+
+        testScheduler.advanceUntilIdle()
+
+        verify(lightningService).stop()
+        assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `the chain source connects only while the built node starts`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        var duringSetup: Boolean? = null
+        var duringStart: Boolean? = null
+        whenever(lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull())).thenAnswer {
+            duringSetup = sut.lightningState.value.isConnectingChainSource
+            Unit
+        }
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            duringStart = sut.lightningState.value.isConnectingChainSource
+            Unit
+        }
+
+        sut.start()
+
+        assertEquals(false, duringSetup)
+        assertEquals(true, duringStart)
+        assertFalse(sut.lightningState.value.isConnectingChainSource)
+    }
+
     private suspend fun stubNodeForRestart() {
         whenever(lightningService.node).thenReturn(mock())
         whenever { lightningService.sync() }.thenReturn(Unit)
@@ -1329,6 +1853,436 @@ class LightningRepoTest : BaseUnitTest() {
         job.cancelAndJoin()
 
         assertEquals(NodeLifecycleState.Stopped, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    private suspend fun stubLegacyRoutingDataCleanup(schemaVersion: VssItem? = VSS_SCHEMA_V1) {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
+        whenever(vssBackupClientLdk.isAuthConfigured).thenReturn(true)
+        whenever(vssBackupClientLdk.setup(any())).thenReturn(Result.success(Unit))
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.success(schemaVersion))
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.success(true))
+    }
+
+    private fun verifyLegacyRoutingDataKept(isNoted: Boolean = false) {
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+        verify(lightningService, if (isNoted) times(1) else never()).markLegacyRoutingDataCleared(any())
+    }
+
+    @Test
+    fun `start clears the legacy routing data before the first build, VSS first, and notes it`() = test {
+        stubLegacyRoutingDataCleanup()
+
+        assertTrue(sut.start().isSuccess)
+
+        val inOrder = inOrder(vssBackupClientLdk, lightningService)
+        inOrder.verify(vssBackupClientLdk).setup(0)
+        inOrder.verify(vssBackupClientLdk).getObject(eq("vss_schema_version"), any())
+        inOrder.verify(vssBackupClientLdk).deleteObject(eq("network_graph"), any())
+        inOrder.verify(vssBackupClientLdk).deleteObject(eq("scorer"), any())
+        inOrder.verify(lightningService).resetNetworkGraph(0)
+        inOrder.verify(lightningService).markLegacyRoutingDataCleared(0)
+        inOrder.verify(lightningService).setup(any(), anyOrNull(), anyOrNull(), anyOrNull())
+        verifyBlocking(vssBackupClientLdk, times(2)) { deleteObject(any(), any()) }
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup once it is noted as done`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.node).thenReturn(null)
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup without noting it while offline`() = test {
+        stubLegacyRoutingDataCleanup()
+        isOnline.value = ConnectivityState.DISCONNECTED
+
+        sut.start()
+
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
+        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+    }
+
+    @Test
+    fun `start runs the legacy routing data cleanup once connectivity reports online shortly after`() = test {
+        stubLegacyRoutingDataCleanup()
+        isOnline.value = ConnectivityState.DISCONNECTED
+
+        val start = async { sut.start() }
+        runCurrent()
+        isOnline.value = ConnectivityState.CONNECTED
+
+        assertTrue(start.await().isSuccess)
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+        verify(lightningService).markLegacyRoutingDataCleared(0)
+    }
+
+    @Test
+    fun `start runs the legacy routing data cleanup while connectivity is still connecting`() = test {
+        stubLegacyRoutingDataCleanup()
+        isOnline.value = ConnectivityState.CONNECTING
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+        verify(lightningService).markLegacyRoutingDataCleared(0)
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup when no auth server is set`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.isAuthConfigured).thenReturn(false)
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup without waiting while a node release is pending`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.isNodeReleasePending).thenReturn(true)
+
+        sut.start()
+
+        assertEquals(0L, currentTime)
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start skips the graph check when it cleared the legacy routing data`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(false)
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, never()).aresRequiredPeersInNetworkGraph()
+        verifyBlocking(lightningService, times(1)) { start(anyOrNull(), any()) }
+        verifyBlocking(lightningService, times(1)) { resetNetworkGraph(0) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start retry skips the graph check when the failed attempt cleared the legacy routing data`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false, true)
+        whenever(lightningService.aresRequiredPeersInNetworkGraph()).thenReturn(false)
+        var attempts = 0
+        whenever(lightningService.start(anyOrNull(), any())).thenAnswer {
+            if (attempts++ == 0) throw AppError("Feerate estimation update timeout")
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+        testScheduler.advanceTimeBy(START_RETRY_DELAY_MS)
+        runCurrent()
+
+        assertTrue(start.await().isSuccess)
+        verifyBlocking(lightningService, times(2)) { start(anyOrNull(), any()) }
+        verifyBlocking(lightningService, times(1)) { resetNetworkGraph(0) }
+        verify(lightningService, never()).aresRequiredPeersInNetworkGraph()
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start gives up the legacy routing data cleanup when the third counted attempt fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.recordLegacyRoutingDataAttempt(any())).thenReturn(3)
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+        verify(lightningService, times(1)).markLegacyRoutingDataCleared(0)
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+    }
+
+    @Test
+    fun `start writes no marker when the second counted attempt fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.recordLegacyRoutingDataAttempt(any())).thenReturn(2)
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start does not count a failed legacy routing data cleanup once a wipe was requested`() = test {
+        stubLegacyRoutingDataCleanup()
+        var wipe: Job? = null
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            wipe = launch(start = CoroutineStart.UNDISPATCHED) { sut.wipeStorage(0) }
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        sut.start()
+        wipe?.join()
+
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
+    }
+
+    @Test
+    fun `start leaves no marker when the local graph delete fails after the VSS deletes`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { lightningService.resetNetworkGraph(any()) }.doSuspendableAnswer { throw AppError("delete failed") }
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, never()).markLegacyRoutingDataCleared(any())
+        verify(lightningService).aresRequiredPeersInNetworkGraph()
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup for the rest of the process after a counted attempt`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            delay(1.minutes)
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        assertTrue(sut.start().isSuccess)
+        runCurrent()
+        assertTrue(sut.stop().isSuccess)
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.success(VSS_SCHEMA_V1))
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+        verifyBlocking(vssBackupClientLdk, times(1)) { setup(any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start runs the legacy routing data cleanup for a wallet restored after a counted attempt and a wipe`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
+        assertTrue(sut.start().isSuccess)
+        verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+
+        sut.wipeStorage(0)
+        whenever(vssBackupClientLdk.getObject(any(), any())).thenReturn(Result.success(VSS_SCHEMA_V1))
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, times(2)) { setup(any()) }
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+        verify(lightningService).markLegacyRoutingDataCleared(0)
+        verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+    }
+
+    @Test
+    fun `start gives up the legacy routing data cleanup when the third counted attempt times out`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.recordLegacyRoutingDataAttempt(any())).thenReturn(3)
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            delay(1.minutes)
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        assertTrue(sut.start().isSuccess)
+        runCurrent()
+
+        verify(lightningService, times(1)).markLegacyRoutingDataCleared(0)
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+    }
+
+    @Test
+    fun `start sends both VSS deletes of the cleanup before either returns`() = test {
+        stubLegacyRoutingDataCleanup()
+        val deletes = CompletableDeferred<Unit>()
+        whenever { vssBackupClientLdk.deleteObject(any(), any()) }.doSuspendableAnswer {
+            deletes.await()
+            Result.success(true)
+        }
+
+        val start = async { sut.start() }
+        runCurrent()
+
+        verifyBlocking(vssBackupClientLdk) { deleteObject(eq("network_graph"), any()) }
+        verifyBlocking(vssBackupClientLdk) { deleteObject(eq("scorer"), any()) }
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+        deletes.complete(Unit)
+        assertTrue(start.await().isSuccess)
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+    }
+
+    @Test
+    fun `start cancelled while it waits for the cleanup stops the cleanup`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            delay(1.seconds)
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        val start = launch { sut.start() }
+        runCurrent()
+        start.cancelAndJoin()
+        advanceTimeBy(1.minutes.inWholeMilliseconds)
+        runCurrent()
+
+        verifyBlocking(vssBackupClientLdk) { getObject(any(), any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start skips the legacy routing data cleanup when a node is already built`() = test {
+        stubNodeForRestart()
+        whenever(lightningService.isLegacyRoutingDataCleared(any())).thenReturn(false)
+
+        assertTrue(sut.start().isSuccess)
+
+        verify(lightningService, never()).isLegacyRoutingDataCleared(any())
+        verifyBlocking(vssBackupClientLdk, never()) { setup(any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start keeps the local graph for the next launch when the VSS graph delete fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.deleteObject(any(), any())).thenReturn(Result.failure(AppError("VSS down")))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyLegacyRoutingDataKept()
+        verifyBlocking(lightningService) { setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start keeps the local graph when the VSS graph delete succeeds and the scorer delete fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(vssBackupClientLdk.deleteObject(eq("scorer"), any()))
+            .thenReturn(Result.failure(AppError("VSS down")))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk) { deleteObject(eq("network_graph"), any()) }
+        verifyLegacyRoutingDataKept()
+    }
+
+    @Test
+    fun `start keeps the local graph and notes the cleanup when the VSS store has no schema version`() = test {
+        stubLegacyRoutingDataCleanup(schemaVersion = null)
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept(isNoted = true)
+    }
+
+    @Test
+    fun `start keeps the local graph and notes the cleanup when the VSS schema version is not 1`() = test {
+        stubLegacyRoutingDataCleanup(VssItem(key = "vss_schema_version", value = byteArrayOf(0, 0), version = 1))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept(isNoted = true)
+    }
+
+    @Test
+    fun `start leaves the cleanup to the next launch when the VSS client is reset under it`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { vssBackupClientLdk.deleteObject(any(), any()) }
+            .doSuspendableAnswer { throw CancellationException("VSS LDK client reset") }
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyLegacyRoutingDataKept()
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start succeeds and writes no marker when noting the cleanup fails`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever(lightningService.markLegacyRoutingDataCleared(any())).thenThrow(IllegalStateException("disk full"))
+
+        assertTrue(sut.start().isSuccess)
+
+        verifyBlocking(lightningService) { resetNetworkGraph(0) }
+        assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+    }
+
+    @Test
+    fun `start builds the node when a VSS call of the cleanup blocks its thread past the bound`() = test {
+        stubLegacyRoutingDataCleanup()
+        val release = CountDownLatch(1)
+        whenever { vssBackupClientLdk.deleteObject(any(), any()) }.doSuspendableAnswer {
+            withContext(Dispatchers.IO) { release.await(BLOCKED_VSS_CALL_MAX_WAIT_MS, TimeUnit.MILLISECONDS) }
+            Result.success(true)
+        }
+
+        try {
+            assertTrue(sut.start().isSuccess)
+
+            assertTrue(currentTime >= LEGACY_ROUTING_DATA_CLEANUP_TIMEOUT_MS)
+            verifyLegacyRoutingDataKept()
+            verify(lightningService).recordLegacyRoutingDataAttempt(0)
+            assertEquals(NodeLifecycleState.Running, sut.lightningState.value.nodeLifecycleState)
+
+            assertTrue(sut.stop().isSuccess)
+            assertTrue(sut.start().isSuccess)
+
+            verifyBlocking(vssBackupClientLdk, times(1)) { setup(any()) }
+            verify(lightningService, times(1)).recordLegacyRoutingDataAttempt(0)
+        } finally {
+            release.countDown()
+        }
+        verify(lightningService, after(LINGERING_VSS_JOB_SETTLE_MS).never()).markLegacyRoutingDataCleared(any())
+        verifyBlocking(lightningService, never()) { resetNetworkGraph(any()) }
+    }
+
+    @Test
+    fun `start deletes nothing when a wipe began while the cleanup waited`() = test {
+        stubLegacyRoutingDataCleanup()
+        whenever { vssBackupClientLdk.setup(any()) }.doSuspendableAnswer {
+            sut.setWiping(true)
+            Result.success(Unit)
+        }
+
+        val result = sut.start()
+        sut.setWiping(false)
+
+        assertTrue(result.isSuccess)
+        verifyBlocking(vssBackupClientLdk, never()) { getObject(any(), any()) }
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
+        verify(lightningService, never()).recordLegacyRoutingDataAttempt(any())
+    }
+
+    @Test
+    fun `start deletes nothing when a wipe was requested while the cleanup read the schema version`() = test {
+        stubLegacyRoutingDataCleanup()
+        var wipe: Job? = null
+        whenever { vssBackupClientLdk.getObject(any(), any()) }.doSuspendableAnswer {
+            wipe = launch(start = CoroutineStart.UNDISPATCHED) { sut.wipeStorage(0) }
+            Result.success(VSS_SCHEMA_V1)
+        }
+
+        sut.start()
+        wipe?.join()
+
+        verifyBlocking(vssBackupClientLdk, never()) { deleteObject(any(), any()) }
+        verifyLegacyRoutingDataKept()
     }
 
     @Test
@@ -2871,6 +3825,7 @@ class LightningRepoTest : BaseUnitTest() {
         electrumProbeService = electrumProbeService,
         sparkRepo = sparkRepo,
         watchOnlyAccountsWork = watchOnlyAccountsWork,
+        nodeStopWork = nodeStopWork,
     )
 
     @Test
@@ -2976,6 +3931,7 @@ class LightningRepoTest : BaseUnitTest() {
             settingsStore = settingsStore,
             payoutChain = mock(),
             watchGuards = WatchLinkStore(InMemoryDataStore(WatchLinkData())),
+            nodeServiceFgState = NodeServiceFgState(),
         )
         sut = LightningRepo(
             bgDispatcher = testDispatcher,
@@ -2993,6 +3949,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = spark,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         startNodeForTesting()
         val first = async { spark.payInvoice("bolt11", 1_000uL) }
@@ -3416,9 +4373,79 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a hint-less payee needs a public channel once the node runs`() = test {
+    fun `a hint-less payee is routable through Spark while the running node has no ready channel`() = test {
         startNodeForTesting()
         whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService, never()).hasPublicChannels(any())
+    }
+
+    @Test
+    fun `a hint-less payee is routable through Spark while the only channel is not ready`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = false)))
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+    }
+
+    @Test
+    fun `a hint-less payee stays routable through Spark when Spark holds no balance`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true, balanceSats = 0uL)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertTrue(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService, never()).hasPublicChannels(any())
+    }
+
+    @Test
+    fun `canSend is false when neither the channels nor Spark can send the amount`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canSend(5_000uL)).thenReturn(false)
+
+        assertFalse(sut.canSend(5_000uL))
+    }
+
+    @Test
+    fun `canSend is true when Spark can send the amount`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.canSend(5_000uL)).thenReturn(true)
+
+        assertTrue(sut.canSend(5_000uL))
+    }
+
+    @Test
+    fun `canSend is true when a channel can send the amount`() = test {
+        val channel = createChannelDetails().copy(isUsable = true, nextOutboundHtlcLimitMsat = 6_000_000uL)
+        whenever(lightningService.channels).thenReturn(listOf(channel))
+        startNodeForTesting()
+        whenever(sparkRepo.canSend(any())).thenReturn(false)
+
+        assertTrue(sut.canSend(5_000uL))
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel once the running node has a ready channel`() = test {
+        whenever(lightningService.channels).thenReturn(listOf(createChannelDetails().copy(isChannelReady = true)))
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = true)))
+        whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
+
+        assertFalse(sut.canRouteWithoutHints("payee"))
+
+        verify(lightningService).hasPublicChannels("payee")
+    }
+
+    @Test
+    fun `a hint-less payee needs a public channel while Spark is not usable`() = test {
+        startNodeForTesting()
+        whenever(sparkRepo.state).thenReturn(MutableStateFlow(SparkState(isReady = false)))
         whenever(lightningService.hasPublicChannels("payee")).thenReturn(false)
 
         assertFalse(sut.canRouteWithoutHints("payee"))
@@ -4380,6 +5407,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         whenever(coreService.activity).thenReturn(mock())
@@ -4841,6 +5869,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5244,6 +6273,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5316,6 +6346,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5399,6 +6430,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
         val activityService = mock<ActivityService>()
@@ -5899,6 +6931,81 @@ class LightningRepoTest : BaseUnitTest() {
         testScheduler.advanceUntilIdle()
 
         assertNull(builtWith, "Node left on '$builtWith', the server of the cancelled change")
+    }
+
+    // The start would build from the saved server, and the change would then find a node it did not configure
+    @Test
+    fun `a start told to keep pending stops waits for a server change between its stop and start`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            stopEntered.complete(Unit)
+            finishStop.await()
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+        stopEntered.await()
+        val start = async { sut.start(shouldCancelPendingStop = false) }
+        runCurrent()
+        finishStop.complete(Unit)
+
+        assertTrue(change.await().isSuccess)
+        assertTrue(start.await().isSuccess)
+        assertEquals(listOf<String?>(newUrl), builtWith)
+    }
+
+    // Its count of its own stop would otherwise read as another stop, or miss the change's
+    @Test
+    fun `a restart told to keep pending stops keeps a server change out until its own stop ran`() = test {
+        startNodeForTesting()
+        val newUrl = "ssl://10.0.2.2:60001"
+        val node = mock<Node>()
+        var hasNode = true
+        whenever(lightningService.node).thenAnswer { if (hasNode) node else null }
+        val stopEntered = CompletableDeferred<Unit>()
+        val finishStop = CompletableDeferred<Unit>()
+        var stops = 0
+        whenever { lightningService.stop() }.doSuspendableAnswer {
+            hasNode = false
+            if (stops++ == 0) {
+                stopEntered.complete(Unit)
+                finishStop.await()
+            }
+        }
+        val builtWith = mutableListOf<String?>()
+        whenever { lightningService.setup(any(), anyOrNull(), anyOrNull(), anyOrNull()) }
+            .doSuspendableAnswer {
+                builtWith += it.getArgument<String?>(1)
+                hasNode = true
+            }
+
+        val restart = async { sut.restartNode(shouldCancelPendingStop = false) }
+        runCurrent()
+        stopEntered.await()
+        val change = async { sut.restartWithElectrumServer(newUrl) }
+        runCurrent()
+
+        assertEquals(1, stops)
+        assertTrue(builtWith.isEmpty())
+
+        finishStop.complete(Unit)
+        restart.await()
+
+        assertTrue(change.await().isSuccess)
+        assertEquals(newUrl, builtWith.last())
     }
 
     @Test
@@ -6464,6 +7571,7 @@ class LightningRepoTest : BaseUnitTest() {
             electrumProbeService = electrumProbeService,
             sparkRepo = sparkRepo,
             watchOnlyAccountsWork = watchOnlyAccountsWork,
+            nodeStopWork = nodeStopWork,
         )
         sutWithFailingValidator.setInitNodeLifecycleState()
         whenever(lightningService.node).thenReturn(mock())
@@ -6581,8 +7689,7 @@ class LightningRepoTest : BaseUnitTest() {
         whenever(info.onchain).thenReturn(onchain)
         val error = AppError(
             BlocktankException.DataException(
-                "Failed to fetch info from Blocktank: Blocktank error: Failed to get info: " +
-                    "Client error: Request failed with status 502 Bad Gateway: gateway unavailable"
+                "Failed to fetch info from Blocktank: Request failed with status 502 Bad Gateway: gateway unavailable"
             )
         )
         doThrow(error).whenever(blocktank).info(true)
@@ -6853,6 +7960,135 @@ class LightningRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `sendOnChain started during a sync waits for it to end`() = test {
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        assertFalse(send.isCompleted)
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().isSuccess)
+        sync.join()
+        // A send that read the wallet before the sync ended would drain the 100 000 sat it held then
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
+    fun `sendOnChain picks coins again when the sync spent one it was reviewed with`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        val kept = SpendableUtxo(OutPoint("b".repeat(64), 0u), 50_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(listOf(kept)))
+        whenever(lightningService.selectUtxosWithAlgorithm(any(), any(), any(), anyOrNull()))
+            .thenReturn(Result.success(listOf(kept)))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = true)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(kept)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain keeps coins the user picked even when the sync spent one`() = test {
+        startNodeForTesting()
+        val spent = SpendableUtxo(OutPoint("a".repeat(64), 0u), 60_000uL)
+        whenever(lightningService.balances).thenAnswer { spendableBalance(50_000uL) }
+        whenever(lightningService.listSpendableOutputs()).thenReturn(Result.success(emptyList()))
+
+        sendMaxOnChain(sats = 40_000uL, utxosToSpend = listOf(spent), coinSelectAuto = false)
+
+        verify(lightningService).prepareOnchainSend(
+            address = eq("bcrt1qtest"),
+            sats = eq(40_000uL),
+            satsPerVByte = any(),
+            utxosToSpend = eq(listOf(spent)),
+            isMaxAmount = any(),
+            walletIndex = any(),
+            paymentDeadlineAt = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain started during a sync that fails does not send`() = test {
+        // Offline keeps the retry loop from running a sync of its own
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        val releaseSync = CompletableDeferred<Unit>()
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            releaseSync.await()
+            error("Electrum unreachable")
+        }
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        releaseSync.complete(Unit)
+
+        assertTrue(send.await().exceptionOrNull() is SyncUnhealthyError)
+        sync.join()
+        verify(onchainSendAttemptStore, never()).admit(
+            walletId = any(),
+            requestId = anyOrNull(),
+            orderId = anyOrNull(),
+            address = any(),
+            amountSats = any(),
+            isMaxAmount = any(),
+            feeRateSatsPerVByte = any(),
+            isTransfer = any(),
+            channelId = anyOrNull(),
+            tags = any(),
+            transferContext = anyOrNull(),
+            beforeSendAttempt = any(),
+            payerIdentity = anyOrNull(),
+            contactPublicKey = anyOrNull(),
+        )
+    }
+
+    @Test
+    fun `sendOnChain started during a sync that is cancelled waits for a sync that completes`() = test {
+        whenever(connectivityRepo.isOnline).thenReturn(MutableStateFlow(ConnectivityState.DISCONNECTED))
+        startNodeForTesting()
+        var spendableSats = 100_000uL
+        var holdSync = true
+        whenever(lightningService.balances).thenAnswer { spendableBalance(spendableSats) }
+        whenever(lightningService.sync()).doSuspendableAnswer {
+            if (holdSync) awaitCancellation()
+            spendableSats = 150_000uL
+        }
+        whenever(lightningService.estimateSendAllFee(any(), any())).thenReturn(1_000uL)
+        val sync = launch { sut.sync() }
+        runCurrent()
+
+        val send = async { sendMaxOnChain(sats = 99_000uL) }
+        runCurrent()
+        holdSync = false
+        sync.cancelAndJoin()
+
+        assertTrue(send.await().isSuccess)
+        verifyPreparedSend(sats = 99_000uL, satsPerVByte = 20uL, isDrain = false)
+    }
+
+    @Test
     fun `sendOnChain should not drain when the max cannot be estimated`() = test {
         startNodeForTesting()
         whenever(lightningService.balances).thenReturn(spendableBalance(100_000uL))
@@ -6900,9 +8136,11 @@ class LightningRepoTest : BaseUnitTest() {
         sats: ULong,
         feeRates: FeeRates? = FeeRates(fast = 20u, mid = 10u, slow = 5u),
         preparedSats: ULong = sats,
+        utxosToSpend: List<SpendableUtxo>? = null,
+        coinSelectAuto: Boolean = false,
     ): Result<OnchainSendOutcome> {
         val attempt = pendingSendAttempt().copy(address = "bcrt1qtest", amountSats = sats)
-        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = false)))
+        whenever(settingsStore.data).thenReturn(flowOf(SettingsData(coinSelectAuto = coinSelectAuto)))
         whenever(preActivityMetadataRepo.addPreActivityMetadata(any())).thenReturn(Result.success(Unit))
         whenever(coreService.activity).thenReturn(mock())
         whenever(onchainSendAttemptStore.broadcastPreparedCandidate(any(), any(), any(), any()))
@@ -6923,6 +8161,7 @@ class LightningRepoTest : BaseUnitTest() {
             sats = sats,
             speed = TransactionSpeed.Fast,
             feeRates = feeRates,
+            utxosToSpend = utxosToSpend,
             isMaxAmount = true,
         )
     }

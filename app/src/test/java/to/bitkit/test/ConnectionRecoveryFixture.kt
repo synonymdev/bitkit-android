@@ -21,5 +21,5 @@ fun connectionRecoveryFixture(
     whenever(db.configDao().getAll()).thenReturn(MutableStateFlow(listOf(ConfigEntity())))
     val binding = mock<VssStoreIdProvider>()
     whenever(binding.getBackupWalletBinding(any())).thenAnswer { currentBinding() }
-    return WalletConnectionRecovery(keychain, db, binding, settings)
+    return WalletConnectionRecovery(keychain, db, binding, settings, mock(), mock())
 }

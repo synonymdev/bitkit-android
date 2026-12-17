@@ -22,8 +22,9 @@ adb shell "run-as <package> cat files/{network}/wallet<n>/spark-exit.json" \
   | jq 'del(.exitStateSnapshot, (.. | objects | .tx_hex, .cpfp_tx_hex, .txHex))'
 ```
 
-The record holds the exit's signed transactions and the SDK's exit data; the `jq` filter drops them so they stay out of
-the output. Print the raw record only when a step's transaction itself is needed.
+The record holds the exit's signed transactions and the SDK's exit data; the `jq` filter drops those fields. Error text
+a chain host returned (`broadcastLog[].lastOutcome`, `leftoverSweep.rejection`) stays and can quote a submitted
+transaction, so read it before sharing the output. Print the raw record only when a step's transaction itself is needed.
 
 Read in this order:
 

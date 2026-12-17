@@ -42,6 +42,9 @@ class VssBackupClientLdk @Inject constructor(
     private var isSetup = CompletableDeferred<Unit>()
     private val setupMutex = Mutex()
 
+    /** Whether the server that authorizes the client is set. Without it every setup fails. */
+    val isAuthConfigured: Boolean get() = Env.lnurlAuthServerUrl.isNotBlank()
+
     suspend fun setup(walletIndex: Int = 0): Result<Unit> = withContext(ioDispatcher) {
         setupMutex.withLock {
             val gate = isSetup
@@ -58,19 +61,23 @@ class VssBackupClientLdk @Inject constructor(
                     val passphrase = keychain.loadString(Keychain.Key.BIP39_PASSPHRASE.name)
                     vssNewLdkClientWithLnurlAuth(
                         baseUrl = Env.vssServerUrl,
-                        storeId = vssStoreIdProvider.getVssStoreId(walletIndex),
+                        storeId = vssStoreIdProvider.getVssStoreId(walletIndex, mnemonic, passphrase),
                         mnemonic = mnemonic,
                         passphrase = passphrase,
                         lnurlAuthServerUrl = Env.lnurlAuthServerUrl,
                         keyDomain = Env.lnurlAuthKeyDomain,
                     )
-                    gate.complete(Unit)
+                    if (!gate.complete(Unit)) throw VssSetupSuperseded()
                     Logger.info("VSS LDK client setup", context = TAG)
                 }
             }.onFailure {
                 gate.completeExceptionally(it)
-                if (isSetup === gate) isSetup = CompletableDeferred()
-                Logger.error("VSS LDK client setup error", it, context = TAG)
+                synchronized(this@VssBackupClientLdk) { if (isSetup === gate) isSetup = CompletableDeferred() }
+                if (it is VssSetupSuperseded) {
+                    Logger.warn("Dropped a VSS LDK client setup that a reset overtook", context = TAG)
+                } else {
+                    Logger.error("VSS LDK client setup error", it, context = TAG)
+                }
             }
         }
     }

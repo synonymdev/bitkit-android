@@ -52,6 +52,7 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WalletConnectionRecovery
 import to.bitkit.data.WatchOnlyAccountStore
 import to.bitkit.data.WidgetsStore
+import to.bitkit.data.backedUpDroppedJadeWalletIds
 import to.bitkit.data.backup.MergedCopy
 import to.bitkit.data.backup.UsdtRecoveryBackupStore
 import to.bitkit.data.backup.VssBackupClient
@@ -453,7 +454,7 @@ class BackupRepo @Inject constructor(
         // and reconnect traffic must not re-upload the whole metadata envelope.
         val hwWalletNamesJob = scope.launch {
             hwWalletStore.data
-                .map { it.hwWalletNames() }
+                .map { it.hwWalletNames() to it.backedUpDroppedJadeWalletIds() }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
@@ -1008,6 +1009,7 @@ class BackupRepo @Inject constructor(
             Triple(BackupCategory.METADATA, walletBackupMutex, ::mergeStoredMetadata),
             Triple(BackupCategory.ACTIVITY, activityBackupMutex, ::mergeStoredActivity),
         )
+        var unreadable = false
         for ((category, mutex, merge) in merges) {
             if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
             runSuspendCatching {
@@ -1028,11 +1030,15 @@ class BackupRepo @Inject constructor(
                 // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
                 if (it is MergeSkipped) return true
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
-                // Metadata waits for its activities, so its tag rows find them.
-                return false
+                // A copy that can't be read or decoded stays so on every retry, so the other category merges without
+                // it; otherwise metadata waits for its activities, so its tag rows find them.
+                when (it) {
+                    is IllegalArgumentException, is VssMergeException.Read -> unreadable = true
+                    else -> return false
+                }
             }
         }
-        return true
+        return !unreadable
     }
 
     private suspend fun mergeStoredMetadata(dataBytes: ByteArray) {
@@ -1040,14 +1046,17 @@ class BackupRepo @Inject constructor(
             String(dataBytes),
             mapOf("tagMetadata" to preActivityMetadataRepo::migrateBackupPreActivityMetadataJson),
         )
-        val stored = decodeBackup<MetadataBackupV1>(migration.json).tagMetadata
+        val payload = decodeBackup<MetadataBackupV1>(migration.json)
+        val stored = payload.tagMetadata
         val merged = preActivityMetadataRepo.mergeStored(stored).getOrThrow()
+        // Another device's removal of a Jade must hold here too, and survive this device's next upload.
+        hwWalletStore.restoreDroppedJadeWalletIds(payload.droppedJadeWalletIds.orEmpty())
         // Main-wallet activity tags travel in the activity backup, which the plain activity signal schedules.
         if (merged.tagsApplied) activityRepo.notifyPaymentActivityChanged()
         // A merged copy is not merged again, so its rows stay held until a metadata write backs up activities first.
         // Held only once their tags are written, so an activity backup a later write runs holds them. While the held
         // rows are unknown, this copy's rows are all the next write replaces, so they become the held rows.
-        val storedRows = stored.tagRowIds()
+        val storedRows = stored.tagRowIds().mapTo(mutableSetOf()) { merged.folded[it] ?: it }
         cacheStore.updateBackupStatus(BackupCategory.METADATA) {
             it.copy(heldTagRowIds = it.heldTagRowIds?.plus(storedRows) ?: storedRows)
         }
@@ -1090,6 +1099,7 @@ class BackupRepo @Inject constructor(
         // Like the tags above, this envelope is the only copy of the names, so a read failure must
         // propagate and fail the backup rather than upload an empty set over the stored ones.
         val hwWalletNames = hwWalletStore.backupSnapshot().takeIf { it.isNotEmpty() }
+        val droppedJadeWalletIds = hwWalletStore.loadBackedUpDroppedJadeWalletIds().sorted().takeIf { it.isNotEmpty() }
         val cacheData = cacheStore.data.first()
         val pubkySession = pubkyRepo.snapshotSessionBackupState().getOrDefault(null)
         val pubkyContactProfileOverrides = pubkyRepo.snapshotContactProfileOverrides().getOrDefault(null)
@@ -1102,6 +1112,7 @@ class BackupRepo @Inject constructor(
             pubkyContactProfileOverrides = pubkyContactProfileOverrides,
             hwWalletNames = hwWalletNames,
             sparkExitEarlierAddresses = sparkExitEarlierAddressesBackup(),
+            droppedJadeWalletIds = droppedJadeWalletIds,
         )
     }
 
@@ -1463,7 +1474,7 @@ class BackupRepo @Inject constructor(
             .onFailure { Logger.warn("Failed to restore the earlier Spark exit addresses", it, context = TAG) }
         Logger.debug("Restored caches: ${jsonLogOf(parsed.cache.withoutPaymentDetails())}", TAG)
         onCacheRestored()
-        val persisted = preActivityMetadataRepo.upsertPreActivityMetadata(parsed.tagMetadata)
+        val persisted = preActivityMetadataRepo.upsertPreActivityMetadata(parsed.tagMetadata.withoutBlankTags())
             .onFailure { Logger.warn("Failed to restore pre-activity metadata", it, context = TAG) }
             .isSuccess
         val sessionRestored = pubkyRepo.restoreSessionBackupState(parsed.pubkySession)
@@ -1476,12 +1487,17 @@ class BackupRepo @Inject constructor(
                 Logger.warn("Failed to restore pubky contact profile overrides", it, context = TAG)
             }
             .isSuccess
-        val complete = persisted && sessionRestored && overridesRestored
         // App-owned, so it takes no part in the Core field migration above and never sets needsRewrite.
         // Restored names wait as pending ones until each wallet is paired again. Failing to store them
         // must not discard the rest of this envelope, which has already been applied by here.
         runSuspendCatching { hwWalletStore.restoreNames(parsed.hwWalletNames.orEmpty()) }
             .onFailure { Logger.warn("Failed to restore hardware wallet names", it, context = TAG) }
+        // Unlike a name, a lost mark lets a wired pairing bring back data the user dropped: the copy stays due until
+        // its marks are stored.
+        val marksRestored = runSuspendCatching {
+            hwWalletStore.restoreDroppedJadeWalletIds(parsed.droppedJadeWalletIds.orEmpty())
+        }.onFailure { Logger.warn("Failed to restore dropped Jade wallets", it, context = TAG) }.isSuccess
+        val complete = persisted && sessionRestored && overridesRestored && marksRestored
         Logger.debug("Restored ${parsed.tagMetadata.size} pre-activity metadata", TAG)
         Logger.debug("Restored ${parsed.hwWalletNames.orEmpty().size} hardware wallet names", TAG)
 
@@ -1884,6 +1900,8 @@ internal fun AppCacheData.withoutPaymentDetails() = copy(
     quickPayLedger = quickPayLedger?.copy(records = emptyList()),
     pendingLightningMessages = emptyMap(),
     pendingSparkWithdrawal = null,
+    pendingUsdtSpendingSend = null,
+    heldUsdtSends = emptyMap(),
     sentSparkWithdrawals = emptyList(),
     sparkSentDeposits = emptyMap(),
     unfinishedPubkySwaps = emptyList(),

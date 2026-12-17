@@ -2510,6 +2510,33 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
     }
 
     @Test
+    fun `a hardware proof moves to its wallet's new id and leaves others alone`() = test {
+        val request = paymentRequest(MethodId.P2wpkh.rawValue)
+        fun proof(walletId: String) = PendingPaykitPaymentProof(
+            identity = LOCAL_IDENTITY,
+            requestId = request.id,
+            paymentEndpointIdentifier = MethodId.P2wpkh.rawValue,
+            paymentAppId = "bitkit",
+            kind = PaykitPaymentProofKind.Onchain,
+            paymentStarted = true,
+            paymentIdentifier = "ab".repeat(32),
+            onchainWalletId = walletId,
+        )
+        storedProofs = listOf(proof("jade:older"), proof("trezor:other"), proof(WalletScope.default))
+        val repo = paymentProofRepo()
+
+        val before = repo.hardwareWalletIds()
+        repo.moveHardwareProofs(fromWalletId = "jade:older", toWalletId = "jade:current")
+        repo.moveHardwareProofs(fromWalletId = WalletScope.default, toWalletId = "jade:current")
+
+        assertEquals(setOf("jade:older", "trezor:other"), before)
+        assertEquals(
+            listOf("jade:current", "trezor:other", WalletScope.default),
+            storedProofs.map { it.onchainWalletId }
+        )
+    }
+
+    @Test
     fun `legacy completed onchain proof without acknowledgement stays blocked after guard replacement`() = test {
         val request = paymentRequest(MethodId.P2wpkh.rawValue)
         val txid = "ab".repeat(32)
@@ -3441,6 +3468,7 @@ class PaykitPaymentProofRepoTest : BaseUnitTest(StandardTestDispatcher()) {
                 2000uL
             )
         whenever(hwWalletRepo.needsPassphrase(walletId)).thenReturn(false)
+        whenever(hwWalletRepo.isQrWallet(walletId)).thenReturn(false)
         whenever(hwWalletRepo.reconnectTimeout(walletId)).thenReturn(30.seconds)
         whenever(hwWalletRepo.ensureConnected(walletId)).thenReturn(Result.success(connected))
         whenever(hwWalletRepo.composeFundingTransaction(walletId, ONCHAIN_ADDRESS, request.amount.atomic, 2uL))
