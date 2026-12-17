@@ -910,8 +910,8 @@ class AppViewModel @Inject constructor(
             }
         }
         viewModelScope.launch {
-            // The fee estimated before the wallet's first sync is a placeholder, since it had no coins yet, and one from
-            // the coins of an earlier run can be out of date once this run has synced
+            // The fee estimated before the wallet's first sync is a placeholder, since it had no coins yet. One from
+            // the coins of an earlier run can be out of date once this run has synced.
             lightningRepo.lightningState.map { it.hasSavingsHistory to it.hasSyncedSavings }
                 .distinctUntilChanged()
                 .filter { (hasSavingsHistory, _) -> hasSavingsHistory }
@@ -9146,8 +9146,8 @@ class AppViewModel @Inject constructor(
                 )
                 endLoading()
                 // The withdrawal is done, so its Send closes even when the payer went Back to Amount: its k1 is spent
-                // The next payment being picked in this Send holds its session until a scan resets it, and closing would
-                // drop what was typed or scanned
+                // The next payment being picked in this Send holds its session until a scan resets it, and closing
+                // would drop what was typed or scanned
                 val isPickingNext = isRecipientStepShown || sendVisitScanJob?.isActive == true
                 if (!ownsSend() || isPickingNext) return@onSuccess
                 hideSheet()
