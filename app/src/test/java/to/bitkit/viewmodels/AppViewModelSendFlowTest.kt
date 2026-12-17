@@ -13595,6 +13595,29 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a rescan of an open QuickPay payment whose invoice has expired since replays it`() = test {
+        val bolt11 = "lnbcrt1quickpayopenexpired"
+        val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"
+        enableQuickPay()
+        stubUnifiedScan(uri = uri, bolt11 = bolt11, amountSats = 5_000u, payeeNodeId = null)
+        val expired = lightningInvoice(bolt11, 5_000u, null).copy(isExpired = true)
+        whenever { coreService.decode(bolt11) }.thenReturn(Scanner.Lightning(expired))
+        whenever { quickPayRepo.hasOpen(any()) }.thenReturn(true)
+        sut.setIsAuthenticated(true)
+
+        listOf(uri, bolt11).forEach {
+            sut.onScanResult(it)
+            advanceUntilIdle()
+
+            assertEquals(true, sut.quickPayData.value?.replaysOpenPayment, it)
+            assertEquals(Sheet.Send(SendRoute.QuickPay), sut.currentSheet.value, it)
+            sut.hideSheet()
+            advanceUntilIdle()
+            sut.resetQuickPay()
+        }
+    }
+
+    @Test
     fun `a unified code of an open QuickPay payment scanned while locked never offers savings`() = test {
         val bolt11 = "lnbcrt1quickpayopendeferred"
         val uri = "bitcoin:bcrt1qtest?lightning=$bolt11"

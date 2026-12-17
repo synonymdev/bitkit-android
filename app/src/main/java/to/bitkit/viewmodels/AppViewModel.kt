@@ -4076,7 +4076,7 @@ class AppViewModel @Inject constructor(
 
     /**
      * [replaysOpenQuickPay] is whether the invoice only replays a payment QuickPay still tracks, which needs neither
-     * the node nor its channels.
+     * the node nor its channels. It is asked first, since a payment in flight can outlast its invoice.
      */
     private suspend fun extractViableLightningInvoice(
         params: Map<String, String>?,
@@ -4085,6 +4085,9 @@ class AppViewModel @Inject constructor(
     ): LightningInvoice? =
         decodeLightningParam(params).also { requireCurrentPaymentPreparation(walletGeneration) }
             ?.takeIf { lnInv ->
+                val isReplay = replaysOpenQuickPay(lnInv)
+                requireCurrentPaymentPreparation(walletGeneration)
+                if (isReplay) return@takeIf true
                 if (lnInv.isExpired) {
                     Logger.debug(
                         "Lightning invoice expired in unified URI, defaulting to onchain-only",
@@ -4092,9 +4095,6 @@ class AppViewModel @Inject constructor(
                     )
                     return@takeIf false
                 }
-                val isReplay = replaysOpenQuickPay(lnInv)
-                requireCurrentPaymentPreparation(walletGeneration)
-                if (isReplay) return@takeIf true
                 val isOwnInvoice = lnInv.isOwnInvoice()
                 requireCurrentPaymentPreparation(walletGeneration)
                 if (isOwnInvoice) {
@@ -6971,6 +6971,16 @@ class AppViewModel @Inject constructor(
         else -> SendFundingSource.Savings
     }
 
+    private fun rejectExpiredInvoiceScan() {
+        if (clearIncomingPaymentRequestTarget()) return
+        toast(
+            type = Toast.ToastType.ERROR,
+            title = context.getString(R.string.other__scan_err_decoding),
+            description = context.getString(R.string.other__scan__error__expired),
+            testTag = "ExpiredLightningToast",
+        )
+    }
+
     private suspend fun onScanLightning(
         invoice: LightningInvoice,
         scanResult: String,
@@ -6980,22 +6990,16 @@ class AppViewModel @Inject constructor(
         hasOpenQuickPay: Boolean? = null,
     ) {
         requireCurrentPaymentPreparation(walletGeneration)
-        if (invoice.isExpired) {
-            if (clearIncomingPaymentRequestTarget()) return
-            toast(
-                type = Toast.ToastType.ERROR,
-                title = context.getString(R.string.other__scan_err_decoding),
-                description = context.getString(R.string.other__scan__error__expired),
-                testTag = "ExpiredLightningToast",
-            )
-            return
-        }
-
         // A rescan of a payment QuickPay still tracks only replays its status, which needs neither the node nor its
-        // channels, so it skips the waits. This wallet is paying it, so it is not the wallet's own invoice either, and
-        // the node id that check waits for on a cold start is not needed.
+        // channels, so it skips the waits. Its invoice can have expired since, which does not end a payment in flight.
+        // This wallet is paying it, so it is not the wallet's own invoice either, and the node id that check waits for
+        // on a cold start is not needed.
         val replaysOpenQuickPay = hasOpenQuickPay ?: invoice.hasOpenQuickPay()
         requireCurrentPaymentPreparation(walletGeneration)
+        if (invoice.isExpired && !replaysOpenQuickPay) {
+            rejectExpiredInvoiceScan()
+            return
+        }
 
         val isOwnInvoice = !replaysOpenQuickPay && invoice.isOwnInvoice()
         requireCurrentPaymentPreparation(walletGeneration)
@@ -7027,6 +7031,10 @@ class AppViewModel @Inject constructor(
                 walletGeneration = walletGeneration,
             )
             if (quickPayHandled) return
+            if (invoice.isExpired) {
+                rejectExpiredInvoiceScan()
+                return
+            }
         }
 
         // Checked before QuickPay, which pays without review
