@@ -51,11 +51,13 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     private val repo = mock<WatchLinkRepo>()
     private val record = MutableStateFlow<LinkRecord?>(null)
     private val pairing = MutableStateFlow<WatchPairingStatus>(WatchPairingStatus.Idle)
+    private val isLinkActive = MutableStateFlow(true)
 
     @Before
     fun setUp() {
         whenever(repo.record).thenReturn(record)
         whenever(repo.pairing).thenReturn(pairing)
+        whenever(repo.isActive).thenReturn(isLinkActive)
         whenever { repo.watches() }.thenReturn(Result.success(emptyList()))
         whenever(context.getString(R.string.common__error)).thenReturn("Error")
         whenever(context.getString(R.string.settings__watch__error_unreachable)).thenReturn("Not reachable")
@@ -601,6 +603,36 @@ class WatchSheetViewModelTest : BaseUnitTest() {
     }
 
     // endregion
+
+    @Test
+    fun `the sheet is over once its watch is unpaired with new pairings off, though the watch is nearby`() = test {
+        val watch = LinkNode("n", "Pixel Watch", isNearby = true, hasApp = true)
+        whenever { repo.watches() }.thenReturn(Result.success(listOf(watch)))
+        record.update { record() }
+        val sut = WatchSheetViewModel(context, repo)
+        sut.onSheetOpen()
+        assertFalse(sut.uiState.value.isOver)
+
+        record.update { null }
+        assertFalse(sut.uiState.value.isOver, "new pairings are on")
+
+        isLinkActive.update { false }
+        assertTrue(sut.uiState.value.isOver)
+    }
+
+    @Test
+    fun `a pairing that failed with new pairings off stays readable until it is closed`() = test {
+        val sut = WatchSheetViewModel(context, repo)
+        sut.onPairClick()
+        isLinkActive.update { false }
+        assertFalse(sut.uiState.value.isOver)
+
+        pairing.update { WatchPairingStatus.Failed(LinkError.Timeout()) }
+        assertFalse(sut.uiState.value.isOver)
+
+        sut.onPairClose()
+        assertTrue(sut.uiState.value.isOver)
+    }
 
     @Test
     fun `an unpair that cannot reach the watch's store shows an error`() = test {

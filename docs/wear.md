@@ -1,9 +1,9 @@
 # Bitkit on Wear OS
 
-> Do not publish the watch app yet: two live Spark instances on one seed are unsafe until #2152 is resolved. The
-> phone and the watch are opened on one seed together only for the journeys `journeys/wear/README.md` › Two apps on
-> one wallet allows: the pairing journeys on a throwaway wallet with no funds, and the shared-guard journeys on the
-> local `./spark` stack only.
+> Publish the watch app to Play's Wear OS testing track only, to testers who know about #2152: two live Spark
+> instances on one seed are unsafe until it is resolved. In development, the phone and the watch are opened on one
+> seed together only for the journeys `journeys/wear/README.md` › Two apps on one wallet allows: the pairing
+> journeys on a throwaway wallet with no funds, and the shared-guard journeys on the local `./spark` stack only.
 
 The `:wear` module is a standalone Wear OS app (issue #2105, epic #2077). It runs its own Spark wallet through the
 Breez SDK, with no LDK node, no Room database and no Firebase. It needs no phone nearby: it adopts the phone's
@@ -17,17 +17,31 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   watch build on a phone: it replaces the phone app.
 - **Flavors.** `dev` runs on regtest. `tnet` builds, but Spark has no testnet, so it shows the Not supported screen
   ("No Spark on this network").
-- **Mainnet is off.** The `mainnet` flavor builds, but shows the Not supported screen with the line "Not on mainnet
-  yet" and opens no wallet, because two live Spark instances on one seed are unsafe until #2152 is resolved.
-  `Env.IS_MAINNET_ENABLED` is the switch: while it is false, `WatchSparkService.sparkNetwork` offers no network on
-  mainnet, so the app can neither restore nor connect a wallet there. Turn it on only when #2152 is closed; with it
-  on, mainnet still needs a Breez API key.
+- **Mainnet is off by default.** The `mainnet` flavor builds, but shows the Not supported screen with the line
+  "Not on mainnet yet" and opens no wallet, because two live Spark instances on one seed are not cleared for
+  everyone until #2152 is resolved. `Env.IS_MAINNET_ENABLED` is the switch, set from the `WEAR_MAINNET` environment
+  variable or Gradle property (off unless `true`): while it is off, `WatchSparkService.sparkNetwork` offers no network
+  on mainnet, so the app can neither restore nor connect a wallet there, and the build leaves the Breez API key out
+  of the watch app. With it on, the `mainnet` build puts the key in, and mainnet needs it; `dev`
+  and `tnet` builds ignore the switch. Only `release-wear.yml` turns it on, for Play's Wear OS testing track, whose
+  testers know about #2152.
+- **No leaf optimization on the watch.** The phone stops Spark's automatic leaf swaps during an emergency exit, since a
+  swap takes a leaf out of the exit. The watch cannot see that exit, so it never optimizes on its own
+  (`WatchSparkService.configure`), on any network; the phone optimizes after its own payments and
+  deposits. The watch still sends and receives during an exit (#2412): a payment without exact leaves swaps whole ones
+  first, so a small one can take a large leaf out of the exit, and what the watch receives stays on Spark.
 - **Version.** The watch app shares the phone app's application id, so Play would reject a watch build whose
-  version code the phone has used or will use. The watch takes its version from the phone: the version name is the
-  phone's, and the version code is the phone's plus 1 000 000 000 (phone 197 gives watch 1 000 000 197).
-  `wear/build.gradle.kts` reads both from `app/build.gradle.kts`, so a release bump there moves the watch too and
-  the two can never collide while the phone's code stays below one billion. Play's largest version code is
-  2 100 000 000.
+  version code the phone has used or will use, and takes each version code once. The watch's version code is
+  1 000 000 000 plus the phone's code times 100 plus `wearVersionPatch` (phone 201 gives watch 1 000 020 100), and
+  its version name is the phone's, with `-wear.<patch>` once the patch is above 0. `wear/build.gradle.kts` reads the
+  phone's code and name from `app/build.gradle.kts`, so a release bump there moves the watch too. For a watch release
+  that keeps the phone's version code, raise `wearVersionPatch` (0 to 99); set it back to 0 when the phone's code
+  moves. The phone and watch codes can never collide while the phone's code stays below 1 000 000 000, and the watch's
+  code stays under Play's largest, 2 100 000 000, while the phone's stays below 11 000 000, which the build checks.
+- **Release.** `release-wear.yml` builds the signed `mainnet` AAB and APKs with mainnet on, from a `v*` tag (a
+  watch-only release takes its own, such as `v3.2.0-wear.1`), in the `release` environment with the phone's release
+  key. The `-wear.N` of the tag must match `wearVersionPatch` (0 without it), or the workflow stops. Upload the AAB
+  to the Wear OS testing track in the Play Console by hand.
 - **NFC required.** The manifest requires `android.hardware.nfc` (`android:required="true"`), so Play offers the
   app only to watches with NFC. It is a store filter only: `pm install` ignores it, so `just wear-install` still
   installs on the NFC-less emulators. Host card emulation (`android.hardware.nfc.hce`) is declared but not required
@@ -44,8 +58,8 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
 - **Build settings.** `gradle/bitkit-env.gradle.kts` holds the BuildConfig fields `:app` and `:wear` share
   (`BREEZ_API_KEY` with its length check, `NETWORK`, `E2E`, `E2E_BACKEND`, `E2E_LOCAL_HOST`,
   `SPARK_LOCAL_CONFIG_B64`, `SPARK_LOCAL_CHAIN_URL`), read from the same sources as the phone build.
-  The watch app's `BREEZ_API_KEY` is always empty for now: regtest needs no key and mainnet is off, so the key stays
-  out of the watch APK until `Env.IS_MAINNET_ENABLED` turns on.
+  The watch app's `BREEZ_API_KEY` is empty except in a `mainnet` build with `WEAR_MAINNET` on: regtest needs no key,
+  so the key stays out of every other watch APK (see Mainnet is off by default).
 - **Locales.** The watch app ships the phone app's locales (`localeFilters`) and generates its locale config from
   them, with English as the default (`res/resources.properties`).
 - **Play services components.** The Breez SDK's dependencies bring Play services' sign-in and credential
@@ -73,8 +87,8 @@ pushed live, and can be set up, unpaired and erased from the phone (see Pairing)
   (screen lock state) and `Bip39`, the one interface every BIP39 call goes through. `CoreBip39` backs it with
   bitkit-core, as on the phone.
 - `services`: `WatchSparkService` (connect, disconnect, sync, info, storage wipe, invoices, sends and the payment
-  list, with the phone's SDK settings and the local regtest fixture), `SparkSendKey` (the idempotency keys of
-  sends, a copy of the phone's), `InputDecoder` (bitkit-core's reader of payment inputs), `SelfSendGuard` and
+  list, with the phone's SDK settings but no leaf optimization, and the local regtest fixture),
+  `SparkSendKey` (the idempotency keys of sends, a copy of the phone's), `InputDecoder` (bitkit-core's reader of payment inputs), `SelfSendGuard` and
   `PhoneBackupReader`, the read-only way to the phone's backups on VSS.
 - `repositories`: `WalletRepo` (wallet state and balance, restore, start, lock, background and network handling,
   wipe and its recovery at launch), `PaymentsRepo` (receive, read an input, price, send, recent payments; see
@@ -932,10 +946,22 @@ Part 2 of the pairing work adds the shared guards: the self-send guard's invoice
 the open sends travel both ways (Shared guards, below). Part 3 adds the prompt to install the watch app (Install
 prompt) and the prompt to pair a watch that has it (Pair prompt).
 
-- **Off on mainnet.** `Env.isWatchLinkEnabled` is false on mainnet for as long as the watch app is (#2152). The
-  phone's Watch row is then not shown, the link repository is not created at startup or by Settings, and the
-  listener service, which is in every flavor's manifest, drops every packet it is handed. A debug build on mainnet
-  sends no wallet to an unverified watch either. The watch's own switch is `Env.IS_MAINNET_ENABLED`.
+- **Off on mainnet, unless turned on in Dev Settings.** `SettingsStore.isWatchLinkEnabled` (`WatchLinkFlags`) says
+  whether the phone may pair. It is always on off mainnet. On mainnet it is off until #2152 is resolved, unless dev
+  mode is on and Dev Settings › Watch › Enable Watch on Mainnet is on, for testers of the watch app's testing track.
+  The switch is kept on the device only (not backed up) and takes effect at once. While it is off there is no prompt
+  and no new pairing.
+- **A paired watch outlives the switch.** `WatchLinkGate.isActive` says whether the link runs: while pairing is
+  allowed, and while a watch is paired or being removed. A paired watch holds the wallet, so turning the switch or
+  dev mode off keeps its Watch row with Unpair, its shared guards and its settings push, until it is unpaired,
+  which then also closes the Watch sheet. A pairing that runs when they go off finishes, since the watch may have the
+  wallet already. If that pairing breaks off after the watch stored the wallet and before the phone recorded it, the
+  phone shows no Watch row: turn the switch back on and pair again, or remove the wallet on the watch. While the link
+  does not run, the phone's Watch row is not shown, the link repository is not created at startup or by Settings, and
+  the listener service, which is in every flavor's manifest, drops every packet it is handed.
+- **No unverified watch on mainnet.** A debug build on mainnet sends no wallet to an unverified watch, with the
+  switch on as well (`WatchLinkFlags.isUnverifiedTransferAllowed`). The watch's own switch is
+  `Env.IS_MAINNET_ENABLED`.
 - **One watch.** The phone keeps one paired watch and the watch one paired phone. Pairing again replaces the
   earlier pairing and deletes its keys.
 
@@ -1058,7 +1084,7 @@ test.
 | Both users confirm one code before anything is sent | `PairingSession.exchangeAccepts`; the phone reads the seed only after both accepts | `PairingTest`: "no seed is read or sent before the watch confirmed", "…before the phone's user confirmed" |
 | The watch's key is attested before any seed leaves | `PhonePairing`, before the reveal | `PairingTest`: "an unverified attestation refuses the transfer before the phone reveals its key", and one test per reason; `AttestationVerifierTest` |
 | No certificate of the chain is revoked | `PhonePairing.checkStatus`, before the reveal, against `AttestationStatusList` read by `WatchLinkRepo` | `PairingTest`: revoked, suspended, a status this version does not know, and a list that cannot be read each refuse the transfer; `AttestationStatusListTest` |
-| A release build never sends to an unverified watch | `WatchLinkRepo` passes a debug build off mainnet as the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…" |
+| A release build never sends to an unverified watch | `WatchLinkFlags.isUnverifiedTransferAllowed`: a debug build off mainnet is the only exception | `WatchLinkRepoTest`: "a build that requires attestation refuses…"; `WatchLinkFlagsTest` |
 | The seed is encrypted to a key that exists only in the watch's Keystore | The watch's half of the key agreement is `KeystoreAgreementKey`: generated in StrongBox or the TEE, agreement-only, not extractable, deleted when the ceremony ends | The attestation check requires exactly that key; on-device behaviour is a manual test |
 | Never in the Data Layer's storage | The sessions can only send one-shot messages | `PairingTest`: "the seed never crosses the carrier in clear, and never as a stored document"; `WatchLinkSourcesTest` |
 | The app's PIN or biometric check first | `WatchSheetViewModel` decides to ask and only `onAuthSuccess` reports a pass; `WatchLinkRepo.confirmPairing` counts it only while a PIN is set; without it the session ends | `WatchSheetViewModelTest`: the check is asked before a wallet is sent, never for a watch that holds it, and a pass nothing asked for confirms nothing; `PairingTest` and `WatchLinkRepoTest`: "a confirmation without the phone's authentication sends no seed", "a check claimed on a phone whose PIN is gone sends no phrase" |
@@ -1296,8 +1322,8 @@ the look for the watch, and closes the prompt only once the listing opened, with
 watch."; a watch that is gone or a listing that cannot be opened shows the error toast "Your watch is not reachable.
 Keep it nearby with Bluetooth on." and leaves the prompt up. Closing it, by Install that opened the listing, by Later
 or by any other dismissal, marks it seen (`watchInstallPromptSeen`). The Watch sheet offers the same install for a
-watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `Env.isWatchLinkEnabled`, so not on mainnet, and the listing has no
-watch build until #2152 is resolved.
+watch without Bitkit (`PairedWatchInstall`), with the same two toasts. Behind `SettingsStore.isWatchLinkEnabled`, so not on mainnet
+unless Dev Settings turns the watch link on there, and the listing has no public watch build until #2152 is resolved.
 
 ### Pair prompt
 
@@ -1309,8 +1335,8 @@ listener in `WatchDataLayerTransport`, or the debug socket connecting), so a wat
 prompt without a new Home visit. Pair opens the Watch sheet on a pairing with the watch the prompt offered
 (`Sheet.Watch(pairNodeId)`), as its own Pair Watch does: the phone opens the watch's Pair screen, both show the
 code, and a watch without a wallet is sent one only after both confirmations and the phone's PIN, as in The
-ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `Env.isWatchLinkEnabled`,
-so not on mainnet.
+ceremony. Nothing about the pairing is decided by the prompt, so it is never silent. Behind `SettingsStore.isWatchLinkEnabled`,
+so not on mainnet unless Dev Settings turns the watch link on there.
 
 When it shows again:
 
@@ -1376,8 +1402,9 @@ with the watch it offered, as if Pair Watch had been tapped:
   first. Leaving it, by its back arrow or the system Back, returns to the code with nothing sent and the pairing
   still running. It goes away by itself when the pairing ends under it.
 - **Transfer and end.** "Sending your wallet…" (`PairedWatchPairSending`), then `PairedWatchPairDone` or one line
-  (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state. A phone
-  without a PIN gets its line here: "Set a PIN in Bitkit first, then pair your watch."
+  (`PairedWatchPairError`), each with OK (`PairedWatchPairClose`), which returns to the watch's state, or
+  closes the sheet when no watch is paired and new pairings are off. A phone without a PIN gets its line here: "Set a
+  PIN in Bitkit first, then pair your watch."
 - **Install.** A watch without Bitkit gets Install on Watch (`PairedWatchInstall`) instead of Pair.
 - **Paired watch.** Its name (`PairedWatchName`), "holds your full wallet" (`PairedWatchFullWallet`), its key's
   verdict (`PairedWatchKeyLevel`), the settings state (`PairedWatchSettingsState`) and one button, Unpair
