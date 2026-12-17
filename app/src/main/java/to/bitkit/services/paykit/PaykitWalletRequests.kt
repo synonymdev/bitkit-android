@@ -402,7 +402,7 @@ class PaykitWalletRequests internal constructor(
 
     /**
      * The record an order whose send went unanswered made: the only one to that payer for that amount that no other
-     * order holds.
+     * order holds, while no other unlinked order asks that payer for that amount, as either could have made it.
      */
     private fun unlinkedRecord(
         order: PaykitSentRequest,
@@ -410,6 +410,11 @@ class PaykitWalletRequests internal constructor(
         orders: List<PaykitSentRequest>,
     ): String? {
         val peer = PubkyPublicKeyFormat.toBytes(order.payer) ?: return null
+        val isAmbiguous = orders.any {
+            it.id != order.id && it.requestHash == null && it.sats == order.sats && it.usdtUnits == order.usdtUnits &&
+                PubkyPublicKeyFormat.toBytes(it.payer).contentEquals(peer)
+        }
+        if (isAmbiguous) return null
         val amount = order.usdtUnits?.let(PaykitUsdtProfile::amount) ?: PaykitBitcoin.amount(order.sats)
         val linked = orders.mapNotNullTo(mutableSetOf()) { it.requestHash }
         val matches = records.filter {

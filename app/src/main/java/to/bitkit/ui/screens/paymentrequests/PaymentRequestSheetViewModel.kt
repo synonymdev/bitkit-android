@@ -83,9 +83,13 @@ class PaymentRequestSheetViewModel @Inject constructor(
     /** The refusals the user said yes to for the payment being made; Paykit may ask several in a row. */
     private val confirmed = mutableListOf<PaykitPaymentConfirmation>()
 
+    /** The plan the user reviewed when tapping Pay, which is paid even if a fee quote lands while the PIN is open. */
+    private var reviewed: PaykitPaymentPlan? = null
+
     fun load(request: PaykitIncomingRequest) {
         if (_uiState.value.request?.key == request.key) return
         val option = defaultOption(request, walletRepo.balanceState.value.maxSendLightningSats)
+        reviewed = null
         _uiState.update { PaymentRequestSheetUiState(request = request, option = option) }
         viewModelScope.launch {
             if (request.isUsdt) {
@@ -126,9 +130,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     /** Pays after the PIN or biometric check when the user asks for one on payments, as Send does. */
     fun pay() {
-        confirmed.clear()
         val state = _uiState.value
-        if (state.isPaying || state.request == null || state.plan == null) return
+        if (state.isPaying || state.isDeclining || state.request == null) return
+        reviewed = state.plan ?: return
+        confirmed.clear()
+        // Busy from the tap, so neither a second tap nor Decline runs beside the payment check.
+        _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             val settings = settingsStore.data.first()
             if (settings.requiresPaymentAuth) {
@@ -145,9 +152,14 @@ class PaymentRequestSheetViewModel @Inject constructor(
         payWithConfirmed()
     }
 
-    fun onAuthorizationCancelled() = _uiState.update { it.copy(authorization = null) }
+    // Only while the check is open, so a late cancel never frees Pay during the payment it authorized.
+    fun onAuthorizationCancelled() {
+        if (_uiState.value.authorization == null) return
+        _uiState.update { it.copy(authorization = null, isPaying = false) }
+    }
 
     fun confirmPay() {
+        if (_uiState.value.isPaying) return
         val confirmation = _uiState.value.confirmation ?: return
         confirmed += confirmation
         _uiState.update { it.copy(confirmation = null) }
@@ -160,10 +172,8 @@ class PaymentRequestSheetViewModel @Inject constructor(
     }
 
     private fun payWithConfirmed() {
-        val state = _uiState.value
-        val request = state.request ?: return
-        val plan = state.plan ?: return
-        if (state.isPaying) return
+        val request = _uiState.value.request ?: return
+        val plan = reviewed ?: return
         _uiState.update { it.copy(isPaying = true) }
         viewModelScope.launch {
             runSuspendCatching { requests.pay(request.id, plan, confirmed.map { it.refusal }) }
@@ -196,7 +206,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     fun decline() {
         val request = _uiState.value.request ?: return
-        if (_uiState.value.isDeclining) return
+        if (_uiState.value.isDeclining || _uiState.value.isPaying) return
         _uiState.update { it.copy(isDeclining = true) }
         viewModelScope.launch {
             runSuspendCatching { requests.decline(request.id) }

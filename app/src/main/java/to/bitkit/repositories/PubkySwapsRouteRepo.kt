@@ -27,7 +27,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
@@ -385,15 +384,16 @@ class PubkySwapsRouteRepo @Inject constructor(
         }
 
     private fun advanceInBackground(swapId: String, job: Job = walletJob) {
-        if (!job.isActive || advancing.containsKey(swapId) || swapId in dropped) return
-        val loop = scope.launch(job, start = CoroutineStart.LAZY) {
-            try {
-                awaitConfirmation(swapId)
-            } finally {
-                advancing.remove(swapId, coroutineContext.job)
-            }
+        if (advancing.containsKey(swapId) || swapId in dropped) return
+        val loop = scope.launch(job, start = CoroutineStart.LAZY) { awaitConfirmation(swapId) }
+        if (advancing.putIfAbsent(swapId, loop) != null) {
+            loop.cancel()
+            return
         }
-        if (advancing.putIfAbsent(swapId, loop) == null) loop.start() else loop.cancel()
+        // Also clears a loop a wipe cancelled before it started, which never runs its body, so a restored wallet
+        // advances that swap again.
+        loop.invokeOnCompletion { advancing.remove(swapId, loop) }
+        loop.start()
     }
 
     /**
