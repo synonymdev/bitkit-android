@@ -23,9 +23,9 @@ import to.bitkit.models.TransactionSpeed
 import to.bitkit.models.USat
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitOutcomeRank
 import to.bitkit.services.paykit.PaykitPayResult
@@ -46,7 +46,7 @@ class PaymentRequestSheetViewModel @Inject constructor(
     private val lightningRepo: LightningRepo,
     private val settingsStore: SettingsStore,
     private val usdtRail: PaykitUsdtLiveRail,
-    private val sparkRepo: SparkRepo,
+    private val rails: PaykitLivePaymentRails,
     pubkyRepo: PubkyRepo,
 ) : ViewModel() {
     companion object {
@@ -92,15 +92,12 @@ class PaymentRequestSheetViewModel @Inject constructor(
 
     /**
      * What paying the request on-chain from spending costs now, quoted to the wallet's own address since the payee's
-     * is known only once Paykit picks the endpoint; none while Spark can't quote it.
+     * is known only once Paykit picks the endpoint: a Spark withdrawal, else a Pubky Swap; none while neither quotes.
      */
     private suspend fun loadSpendingOnchainFee(request: PaykitIncomingRequest) {
         val sats = request.payableSats ?: return
-        val address = walletRepo.getOnchainAddress()
-        if (sats == 0uL || address.isBlank() || !sparkRepo.canSend(sats)) return
-        sparkRepo.withdrawalFeeSats(address, sats)
-            .onSuccess { fee -> _uiState.update { it.copy(spendingOnchainFeeSats = fee) } }
-            .onFailure { Logger.warn("Failed to quote a Spark withdrawal for a payment request", it, context = TAG) }
+        val fee = rails.spendingOnchainFeeSats(sats) ?: return
+        _uiState.update { it.copy(spendingOnchainFeeSats = fee) }
     }
 
     private suspend fun loadFeeRate() {

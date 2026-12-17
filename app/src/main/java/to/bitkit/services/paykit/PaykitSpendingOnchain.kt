@@ -56,6 +56,23 @@ class PaykitSpendingOnchain(
     }
 
     /**
+     * The fee an on-chain payment of [sats] from spending costs now, quoted to [address] (the wallet's own, since the
+     * payee's is known only once Paykit picks the endpoint): Spark's withdrawal fee when Spark covers the amount, else
+     * the Pubky Swap's own fee, funded over Lightning; null when neither quotes it.
+     */
+    suspend fun quoteFee(address: String, sats: ULong): ULong? {
+        if (sparkRepo.state.value.canSend(sats)) {
+            sparkRepo.withdrawalFeeSats(address, sats)
+                .onSuccess { return it }
+                .onFailure { Logger.warn("Failed to quote a Spark withdrawal for Paykit", it, context = TAG) }
+        }
+        val identifier = PaykitBitcoin.onchainIdentifier(address) ?: return null
+        if (!swaps.isEnabled) return null
+        val quote = swapQuote(PaykitEndpoint(identifier, address), sats) ?: return null
+        return quote.debitSat.safe() - sats.safe()
+    }
+
+    /**
      * Sends [sats] to [address] for at most [maxFeeSats] in fees and returns the txid. Throws [PaykitRailNotSent] only
      * when nothing went out.
      */
@@ -152,10 +169,14 @@ class PaykitSpendingOnchain(
         throw PaykitRailInDoubt()
     }
 
+    private suspend fun swapQuote(endpoint: PaykitEndpoint, sats: ULong) =
+        swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL).getOrNull()
+            .let { it as? PaykitRoute.Swap }?.quote
+            ?.takeIf { it.deliveredSat == sats && it.endpoint.value == endpoint.value && it.debitSat >= sats }
+
     private suspend fun commitSwap(endpoint: PaykitEndpoint, sats: ULong, maxDebitSats: ULong?): PubkySwapRoutePayment {
-        val route = swaps.route(sats, listOf(endpoint), holds.lightningSpendableSats(), 0uL).getOrNull()
-        val quote = (route as? PaykitRoute.Swap)?.quote
-            ?.takeIf { it.deliveredSat == sats && it.endpoint.value == endpoint.value }
+        // A swap that would cost more than the fee the user reviewed is refused.
+        val quote = swapQuote(endpoint, sats)
             ?.takeIf { maxDebitSats == null || it.debitSat <= maxDebitSats }
             ?: throw PaykitRailNotSent("no swap route")
         return swaps.commit(quote.quoteId).getOrElse {

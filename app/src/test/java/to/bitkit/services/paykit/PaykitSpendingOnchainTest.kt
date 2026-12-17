@@ -246,6 +246,38 @@ class PaykitSpendingOnchainTest {
         verify(swaps, never()).commit(any())
     }
 
+    @Test
+    fun `spending quotes spark's withdrawal fee when spark covers the amount`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.success(300uL))
+
+        assertEquals(300uL, sut.quoteFee(ADDRESS, SATS))
+
+        verify(swaps, never()).route(any(), any(), any(), any())
+    }
+
+    @Test
+    fun `without spark spending quotes the swap's own fee and pays through it within that fee`() = runTest {
+        stubSwap()
+        val fee = requireNotNull(sut.quoteFee(ADDRESS, SATS))
+
+        assertFailsWith<PaykitRailInDoubt> { send(maxFeeSats = fee) }
+
+        verify(swaps).commit("quote")
+    }
+
+    @Test
+    fun `a spark quote that fails falls back to the swap's fee, and no route quotes nothing`() = runTest {
+        sparkReady()
+        whenever(sparkRepo.withdrawalFeeSats(ADDRESS, SATS)).thenReturn(Result.failure(SparkError.NotConnected()))
+        stubSwap()
+
+        assertEquals(100uL, sut.quoteFee(ADDRESS, SATS))
+
+        whenever(swaps.isEnabled).thenReturn(false)
+        assertNull(sut.quoteFee(ADDRESS, SATS))
+    }
+
     private fun sparkReady() {
         sparkState.value = SparkState(isReady = true, balanceSats = SATS * 2uL)
     }

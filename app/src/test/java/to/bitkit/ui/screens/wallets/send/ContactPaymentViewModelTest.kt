@@ -20,9 +20,9 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitBitcoin
+import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentPlan
@@ -57,7 +57,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
-    private val sparkRepo = mock<SparkRepo>()
+    private val rails = mock<PaykitLivePaymentRails>()
 
     private fun createSut() = ContactPaymentViewModel(
         context = context,
@@ -65,7 +65,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
         walletRepo = walletRepo,
         lightningRepo = lightningRepo,
         settingsStore = settingsStore,
-        sparkRepo = sparkRepo,
+        rails = rails,
         pubkyRepo = pubkyRepo,
     )
 
@@ -101,9 +101,7 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
 
     @Test
     fun `spending carries the quoted withdrawal fee so an on-chain endpoint is paid within it`() = test {
-        whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qown")
-        whenever(sparkRepo.canSend(25_000uL)).thenReturn(true)
-        whenever(sparkRepo.withdrawalFeeSats("bcrt1qown", 25_000uL)).thenReturn(Result.success(300uL))
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
         val sut = reviewing()
         advanceUntilIdle()
 
