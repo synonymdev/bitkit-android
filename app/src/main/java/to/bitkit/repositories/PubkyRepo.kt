@@ -582,8 +582,8 @@ class PubkyRepo @Inject constructor(
     /**
      * Adopts the Ring identity [pubky]. [knownProfile] is read once sign-in completes, and a profile it returns that
      * matches the signed-in key is used instead of resolving the profile again; it must return only a profile that was
-     * found, never the result of a failed or empty lookup. Like iOS, it ends the current [PubkySignIn] before it
-     * installs the adopted session, so an adoption that fails at sign-in ends it too.
+     * found, never the result of a failed or empty lookup. Like iOS, it needs no identity in the app: one that is
+     * signed in or saved signs out first. An adoption that fails or stops leaves the app signed out.
      */
     suspend fun adoptRingIdentity(
         pubky: String,
@@ -591,27 +591,22 @@ class PubkyRepo @Inject constructor(
     ): Result<Boolean> = withContext(ioDispatcher) {
         val reference = "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky"
         adoptionMutex.withLock {
-            var sessionInstalled = false
+            var started = false
             var completed = false
             try {
                 runSuspendCatching {
                     val publicKey = initializeMutex.withLock {
                         ensureServiceInitialized()
+                        check(!hasIdentity()) { "Sign out before adopting a Pubky Ring identity" }
                         val secretKeyHex = sharedPubkyClient.ringCredential(pubky).getOrThrow()
                         val rawPublicKey = pubkyService.publicKeyFromSecret(secretKeyHex)
                         require(PubkyPublicKeyFormat.matches(rawPublicKey, pubky)) {
                             "Ring credential does not match '${redacted(pubky)}'"
                         }
-                        // The source first: once it is saved, a failure or cancellation from here rolls back to the
-                        // identity before, which signs in again and restarts its wallet.
+                        started = true
                         keychain.upsertString(Keychain.Key.SHARED_PUBKY_SOURCE.name, reference)
-                        // Before the SDK installs the session, which can be of the same identity: a contact save of the
-                        // ending sign-in that the SDK runs after it then fails the sign-in check under the SDK lock.
-                        moveSignIn(null, publishesKey = false)
-                        stopPaykitWallet()
                         storedIdentityRevision.incrementAndGet()
                         signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
-                        sessionInstalled = true
 
                         val prefixedPublicKey = rawPublicKey.ensurePubkyPrefix()
                         clearProfileIfIdentityChanged(prefixedPublicKey)
@@ -640,30 +635,26 @@ class PubkyRepo @Inject constructor(
                         hasProfile
                     }
                 }.onFailure {
-                    withContext(NonCancellable + ioDispatcher) {
-                        initializeMutex.withLock {
-                            clearAdoptedSourceIfMatches(reference)
-                            resumeSignInAfterAdoption()
-                        }
-                    }
+                    if (started && !completed) abandonAdoption(reference)
                 }
             } catch (error: CancellationException) {
-                if (!completed) rollBackInterruptedAdoption(reference, sessionInstalled)
+                if (started && !completed) abandonAdoption(reference)
                 throw error
             }
         }
     }
 
-    private suspend fun rollBackInterruptedAdoption(reference: String, sessionInstalled: Boolean) {
-        withContext(NonCancellable + ioDispatcher) {
-            initializeMutex.withLock {
-                val source = runSuspendCatching { keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name) }
-                if (source.getOrNull() == reference) {
-                    if (sessionInstalled && !discardAbandonedSession()) clearLocalState()
-                    clearAdoptedSourceIfMatches(reference)
-                }
-                resumeSignInAfterAdoption()
+    // Nothing was signed in before the adoption, so whatever it left is its own and goes.
+    private suspend fun abandonAdoption(reference: String) = withContext(NonCancellable + ioDispatcher) {
+        initializeMutex.withLock {
+            if (hasSavedSession()) {
+                discardAbandonedSession()
+            } else {
+                runSuspendCatching { pubkyService.clearSessionAccess() }
+                    .onFailure { Logger.warn("Failed to forget abandoned Pubky session access", it, context = TAG) }
             }
+            clearAdoptedSourceIfMatches(reference)
+            clearLocalState()
         }
     }
 
@@ -1790,8 +1781,8 @@ class PubkyRepo @Inject constructor(
                 pubkyService.signOut()
             }.onFailure { Logger.error("Failed to revoke Pubky session during sign out", it, context = TAG) }
             // A sign-out that could not revoke keeps the identity signed in, under a new sign-in so its wallet starts
-            // again.
-            if (result.isSuccess) clearLocalState() else _publicKey.value?.let { moveSignIn(it, publishesKey = false) }
+            // again, as long as its session is still there.
+            if (result.isSuccess) clearLocalState() else resumeAfterFailedSignOut()
             result
         }
     }
@@ -1955,10 +1946,7 @@ class PubkyRepo @Inject constructor(
         if (publishesKey) _publicKey.update { next }
     }
 
-    // An adoption that failed or stopped leaves the identity before it signed in under a new sign-in, if its session
-    // survived; one whose session went with the failed adoption is signed out here.
-    private suspend fun resumeSignInAfterAdoption() {
-        if (_signIn.value != null) return
+    private suspend fun resumeAfterFailedSignOut() {
         val publicKey = _publicKey.value ?: return
         val hasSession = runSuspendCatching { pubkyService.currentPublicKey()?.ensurePubkyPrefix() == publicKey }
             .getOrDefault(false)

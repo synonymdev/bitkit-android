@@ -1025,6 +1025,19 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `signOut signs out locally when a failed revocation still took the session`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        whenever(pubkyService.signOut()).thenAnswer { throw TestAppError("keychain") }
+        whenever(pubkyService.currentPublicKey()).thenReturn(null)
+
+        assertTrue(sut.signOut().isFailure)
+
+        assertNull(sut.signIn.value)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(paykitWalletService) { forgetIdentity() }
+    }
+
+    @Test
     fun `ensureDispatchSession backs up a replaced session only`() = test {
         val version = sut.backupStateVersion.value
         whenever(pubkyService.ensureDispatchSession("secret")).thenReturn(false, true)
@@ -1083,22 +1096,15 @@ class PubkyRepoTest : BaseUnitTest() {
         }
 
     @Test
-    fun `adoptRingIdentity clears the pubky image disk cache only when the identity changes`() = test {
-        listOf(
-            Triple("another identity", VALID_CONTACT_KEY_A, times(1)),
-            Triple("same identity", VALID_SELF_KEY, never()),
-        ).forEachCase({ it.first }) { (case, previousKey, clears) ->
-            resetForCase()
-            authenticateForTesting(publicKey = previousKey, profileName = "Previous")
-            val diskCache = mock<DiskCache>()
-            whenever(imageLoader.diskCache).thenReturn(diskCache)
-            val ringPubky = stubRingCredential()
-            whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
+    fun `adoptRingIdentity clears the pubky image disk cache`() = test {
+        val diskCache = mock<DiskCache>()
+        whenever(imageLoader.diskCache).thenReturn(diskCache)
+        val ringPubky = stubRingCredential()
+        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
-            sut.adoptRingIdentity(ringPubky)
+        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
-            verify(diskCache, clears.description(case)).clear()
-        }
+        verify(diskCache).clear()
     }
 
     @Test
@@ -1820,11 +1826,13 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `awaitIdentityReady waits for an in-flight adoption`() = test {
         sut.awaitInitialization()
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        var session: String? = null
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
         val ringPubky = stubRingCredential()
         val signInStarted = CompletableDeferred<Unit>()
         val finishSignIn = CompletableDeferred<Unit>()
         whenever(pubkyService.signIn("ring_secret")).doSuspendableAnswer {
+            session = "saved_session"
             signInStarted.complete(Unit)
             finishSignIn.await()
         }
@@ -1865,11 +1873,13 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `adoption excludes a queued restoration retry`() = test {
         sut.awaitInitialization()
-        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        var session: String? = null
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
         val ringPubky = stubRingCredential()
         val signInStarted = CompletableDeferred<Unit>()
         val finishSignIn = CompletableDeferred<Unit>()
         whenever(pubkyService.signIn("ring_secret")).doSuspendableAnswer {
+            session = "saved_session"
             signInStarted.complete(Unit)
             finishSignIn.await()
         }
@@ -1937,9 +1947,6 @@ class PubkyRepoTest : BaseUnitTest() {
     @Test
     fun `a Ring adoption under way shows no sign-in until the adopted one starts`() = test {
         val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
-        val before = checkNotNull(sut.signIn.value)
         val signedIn = CompletableDeferred<Unit>()
         whenever(pubkyService.signIn("ring_secret")).doSuspendableAnswer { signedIn.await() }
 
@@ -1948,81 +1955,79 @@ class PubkyRepoTest : BaseUnitTest() {
 
         assertNull(sut.signIn.value)
         assertNull(sut.currentSignIn())
-        assertFalse(sut.isCurrent(before))
         signedIn.complete(Unit)
         assertTrue(adoption.await().isSuccess)
+        assertEquals(VALID_SELF_KEY, sut.signIn.value?.publicKey)
         assertEquals(sut.currentSignIn(), sut.signIn.value)
     }
 
     @Test
-    fun `a Ring adoption that fails to sign in still ends the current sign-in`() = test {
-        val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
-        val signIn = checkNotNull(sut.currentSignIn())
-        whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Relay unavailable") }
-        whenever(pubkyService.hasIdentityRecord(identity)).thenReturn(true)
+    fun `a Ring adoption needs no identity in the app`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val before = checkNotNull(sut.signIn.value)
+        val identity = stubRingCredential(publicKey = VALID_CONTACT_KEY_B)
 
         assertTrue(sut.adoptRingIdentity(identity).isFailure)
 
-        assertFalse(sut.isCurrent(signIn))
+        assertEquals(before, sut.signIn.value)
         assertEquals(VALID_SELF_KEY, sut.publicKey.value)
-        assertTrue(sut.isCurrent(checkNotNull(sut.currentSignIn())))
-        // The identity before it shows signed in again, under the new sign-in, so its wallet starts again.
-        assertNotEquals(signIn, sut.signIn.value)
-        assertEquals(sut.currentSignIn(), sut.signIn.value)
+        assertNull(adoptedSource)
+        verifyBlocking(sharedPubkyClient, never()) { ringCredential(any()) }
+        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
     }
 
     @Test
-    fun `a Ring adoption cancelled before its sign-in rolls back to the identity before, signed in again`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val before = checkNotNull(sut.signIn.value)
+    fun `a Ring adoption cancelled during its sign-in leaves the app signed out with nothing of it left`() = test {
         val identity = stubRingCredential()
         val signingIn = CompletableDeferred<Unit>()
         whenever(pubkyService.signIn("ring_secret")).doSuspendableAnswer {
             signingIn.complete(Unit)
             awaitCancellation()
         }
+        whenever(pubkyService.currentPublicKey()).thenReturn(null)
         val adoption = async { sut.adoptRingIdentity(identity) }
         signingIn.await()
-        assertNull(sut.signIn.value)
 
         adoption.cancelAndJoin()
 
         assertNull(adoptedSource)
-        val resumed = checkNotNull(sut.signIn.value)
-        assertEquals(VALID_SELF_KEY, resumed.publicKey)
-        assertNotEquals(before, resumed)
-        assertEquals(resumed, sut.currentSignIn())
+        assertNull(sut.signIn.value)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        verifyBlocking(keychain) { delete(Keychain.Key.PAYKIT_SESSION.name) }
     }
 
     @Test
-    fun `a failed Ring adoption that took the session before it with it signs that identity out`() = test {
+    fun `a Ring adoption that fails after its sign-in revokes the session and signs out`() = test {
         val identity = stubRingCredential()
-        whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
-        assertTrue(sut.adoptRingIdentity(identity).isSuccess)
-        whenever(pubkyService.signIn("ring_secret")).thenAnswer { throw TestAppError("Relay unavailable") }
-        whenever(pubkyService.hasIdentityRecord(identity)).thenReturn(true)
-        whenever(pubkyService.currentPublicKey()).thenReturn(null)
+        var session: String? = null
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenAnswer { session }
+        whenever(pubkyService.signIn("ring_secret")).thenAnswer {
+            session = "installed_session"
+            Unit
+        }
 
-        assertTrue(sut.adoptRingIdentity(identity).isFailure)
+        val result = sut.adoptRingIdentity(identity) { throw TestAppError("Profile handoff failed") }
 
+        assertTrue(result.isFailure)
+        verifyBlocking(pubkyService) { signOut() }
+        verifyBlocking(paykitWalletService) { forgetIdentity() }
+        assertNull(adoptedSource)
         assertNull(sut.signIn.value)
         assertNull(sut.publicKey.value)
     }
 
     @Test
-    fun `a Ring adoption whose source can't be saved leaves the sign-in and its wallet running`() = test {
-        authenticateForTesting(publicKey = VALID_SELF_KEY)
-        val before = checkNotNull(sut.signIn.value)
+    fun `a Ring adoption whose source can't be saved leaves the app signed out without signing in`() = test {
         val identity = stubRingCredential()
         whenever(keychain.upsertString(eq(Keychain.Key.SHARED_PUBKY_SOURCE.name), any()))
             .thenAnswer { throw TestAppError("Keychain unavailable") }
 
         assertTrue(sut.adoptRingIdentity(identity).isFailure)
 
-        assertEquals(before, sut.signIn.value)
-        verifyBlocking(paykitWalletService, never()) { forgetIdentity() }
+        assertNull(sut.signIn.value)
+        assertNull(sut.publicKey.value)
+        verifyBlocking(pubkyService, never()) { signIn(any()) }
     }
 
     @Test
@@ -2031,6 +2036,7 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val first = checkNotNull(sut.signIn.value)
+        assertTrue(sut.signOut().isSuccess)
 
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val second = checkNotNull(sut.signIn.value)
@@ -3067,7 +3073,8 @@ class PubkyRepoTest : BaseUnitTest() {
                     assertTrue(sut.adoptRingIdentity(VALID_SELF_KEY).isFailure)
                 }
             }
-            assertEquals(action == "restore", ownsIdentity(), action)
+            // An adoption needs no identity in the app, so it leaves the saved one as it was.
+            assertEquals(action == "restore" || action == "adopt", ownsIdentity(), action)
         }
     }
 
