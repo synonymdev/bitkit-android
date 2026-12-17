@@ -213,7 +213,7 @@ private fun OnchainFee(uiState: PaymentRequestSheetUiState) {
 }
 
 @Composable
-private fun SpendingOnchainFee(feeSats: ULong) {
+internal fun SpendingOnchainFee(feeSats: ULong) {
     SendCell(caption = stringResource(R.string.wallet__payment_request_spending_onchain_fee)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,

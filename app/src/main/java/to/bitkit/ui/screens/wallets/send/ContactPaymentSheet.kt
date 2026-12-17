@@ -50,6 +50,7 @@ import to.bitkit.ui.scaffold.SheetTopBar
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestAmountContent
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestDisplay
 import to.bitkit.ui.screens.paymentrequests.PaymentRequestPayOption
+import to.bitkit.ui.screens.paymentrequests.SpendingOnchainFee
 import to.bitkit.ui.screens.paymentrequests.contactFor
 import to.bitkit.ui.shared.modifiers.clickableAlpha
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -176,7 +177,11 @@ private fun ReviewContent(
             } else {
                 PayFrom(selected = uiState.option, onSelect = onSelectOption)
             }
-            if (uiState.option == PaymentRequestPayOption.SAVINGS) OnchainFee(uiState)
+            when (uiState.option) {
+                PaymentRequestPayOption.SAVINGS -> OnchainFee(uiState)
+                PaymentRequestPayOption.SPENDING -> uiState.spendingOnchainFeeSats?.let { SpendingOnchainFee(it) }
+                else -> Unit
+            }
         }
         VerticalSpacer(16.dp)
         PrimaryButton(
