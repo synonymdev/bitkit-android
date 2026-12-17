@@ -131,7 +131,7 @@ journey PR, which is what made this file conflict on every merge.
 | A private inbound Lightning channel, receipt and amountless invoice from local LND | The pinned local-regtest [Send2 fixture](amount-limits/README.md#spending-immediately-after-a-lightning-receipt) starts Bitcoin, Electrum and LND and funds the Android wallet over that channel. |
 | A hardware wallet to pair, watch and sign with | the deterministic Trezor emulator from `bitkit-docker` over the Bridge transport, with the USB attach intent injected by `adb`; USB enumeration, permission grants, the OS picker and BLE are not simulated — [hardware-wallet](hardware-wallet/README.md) |
 | A Jade to pair, unlock, verify and sign with | the Jade emulator from `bitkit-docker` (`./scripts/jade-emulator`) over serial over TCP; `press`, `pin` and `passphrase` drive its buttons, PIN pad and passphrase keyboard, and its recipes reach each `hardware__jade_*` error the app can show; Bluetooth, USB and the camera (QR mode) are not covered — [hardware-wallet](hardware-wallet/README.md) |
-| An incoming Payment Request from a linked issuer | the fixture issuer, saved as a contact and linked as identities — [payment-requests](payment-requests/README.md) |
+| An incoming Payment Request from a contact | a second Bitkit instance saved as a contact, both built with `PaykitFeatureFlags.arePaymentsAvailable` set to true — [payment-requests](payment-requests/README.md) |
 | Two linked Bitkit wallets for a subscription lifecycle | a second Bitkit instance linked to the first, so a proposal can be reviewed and accepted — [subscriptions](subscriptions) |
 | A Pubky identity and a two-wallet marketplace purchase | the integration fixture runtime: Pubky testnet, Paykit Server, regtest bitcoind and Fulcrum — [pubky-marketplace](pubky-marketplace/README.md) |
 | LNURL pay, withdraw, channel and auth, and Lightning Addresses | the `bitkit-docker` `lnurl-server` on local regtest, with the app started by `just run docker`, which builds with `E2E=true` and forwards its ports over `adb reverse`; it issues memo invoices, so a check that needs a description-hash invoice needs another endpoint — [lnurl](lnurl) |
@@ -180,13 +180,12 @@ Known differences in the corpus, as of the iOS port (synonymdev/bitkit-ios#691):
 | `contacts/contact-pay-font-scale-recreation.xml` | not ported — iOS has no activity recreation; a Dynamic Type change keeps Contact Detail and its pending Pay |
 | `coin-selection/manual-coin-selection.xml` | not ported — iOS has the screen (`SendUtxoSelectionView`) but no accessibility identifiers on it yet |
 | `coin-selection/manual-wallet-switch.xml` | same file, journey name and actions; iOS can open the picker on the wallet switch, Android on the next swipe. The iOS picker has no accessibility identifiers, so assert its visible "Coin Selection" title. |
-| `payment-requests/requested-resolution-failure.xml` | same file and journey name; both platforms keep the preparing confirmation open across retries and stop automatic retries when it closes. Native progress and request-row identifiers differ. Android's subscription-reminder preparation has no intermediate Send sheet; see `paykit-clock-changes.md`. |
-| `payment-requests/request-summary.xml` | same file and journey name; Android additionally checks the open Sent receipt's live lifecycle subtitle after payment. iOS keeps a static note/date receipt without that subtitle, so those checks are not ported. |
+| `payment-requests/request-summary.xml` | same file and journey name; Android additionally checks the open Sent card's live status after payment. iOS keeps a static note/date receipt without that status, so those checks are not ported. |
 | `usdt-receive-amount-and-units.xml` | same file and journey name; the Edit slide step (Amount slides in from the right, Back slides it out over the QR) waits on synonymdev/bitkit-ios#1018, since iOS still swaps the USDT receive pages without a transition. Port the step with that fix. |
 | `usdt-payment-restoration.xml` | same file, journey name and actions; Android restores an unpaid amount draft after process death, while iOS may return to the wallet. A submitted payment must return to the wallet without reopening the paid draft on either platform. |
-| `payment-requests/success-dismissal.xml` | same file, journey name and actions; both platforms dismiss successful and unpaid requests without a send error or duplicate payment. |
+| `payment-requests/success-dismissal.xml` | same file and journey name; both platforms close successful and unpaid requests without a send error or duplicate payment. Android pays from the Payment Request sheet, which closes by itself after Pay. |
 | `payment-requests/paid-request-receipt.xml` | same file, journey name and actions; both platforms show the receipt line (`PaykitReceiptStatus`, `PaykitReceiptRetry`) on the received sheet and the activity row. |
-| `payment-requests/minimum-onchain-amount.xml` | shared — minimum amount feedback, preparation cleanup, and manual retry use the same journey and `PaymentRequestAmountTooLowToast` identifier on both platforms. |
+| `payment-requests/minimum-onchain-amount.xml` | same file and journey name; on Paykit v0.2 Android checks the requester side, where Savings is offered only from the 546-sat dust limit. |
 | No matching intermediate return route | `amount-limits/custom-fee-wallet-switch.xml` is iOS-only: Custom returns through the fee picker before confirmation. Android's `setTransactionSpeed` returns directly to confirmation. |
 | `amount-limits/send-spending-after-receive.xml` | Android-only regression for stale outbound channel capacity immediately after a receipt. The shared Send2 E2E case already checks over-limit rejection on iOS. |
 | `node-lifecycle/connections-during-restart.xml` | not ported — iOS shows Lightning Connections without a node-running gate and has no syncing row |
@@ -251,26 +250,6 @@ Two mechanics differ from the Android runner, both hit while checking this corpu
   *with a usable ref*. Use that to reach an element the snapshot does not list, rather than
   concluding it is gone.
 
-### Paykit amount-entry rates
-
-`paykit-quoted-usdt.xml` preserves the originally entered amount across denomination switches until
-the user edits it. Conversion uses the current fresh BTC/USD rate on both platforms. An entered
-10 USD must return as exactly 10 USD; its BTC equivalent may change when the rate refreshes.
-Require identical converted amounts only with an unchanged rate. The same rule applies to
-subscription payment-method switches: preserve the originally entered denomination exactly.
-
-### Paykit payment-method review
-
-In `paykit-quoted-usdt.xml`, Android keeps confirmation open when a Savings/Spending switch can
-bind valid quoted Bitcoin terms, showing the selected method's exact amount and refreshed fees.
-Unavailable or expired terms, or a Lightning amount below its minimum, return to Amount for review.
-Opening Amount manually after a valid switch and then tapping Back closes the sheet. These checks
-complement `payment-requests/fixed-quoted-confirmation.xml`. iOS keeps confirmation open when the
-exact amount, quote and validity window are unchanged and still valid; changed or expired terms
-return to Amount. Verify the selected method and exact payable amount on both platforms, and close
-without signing. The optional Savings/Spending confirmation check requires existing Bitcoin
-regtest funds and a usable Lightning channel.
-
 ### USDT full-balance errors
 
 `usdt-payment-links-and-scans.xml` accepts either the insufficient-balance message or the paymaster
@@ -297,10 +276,7 @@ and Settings (`Tab-general`, `Tab-security`, `Tab-advanced`, `NavigationBack`, `
 | Widgets intro screen container | — | `WidgetsOnboarding` |
 | Home suggestion cards | `Suggestion-<id>` | — *(cards expose no identifier)* |
 | Receive QR copy button | `ReceiveCopyQR` | `ReceiveCopyQR` *(absent from `snapshot-ui` targets; see below)* |
-| Payment Request row | `PaymentRequestRow-<id>` | `PaymentRequestRow-<id>-<period>` *(`-one-time` for a one-off)* |
-| Payment Request detail screen | `PaymentRequestDetailsScreen` | `PaymentRequestDetailScreen` |
-| Request Payment button | `PaymentRequestCreate` | `PaymentRequestRequestPayment` |
-| Payment Request preparing confirmation | `PaymentRequestPreparing` *(the disabled swipe)* | `PaymentRequestConfirm` *(the sheet)*, with `GRAB` disabled and loading |
+| Payment Request row | `PaymentRequestRow-<requestHash>` *(Paykit v0.2)* | `PaymentRequestRow-<id>-<period>` *(`-one-time` for a one-off)* |
 | Hardware wallet receive tab | `Tab-hardware` | `Tab-trezor` for a Trezor wallet, `Tab-jade` for a Jade |
 | Pubky Ring choice row | `PubkyChoiceIdentity` *(shared by every row; tell rows apart by their key caption)* | `PubkyChoiceRing_<pubky>` |
 | Pubky Ring choice row lookup spinner | `PubkyChoiceIdentityLookup` *(shared by every row; tell rows apart by their key caption)* | `PubkyChoiceRingLookup_<pubky>` |
