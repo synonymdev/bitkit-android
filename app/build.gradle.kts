@@ -566,6 +566,7 @@ dependencies {
     implementation(libs.appcompat)
     implementation(libs.webkit)
     implementation(libs.activity.compose)
+    implementation(libs.browser)
     implementation(libs.material)
     implementation(libs.datastore.preferences)
     implementation(libs.kotlinx.datetime)
