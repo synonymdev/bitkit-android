@@ -5,6 +5,7 @@ import com.synonym.bitkitcore.PubkySwapRestoreReport
 import com.synonym.bitkitcore.PubkySwapRoutePayment
 import com.synonym.bitkitcore.PubkySwapRouteState
 import com.synonym.bitkitcore.PubkySwapRouteStatus
+import com.synonym.bitkitcore.PubkySwapSentPayment
 import com.synonym.bitkitcore.pubkySwapsAdvance
 import com.synonym.bitkitcore.pubkySwapsCommitRoute
 import com.synonym.bitkitcore.pubkySwapsRestore
@@ -17,6 +18,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.take
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.flow.update
@@ -274,6 +276,33 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
         assertEquals(listOf(listOf("swap-a"), listOf("swap-a2")), swaps.map { it.restored })
         assertEquals(listOf("provider-a"), asked.last())
+    }
+
+    @Test
+    fun `restoredSwaps matches a hold invoice spark paid`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val sent = mutableListOf<PubkySwapSentPayment>()
+        restoring(
+            mutableListOf(),
+            report(restored = listOf("swap-a")),
+            sparkSends = listOf(SparkSentLightning(HOLD_HASH, 20_100uL, settled = true)),
+            sentPayments = sent,
+        ) { sut.restoredSwaps().first() }
+
+        assertEquals(listOf(PubkySwapSentPayment(HOLD_HASH, 20_100uL, true)), sent)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `restoredSwaps asks no provider while spark can't list its sends`() = test {
+        contacts.value = listOf(PubkyProfile.placeholder("provider-a"))
+        val asked = mutableListOf<List<String>>()
+        restoring(asked, report(), sparkSends = null) {
+            backgroundScope.launch { sut.restoredSwaps().collect {} }
+            advanceUntilIdle()
+        }
+
+        assertTrue(asked.isEmpty())
     }
 
     @Test
@@ -593,10 +622,13 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
     private suspend fun <T> restoring(
         asked: MutableList<List<String>>,
         vararg reports: PubkySwapRestoreReport,
+        sparkSends: List<SparkSentLightning>? = emptyList(),
+        sentPayments: MutableList<PubkySwapSentPayment> = mutableListOf(),
         block: suspend () -> T,
     ): T {
         whenever(lightningRepo.newAddress()).thenReturn(Result.success("bcrt1qpayout"))
         whenever(lightningRepo.getPayments()).thenReturn(Result.success(emptyList()))
+        whenever(lightningRepo.sparkLightningSends()).thenReturn(sparkSends)
         return mockStatic(CORE).use { core ->
             var call = 0
             core.`when`<Any> {
@@ -606,6 +638,8 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
             }.thenAnswer {
                 @Suppress("UNCHECKED_CAST")
                 asked += it.arguments[0] as List<String>
+                @Suppress("UNCHECKED_CAST")
+                sentPayments += it.arguments[1] as List<PubkySwapSentPayment>
                 reports[minOf(call++, reports.lastIndex)]
             }
             block()

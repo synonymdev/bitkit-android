@@ -471,12 +471,16 @@ class PaykitWalletService @Inject constructor(
     /** Ends the feed and releases the store's writer, so another handle can open it. */
     suspend fun shutdown() = stop { shutdownLocked() }
 
-    /** Sign-out or an identity switch: the wallet stops, and the next start enrolls the identity then signed in. */
+    /**
+     * Sign-out or an identity switch: the wallet stops and its store goes, and the next start enrolls the identity then
+     * signed in.
+     */
     suspend fun forgetIdentity() = stop {
         shutdownLocked()
         synchronized(takeoverLock) { takeoverYeses.clear() }
         _signerTakeoverNeeded.update { false }
         keychain.delete(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        deleteStore()
     }
 
     /** The wallet wipe: the enrollment marker goes with the keychain wipe. */

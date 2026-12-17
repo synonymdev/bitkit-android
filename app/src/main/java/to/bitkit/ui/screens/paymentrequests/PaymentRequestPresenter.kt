@@ -31,6 +31,7 @@ class PaymentRequestPresenter @Inject constructor(
 
     private val presented = mutableSetOf<String>()
     private val isChecking = AtomicBoolean(false)
+    private var generation = 0
 
     private val _payableCount = MutableStateFlow(0)
 
@@ -43,23 +44,31 @@ class PaymentRequestPresenter @Inject constructor(
     suspend fun presentNext(canPresent: suspend () -> Boolean, present: (PaykitIncomingRequest) -> Unit) {
         if (!isChecking.compareAndSet(false, true)) return
         try {
+            // A reset while this check waits ends it: what it read belongs to the wallet before the reset.
+            val started = synchronized(presented) { generation }
             val incoming = runSuspendCatching { requests.incomingRequests() }.getOrElse {
                 // The wallet opens after the node; the next change notification checks again.
                 if (it !is PaykitWalletClosedError) Logger.warn("Failed to load payment requests", it, context = TAG)
                 return
             }
-            _payableCount.update { incoming.count { it.isPayable } }
-            val request = synchronized(presented) { next(incoming, presented) } ?: return
+            val request = synchronized(presented) {
+                if (generation != started) return
+                _payableCount.update { incoming.count { it.isPayable } }
+                next(incoming, presented)
+            } ?: return
             if (!canPresent()) return
-            synchronized(presented) { presented += request.key }
-            present(request)
+            val isCurrent = synchronized(presented) {
+                (generation == started).also { if (it) presented += request.key }
+            }
+            if (isCurrent) present(request)
         } finally {
             isChecking.set(false)
         }
     }
 
-    fun reset() {
-        synchronized(presented) { presented.clear() }
+    fun reset() = synchronized(presented) {
+        generation++
+        presented.clear()
         _payableCount.update { 0 }
     }
 }

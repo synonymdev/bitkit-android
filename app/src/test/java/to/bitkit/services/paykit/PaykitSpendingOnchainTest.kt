@@ -77,6 +77,26 @@ class PaykitSpendingOnchainTest {
         sut.send(ADDRESS, SATS, maxFeeSats, ATTEMPT, NOTE) { onTxid += it }
 
     @Test
+    fun `a savings send is saved before it goes out and keeps the txid it broadcast`() = runTest {
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+        assertEquals(PaykitRailOnchainSend.Route.SAVINGS, sends().send(ATTEMPT)?.route)
+        assertNull(sends().send(ATTEMPT)?.candidateTxid)
+
+        sut.noteSavingsBroadcast(ATTEMPT, TXID)
+
+        assertEquals(TXID, sends().send(ATTEMPT)?.candidateTxid)
+    }
+
+    @Test
+    fun `a savings send that never went out ends failed`() = runTest {
+        sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
+
+        sut.noteSavingsUnsent(ATTEMPT)
+
+        assertEquals(PaykitRailOnchainStatus.Failed, spending().status(ATTEMPT))
+    }
+
+    @Test
     fun `a ready spark that covers the amount withdraws and saves the txid`() = runTest {
         sparkReady()
         whenever(sparkRepo.withdrawalTxidsTo(ADDRESS)).thenReturn(emptySet())

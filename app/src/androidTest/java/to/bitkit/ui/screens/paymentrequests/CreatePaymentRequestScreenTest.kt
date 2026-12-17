@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -113,6 +114,33 @@ class CreatePaymentRequestScreenTest {
         composeTestRule.onNodeWithTag("PaymentRequestSend").assertIsEnabled().performClick()
         composeTestRule.runOnIdle { assertEquals(listOf(PaymentRequestRail.Savings), uiState.selectedRails) }
         assertEquals(1, sends)
+    }
+
+    @Test
+    fun recreationKeepsTheTypedAmount() {
+        val amountInputViewModel = AmountInputViewModel(AmountInputHandler.stub())
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            AppThemeSurface {
+                CompositionLocalProvider(
+                    LocalInspectionMode provides true,
+                    LocalCurrencies provides CurrencyState(),
+                ) {
+                    PaymentRequestAmountContent(
+                        amountInputViewModel = amountInputViewModel,
+                        initialAmount = state.amount,
+                        contact = PubkyProfile.placeholder(PUBLIC_KEY),
+                        onBack = {},
+                        onContinue = {},
+                    )
+                }
+            }
+        }
+        composeTestRule.runOnIdle { amountInputViewModel.setSats(5_000, CurrencyState()) }
+
+        restoration.emulateSavedInstanceStateRestore()
+
+        composeTestRule.runOnIdle { assertEquals(5_000L, amountInputViewModel.uiState.value.sats) }
     }
 
     @Test

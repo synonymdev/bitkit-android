@@ -14,6 +14,7 @@ import com.synonym.paykit.PaymentRefusal
 import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.PriorPaymentDoubt
 import com.synonym.paykit.RefusalKind
+import com.synonym.paykit.RequestDestination
 import com.synonym.paykit.RequestDraft
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.SentRequest
@@ -190,6 +191,39 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a usdt request asks the usdt amount at this wallet's usdt address`() = runTest {
+        var draft: RequestDraft? = null
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            draft = it.getArgument<RequestDraft>(1)
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+
+        val sent = sut.sendUsdtRequest(PAYER, 1_500_000uL, "coffee", null)
+
+        val sentDraft = checkNotNull(draft)
+        assertEquals(PaykitUsdtProfile.amount(1_500_000uL), sentDraft.amount)
+        assertEquals(
+            RequestDestination.Endpoints(listOf(ListEndpoint(PaykitUsdtProfile.IDENTIFIER, "0xabc"))),
+            sentDraft.destination,
+        )
+        assertEquals(1_500_000uL, sent.usdtUnits)
+        assertEquals(PaykitSentRequest.Status.REQUESTED, sent.status)
+    }
+
+    @Test
+    fun `a send the feed followed meanwhile keeps what the feed found`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
+            orders.save(orders.load().map { it.copy(status = PaykitSentRequest.Status.PAID, requestHash = "followed") })
+            SentRequest("msg", mock<MessageDelivery>(), RequestId(PAYER_BYTES, HASH))
+        }
+
+        val sent = sut.sendRequest(PAYER, 1_000uL, "coffee", null, emptyList())
+
+        assertEquals(PaykitSentRequest.Status.PAID, sent.status)
+        assertEquals("followed", sent.requestHash)
+    }
+
+    @Test
     fun `a request with no note carries a generated reference that reads back as no note`() = runTest {
         var reference: String? = null
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {
@@ -243,6 +277,15 @@ class PaykitWalletRequestsTest {
         assertEquals(3, calls)
         assertTrue(PaykitRecordReadOwed.isRecordReadOwed(error))
         assertTrue(!PaykitRecordReadOwed.isRecordReadOwed(WalletException.RetryLater(failure("not_now"))))
+    }
+
+    @Test
+    fun `following orders that nothing changed writes nothing`() = runTest {
+        whenever(wallet.payeeActivity()).thenReturn(emptyList())
+
+        sut.followOrders(wallet)
+
+        assertFalse(File(folder.root, "sent.json").exists())
     }
 
     @Test

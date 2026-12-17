@@ -3433,7 +3433,7 @@ class SparkRepoTest : BaseUnitTest() {
         assertEquals(SparkLightningSend.Unavailable, sut.lightningSend("hash"))
 
         sparkEvents.emit(SdkEvent.Synced)
-        assertEquals(SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage"), sut.lightningSend("HASH"))
+        assertEquals(SparkLightningSend.Found(PaymentStatus.COMPLETED, "preimage", 1uL), sut.lightningSend("HASH"))
         assertEquals(SparkLightningSend.NotFound, sut.lightningSend("other"))
 
         whenever { sparkService.listPayments() }.thenAnswer { throw SdkException.Generic("offline") }

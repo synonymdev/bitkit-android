@@ -254,6 +254,19 @@ class PaykitSpendingOnchain(
     )
 
     /** Saves a savings send in doubt with its [candidateTxid], so a later look-up tells whether it paid. */
+    /** Saves a savings send before it goes out, so a restart finds it. Throws [PaykitRailNotSent] when it can't. */
+    fun beginSavingsSend(attemptId: String, address: String, sats: ULong) = persist(
+        attemptId,
+        PaykitRailOnchainSend(PaykitRailOnchainSend.Route.SAVINGS, address, sats, now()),
+    )
+
+    /** Notes the transaction a savings send broadcast. */
+    fun noteSavingsBroadcast(attemptId: String, txid: String) =
+        sends.update(attemptId) { it.copy(candidateTxid = txid) }
+
+    /** Notes that a savings send never went out. */
+    fun noteSavingsUnsent(attemptId: String) = sends.update(attemptId) { it.copy(failed = true) }
+
     fun saveSavingsInDoubt(attemptId: String, address: String, sats: ULong, candidateTxid: String?) {
         val send = PaykitRailOnchainSend(
             route = PaykitRailOnchainSend.Route.SAVINGS,
@@ -292,7 +305,7 @@ data class PaykitRailOnchainSend(
     /** A swap's hold invoice hash: the Lightning payment the wallet's activity shows for it. */
     val holdHash: String? = null,
     val txid: String? = null,
-    /** A savings transaction whose broadcast outcome was unknown or refused. */
+    /** A savings transaction once broadcast, or whose broadcast outcome was unknown or refused. */
     val candidateTxid: String? = null,
     /** Ended without paying the payee. */
     val failed: Boolean = false,
