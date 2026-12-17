@@ -171,6 +171,11 @@ class PaykitWalletRequests internal constructor(
         notifyChanged()
     }
 
+    /** Pays [payee] without a request. Throws [PaykitRequestsError.PayWithoutRequestUnavailable]: rc1 has no call. */
+    @Suppress("UNUSED_PARAMETER", "UnusedParameter")
+    suspend fun payWithoutRequest(payee: String, amount: Amount, plan: PaykitPaymentPlan): PaykitPayResult =
+        throw PaykitRequestsError.PayWithoutRequestUnavailable()
+
     // endregion
 
     // region Payee
@@ -362,4 +367,5 @@ interface PaykitOutcomeEffects {
 sealed class PaykitRequestsError(message: String) : AppError(message) {
     class InvalidPublicKey : PaykitRequestsError("Invalid Pubky public key")
     class UnknownRequest : PaykitRequestsError("Unknown payment request")
+    class PayWithoutRequestUnavailable : PaykitRequestsError("Paying without a request is not available yet")
 }

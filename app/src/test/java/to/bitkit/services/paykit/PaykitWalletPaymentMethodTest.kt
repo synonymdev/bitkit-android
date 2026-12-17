@@ -210,6 +210,23 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `a spending send in doubt is paid once the rail's record finds its txid after a restart`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u, viaSpending = true)
+        rails.onchainTxidBeforeError = false
+        rails.onchainError = PaykitRailInDoubt()
+
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(onchain, ADDRESS)) }
+        assertEquals(MethodOutcome.Pending, sut.payment("attempt"))
+
+        rails.routedTxids["attempt"] = TXID
+        journal = journal()
+        val outcome = method().payment("attempt")
+
+        assertIs<MethodOutcome.Paid>(outcome)
+        assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
+    }
+
+    @Test
     fun `lookup is null only for an attempt the journal never saw`() = runTest {
         assertNull(sut.payment("unknown"))
     }
@@ -276,6 +293,8 @@ class PaykitWalletPaymentMethodTest {
         var lightningSends = 0
         var onchainSends = 0
         var onchainSent: Triple<String, ULong, UInt>? = null
+        var onchainTxidBeforeError = true
+        val routedTxids = mutableMapOf<String, String>()
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
         var receivedOnchain: Triple<String, String, ULong>? = null
@@ -303,16 +322,19 @@ class PaykitWalletPaymentMethodTest {
             sats: ULong,
             satsPerVbyte: UInt,
             viaSpending: Boolean,
+            attemptId: String,
             onTxid: suspend (String) -> Unit,
         ): String {
             onchainSends++
-            onTxid(TXID)
+            if (onchainTxidBeforeError) onTxid(TXID)
             onchainError?.let { throw it }
             onchainSent = Triple(address, sats, satsPerVbyte)
             return TXID
         }
 
         override suspend fun isOnchainSent(txid: String) = txid in sentTxids
+
+        override suspend fun onchainTxid(attemptId: String) = routedTxids[attemptId]
 
         override suspend fun receivedLightning(paymentHash: String) = received[paymentHash]
 

@@ -401,6 +401,7 @@ class ContactDetailViewModelTest : BaseUnitTest() {
             whenever(it.currentSignIn()).thenReturn(signIn)
             whenever(it.isCurrent(signIn)).thenReturn(true)
         },
+        requests = mock(),
         savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
     )
 

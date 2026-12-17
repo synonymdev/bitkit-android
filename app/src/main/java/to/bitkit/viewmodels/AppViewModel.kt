@@ -216,6 +216,7 @@ import to.bitkit.services.SparkError
 import to.bitkit.ui.Routes
 import to.bitkit.ui.components.Sheet
 import to.bitkit.ui.components.TimedSheetType
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestPresenter
 import to.bitkit.ui.screens.wallets.send.HwRetainedSendStatus
 import to.bitkit.ui.shared.toast.ToastEventBus
 import to.bitkit.ui.shared.toast.ToastQueueManager
@@ -299,6 +300,7 @@ class AppViewModel @Inject constructor(
     private val widgetsRepo: WidgetsRepo,
     private val wakeRepo: WakeRepo,
     private val sparkExitRepo: SparkExitRepo,
+    private val paymentRequestPresenter: PaymentRequestPresenter,
 ) : ViewModel() {
     val healthState = healthRepo.healthState
 
@@ -771,6 +773,7 @@ class AppViewModel @Inject constructor(
                 if (authenticated) timedSheetManager.reevaluate()
             }
         }
+        observePaymentRequests()
         viewModelScope.launch {
             // A watch with Bitkit that connects while Home shows gets its prompt then, not on the next Home visit.
             watchPairSheet.watchChanges().collect { timedSheetManager.reevaluate() }
@@ -2351,6 +2354,32 @@ class AppViewModel @Inject constructor(
 
     private suspend fun isPaykitUiEnabledFromSettings() =
         PaykitFeatureFlags.isUiEnabled(settingsStore.isPaykitEnabled.first())
+
+    // region Payment requests
+
+    /** How many incoming payment requests the user can pay now. */
+    val payableRequestCount = paymentRequestPresenter.payableCount
+
+    private fun observePaymentRequests() {
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { presentIncomingPaymentRequest() } }
+        viewModelScope.launch { isAuthenticated.filter { it }.collect { presentIncomingPaymentRequest() } }
+        viewModelScope.launch {
+            pubkyRepo.publicKey.drop(1).filter { it == null }.collect { paymentRequestPresenter.reset() }
+        }
+    }
+
+    /** Opens the next payable request not shown before, with the wallet open and nothing else on screen. */
+    fun presentIncomingPaymentRequest() {
+        viewModelScope.launch {
+            if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return@launch
+            if (!walletRepo.walletExists()) return@launch
+            paymentRequestPresenter.presentNext(canPresent = { canShowTimedSheet() }) {
+                showSheet(Sheet.PaymentRequest(it))
+            }
+        }
+    }
+
+    // endregion
 
     private suspend fun showPubkyAuthWaitToastIfRestoring(walletGeneration: Long?): Boolean {
         if (pubkyRepo.publicKey.value != null) return true

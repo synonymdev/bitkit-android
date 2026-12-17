@@ -114,6 +114,7 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
         return ContactDetailViewModel(
             context = context,
             pubkyRepo = pubkyRepo,
+            requests = mock(),
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to TEST_PUBLIC_KEY)),
         )
     }

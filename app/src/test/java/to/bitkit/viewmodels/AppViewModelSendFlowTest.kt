@@ -645,6 +645,10 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
         wakeRepo = wakeRepo,
         pubkyRepo = pubkyRepo,
         sparkExitRepo = sparkExitRepo,
+        paymentRequestPresenter = mock {
+            on { changes } doReturn MutableSharedFlow()
+            on { payableCount } doReturn MutableStateFlow(0)
+        },
     )
 
     private suspend fun emitNodeEvent(

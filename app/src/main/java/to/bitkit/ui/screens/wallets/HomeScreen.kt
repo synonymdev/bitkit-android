@@ -83,7 +83,11 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.tooling.preview.Devices.PIXEL_TABLET
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -117,6 +121,7 @@ import to.bitkit.data.dto.price.PriceWidgetData
 import to.bitkit.data.dto.price.TradingPair
 import to.bitkit.data.isUsdtEnabled
 import to.bitkit.env.Env
+import to.bitkit.flags.PaykitFeatureFlags
 import to.bitkit.models.ActivityBannerType
 import to.bitkit.models.BalanceState
 import to.bitkit.models.BannerItem
@@ -253,6 +258,7 @@ fun HomeScreen(
     val quickPayIntroSeen by settingsViewModel.quickPayIntroSeen.collectAsStateWithLifecycle()
     val latestActivities by activityListViewModel.latestActivities.collectAsStateWithLifecycle()
     val hardwareIds by activityListViewModel.hardwareIds.collectAsStateWithLifecycle()
+    val payableRequestCount by appViewModel.payableRequestCount.collectAsStateWithLifecycle()
 
     val homeUiState by homeViewModel.uiState.collectAsStateWithLifecycle()
 
@@ -292,7 +298,13 @@ fun HomeScreen(
         profileDisplayName = profileDisplayName,
         profileDisplayImageUri = profileDisplayImageUri,
         showProfileButton = isPaykitEnabled,
+        pendingPaymentRequestCount = if (isPaykitEnabled && PaykitFeatureFlags.arePaymentsAvailable) {
+            payableRequestCount
+        } else {
+            0
+        },
         onClickProfile = navigateToProfile,
+        onClickPaymentRequests = { rootNavController.navigateTo(Routes.PaymentRequests) },
         latestActivities = latestActivities,
         hardwareIds = hardwareIds,
         onRefresh = {
@@ -424,7 +436,9 @@ private fun Content(
     profileDisplayName: String? = null,
     profileDisplayImageUri: String? = null,
     showProfileButton: Boolean = false,
+    pendingPaymentRequestCount: Int = 0,
     onClickProfile: () -> Unit = {},
+    onClickPaymentRequests: () -> Unit = {},
     latestActivities: ImmutableList<Activity>?,
     hardwareIds: ImmutableSet<String> = persistentSetOf(),
     onRefresh: () -> Unit = {},
@@ -524,9 +538,15 @@ private fun Content(
             profileDisplayName = profileDisplayName,
             profileDisplayImageUri = profileDisplayImageUri,
             showProfileButton = showProfileButton,
+            pendingPaymentRequestCount = pendingPaymentRequestCount,
             onClickProfile = {
                 dismissKeyboard {
                     onClickProfile()
+                }
+            },
+            onClickPaymentRequests = {
+                dismissKeyboard {
+                    onClickPaymentRequests()
                 }
             },
             showEditWidgets = homeUiState.currentPage == 1 && homeUiState.showWidgets,
@@ -1373,6 +1393,8 @@ private fun TopBar(
     profileDisplayImageUri: String? = null,
     showProfileButton: Boolean = false,
     onClickProfile: () -> Unit = {},
+    pendingPaymentRequestCount: Int = 0,
+    onClickPaymentRequests: () -> Unit = {},
     showEditWidgets: Boolean = false,
     isEditingWidgets: Boolean = false,
     onClickEditWidgetList: () -> Unit = {},
@@ -1418,6 +1440,30 @@ private fun TopBar(
                 AppStatus(
                     onClick = onNavigateToAppStatus,
                 )
+                if (pendingPaymentRequestCount > 0) {
+                    val paymentRequestsDescription = stringResource(R.string.wallet__payment_requests)
+                    val pendingRequestsDescription = pluralStringResource(
+                        R.plurals.wallet__payment_requests_pending_count,
+                        pendingPaymentRequestCount,
+                        pendingPaymentRequestCount,
+                    )
+                    IconButton(
+                        onClick = onClickPaymentRequests,
+                        modifier = Modifier
+                            .semantics {
+                                contentDescription = paymentRequestsDescription
+                                stateDescription = pendingRequestsDescription
+                            }
+                            .testTag("PaymentRequestsBell"),
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ic_bell),
+                            tint = Colors.Brand,
+                            contentDescription = null,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
+                }
                 IconButton(
                     onClick = onOpenDrawer,
                     modifier = Modifier.testTag("HeaderMenu")

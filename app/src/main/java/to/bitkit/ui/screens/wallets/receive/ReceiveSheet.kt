@@ -33,6 +33,11 @@ import to.bitkit.ui.LocalCurrencies
 import to.bitkit.ui.components.ConnectionIssuesView
 import to.bitkit.ui.components.modelNameRes
 import to.bitkit.ui.navigateTo
+import to.bitkit.ui.screens.paymentrequests.CreatePaymentRequestViewModel
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestAmountScreen
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestDetailsScreen
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestRecipientScreen
+import to.bitkit.ui.screens.paymentrequests.PaymentRequestSentScreen
 import to.bitkit.ui.screens.transfer.hardware.HwPassphrasePromptSheet
 import to.bitkit.ui.screens.wallets.send.AddTagScreen
 import to.bitkit.ui.shared.modifiers.sheetHeight
@@ -55,6 +60,8 @@ fun ReceiveSheet(
     hardwareWalletId: String? = null,
     editInvoiceAmountViewModel: AmountInputViewModel = hiltViewModel(),
     hwReceiveViewModel: HwReceiveViewModel = hiltViewModel(),
+    createRequestViewModel: CreatePaymentRequestViewModel = hiltViewModel(key = "PaymentRequest-$presentationId"),
+    requestAmountViewModel: AmountInputViewModel = hiltViewModel(key = "PaymentRequestAmount-$presentationId"),
 ) {
     val wallet = requireNotNull(walletViewModel)
     val navController = rememberNavController()
@@ -65,6 +72,17 @@ fun ReceiveSheet(
 
     LaunchedEffect(startRoute) {
         navController.navigateToReceiveStart(startRoute)
+    }
+    LaunchedEffect(startRoute) {
+        if (startRoute is ReceiveRoute.PaymentRequestAmount) createRequestViewModel.start(startRoute.publicKey)
+    }
+    val createRequestState by createRequestViewModel.uiState.collectAsStateWithLifecycle()
+    val canRequestFromContacts by createRequestViewModel.canRequestFromContacts.collectAsStateWithLifecycle()
+    LaunchedEffect(createRequestState.sent?.id) {
+        if (createRequestState.sent == null) return@LaunchedEffect
+        navController.navigateTo(ReceiveRoute.PaymentRequestSent) {
+            popUpTo(navController.graph.id) { inclusive = true }
+        }
     }
     val lightningState: LightningState by wallet.lightningState.collectAsStateWithLifecycle()
     val sparkState by wallet.sparkState.collectAsStateWithLifecycle()
@@ -130,6 +148,10 @@ fun ReceiveSheet(
                         onRetryHardwareAddress = hwReceiveViewModel::retryAddress,
                         onRetryInvoice = { wallet.retryReceiveInvoice() },
                         onVerifyHardwareAddress = hwReceiveViewModel::verifyAddress,
+                        showPaymentRequestContacts = canRequestFromContacts,
+                        onClickPaymentRequestContacts = {
+                            navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
+                        },
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.EditInvoice> {
@@ -148,6 +170,60 @@ fun ReceiveSheet(
                             wallet.updateBip21Description(invoiceEditState.note)
                             wallet.setBip21AmountSats(it)
                         },
+                        showPaymentRequestButton = canRequestFromContacts && !invoiceEditState.isHardwareInvoice,
+                        onClickPaymentRequest = { sats, note ->
+                            createRequestViewModel.prefill(sats, note)
+                            navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
+                        },
+                    )
+                }
+                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestRecipient> {
+                    PaymentRequestRecipientScreen(
+                        viewModel = createRequestViewModel,
+                        onBack = {
+                            if (!navController.popBackStack()) appViewModel.hideSheet()
+                        },
+                        onSelect = {
+                            navController.navigateTo(
+                                if (createRequestState.hasPrefilledAmount) {
+                                    ReceiveRoute.PaymentRequestDetails
+                                } else {
+                                    ReceiveRoute.PaymentRequestAmount()
+                                }
+                            )
+                        },
+                    )
+                }
+                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestAmount> {
+                    @Suppress("ViewModelForwarding")
+                    PaymentRequestAmountScreen(
+                        viewModel = createRequestViewModel,
+                        amountInputViewModel = requestAmountViewModel,
+                        onBack = {
+                            if (!navController.popBackStack()) appViewModel.hideSheet()
+                        },
+                        onContinue = {
+                            if (!navController.popBackStack<ReceiveRoute.PaymentRequestDetails>(inclusive = false)) {
+                                navController.navigateTo(ReceiveRoute.PaymentRequestDetails)
+                            }
+                        },
+                    )
+                }
+                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestDetails> {
+                    PaymentRequestDetailsScreen(
+                        viewModel = createRequestViewModel,
+                        onBack = { navController.popBackStack() },
+                        onEditAmount = {
+                            if (!navController.popBackStack<ReceiveRoute.PaymentRequestAmount>(inclusive = false)) {
+                                navController.navigateTo(ReceiveRoute.PaymentRequestAmount())
+                            }
+                        },
+                    )
+                }
+                composableWithDefaultTransitions<ReceiveRoute.PaymentRequestSent> {
+                    PaymentRequestSentScreen(
+                        viewModel = createRequestViewModel,
+                        onDone = appViewModel::hideSheet,
                     )
                 }
                 composableWithDefaultTransitions<ReceiveRoute.AddTag> {
@@ -253,6 +329,19 @@ sealed interface ReceiveRoute {
 
     @Serializable
     data object AddTag : DeepLinkStart
+
+    @Serializable
+    data object PaymentRequestRecipient : InternalOnly
+
+    /** Opens the amount step for [publicKey], or for the recipient picked before when null. */
+    @Serializable
+    data class PaymentRequestAmount(val publicKey: String? = null) : InternalOnly
+
+    @Serializable
+    data object PaymentRequestDetails : InternalOnly
+
+    @Serializable
+    data object PaymentRequestSent : InternalOnly
 
     companion object {
         private val DEEP_LINK_STARTS: List<DeepLinkStart> = listOf(
