@@ -189,7 +189,7 @@ class BackupRepo @Inject constructor(
     private var receiveAddressJob: Job? = null
 
     /** Imports of another device's address reservations under way, which a new receive address waits for. */
-    private val reservationImports = MutableStateFlow(0)
+    private val reservationImports = MutableStateFlow<Set<Any>>(emptySet())
 
     /** This observation's startup import, so a stale one never ends a newer session's. */
     private val startupImport = AtomicReference<Any?>(null)
@@ -311,7 +311,9 @@ class BackupRepo @Inject constructor(
         Logger.debug("Start observing backup statuses and data store changes", context = TAG)
         // Receive waits for the startup read of the other device's wallet copy, which can hold reservations.
         val session = Any()
-        if (startupImport.getAndSet(session) == null) reservationImports.update { it + 1 }
+        reservationImports.update { it + session }
+        val stale = startupImport.getAndSet(session)
+        if (stale != null) reservationImports.update { it - stale }
 
         scope.launch {
             vssBackupClient.setupWithRetry {
@@ -974,7 +976,8 @@ class BackupRepo @Inject constructor(
         }
         // Cleared before the ceilings are saved, so a merge cut short between the two never leaves a reserved address
         // cached. Receive waits until they are saved, so it takes no address under the old ones.
-        reservationImports.update { it + 1 }
+        val window = Any()
+        reservationImports.update { it + window }
         try {
             cacheStore.update { it.copy(onchainAddress = "", bip21 = "") }
             walletRepo.get().clearReceiveAddress()
@@ -983,7 +986,7 @@ class BackupRepo @Inject constructor(
                 reservations.reconcileReservedIndexesWithLdk()
             }
         } finally {
-            reservationImports.update { it - 1 }
+            reservationImports.update { it - window }
         }
         // Once the ceilings are saved, Receive gets a new address, also when nothing was raised here. A failed or
         // cancelled merge leaves the address cleared for the next refresh, rather than taking one under the old
@@ -1206,7 +1209,7 @@ class BackupRepo @Inject constructor(
         repeat(STARTUP_MERGE_ATTEMPTS) { attempt ->
             if (attempt > 0) delay(STARTUP_MERGE_RETRY_DELAY * (1 shl (attempt - 1)))
             val merged = try {
-                mergeStoredCopies()
+                mergeStoredCopies(session)
             } finally {
                 endStartupImport(session)
             }
@@ -1215,19 +1218,30 @@ class BackupRepo @Inject constructor(
     }
 
     private fun endStartupImport(session: Any?) {
-        if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - 1 }
+        if (session != null && startupImport.compareAndSet(session, null)) reservationImports.update { it - session }
     }
 
     /**
-     * Waits until no import of another device's address reservations is under way, at most [RESERVATION_IMPORT_WAIT],
-     * so a new receive address never takes an index that device reserved. Past the wait it goes on as before.
+     * Waits until no import of another device's address reservations is under way, so a new receive address never
+     * takes an index that device reserved. Each import holds Receive at most [RESERVATION_IMPORT_WAIT]: a wait that
+     * runs out ends the imports it waited for, so later callers go on at once.
      */
     suspend fun awaitReservationImport() {
-        withTimeoutOrNull(RESERVATION_IMPORT_WAIT) { reservationImports.first { it == 0 } }
-            ?: Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
+        val pending = reservationImports.value
+        if (pending.isEmpty()) return
+        if (withTimeoutOrNull(RESERVATION_IMPORT_WAIT) { reservationImports.first { it.isEmpty() } } != null) return
+        reservationImports.update { it - pending }
+        Logger.warn("Gave up waiting for the reservation import after '$RESERVATION_IMPORT_WAIT'", context = TAG)
     }
 
-    private suspend fun mergeStoredCopies(): Boolean {
+    private suspend fun mergeStoredCopies(session: Any): Boolean {
+        // The wallet copy depends on neither category below, so its reservations are in before Receive goes on, even
+        // when they fail.
+        val wallet = try {
+            applyStoredWallet()
+        } finally {
+            endStartupImport(session)
+        }
         val merges = listOf(
             // Activities first, so a stored tag row finds its activity here. Another device writes them in this order
             // too, so activities are read again after metadata: a tag row this read missed is then in its activity.
@@ -1237,7 +1251,7 @@ class BackupRepo @Inject constructor(
         )
         var unreadable = false
         for ((category, mutex, merge) in merges) {
-            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return true
+            if (!isObserving || shouldSkipBackup(category) || hasPendingWalletRestore()) return wallet
             runSuspendCatching {
                 mutex.withLock {
                     if (shouldSkipBackup(category) || hasPendingWalletRestore()) return@withLock
@@ -1254,7 +1268,7 @@ class BackupRepo @Inject constructor(
                 }
             }.onFailure {
                 // A skipped copy stops the merge, so metadata never merges ahead of activities it skipped.
-                if (it is MergeSkipped) return true
+                if (it is MergeSkipped) return wallet
                 Logger.warn("Failed to merge stored '$category'", it, context = TAG)
                 // A copy that can't be read or decoded stays so on every retry, so the other category merges without
                 // it; otherwise metadata waits for its activities, so its tag rows find them.
@@ -1267,7 +1281,7 @@ class BackupRepo @Inject constructor(
                 }
             }
         }
-        return applyStoredWallet() && !unreadable
+        return wallet && !unreadable
     }
 
     /**
@@ -2094,7 +2108,7 @@ class BackupRepo @Inject constructor(
         private val STARTUP_MERGE_RETRY_DELAY = 10.seconds
 
         /**
-         * How long a new receive address waits for another device's reservations to be imported, so an offline VSS
+         * How long one import of another device's reservations can hold a new receive address, so an offline VSS
          * never holds Receive up.
          */
         private val RESERVATION_IMPORT_WAIT = 5.seconds

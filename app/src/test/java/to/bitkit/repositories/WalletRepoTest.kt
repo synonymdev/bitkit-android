@@ -1900,6 +1900,36 @@ class WalletRepoTest : BaseUnitTest() {
         assertEquals(listOf("rent"), metadata.firstValue.tags)
     }
 
+    @Test
+    fun `a replacement saves no tags a reset ended while it ran`() = test {
+        whenever(cacheStore.data).thenReturn(flowOf(AppCacheData(onchainAddress = ADDRESS)))
+        whenever(keychain.exists(Keychain.Key.BIP39_MNEMONIC.name)).thenReturn(true)
+        whenever(backupRepo.isWiping).thenReturn(MutableStateFlow(false))
+        whenever(backupRepo.isRestoreInProgress()).thenReturn(false)
+        whenever(preActivityMetadataRepo.getPreActivityMetadata(ADDRESS, false))
+            .thenReturn(Result.success(taggedMetadata(ADDRESS, "rent")))
+        val allocate = CompletableDeferred<Unit>()
+        whenever { privatePaykitAddressReservationRepo.nextReusableReceiveAddress() }.doSuspendableAnswer {
+            allocate.await()
+            Result.success(ADDRESS_NEW)
+        }
+        sut = createSut()
+        sut.loadFromCache()
+        sut.clearReceiveAddress()
+
+        val replacing = async { sut.replaceReusableReceiveAddress() }
+        testScheduler.runCurrent()
+        // Receive is closed and opened again while the replacement takes its address.
+        sut.resetPreActivityMetadataTagsForCurrentInvoice()
+        allocate.complete(Unit)
+
+        assertTrue(replacing.await().isSuccess)
+        val metadata = argumentCaptor<PreActivityMetadata>()
+        verify(preActivityMetadataRepo).addPreActivityMetadata(metadata.capture())
+        assertEquals(ADDRESS_NEW, metadata.firstValue.paymentId)
+        assertEquals(emptyList(), metadata.firstValue.tags)
+    }
+
     private fun taggedMetadata(address: String, tag: String) = PreActivityMetadata(
         walletId = WalletScope.default,
         paymentId = address,

@@ -62,6 +62,7 @@ import to.bitkit.utils.Bip21Utils
 import to.bitkit.utils.Logger
 import to.bitkit.utils.ServiceError
 import to.bitkit.utils.measured
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -381,8 +382,10 @@ class WalletRepo @Inject constructor(
         // The address refresh below rebuilds the BIP21, so whether an invoice is shown is read first
         val isInvoiceShown = _walletState.value.bip21.isNotEmpty()
 
-        // Get old payment ID and tags before refreshing (which may change payment ID)
-        val (tagsToMigrate, cleared) = requestTags()
+        // Get old payment ID and tags before refreshing (which may change payment ID), once the reservation import
+        // is done, so no tag added or reset while Receive waits is lost
+        backupRepo.awaitReservationImport()
+        val tags = requestTags()
 
         val addressResult = refreshAddressForInvoice()
         if (addressResult.isFailure) return@withContext addressResult
@@ -397,7 +400,7 @@ class WalletRepo @Inject constructor(
         val newPaymentId = paymentId()
         val newBip21Url = _walletState.value.bip21
         if (newPaymentId != null && newPaymentId.isNotEmpty() && newBip21Url.isNotEmpty()) {
-            persistPreActivityMetadata(newPaymentId, tagsToMigrate, newBip21Url, cleared)
+            persistPreActivityMetadata(newPaymentId, tags, newBip21Url)
         }
 
         return@withContext Result.success(Unit)
@@ -407,20 +410,19 @@ class WalletRepo @Inject constructor(
      * The tags of the current receive request, read before its payment id changes, with the address
      * [clearReceiveAddress] cleared, whose tags count too until they are saved for the next payment id.
      */
-    private suspend fun requestTags(): Pair<List<String>, String?> {
+    private suspend fun requestTags(): RequestTags {
+        val generation = tagGeneration.get()
         val cleared = clearedReceiveAddress.get()
         val tags = listOfNotNull(paymentId(), cleared).distinct().flatMap {
             preActivityMetadataRepo.getPreActivityMetadata(it, searchByAddress = false).getOrNull()?.tags.orEmpty()
         }.distinct()
-        return tags to cleared
+        return RequestTags(tags, cleared, generation)
     }
 
-    private suspend fun persistPreActivityMetadata(
-        paymentId: String,
-        tags: List<String>,
-        bip21Url: String,
-        cleared: String?,
-    ) {
+    private data class RequestTags(val tags: List<String>, val cleared: String?, val generation: Long)
+
+    private suspend fun persistPreActivityMetadata(paymentId: String, request: RequestTags, bip21Url: String) {
+        val cleared = request.cleared
         val onChainAddress = getOnchainAddress()
         val paymentHash = runCatching {
             when (val decoded = coreService.decode(bip21Url)) {
@@ -434,7 +436,8 @@ class WalletRepo @Inject constructor(
             walletId = WalletScope.default,
             paymentId = paymentId,
             createdAt = nowTimestamp().toEpochMilli().toULong(),
-            tags = tags,
+            // Tags a reset ended since they were read stay ended
+            tags = request.tags.takeIf { request.generation == tagGeneration.get() }.orEmpty(),
             paymentHash = paymentHash,
             txId = null,
             address = onChainAddress,
@@ -754,7 +757,7 @@ class WalletRepo @Inject constructor(
     }
 
     fun resetState() {
-        clearedReceiveAddress.set(null)
+        resetRequestTags()
         _walletState.update { WalletState() }
         _balanceState.update { BalanceState() }
     }
@@ -795,6 +798,14 @@ class WalletRepo @Inject constructor(
     /** The receive address [clearReceiveAddress] cleared, whose request tags the next receive payment id takes. */
     private val clearedReceiveAddress = AtomicReference<String?>(null)
 
+    /** Counts the resets of the request tags, so tags read before a reset are never saved after it. */
+    private val tagGeneration = AtomicLong()
+
+    private fun resetRequestTags() {
+        clearedReceiveAddress.set(null)
+        tagGeneration.incrementAndGet()
+    }
+
     /** Clears the shown receive address at once, so the next refresh takes a new one; callers hold no receive lock. */
     fun clearReceiveAddress() {
         val cleared = _walletState.getAndUpdate { it.copy(onchainAddress = "", bip21 = "") }.onchainAddress
@@ -812,7 +823,7 @@ class WalletRepo @Inject constructor(
                 return@runSuspendCatching
             }
             backupRepo.awaitReservationImport()
-            val (tags, cleared) = requestTags()
+            val tags = requestTags()
             val address = getOnchainAddress()
             // An address a refresh took since the clear waited for the import, so it stays unless now unavailable.
             if (address.isEmpty() || privatePaykitAddressReservationRepo.isUnavailableForReusableReceive(address)) {
@@ -820,7 +831,7 @@ class WalletRepo @Inject constructor(
             }
             val bip21 = updateBip21Url()
             val paymentId = paymentId()
-            if (paymentId != null && bip21.isNotEmpty()) persistPreActivityMetadata(paymentId, tags, bip21, cleared)
+            if (paymentId != null && bip21.isNotEmpty()) persistPreActivityMetadata(paymentId, tags, bip21)
         }.onFailure {
             Logger.error("Failed to replace reserved receive address", it, context = TAG)
         }
@@ -990,7 +1001,7 @@ class WalletRepo @Inject constructor(
     fun resetReceiveRequest() = _walletState.update { it.copy(bip21AmountSats = null, bip21Description = "") }
 
     fun clearBip21State(clearTags: Boolean = true) {
-        if (clearTags) clearedReceiveAddress.set(null)
+        if (clearTags) resetRequestTags()
         _walletState.update {
             it.copy(
                 bip21 = "",
@@ -1065,11 +1076,13 @@ class WalletRepo @Inject constructor(
     }
 
     suspend fun resetPreActivityMetadataTagsForCurrentInvoice() = withContext(bgDispatcher) {
-        clearedReceiveAddress.set(null)
+        resetRequestTags()
         val paymentId = paymentId()
         if (paymentId == null || paymentId.isEmpty()) return@withContext
 
         preActivityMetadataRepo.resetPreActivityMetadataTags(paymentId).onSuccess {
+            // A read between the first reset and this one may hold the tags just removed
+            resetRequestTags()
             _walletState.update { it.copy(selectedTags = persistentListOf()) }
         }.onFailure {
             Logger.error("Failed to reset tags for pre-activity metadata", it, context = TAG)
@@ -1098,7 +1111,8 @@ class WalletRepo @Inject constructor(
     ): Result<Unit> = withContext(bgDispatcher) {
         _walletState.update { it.copy(hasReceiveInvoiceError = false) }
         runSuspendCatching {
-            val (tagsToMigrate, cleared) = requestTags()
+            backupRepo.awaitReservationImport()
+            val tags = requestTags()
 
             val bolt11 = if (canCreateLightningInvoice(amountSats)) {
                 lightningRepo.createInvoice(amountSats, description).getOrThrow()
@@ -1111,7 +1125,7 @@ class WalletRepo @Inject constructor(
             // Persist metadata with migrated tags
             val newPaymentId = paymentId()
             if (newPaymentId != null && newPaymentId.isNotEmpty() && newBip21Url.isNotEmpty()) {
-                persistPreActivityMetadata(newPaymentId, tagsToMigrate, newBip21Url, cleared)
+                persistPreActivityMetadata(newPaymentId, tags, newBip21Url)
             }
         }.onFailure {
             _walletState.update { state -> state.copy(hasReceiveInvoiceError = true) }

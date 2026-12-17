@@ -3778,6 +3778,73 @@ class BackupRepoTest : BaseUnitTest() {
     }
 
     @Test
+    fun `receive addresses taken one after another wait for a wallet copy read that never ends only once`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer { awaitCancellation() }
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            val waiting = async { repeat(3) { sut.awaitReservationImport() } }
+            advanceTimeBy(4.seconds)
+            assertFalse(waiting.isCompleted)
+
+            advanceTimeBy(2.seconds)
+
+            assertTrue(waiting.isCompleted)
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
+    fun `the startup merge applies the wallet copy before receive goes on when activities fail`() = test {
+        stubBackupObservers()
+        stubActivityBackupReads()
+        stubHeldTagRows(emptySet())
+        var raised = false
+        whenever { privatePaykitAddressReservationRepo.mergeBackup(any(), any()) }.thenAnswer {
+            raised = true
+            Result.success(true)
+        }
+        whenever { walletRepo.replaceReusableReceiveAddress() }.thenReturn(Result.success(Unit))
+        whenever { vssBackupClient.mergeStored(eq(BackupCategory.ACTIVITY.name), any(), any()) }
+            .thenReturn(Result.failure(AppError("read failed")))
+        val read = CompletableDeferred<Unit>()
+        val stored = walletCopy(transfers = emptyList())
+        whenever { vssBackupClient.getObject(BackupCategory.WALLET.name) }.doSuspendableAnswer {
+            read.await()
+            Result.success(VssItem(key = BackupCategory.WALLET.name, value = stored, version = 3))
+        }
+        val merged = """{"privatePaykitHighestReservedReceiveIndexByAddressType": {"nativeSegwit": 9}}""".toByteArray()
+        whenever(vssBackupClient.mergeJson(eq(BackupCategory.WALLET.name), any(), any())).thenReturn(merged)
+
+        try {
+            sut.startObservingBackups()
+            runCurrent()
+            var raisedFirst: Boolean? = null
+            val waiting = async {
+                sut.awaitReservationImport()
+                raisedFirst = raised
+            }
+            runCurrent()
+            assertFalse(waiting.isCompleted)
+
+            read.complete(Unit)
+            runCurrent()
+
+            assertTrue(waiting.isCompleted)
+            assertEquals(true, raisedFirst)
+            verifyBlocking(vssBackupClient) { getObject(BackupCategory.WALLET.name) }
+            verifyBlocking(vssBackupClient) { mergeStored(eq(BackupCategory.ACTIVITY.name), any(), any()) }
+        } finally {
+            sut.stopObservingBackups()
+        }
+    }
+
+    @Test
     fun `the startup merge goes past a stored metadata copy the merge rules can't decode`() = test {
         stubBackupObservers()
         stubActivityBackupReads()
