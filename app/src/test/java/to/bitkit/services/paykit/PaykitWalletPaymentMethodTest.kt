@@ -61,8 +61,13 @@ class PaykitWalletPaymentMethodTest {
         lightningPoll = 10.milliseconds,
     )
 
-    private fun payment(endpoint: String, payload: String, sats: ULong = 1_000uL, attemptId: String = "attempt") =
-        MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, "")
+    private fun payment(
+        endpoint: String,
+        payload: String,
+        sats: ULong = 1_000uL,
+        attemptId: String = "attempt",
+        reference: String = "",
+    ) = MethodPayment(endpoint, payload, PaykitBitcoin.amount(sats), attemptId, reference)
 
     private fun candidate(id: UInt, identifier: String) = EndpointCandidate(id, identifier, "payload")
 
@@ -190,11 +195,21 @@ class PaykitWalletPaymentMethodTest {
     fun `an on-chain payment sends the reviewed plan and proves its txid`() = runTest {
         rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
 
-        val outcome = sut.pay(payment(onchain, ADDRESS))
+        val outcome = sut.pay(payment(onchain, ADDRESS, reference = "Lunch"))
 
         assertIs<MethodOutcome.Paid>(outcome)
         assertContentEquals(PaykitBitcoin.Proof.onchain(TXID).json, outcome.proofJson)
         assertEquals(Triple(ADDRESS, 1_000uL, 7u), rails.onchainSent)
+        assertEquals("Lunch", rails.onchainNote)
+    }
+
+    @Test
+    fun `a generated payment reference reaches the on-chain send as no note`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, amountSats = 1_000uL, satsPerVbyte = 7u)
+
+        sut.pay(payment(onchain, ADDRESS, reference = "bitkit-0a1b2c3d"))
+
+        assertEquals("", rails.onchainNote)
     }
 
     @Test
@@ -375,6 +390,7 @@ class PaykitWalletPaymentMethodTest {
         var onchainSent: Triple<String, ULong, UInt>? = null
         var onchainTxidBeforeError = true
         var onchainSpending: Pair<Boolean, ULong?>? = null
+        var onchainNote: String? = null
         val onchainStatuses = mutableMapOf<String, PaykitRailOnchainStatus>()
         val sentTxids = mutableSetOf<String>()
         val received = mutableMapOf<String, Long>()
@@ -408,10 +424,12 @@ class PaykitWalletPaymentMethodTest {
             viaSpending: Boolean,
             maxFeeSats: ULong?,
             attemptId: String,
+            note: String,
             onTxid: suspend (String) -> Unit,
         ): String {
             onchainSends++
             onchainSpending = viaSpending to maxFeeSats
+            onchainNote = note
             if (onchainTxidBeforeError) onTxid(TXID)
             onchainError?.let { throw it }
             onchainSent = Triple(address, sats, satsPerVbyte)
