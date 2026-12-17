@@ -431,6 +431,32 @@ class PubkySwapsRouteRepoTest : BaseUnitTest() {
 
     @Test
     @OptIn(ExperimentalCoroutinesApi::class)
+    fun `resumeUnfinishedSwaps keeps a swap spark failed while the node can't list its payments`() = test {
+        cacheData.value = AppCacheData(
+            unfinishedPubkySwaps = listOf(SWAP_ID),
+            pubkySwapHoldHashes = mapOf(SWAP_ID to HOLD_HASH),
+        )
+        whenever(lightningRepo.getPayments()).thenReturn(Result.failure(AppError("node stopped")))
+        whenever(lightningRepo.sparkLightningSend(HOLD_HASH))
+            .thenReturn(SparkLightningSend.Found(SparkPaymentStatus.FAILED, preimage = null))
+        mockStatic(CORE).use { core ->
+            core.`when`<Any> { runBlocking { pubkySwapsAdvance(any(), any(), anyOrNull()) } }.thenAnswer {
+                status(PubkySwapRouteState.AwaitingLockup(confirmations = 0u, required = 1u))
+            }
+
+            sut.resumeUnfinishedSwaps()
+            runCurrent()
+
+            assertEquals(listOf(SWAP_ID), cacheData.value.unfinishedPubkySwaps)
+            // Once the node lists the hold as failed too, the swap is dropped and its polling ends.
+            whenever(lightningRepo.getPayments()).thenReturn(Result.success(listOf(holdPayment(PaymentStatus.FAILED))))
+            advanceUntilIdle()
+            assertEquals(emptyList(), cacheData.value.unfinishedPubkySwaps)
+        }
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun `a hold payment failing stops its resumed swap`() = test {
         cacheData.value = AppCacheData(
             unfinishedPubkySwaps = listOf(SWAP_ID),

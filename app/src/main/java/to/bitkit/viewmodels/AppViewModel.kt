@@ -2370,7 +2370,8 @@ class AppViewModel @Inject constructor(
         viewModelScope.launch { paymentRequestPresenter.changes.collect { presentIncomingPaymentRequest() } }
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentIncomingPaymentRequest() } }
         viewModelScope.launch {
-            pubkyRepo.publicKey.drop(1).filter { it == null }.collect { paymentRequestPresenter.reset() }
+            // Any change of identity, a sign-out or a switch with no sign-out between, leaves nothing of the last one.
+            pubkyRepo.publicKey.drop(1).collect { paymentRequestPresenter.reset() }
         }
     }
 

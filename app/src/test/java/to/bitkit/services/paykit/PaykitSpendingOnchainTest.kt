@@ -88,6 +88,11 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
+    fun `a send the rail never recorded is never sent`() = runTest {
+        assertEquals(PaykitRailOnchainStatus.NeverSent, spending().status(ATTEMPT))
+    }
+
+    @Test
     fun `a savings send that never went out ends failed`() = runTest {
         sut.beginSavingsSend(ATTEMPT, ADDRESS, SATS)
 

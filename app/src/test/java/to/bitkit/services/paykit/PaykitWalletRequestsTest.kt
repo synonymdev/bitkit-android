@@ -252,6 +252,17 @@ class PaykitWalletRequestsTest {
     }
 
     @Test
+    fun `a request still owed a record read after every try leaves no order`() = runTest {
+        whenever(wallet.sendRequest(any(), any())).thenAnswer {
+            throw WalletException.RetryLater(failure("record_read_owed"))
+        }
+
+        assertFailsWith<WalletException.RetryLater> { sut.sendRequest(PAYER, 1uL, "", null, emptyList()) }
+
+        assertTrue(orders.load().isEmpty())
+    }
+
+    @Test
     fun `a record read owed is retried after a receive`() = runTest {
         var calls = 0
         whenever(wallet.sendRequest(any(), any())).doSuspendableAnswer {

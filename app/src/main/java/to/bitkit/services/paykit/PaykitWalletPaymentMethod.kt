@@ -97,6 +97,9 @@ sealed interface PaykitRailOnchainStatus {
 
     /** Ended without paying the payee: nothing went out, or what went out came back. */
     data object Failed : PaykitRailOnchainStatus
+
+    /** The rail holds no send that went out for it: unsent once its `pay` call is over. */
+    data object NeverSent : PaykitRailOnchainStatus
 }
 
 /** Nothing went out, and nothing will for this call. */
@@ -197,8 +200,8 @@ class PaykitWalletPaymentMethod(
         }
     }
 
-    // Attempts whose `pay` is still running in this process.
-    private val paying = mutableSetOf<String>()
+    // Attempts whose `pay` is still running in this process, counted per call.
+    private val paying = mutableMapOf<String, Int>()
 
     // region Selection
 
@@ -281,16 +284,42 @@ class PaykitWalletPaymentMethod(
             viaSpending = rail == PaykitMethodAttempt.Rail.ONCHAIN && plan?.viaSpending == true,
             spendingFeeCapSats = plan?.spendingFeeCapSats,
         )
-        synchronized(paying) { paying += payment.attemptId }
-        try {
-            val (attempt, isNew) = begin(fresh)
-            if (!isNew) return outcome(attempt)
-            return when (rail) {
+        return payOnce(fresh) { attempt ->
+            when (rail) {
                 PaykitMethodAttempt.Rail.LIGHTNING -> payLightning(attempt, msats)
                 else -> payOnchain(attempt, msats, PaykitPaymentReference.note(payment.paymentReference.orEmpty()))
             }
+        }
+    }
+
+    private suspend fun payOnce(
+        fresh: PaykitMethodAttempt,
+        send: suspend (PaykitMethodAttempt) -> MethodOutcome,
+    ): MethodOutcome {
+        // Marked before the journal is read, so no lookup finds a live send unsent. A retry answers from what was saved
+        // and drops its own mark first, so only a call still sending keeps the attempt pending, and a duplicate call
+        // never ends the mark of one still sending.
+        markPaying(fresh.attemptId)
+        var isMarked = true
+        try {
+            val (attempt, isNew) = begin(fresh)
+            if (isNew) return send(attempt)
+            unmarkPaying(fresh.attemptId)
+            isMarked = false
+            return outcome(attempt)
         } finally {
-            synchronized(paying) { paying -= payment.attemptId }
+            if (isMarked) unmarkPaying(fresh.attemptId)
+        }
+    }
+
+    private fun markPaying(attemptId: String) {
+        synchronized(paying) { paying[attemptId] = (paying[attemptId] ?: 0) + 1 }
+    }
+
+    private fun unmarkPaying(attemptId: String) {
+        synchronized(paying) {
+            val count = (paying[attemptId] ?: 0) - 1
+            if (count > 0) paying[attemptId] = count else paying.remove(attemptId)
         }
     }
 
@@ -359,14 +388,7 @@ class PaykitWalletPaymentMethod(
             createdAtMs = clock.nowMs(),
             usdtFeeCap = plan?.usdtFeeCap?.takeIf { plan.rail == PaykitMethodAttempt.Rail.USDT },
         )
-        synchronized(paying) { paying += payment.attemptId }
-        try {
-            val (attempt, isNew) = begin(fresh)
-            if (!isNew) return outcome(attempt)
-            return sendUsdt(usdt, attempt, units, plan)
-        } finally {
-            synchronized(paying) { paying -= payment.attemptId }
-        }
+        return payOnce(fresh) { sendUsdt(usdt, it, units, plan) }
     }
 
     private suspend fun sendUsdt(
@@ -439,6 +461,8 @@ class PaykitWalletPaymentMethod(
             when (val status = runSuspendCatching { rails.onchainSend(attempt.attemptId) }.getOrNull()) {
                 is PaykitRailOnchainStatus.Sent -> status.txid
                 PaykitRailOnchainStatus.Failed -> return markFailed(attempt, "on-chain send failed")
+                // Recorded before it is sent, so a send stopped before then, or removed as unsent, went nowhere.
+                PaykitRailOnchainStatus.NeverSent -> return neverSent(attempt)
                 PaykitRailOnchainStatus.Pending, null -> null
             }
         } else {

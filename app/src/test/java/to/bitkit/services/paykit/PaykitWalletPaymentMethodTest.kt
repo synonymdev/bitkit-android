@@ -245,6 +245,21 @@ class PaykitWalletPaymentMethodTest {
     }
 
     @Test
+    fun `an on-chain attempt the rail never recorded fails once pay is over`() = runTest {
+        rails.plan = PaykitPaymentPlan(PaykitMethodAttempt.Rail.ONCHAIN, satsPerVbyte = 7u)
+        rails.onchainTxidBeforeError = false
+        rails.onchainError = PaykitRailInDoubt()
+        var whilePaying: MethodOutcome? = null
+        rails.onchainStatuses["attempt"] = PaykitRailOnchainStatus.NeverSent
+        rails.onOnchainSend = { whilePaying = sut.payment("attempt") }
+
+        assertFailsWith<MethodException.Unknown> { sut.pay(payment(onchain, ADDRESS)) }
+
+        assertEquals(MethodOutcome.Pending, whilePaying)
+        assertEquals(MethodOutcome.Failed, sut.payment("attempt"))
+    }
+
+    @Test
     fun `a spending send that ended unsent fails the attempt`() = runTest {
         rails.spendable = PaykitSpendable(lightning = 5_000uL, onchain = 0uL)
         rails.plan = PaykitPaymentPlan.spending(sats = 1_500uL, onchainFeeCapSats = 300uL)
@@ -360,6 +375,41 @@ class PaykitWalletPaymentMethodTest {
         )
         assertEquals(MethodOutcome.Failed, method().payment("stopped"))
         assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `a retry of an attempt stopped before its invoice was saved fails it without sending`() = runTest {
+        journal.begin(
+            PaykitMethodAttempt(
+                attemptId = "stopped",
+                endpoint = PaykitBitcoin.LIGHTNING_LNURL,
+                payload = "lnurl1pay",
+                amountValue = "0.00001",
+                rail = PaykitMethodAttempt.Rail.LIGHTNING,
+                createdAtMs = 0L,
+            ),
+        )
+
+        val retried = sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay", attemptId = "stopped"))
+
+        assertEquals(MethodOutcome.Failed, retried)
+        assertEquals(0, rails.lightningSends)
+    }
+
+    @Test
+    fun `a duplicate pay of an attempt still sending leaves it pending`() = runTest {
+        var duplicate: MethodOutcome? = null
+        var whilePaying: MethodOutcome? = null
+        rails.onInvoice = {
+            duplicate = sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay"))
+            whilePaying = sut.payment("attempt")
+        }
+        rails.invoiceError = IllegalStateException("killed")
+
+        sut.pay(payment(PaykitBitcoin.LIGHTNING_LNURL, "lnurl1pay"))
+
+        assertEquals(MethodOutcome.Pending, duplicate)
+        assertEquals(MethodOutcome.Pending, whilePaying)
     }
 
     @Test
@@ -504,6 +554,7 @@ class PaykitWalletPaymentMethodTest {
         val received = mutableMapOf<String, Long>()
         var receivedMsats = ULong.MAX_VALUE
         var onInvoice: suspend () -> Unit = {}
+        var onOnchainSend: suspend () -> Unit = {}
         var receivedOnchain: Triple<String, String?, ULong>? = null
 
         override fun spendableSats() = spendable
@@ -535,6 +586,7 @@ class PaykitWalletPaymentMethodTest {
             note: String,
             onTxid: suspend (String) -> Unit,
         ): String {
+            onOnchainSend()
             onchainSends++
             onchainSpending = viaSpending to maxFeeSats
             onchainNote = note

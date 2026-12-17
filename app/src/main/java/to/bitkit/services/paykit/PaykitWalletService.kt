@@ -362,6 +362,8 @@ class PaykitWalletService @Inject constructor(
         // Opened all the same, by the yes or by a start that needed none: nothing is left to ask.
         _signerTakeoverNeeded.update { false }
         _isOpen.update { true }
+        // Lists that failed while the wallet was closed read it now.
+        requests.get().notifyChanged()
         feedJob = scope.launch { runFeed(wallet) }
     }
 
@@ -612,7 +614,7 @@ class PaykitWalletService @Inject constructor(
         val report = wallet.receive()
         report.events.forEach { Logger.debug("Received Paykit event '${eventName(it.data)}'", context = TAG) }
         lastHandledId(wallet.unacknowledgedEvents())?.let { wallet.acknowledgeEvents(it) }
-        requests.get().afterReceive(wallet)
+        requests.get().afterReceive(wallet, hasEvents = report.events.isNotEmpty())
         wallet.flush()
         wallet.notices().forEach {
             Logger.info(
