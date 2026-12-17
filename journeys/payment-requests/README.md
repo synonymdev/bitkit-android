@@ -68,11 +68,9 @@ record the USD request amount and each payer activity detail's rounded Payment v
 receipt matches the request amount. The BTC request's receipt retains up to six decimals and rounds
 to that Payment value (shown as less than 0.01 below one cent), not the fee-inclusive activity total.
 The two payments need not have equal amounts. iOS uses a supported 375-point device with enlarged
-Dynamic Type; Android uses 320 dp. `contact-request-
-or-pay.xml` also needs a third linked contact that publishes no payment endpoints, so the failure
-and retry steps are reproducible.
+Dynamic Type; Android uses 320 dp.
 
-`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Its timing step assumes the payer has been running for about a minute: right after launch, the Paykit session restore and link refresh hold the SDK and can push the Pay step well past the budget.
+`contact-request-or-pay.xml` uses the same two-instance setup and starts from the payer's Contact Detail screen, opened through the `bitkit://contact` deeplink. Request is always there; Pay and Send's contact picker need `PaykitFeatureFlags.canPayWithoutRequest` set to true on a Paykit release that carries pay-without-request (pubky/paykit-rs#956), and are hidden otherwise.
 
 `contact-request-or-pay-compact.xml` uses the same setup on a 320 x 640 dp display (`adb shell wm size` and `wm density`) at font scale 1.0 and 2.0; it resets both at the end. iOS runs it on an iPhone SE simulator with accessibility Dynamic Type.
 
@@ -144,7 +142,9 @@ That run established the issuer shapes captured by the fixture: lowercase `btc`,
 - Send failure: `SendFailure` and retry action `Retry`
 - Swipe confirmation control: `GRAB`
 - Contact Detail pay action: `ContactPay`
-- Request or Pay sheet: `RequestOrPaySheet`, with its Pay button `RequestOrPayPay` and Request button `RequestOrPayRequest`
+- Contact Detail request action: `ContactRequest`
+- Contact payment sheet: `ContactPaymentSheet`, its review amount `ContactPaymentReviewAmount`, sources `ContactPaymentPayFrom-spending` and `ContactPaymentPayFrom-savings`, Pay button `ContactPaymentPay`, public endpoints `ContactPaymentPublicEndpoint` with rows `ContactPaymentPublic-<identifier>`
+- Send contact picker: `SendContactSelectScreen`, rows `SendContact_<pubky>`
 - Payment Request amount screen: `PaymentRequestAmount`
 - Below-minimum on-chain request toast: `PaymentRequestAmountTooLowToast`
 
