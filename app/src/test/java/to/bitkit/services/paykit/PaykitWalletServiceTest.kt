@@ -39,6 +39,7 @@ import to.bitkit.repositories.PubkyRepo
 import to.bitkit.services.PubkyService
 import to.bitkit.test.BaseUnitTest
 import to.bitkit.utils.AppError
+import java.util.concurrent.CountDownLatch
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
@@ -436,6 +437,23 @@ class PaykitWalletServiceTest : BaseUnitTest() {
 
         verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
         assertNull(sut.nativeWallet)
+    }
+
+    @Test
+    fun `a start right after a yes finds the yes instead of asking again`() = test {
+        // The start the yes triggers stays before its open while the other start checks.
+        val release = CountDownLatch(1)
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenAnswer {
+            release.await()
+            null
+        }
+        sut.confirmSignerTakeover()
+
+        sut.answerSignerTakeover(true)
+
+        assertTrue(sut.confirmSignerTakeover())
+        assertFalse(sut.signerTakeoverNeeded.value)
+        release.countDown()
     }
 
     @Test

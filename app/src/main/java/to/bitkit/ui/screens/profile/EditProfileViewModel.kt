@@ -72,8 +72,10 @@ class EditProfileViewModel @Inject constructor(
     private fun loadProfile() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            // A relaunch onto this screen reads the identity only once it is restored.
+            // A relaunch onto this screen reads the identity only once it is restored, and loads its profile, which
+            // initialization doesn't wait for.
             pubkyRepo.awaitInitialization()
+            if (pubkyRepo.profileEditBase().revision == null) pubkyRepo.loadProfile()
             editBase = pubkyRepo.profileEditBase()
             val profile = editBase.profile
             val publicKey = pubkyRepo.publicKey.value.orEmpty()
