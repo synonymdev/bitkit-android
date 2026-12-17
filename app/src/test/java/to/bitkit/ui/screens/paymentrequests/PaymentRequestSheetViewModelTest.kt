@@ -26,9 +26,9 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.models.BalanceState
 import to.bitkit.repositories.LightningRepo
 import to.bitkit.repositories.PubkyRepo
-import to.bitkit.repositories.SparkRepo
 import to.bitkit.repositories.WalletRepo
 import to.bitkit.services.paykit.PaykitIncomingRequest
+import to.bitkit.services.paykit.PaykitLivePaymentRails
 import to.bitkit.services.paykit.PaykitMethodAttempt
 import to.bitkit.services.paykit.PaykitPayResult
 import to.bitkit.services.paykit.PaykitPaymentConfirmation
@@ -50,7 +50,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     private val lightningRepo = mock<LightningRepo>()
     private val settingsStore = mock<SettingsStore> { on { data } doReturn flowOf(SettingsData()) }
     private val pubkyRepo = mock<PubkyRepo> { on { contacts } doReturn MutableStateFlow(emptyList()) }
-    private val sparkRepo = mock<SparkRepo>()
+    private val rails = mock<PaykitLivePaymentRails>()
 
     private val request = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
@@ -69,7 +69,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
         lightningRepo = lightningRepo,
         settingsStore = settingsStore,
         usdtRail = mock<PaykitUsdtLiveRail>(),
-        sparkRepo = sparkRepo,
+        rails = rails,
         pubkyRepo = pubkyRepo,
     )
 
@@ -102,9 +102,7 @@ class PaymentRequestSheetViewModelTest : BaseUnitTest() {
     @Test
     fun `spending carries the spark withdrawal fee quoted to the wallet's own address`() = test {
         whenever(lightningRepo.getFeeRateForSpeed(any(), anyOrNull())).thenReturn(Result.success(5uL))
-        whenever(walletRepo.getOnchainAddress()).thenReturn("bcrt1qown")
-        whenever(sparkRepo.canSend(25_000uL)).thenReturn(true)
-        whenever(sparkRepo.withdrawalFeeSats("bcrt1qown", 25_000uL)).thenReturn(Result.success(300uL))
+        whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
         val sut = createSut()
 
         sut.load(request)
