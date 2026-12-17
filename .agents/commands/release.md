@@ -213,7 +213,7 @@ Create `.ai/` directory if it doesn't exist. Save to `.ai/release-notes-{newVers
 
 Check the Play Console release notes editor for the intended version as early as access permits. Record the live locale list and compare it with the 3.2.1 planning baseline (English → `en-US`, French → `fr-CA`, `fr-FR`, Spanish → `es-419`, Portuguese → `pt-BR`, `pt-PT`, German → `de-DE`). The live fields decide the scope. If unavailable, label the baseline provisional and recheck before submission. Keep listing descriptions separate.
 
-Map each locale to reviewed wording. Reuse text only where the regional wording fits. Include any distinct regional copy in the review document. Generate `.ai/store-notes-{newVersionName}/` with one `play.txt` containing a block per locale with the opening tag (e.g. `<es-419>`), the field text and the closing tag (`</es-419>`) on separate lines. Verify each locale occurs exactly once, with no extras or missing translations. Recheck wording and length per field. After any authorized save, reopen every field, compare it with its approved text and record the result per locale. Repeat after edits or resubmission. Missing access, missing copy or mismatches leave verification pending and block submission.
+Map each locale to reviewed wording. Reuse text only where the regional wording fits. Use the shared Google Doc in step 6b as the review and copy source. Label each language heading with all applicable locale codes. Put the paste-ready text immediately below it. Give distinct regional wording its own heading. Verify each locale occurs exactly once, with no extras or missing translations. Recheck wording and length per field. After any authorized save, reopen every field, compare it with its approved text and record the result per locale. Repeat after edits or resubmission. Missing access, missing copy or mismatches leave verification pending and block submission.
 
 After the language checks, read the latest unpublished GitHub draft for this RC. Insert or update the English summary once. Use this exact layout with one newline between adjacent lines, no blank lines around the summary and no trailing spaces:
 
@@ -232,7 +232,7 @@ Record generation/language/synchronization results in `.ai/store-notes-check-{ne
 
 Publish the release notes as a Google Doc for store-notes review. The doc must be readable by everyone at Synonym ("Anyone at Synonym with the link can view"), matching earlier release notes docs. Do not look up people by display name — domain sharing and Slack `<@UID>` mentions handle distribution.
 
-**Reuse if present.** Search Drive for the exact native Google Doc title `v{newVersionName} Android`. Reuse the oldest match; report any duplicates instead of creating another. Read the live document and compare its text with `.ai/release-notes-{newVersionName}.md`, ignoring only heading syntax and trivial whitespace. Reconcile human edits before replacing differing wording; ask when the intended content conflicts. Update the same document in place through supported Docs tools, preserving its structure and unrelated content, using a revision guard when available. Read back every edited language and record the sync result. If editing is unavailable, mark Drive sync `pending` with the manual follow-up; do not claim the copies match. Re-apply domain sharing only if missing.
+**Reuse if present.** Search Drive for the exact native Google Doc title `v{newVersionName} Android`. Reuse the oldest match; report any duplicates instead of creating another. Read the live document and compare its text with `.ai/release-notes-{newVersionName}.md`, matching each paragraph by language and locale, allowing heading syntax and trivial whitespace differences. Reconcile human edits before replacing differing wording; ask when the intended content conflicts. Update the same document in place through supported Docs tools, preserving its structure and unrelated content, using a revision guard when available. Read back every edited language and record the sync result. If editing is unavailable, mark Drive sync `pending` with the manual follow-up; do not claim the copies match. Re-apply domain sharing only if missing.
 
 **Otherwise create the doc** with the Google Drive MCP `create_file` tool. Drive converts Markdown into a native Google Doc, so pass the notes file verbatim:
 - `title`: `v{newVersionName} Android`
@@ -240,6 +240,8 @@ Publish the release notes as a Google Doc for store-notes review. The doc must b
 - `textContent`: full contents of `.ai/release-notes-{newVersionName}.md`
 
 Store the returned `id` and `viewUrl`.
+
+For both new and existing documents, apply the locale labels from step 6 to the headings and verify them alongside the copy. A heading-only update must preserve the reviewed paragraphs. Recheck labels when the live locale list changes.
 
 **Share with the Synonym domain.** The Drive MCP `share_file` tool only accepts user/group emails, so use Composio's Google Drive toolkit instead (`COMPOSIO_SEARCH_TOOLS` → `COMPOSIO_MULTI_EXECUTE_TOOL`, tool `GOOGLEDRIVE_CREATE_PERMISSION`):
 - `file_id`: the document id
@@ -413,7 +415,7 @@ APK uploaded: bitkit-mainnet-release-{newVersionCode}-universal.apk
 Native debug symbols uploaded: native-debug-symbols-{newVersionCode}.zip
 R8 mapping uploaded: mapping-{newVersionCode}.txt
 Store release notes: .ai/release-notes-{newVersionName}.md
-Paste-ready fields: .ai/store-notes-{newVersionName}/ (report provisional or verified locale coverage)
+Locale coverage: report provisional or verified mapping in the shared Google Doc
 Store-note checks: .ai/store-notes-check-{newVersionName}.md ({generation status}; store readback {pending | verified})
 Release notes doc: {Google Doc URL or "(not created)"} ({sharing status from 6b})
 Slack draft: .ai/slack-release-{newVersionName}.md ({posted parent+reply | deferred — waiting for sibling RC | single-platform hotfix posted | already posted | skipped})
