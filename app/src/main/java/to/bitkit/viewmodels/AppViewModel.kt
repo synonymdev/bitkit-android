@@ -88,6 +88,7 @@ import org.lightningdevkit.ldknode.PaymentId
 import org.lightningdevkit.ldknode.SpendableUtxo
 import org.lightningdevkit.ldknode.SyncType
 import org.lightningdevkit.ldknode.Txid
+import to.bitkit.App
 import to.bitkit.BuildConfig
 import to.bitkit.R
 import to.bitkit.data.CacheStore
@@ -2371,8 +2372,9 @@ class AppViewModel @Inject constructor(
 
     private fun observePaymentRequests() {
         // A change while the app is in use only updates the bell badge: presenting then could open over a sheet still
-        // closing after a pay or decline. Each count runs to its end before the next change is read.
-        viewModelScope.launch { paymentRequestPresenter.changes.collect { refreshPayableRequestCount() } }
+        // closing after a pay or decline. Only the wallet's first open after launch presents, as a cold start's
+        // foreground and unlock came before it. Each check runs to its end before the next change is read.
+        viewModelScope.launch { paymentRequestPresenter.changes.collect { onPaymentRequestsChanged() } }
         // Unlocking presents, like coming to the foreground.
         viewModelScope.launch { isAuthenticated.filter { it }.collect { presentNextPaymentRequest() } }
         viewModelScope.launch {
@@ -2404,10 +2406,14 @@ class AppViewModel @Inject constructor(
         }
     }
 
-    private suspend fun refreshPayableRequestCount() {
+    private fun isAppOnScreen(): Boolean = App.currentActivity?.hasStartedActivity == true
+
+    private suspend fun onPaymentRequestsChanged() {
         if (!PaykitFeatureFlags.arePaymentsAvailable || !isPaykitUiEnabledFromSettings()) return
         if (!walletRepo.walletExists()) return
-        paymentRequestPresenter.refreshCount()
+        paymentRequestPresenter.onChange(canPresent = { isAppOnScreen() && canShowTimedSheet() }) {
+            showSheet(Sheet.PaymentRequest(it))
+        }
     }
 
     // endregion

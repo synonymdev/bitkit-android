@@ -93,10 +93,11 @@ class PaykitSpendingOnchainTest {
     }
 
     @Test
-    fun `a send whose record can't be read stays pending`() = runTest {
+    fun `a send whose record can't be read stays pending, and its txid is left to the wallet`() = runTest {
         file.writeText("not json")
 
         assertEquals(PaykitRailOnchainStatus.Pending, spending().status(ATTEMPT))
+        assertFalse(spending().isSent(TXID))
     }
 
     @Test

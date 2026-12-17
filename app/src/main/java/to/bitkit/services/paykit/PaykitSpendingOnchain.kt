@@ -295,7 +295,9 @@ class PaykitSpendingOnchain(
     }
 
     /** Whether [txid] is a Spark withdrawal or swap claim saved for an attempt, which the wallet itself never holds. */
-    fun isSent(txid: String): Boolean = sends.hasTxid(txid)
+    fun isSent(txid: String): Boolean = runCatching { sends.hasTxid(txid) }
+        .onFailure { Logger.warn("Failed to read Paykit on-chain sends", it, context = TAG) }
+        .getOrDefault(false)
 
     private fun persist(attemptId: String, send: PaykitRailOnchainSend) {
         runCatching { sends.save(attemptId, send) }.onFailure { throw PaykitRailNotSent("send record unavailable") }
