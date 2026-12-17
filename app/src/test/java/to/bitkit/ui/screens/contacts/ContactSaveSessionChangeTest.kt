@@ -7,6 +7,7 @@ import com.synonym.bitkitcore.PubkyProfileSnapshot
 import io.ktor.client.HttpClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -107,6 +108,8 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         }
         whenever(paykitWalletService.isOpen).thenReturn(MutableStateFlow(false))
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(MutableStateFlow(false))
+        whenever(paykitWalletService.launchStart()).thenReturn(Job().apply { complete() })
+        whenever(paykitWalletService.startsInProgress).thenReturn(MutableStateFlow(0))
         whenever { paykitWalletService.contacts() }.thenAnswer { walletContacts[walletIdentity].orEmpty() }
         repo = PubkyRepo(
             ioDispatcher = testDispatcher,
@@ -173,7 +176,6 @@ class ContactSaveSessionChangeTest : BaseUnitTest() {
         val screen = EditContactViewModel(
             context = context,
             pubkyRepo = repo,
-            paykitWalletService = paykitWalletService,
             savedStateHandle = SavedStateHandle(mapOf("publicKey" to CONTACT)),
         )
         advanceUntilIdle()

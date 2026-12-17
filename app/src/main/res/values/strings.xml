@@ -145,6 +145,7 @@
     <string name="contacts__intro_title">Dynamic\n&lt;accent&gt;contacts&lt;/accent&gt;</string>
     <string name="contacts__my_profile">MY PROFILE</string>
     <string name="contacts__nav_title">Contacts</string>
+    <string name="contacts__not_saved">This contact is no longer saved</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__ring_unavailable">Contacts aren\'t available yet for a profile linked from Pubky Ring, which can\'t approve Bitkit payments yet.</string>
     <string name="contacts__scanner_paste">Paste QR Or Link</string>

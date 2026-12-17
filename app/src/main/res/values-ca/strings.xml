@@ -109,6 +109,7 @@
     <string name="contacts__intro_title">Contactes\n&lt;accent&gt;dinàmics&lt;/accent&gt;</string>
     <string name="contacts__my_profile">EL MEU PERFIL</string>
     <string name="contacts__nav_title">Contactes</string>
+    <string name="contacts__not_saved">Aquest contacte ja no està desat</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__ring_unavailable">Els contactes encara no estan disponibles per a un perfil vinculat des de Pubky Ring, que encara no pot aprovar pagaments de Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Fes servir aquest dispositiu</string>

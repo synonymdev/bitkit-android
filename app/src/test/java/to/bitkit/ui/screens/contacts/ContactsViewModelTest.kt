@@ -116,18 +116,7 @@ class ContactsViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `refresh opens the wallet again so a declined or failed start can retry`() = test {
-        val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
-
-        sut.refresh()
-        advanceUntilIdle()
-
-        verify(paykitWalletService).launchStart()
-        verify(pubkyRepo).loadContacts()
-    }
-
-    @Test
-    fun `refresh starts nothing while the takeover question waits for the user`() = test {
+    fun `refresh reloads contacts, which readies the wallet, and starts none itself`() = test {
         signerTakeoverNeeded.value = true
         val sut = ContactsViewModel(pubkyRepo, paykitWalletService)
 

@@ -143,6 +143,8 @@ class PubkyRepoTest : BaseUnitTest() {
     private var adoptedSource: String? = null
     private val walletOpen = MutableStateFlow(false)
     private val signerTakeoverNeeded = MutableStateFlow(false)
+    private val walletStarts = MutableStateFlow(0)
+    private var walletStart: () -> Job = { Job().apply { complete() } }
     private val clock = object : Clock {
         override fun now(): Instant = Instant.fromEpochMilliseconds(testDispatcher.scheduler.currentTime)
     }
@@ -153,6 +155,8 @@ class PubkyRepoTest : BaseUnitTest() {
         settingsFlow.value = SettingsData()
         whenever(paykitWalletService.isOpen).thenReturn(walletOpen)
         whenever(paykitWalletService.signerTakeoverNeeded).thenReturn(signerTakeoverNeeded)
+        whenever(paykitWalletService.launchStart()).thenAnswer { walletStart() }
+        whenever(paykitWalletService.startsInProgress).thenReturn(walletStarts)
         whenever(pubkyStore.data).thenReturn(flowOf(PubkyStoreData()))
         whenever(settingsStore.data).thenReturn(settingsFlow)
         whenever(settingsStore.isPubkyProfileSetupPending).thenReturn(profileSetupPending)
@@ -3311,43 +3315,135 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `contacts become available only once the wallet opens`() = test {
+    fun `an edit that starts while a removal writes waits for it and writes back no override`() = test {
+        val store = stubGatedPubkyStore()
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+        assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+        val signIn = checkNotNull(sut.currentSignIn())
+        store.gateNextUpdate = true
+        val removal = async { sut.removeContact(VALID_CONTACT_KEY_A) }
+        store.gatedUpdateStarted.await()
+
+        val edit = async {
+            sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+        }
+        runCurrent()
+        assertFalse(edit.isCompleted)
+        store.releaseGatedUpdate.complete(Unit)
+
+        assertTrue(removal.await().isSuccess)
+        assertEquals(PubkyContactError.NotSaved, edit.await().exceptionOrNull())
+        assertEquals(emptyMap(), store.data.contactProfileOverrides)
+    }
+
+    @Test
+    fun `an edit that starts while a profile deletion deletes the contacts waits and writes back no override`() =
+        test {
+            val store = stubGatedPubkyStore()
+            authenticateForTesting(publicKey = VALID_SELF_KEY)
+            val alice = PubkyProfile.placeholder(VALID_CONTACT_KEY_A).copy(name = "Alice")
+            assertTrue(sut.addContact(VALID_CONTACT_KEY_A, existingProfile = alice).isSuccess)
+            val signIn = checkNotNull(sut.currentSignIn())
+            val walletDeleting = CompletableDeferred<Unit>()
+            val finishWalletDelete = CompletableDeferred<Unit>()
+            whenever(paykitWalletService.deleteAllContacts()).doSuspendableAnswer {
+                walletDeleting.complete(Unit)
+                finishWalletDelete.await()
+            }
+            val deletion = async { sut.deleteProfile() }
+            walletDeleting.await()
+
+            val edit = async {
+                sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
+            }
+            runCurrent()
+            assertFalse(edit.isCompleted)
+            finishWalletDelete.complete(Unit)
+            deletion.await()
+
+            assertTrue(edit.await().isFailure)
+            assertEquals(emptyMap(), store.data.contactProfileOverrides)
+        }
+
+    @Test
+    fun `contacts are available at once from an open wallet`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        walletOpen.value = true
+
+        assertTrue(sut.awaitContactsAvailable())
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `contacts start a closed wallet and wait while the start runs`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val start = Job()
+        walletStart = { start }
         val wait = async { sut.awaitContactsAvailable() }
         runCurrent()
         assertFalse(wait.isCompleted)
 
         walletOpen.value = true
-        runCurrent()
+        start.complete()
 
         assertTrue(wait.await())
+        verify(paykitWalletService).launchStart()
     }
 
     @Test
-    fun `contacts wait no longer once the wallet waits for a signer takeover`() = test {
+    fun `contacts wait for a start already under way and start no other`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        walletStarts.value = 1
         val wait = async { sut.awaitContactsAvailable() }
         runCurrent()
+        assertFalse(wait.isCompleted)
 
+        walletOpen.value = true
+        walletStarts.value = 0
+
+        assertTrue(wait.await())
+        verify(paykitWalletService, never()).launchStart()
+    }
+
+    @Test
+    fun `contacts wait no longer once a start ends without opening the wallet`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
+
+        assertFalse(sut.awaitContactsAvailable())
+        verify(paykitWalletService).launchStart()
+    }
+
+    @Test
+    fun `contacts start no wallet while the takeover question is open, nor for a Ring identity`() = test {
+        authenticateForTesting(publicKey = VALID_SELF_KEY)
         signerTakeoverNeeded.value = true
+        assertFalse(sut.awaitContactsAvailable())
 
-        assertFalse(wait.await())
+        signerTakeoverNeeded.value = false
+        stubAdoptedRingSource()
+        assertFalse(sut.awaitContactsAvailable())
+
+        verify(paykitWalletService, never()).launchStart()
     }
 
     @Test
     fun `contacts wait not at all without a signed-in identity`() = test {
-        walletOpen.value = true
-
         assertFalse(sut.awaitContactsAvailable())
+        verify(paykitWalletService, never()).launchStart()
     }
 
     @Test
-    fun `contacts wait no longer once the identity signs out`() = test {
+    fun `contacts are not available once the identity signs out during the start`() = test {
         authenticateForTesting(publicKey = VALID_SELF_KEY)
+        val start = Job()
+        walletStart = { start }
         val wait = async { sut.awaitContactsAvailable() }
         runCurrent()
 
         assertTrue(sut.signOut().isSuccess)
+        walletOpen.value = true
+        start.complete()
 
         assertFalse(wait.await())
     }

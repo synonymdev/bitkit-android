@@ -336,9 +336,7 @@ class PaykitWalletService @Inject constructor(
     }
 
     /** Opens the wallet in the background unless it is open, so a declined, cancelled or failed start can retry. */
-    fun launchStart() {
-        scope.launch { start() }
-    }
+    fun launchStart(): Job = scope.launch { start() }
 
     @VisibleForTesting
     internal fun runWallet(wallet: NativeWallet) {

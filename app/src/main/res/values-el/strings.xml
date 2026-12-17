@@ -109,6 +109,7 @@
     <string name="contacts__intro_title">Δυναμικές\n&lt;accent&gt;επαφές&lt;/accent&gt;</string>
     <string name="contacts__my_profile">ΤΟ ΠΡΟΦΙΛ ΜΟΥ</string>
     <string name="contacts__nav_title">Επαφές</string>
+    <string name="contacts__not_saved">Αυτή η επαφή δεν είναι πλέον αποθηκευμένη</string>
     <string name="contacts__pubky">Pubky</string>
     <string name="contacts__ring_unavailable">Οι επαφές δεν είναι ακόμη διαθέσιμες για προφίλ συνδεδεμένο από το Pubky Ring, το οποίο δεν μπορεί ακόμη να εγκρίνει πληρωμές Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Χρήση αυτής της συσκευής</string>
