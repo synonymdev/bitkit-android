@@ -997,9 +997,10 @@ fun SendSheet(
                                 )
                             },
                             onFallBackToConfirm = {
-                                appViewModel.fallBackFromQuickPay()
-                                navController.navigateTo(SendRoute.Confirm) {
-                                    popUpTo<SendRoute.QuickPay> { inclusive = true }
+                                if (appViewModel.fallBackFromQuickPay()) {
+                                    navController.navigateTo(SendRoute.Confirm) {
+                                        popUpTo<SendRoute.QuickPay> { inclusive = true }
+                                    }
                                 }
                             },
                             onShowError = { failure ->

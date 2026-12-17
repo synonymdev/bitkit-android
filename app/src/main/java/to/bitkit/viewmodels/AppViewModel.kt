@@ -9341,10 +9341,18 @@ class AppViewModel @Inject constructor(
      * valid, so it is marked here as the fixed LNURL-pay path does: the request sets the amount, and paying
      * checks the funds. A check against the spending limit here could run before the node publishes it and
      * keep Swipe to Pay disabled.
+     *
+     * Returns false, closing the send, when its invoice has expired: one is opened only to replay a payment in flight,
+     * which has ended since or crossed a lock.
      */
-    fun fallBackFromQuickPay() {
+    fun fallBackFromQuickPay(): Boolean {
         resetQuickPay()
+        if (_sendUiState.value.decodedInvoice?.isExpired == true) {
+            rejectExpiredInvoiceScan()
+            return false
+        }
         _sendUiState.update { it.copy(isAmountInputValid = it.isAmountInputValid || it.amount > 0uL) }
+        return true
     }
 
     /**
