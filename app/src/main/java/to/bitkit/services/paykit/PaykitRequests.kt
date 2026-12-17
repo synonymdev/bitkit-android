@@ -10,6 +10,8 @@ import com.synonym.paykit.PaymentResult
 import com.synonym.paykit.RefusalKind
 import com.synonym.paykit.RequestId
 import com.synonym.paykit.WalletException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import to.bitkit.ext.toHex
 
@@ -47,7 +49,7 @@ data class PaykitIncomingRequest(
             id = request.id,
             payee = payee,
             amount = request.amount,
-            note = request.paymentReference,
+            note = PaykitPaymentReference.note(request.paymentReference),
             expiresAtMs = request.proposalExpiresAtMs?.toLong(),
             status = status(request.status, isReceipted = request.receipt != null),
             manualOnly = request.manualOnly,
@@ -180,13 +182,16 @@ data class PaykitSentRequest(
 
 /** The user's choice for the next payment, read by the method while Paykit pays. One payment runs at a time. */
 class PaykitPaymentPlans {
+    private val mutex = Mutex()
+
     @Volatile
     var current: PaykitPaymentPlan? = null
         private set
 
-    suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T {
+    /** Stages [plan] while [body] pays; a second payment waits for the first, so neither reads the other's plan. */
+    suspend fun <T> during(plan: PaykitPaymentPlan, body: suspend () -> T): T = mutex.withLock {
         current = plan
-        return try {
+        try {
             body()
         } finally {
             current = null
@@ -195,6 +200,21 @@ class PaykitPaymentPlans {
 }
 
 /** Retries a record edit Paykit refuses with `record_read_owed` after a `receive` (host guide, wallet errors). */
+/**
+ * The note travels as Paykit's payment reference, which must be 1 to 256 characters. A request with no note carries a
+ * short generated reference instead, which reads back as no note.
+ */
+object PaykitPaymentReference {
+    private const val GENERATED_PREFIX = "bitkit-"
+    private const val GENERATED_LENGTH = 8
+    private val generated = Regex("${GENERATED_PREFIX}[0-9a-f]{$GENERATED_LENGTH}")
+
+    fun of(note: String, orderId: String): String =
+        note.ifEmpty { GENERATED_PREFIX + orderId.filter { it.isLetterOrDigit() }.take(GENERATED_LENGTH).lowercase() }
+
+    fun note(reference: String): String = if (generated.matches(reference)) "" else reference
+}
+
 object PaykitRecordReadOwed {
     const val ATTEMPTS = 3
     private const val CODE = "record_read_owed"

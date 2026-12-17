@@ -84,6 +84,18 @@ class PaykitLivePaymentRails @Inject constructor(
                 null -> PaykitRailOnchainStatus.Failed
             }
         }
+
+        /**
+         * One outcome from both rails, since an invoice retried on the other rail is listed by each: a settled payment
+         * is settled whichever rail paid it, and a failure counts only while neither rail has it pending or can't
+         * tell.
+         */
+        fun combined(node: PaykitRailPayment?, spark: PaykitRailPayment?): PaykitRailPayment? {
+            val both = listOfNotNull(node, spark)
+            return both.firstOrNull { it.status == PaykitRailPayment.Status.SUCCEEDED }
+                ?: both.firstOrNull { it.status == PaykitRailPayment.Status.PENDING }
+                ?: both.firstOrNull()
+        }
     }
 
     private val spending by lazy {
@@ -146,7 +158,7 @@ class PaykitLivePaymentRails @Inject constructor(
     private suspend fun submit(bolt11: String, sats: ULong?, reason: String) {
         val hash = paymentHash(bolt11) ?: throw PaykitRailNotSent("invalid invoice")
         lightningRepo.get().payInvoice(bolt11, sats).onFailure { error ->
-            // Only a send neither rail knows of is one that went nowhere.
+            // Only a send neither rail knows of, both having listed their payments, is one that went nowhere.
             val known = runSuspendCatching { lightningPayment(hash) }.getOrElse { throw error }
             if (known == null && lightningRepo.get().canListSparkPayments()) {
                 Logger.warn("Refused Paykit Lightning send before submission", error, context = TAG)
@@ -158,19 +170,25 @@ class PaykitLivePaymentRails @Inject constructor(
 
     override suspend fun lightningPayment(paymentHash: String): PaykitRailPayment? {
         val repo = lightningRepo.get()
-        val node = repo.listPaymentsOrNull()?.lastOrNull {
-            it.direction == PaymentDirection.OUTBOUND &&
-                (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
-        }?.let {
-            PaykitRailPayment(
-                status = when (it.status) {
-                    PaymentStatus.PENDING -> PaykitRailPayment.Status.PENDING
-                    PaymentStatus.SUCCEEDED -> PaykitRailPayment.Status.SUCCEEDED
-                    PaymentStatus.FAILED -> PaykitRailPayment.Status.FAILED
-                },
-                preimage = (it.kind as PaymentKind.Bolt11).preimage,
-                timestampMs = it.latestUpdateTimestamp.toLong() * MS_PER_SECOND,
-            )
+        // A node that can't list its payments may hold this one, so it can't tell yet.
+        val payments = repo.listPaymentsOrNull()
+        val node = if (payments == null) {
+            PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
+        } else {
+            payments.lastOrNull {
+                it.direction == PaymentDirection.OUTBOUND &&
+                    (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
+            }?.let {
+                PaykitRailPayment(
+                    status = when (it.status) {
+                        PaymentStatus.PENDING -> PaykitRailPayment.Status.PENDING
+                        PaymentStatus.SUCCEEDED -> PaykitRailPayment.Status.SUCCEEDED
+                        PaymentStatus.FAILED -> PaykitRailPayment.Status.FAILED
+                    },
+                    preimage = (it.kind as PaymentKind.Bolt11).preimage,
+                    timestampMs = it.latestUpdateTimestamp.toLong() * MS_PER_SECOND,
+                )
+            }
         }
         val spark = when (val send = repo.sparkLightningSend(paymentHash)) {
             is SparkLightningSend.Found -> PaykitRailPayment(
@@ -186,19 +204,7 @@ class PaykitLivePaymentRails @Inject constructor(
             SparkLightningSend.NotFound -> null
             SparkLightningSend.Unavailable -> PaykitRailPayment(PaykitRailPayment.Status.PENDING, null, null)
         }
-        return combined(node, spark, isSparkLatest = repo.isSparkSend(paymentHash))
-    }
-
-    /**
-     * One outcome from both rails, since an invoice retried on the other rail is listed by each: a settled payment is
-     * settled whichever rail paid it; otherwise the rail of the latest attempt decides, else a pending one wins.
-     */
-    fun combined(node: PaykitRailPayment?, spark: PaykitRailPayment?, isSparkLatest: Boolean): PaykitRailPayment? {
-        listOfNotNull(node, spark).firstOrNull { it.status == PaykitRailPayment.Status.SUCCEEDED }?.let { return it }
-        val latest = if (isSparkLatest) spark else node
-        if (latest != null) return latest
-        return listOfNotNull(node, spark).firstOrNull { it.status == PaykitRailPayment.Status.PENDING }
-            ?: node ?: spark
+        return combined(node, spark)
     }
 
     override suspend fun sendOnchain(
@@ -253,17 +259,19 @@ class PaykitLivePaymentRails @Inject constructor(
             savingsStatus(candidate, current, lightningRepo.get().listPaymentsOrNull())
         }
 
-    override suspend fun receivedLightning(paymentHash: String): Long? {
+    override suspend fun receivedLightning(paymentHash: String, msats: ULong): Long? {
         val node = lightningRepo.get().listPaymentsOrNull()?.firstOrNull {
             it.direction == PaymentDirection.INBOUND && it.status == PaymentStatus.SUCCEEDED &&
                 (it.kind as? PaymentKind.Bolt11)?.hash.equals(paymentHash, ignoreCase = true)
         }
-        if (node != null) return node.latestUpdateTimestamp.toLong() * MS_PER_SECOND
+        if (node != null) {
+            return node.latestUpdateTimestamp.toLong().times(MS_PER_SECOND).takeIf { (node.amountMsat ?: 0uL) >= msats }
+        }
         // An approximation: Spark lists no settle time with the hash, so the check's own time stands in for it. It is
         // later than the settlement, by up to the time between two receives, which Paykit's 2 h payment time tolerance
         // absorbs; replace it once Spark reports when a payment settled.
-        val sparkHashes = sparkRepo.get().receivedLightningPaymentHashes()
-        return nowMillis().takeIf { paymentHash.lowercase() in sparkHashes }
+        val sparkSats = sparkRepo.get().receivedLightningSats()[paymentHash.lowercase()] ?: return null
+        return nowMillis().takeIf { sparkSats >= PaykitBitcoin.satsRoundedUp(msats) }
     }
 
     override suspend fun receivedOnchain(txid: String, address: String, sats: ULong): Long? {

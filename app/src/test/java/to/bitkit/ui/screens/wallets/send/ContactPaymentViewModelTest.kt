@@ -100,6 +100,27 @@ class ContactPaymentViewModelTest : BaseUnitTest() {
     }
 
     @Test
+    fun `with the PIN on for payments the contact is paid only once the check passes`() = test {
+        whenever(settingsStore.data).thenReturn(
+            flowOf(SettingsData(isPinEnabled = true, isPinForPaymentsEnabled = true, isBiometricEnabled = true))
+        )
+        whenever(requests.payContact(any(), any(), anyOrNull(), any()))
+            .thenReturn(PaykitPayResult.Outcome(PaymentOutcome.Paid("attempt", "message")))
+        val sut = reviewing()
+        advanceUntilIdle()
+
+        sut.pay()
+        advanceUntilIdle()
+        assertEquals(true, sut.uiState.value.authorization)
+        verify(requests, never()).payContact(any(), any(), anyOrNull(), any())
+
+        sut.onAuthorized()
+        advanceUntilIdle()
+        assertNull(sut.uiState.value.authorization)
+        verify(requests).payContact(any(), any(), anyOrNull(), any())
+    }
+
+    @Test
     fun `spending carries the quoted withdrawal fee so an on-chain endpoint is paid within it`() = test {
         whenever(rails.spendingOnchainFeeSats(25_000uL)).thenReturn(300uL)
         val sut = reviewing()

@@ -67,7 +67,10 @@ sealed interface Sheet {
         val hardwareWalletId: String? = null,
         val presentationId: String = UUID.randomUUID().toString(),
     ) : Sheet
-    data class PaymentRequest(val request: PaykitIncomingRequest) : Sheet
+    data class PaymentRequest(
+        val request: PaykitIncomingRequest,
+        val presentationId: String = UUID.randomUUID().toString(),
+    ) : Sheet
 
     /** Paying a contact without a request. */
     data class ContactPayment(

@@ -4,12 +4,8 @@ import com.synonym.bitkitcore.UsdtDestination
 import com.synonym.bitkitcore.UsdtPaymentProof
 import com.synonym.bitkitcore.UsdtPaymentProofBinding
 import com.synonym.bitkitcore.UsdtTransferStatus
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.withContext
-import to.bitkit.di.IoDispatcher
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.repositories.UsdtRepo
-import to.bitkit.services.UsdtService
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -17,8 +13,6 @@ import javax.inject.Singleton
 @Singleton
 class PaykitUsdtLiveRail @Inject constructor(
     private val usdtRepo: UsdtRepo,
-    private val usdtService: UsdtService,
-    @IoDispatcher private val ioDispatcher: CoroutineDispatcher,
 ) : PaykitUsdtRail {
     companion object {
         /** What the payer signs and the payee checks: the attempt ties it to one payment, the address to one payee. */
@@ -37,10 +31,12 @@ class PaykitUsdtLiveRail @Inject constructor(
 
     override fun spendableUnits(): ULong? = usdtRepo.state.value.balance
 
-    override suspend fun ownAddress(): String = withContext(ioDispatcher) { usdtService.wallet().receiveAddress() }
+    // Every call holds the USDT wallet's lock, so a wipe or a restore can't close the wallet under it.
+    override suspend fun ownAddress(): String = usdtRepo.operation { wallet().receiveAddress() }.getOrThrow()
 
-    override suspend fun quote(recipient: String, units: ULong): PaykitUsdtQuote = withContext(ioDispatcher) {
-        val quote = usdtService.wallet().quoteTransfer(recipient, units, UsdtDestination.ARBITRUM)
+    override suspend fun quote(recipient: String, units: ULong): PaykitUsdtQuote = usdtRepo.paymentOperation {
+        wallet().quoteTransfer(recipient, units, UsdtDestination.ARBITRUM)
+    }.getOrThrow().let { quote ->
         PaykitUsdtQuote(
             id = quote.id,
             units = quote.amount,
@@ -51,20 +47,19 @@ class PaykitUsdtLiveRail @Inject constructor(
         )
     }
 
-    override suspend fun send(quoteId: String) = withContext(ioDispatcher) {
-        runSuspendCatching { usdtService.send(quoteId) }.getOrElse { error ->
+    override suspend fun send(quoteId: String) {
+        usdtRepo.sendQuoted(quoteId).getOrElse { error ->
             // Core stores a transfer before it submits it, so none stored means nothing went out.
             val stored = runSuspendCatching { transfer(quoteId) }.getOrElse { throw error }
             if (stored == null) throw PaykitRailNotSent(PaykitWalletService.describe(error))
             throw error
         }
-        Unit
     }
 
-    override suspend fun transfer(id: String): PaykitUsdtTransfer? = withContext(ioDispatcher) {
-        val wallet = usdtService.wallet()
-        val transfer = wallet.checkRecentExecution(id) ?: wallet.history().firstOrNull { it.id == id }
-            ?: return@withContext null
+    override suspend fun transfer(id: String): PaykitUsdtTransfer? = usdtRepo.operation {
+        val wallet = wallet()
+        wallet.checkRecentExecution(id) ?: wallet.history().firstOrNull { it.id == id }
+    }.getOrThrow()?.let { transfer ->
         val status = when (transfer.status) {
             UsdtTransferStatus.CONFIRMED -> PaykitUsdtTransfer.Status.CONFIRMED
             UsdtTransferStatus.FAILED, UsdtTransferStatus.REPLACED, UsdtTransferStatus.BRIDGE_REFUNDED ->
@@ -77,17 +72,15 @@ class PaykitUsdtLiveRail @Inject constructor(
         PaykitUsdtTransfer(status, transfer.timestamp.toLong())
     }
 
-    override suspend fun proof(transferId: String, payee: String, attemptId: String) = withContext(ioDispatcher) {
-        usdtService.paymentProof(transferId, binding(payee, attemptId))?.let {
-            PaykitUsdtProfile.Proof(it.chainId, it.transactionHash.lowercase(), it.receiptLogIndex, it.signature)
-        }
+    override suspend fun proof(transferId: String, payee: String, attemptId: String) = usdtRepo.operation {
+        paymentProof(transferId, binding(payee, attemptId))
+    }.getOrThrow()?.let {
+        PaykitUsdtProfile.Proof(it.chainId, it.transactionHash.lowercase(), it.receiptLogIndex, it.signature)
     }
 
     override suspend fun verify(payee: String, attemptId: String, proof: PaykitUsdtProfile.Proof) =
-        withContext(ioDispatcher) {
+        usdtRepo.operation {
             val core = UsdtPaymentProof(proof.chainId, proof.transactionHash, proof.receiptLogIndex, proof.signature)
-            usdtService.wallet().verifyPaymentProof(binding(payee, attemptId), core)?.let {
-                PaykitUsdtVerified(it.recipient, it.amount, it.timestamp.toLong())
-            }
-        }
+            wallet().verifyPaymentProof(binding(payee, attemptId), core)
+        }.getOrThrow()?.let { PaykitUsdtVerified(it.recipient, it.amount, it.timestamp.toLong()) }
 }

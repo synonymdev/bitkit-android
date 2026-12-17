@@ -53,6 +53,12 @@ class PaykitBitcoinTest {
     }
 
     @Test
+    fun `rounding up the largest millisat amount doesn't wrap to zero`() {
+        assertEquals(18_446_744_073_709_552uL, PaykitBitcoin.satsRoundedUp(btc("184467440.73709551615")))
+        assertEquals(18_446_744_073_709_551uL, PaykitBitcoin.satsRoundedUp(btc("184467440.73709551")))
+    }
+
+    @Test
     fun `malformed and foreign amounts read nothing`() {
         assertNull(PaykitBitcoin.msats(Amount("usdt", "1")))
         val values = listOf(

@@ -157,6 +157,28 @@ class PaykitPaymentOutcomesTest {
     }
 
     @Test
+    fun `checks and usdt contacts kept on screen go once their store is deleted`() = runTest {
+        val checksFile = File(folder.root, "payment-checks.json")
+        val checks = PaykitPaymentChecks(
+            PaykitJsonFile(checksFile, ListSerializer(PaykitPaymentCheck.serializer())) { emptyList() },
+        )
+        val contactsFile = File(folder.root, "usdt-contacts.json")
+        val contacts = PaykitUsdtContacts(
+            PaykitJsonFile(contactsFile, MapSerializer(String.serializer(), String.serializer())) { emptyMap() },
+        )
+        checks.save(PaykitPaymentCheck(attemptId = "a1"))
+        contacts.set("quote-1", "pk1")
+
+        checksFile.delete()
+        contactsFile.delete()
+        checks.reload()
+        contacts.reload()
+
+        assertEquals(listOf(emptyList<PaykitPaymentCheck>()), checks.checks.take(1).toList())
+        assertEquals(listOf(emptyMap<String, String>()), contacts.contacts.take(1).toList())
+    }
+
+    @Test
     fun `a usdt payment links its transfer`() {
         val attempt = PaykitMethodAttempt(
             attemptId = "a1",

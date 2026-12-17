@@ -150,6 +150,7 @@ fun ReceiveSheet(
                         onVerifyHardwareAddress = hwReceiveViewModel::verifyAddress,
                         showPaymentRequestContacts = canRequestFromContacts,
                         onClickPaymentRequestContacts = {
+                            createRequestViewModel.startFromContacts()
                             navController.navigateTo(ReceiveRoute.PaymentRequestRecipient)
                         },
                     )
