@@ -793,22 +793,26 @@ class PubkyRepo @Inject constructor(
         }
         var completed = false
         try {
-            keychain.upsertString(
-                Keychain.Key.SHARED_PUBKY_SOURCE.name,
-                "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
-            )
-            storedIdentityRevision.incrementAndGet()
-            signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
-
             val publicKey = rawPublicKey.ensurePubkyPrefix()
-            clearProfileIfIdentityChanged(publicKey)
-            // Ring owns the adopted identity's contacts, so neither the list nor the saved overrides carry over, into
-            // backups either.
-            clearContactState()
-            runSuspendCatching {
-                pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
-            }.onFailure { Logger.warn("Failed to clear adopted contact overrides", it, context = TAG) }
-            startSignIn(publicKey)
+            // A refresh or load of an identity before, still running, finishes first, so nothing of it lands on the
+            // adopted one.
+            tearingDown {
+                keychain.upsertString(
+                    Keychain.Key.SHARED_PUBKY_SOURCE.name,
+                    "${SharedPubkyContract.RING_SOURCE_PREFIX}$pubky",
+                )
+                storedIdentityRevision.incrementAndGet()
+                signInOrSignUpAdoptedIdentity(secretKeyHex, rawPublicKey)
+
+                clearProfileIfIdentityChanged(publicKey)
+                // Ring owns the adopted identity's contacts, so neither the list nor the saved overrides carry over,
+                // into backups either.
+                clearContactState()
+                runSuspendCatching {
+                    pubkyStore.update { it.copy(contactProfileOverrides = emptyMap()) }
+                }.onFailure { Logger.warn("Failed to clear adopted contact overrides", it, context = TAG) }
+                startSignIn(publicKey)
+            }
             notifyBackupStateChanged()
             Logger.info("Adopted ring identity for '${redacted(rawPublicKey)}'", context = TAG)
             val signIn = checkNotNull(currentSignIn())
@@ -2207,11 +2211,12 @@ class PubkyRepo @Inject constructor(
         keychain.exists(Keychain.Key.PUBKY_SECRET_KEY.name) && !keychain.exists(Keychain.Key.SHARED_PUBKY_SOURCE.name)
     }
 
-    /** Whether the signed-in pubky was adopted from Pubky Ring, so removing it from Bitkit only unlinks it. */
+    /** Whether the saved pubky was adopted from Pubky Ring, so removing it from Bitkit only unlinks it. */
     suspend fun isRingAdoptedIdentity(): Boolean = runSuspendCatching {
         withContext(ioDispatcher) {
-            val publicKey = _publicKey.value ?: return@withContext false
             val adoptedPubky = adoptedRingPubky() ?: return@withContext false
+            // A restoration deferred or failed offline shows no key: the stored source then names the saved identity.
+            val publicKey = _publicKey.value ?: return@withContext hasSavedSession()
             PubkyPublicKeyFormat.matches(adoptedPubky, publicKey)
         }
     }.getOrDefault(false)

@@ -1270,20 +1270,8 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `adoptRingIdentity drops the previous identity's contacts`() = test {
-        assertRingAdoptionDropsContacts(previousKey = VALID_CONTACT_KEY_A)
-    }
-
-    @Test
-    fun `adoptRingIdentity of the key signed in before drops its contacts`() = test {
-        assertRingAdoptionDropsContacts(previousKey = VALID_SELF_KEY)
-    }
-
-    private suspend fun assertRingAdoptionDropsContacts(previousKey: String) {
-        authenticateForTesting(publicKey = previousKey)
-        stubContacts(VALID_CONTACT_KEY_B)
-        sut.loadContacts()
-        assertEquals(1, sut.contacts.value.size)
+    fun `adoptRingIdentity drops contact overrides a sign-out could not clear`() = test {
+        authenticateForTesting(publicKey = VALID_CONTACT_KEY_A)
         whenever { paykitWalletService.contacts() }.thenAnswer { throw PaykitWalletClosedError() }
         val override = PubkyProfileData(name = "Bob", bio = "", tags = emptyList())
         var stored = PubkyStoreData(contactProfileOverrides = mapOf(VALID_CONTACT_KEY_B to override))
@@ -1291,10 +1279,13 @@ class PubkyRepoTest : BaseUnitTest() {
             stored = it.getArgument<(PubkyStoreData) -> PubkyStoreData>(0)(stored)
             Unit
         }
+        whenever { pubkyStore.reset() }.thenAnswer { throw TestAppError("Store unavailable") }
+        assertTrue(sut.signOut().isSuccess)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
 
-        sut.adoptRingIdentity(ringPubky)
+        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
         assertTrue(sut.contacts.value.isEmpty())
         assertTrue(stored.contactProfileOverrides.isEmpty())
@@ -1356,6 +1347,15 @@ class PubkyRepoTest : BaseUnitTest() {
         whenever(keychain.loadString(Keychain.Key.SHARED_PUBKY_SOURCE.name))
             .thenAnswer { throw TestAppError("Keychain unavailable") }
         assertFalse(sut.isRingAdoptedIdentity(), "Keychain failure")
+    }
+
+    @Test
+    fun `isRingAdoptedIdentity reads the stored source while a deferred restoration shows no key`() = test {
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn("saved_session")
+        stubAdoptedRingSource()
+        assertNull(sut.publicKey.value)
+
+        assertTrue(sut.isRingAdoptedIdentity())
     }
 
     @Test
@@ -3393,13 +3393,21 @@ class PubkyRepoTest : BaseUnitTest() {
     fun `contacts wait on a wallet start of their own, never on one under way that may be of an ended sign-in`() =
         test {
             authenticateForTesting(publicKey = VALID_SELF_KEY)
+            // The start under way never ends while the caller waits.
+            val underWay = Job()
+            walletStart = { underWay }
+            val earlier = async { sut.awaitContactsAvailable() }
+            runCurrent()
+            assertFalse(earlier.isCompleted)
             walletStart = {
                 walletOpen.value = true
                 Job().apply { complete() }
             }
 
             assertTrue(sut.awaitContactsAvailable())
-            verify(paykitWalletService).launchStart()
+            verify(paykitWalletService, times(2)).launchStart()
+            underWay.complete()
+            assertTrue(earlier.await())
         }
 
     @Test
@@ -4188,6 +4196,8 @@ class PubkyRepoTest : BaseUnitTest() {
                 stubContacts(VALID_CONTACT_KEY_A, VALID_CONTACT_KEY_B)
                 sut.loadContacts()
             } else {
+                sut.wipeLocalState()
+                whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
                 val ringPubky = stubRingCredential()
                 whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
                 assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess, case)
@@ -4344,7 +4354,9 @@ class PubkyRepoTest : BaseUnitTest() {
         val ringPubky = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         whenever(pubkyService.fetchPubkyProfileWithRevision(VALID_SELF_KEY)).thenReturn(null)
-        sut.adoptRingIdentity(ringPubky)
+        assertTrue(sut.signOut().isSuccess)
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
+        assertTrue(sut.adoptRingIdentity(ringPubky).isSuccess)
 
         sut.restoreContactProfileOverrides(emptyMap())
 
@@ -4456,7 +4468,9 @@ class PubkyRepoTest : BaseUnitTest() {
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val signIn = checkNotNull(sut.currentSignIn())
 
+        assertTrue(sut.signOut().isSuccess)
         assertTrue(sut.adoptRingIdentity(anotherIdentity).isSuccess)
+        assertTrue(sut.signOut().isSuccess)
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
 
@@ -4467,13 +4481,14 @@ class PubkyRepoTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a contact edit saves nothing once its Ring identity is adopted again while signed in`() = test {
+    fun `a contact edit saves nothing once its Ring identity is adopted again after a sign-out`() = test {
         val store = stubGatedPubkyStore()
         val identity = stubRingCredential()
         whenever(pubkyService.signIn("ring_secret")).thenReturn(Unit)
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val signIn = checkNotNull(sut.currentSignIn())
 
+        assertTrue(sut.signOut().isSuccess)
         assertTrue(sut.adoptRingIdentity(identity).isSuccess)
         val result = sut.updateContact(signIn, VALID_CONTACT_KEY_A, "Alice", "", null, emptyList(), listOf("Friend"))
 
@@ -4750,6 +4765,7 @@ class PubkyRepoTest : BaseUnitTest() {
         contactsLoadStarted.await()
 
         sut.wipeLocalState()
+        whenever(keychain.loadString(Keychain.Key.PAYKIT_SESSION.name)).thenReturn(null)
         val ringPubky = newPublicKey.removePrefix("pubky")
         whenever(sharedPubkyClient.ringCredential(ringPubky)).thenReturn(Result.success("new_ring_secret"))
         whenever(pubkyService.publicKeyFromSecret("new_ring_secret")).thenReturn(ringPubky)

@@ -417,6 +417,28 @@ class PaykitWalletServiceTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a start while the takeover question is open opens nothing, before or after the session is extended`() = test {
+        whenever(keychain.loadString(Keychain.Key.PUBKY_SECRET_KEY.name)).thenReturn(SECRET_KEY)
+        sut.confirmSignerTakeover()
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verifyBlocking(pubkyRepo, never()) { ensureDispatchSession(any(), any()) }
+
+        sut.answerSignerTakeover(false)
+        whenever(pubkyRepo.ensureDispatchSession(eq(SECRET_KEY), any())).doSuspendableAnswer {
+            // A start ahead of this one asks meanwhile.
+            sut.confirmSignerTakeover()
+            Result.success(Unit)
+        }
+
+        sut.start(DISPATCH_ORIGIN)
+
+        verify(keychain, never()).loadString(Keychain.Key.PAYKIT_ENROLLMENT.name)
+        assertNull(sut.nativeWallet)
+    }
+
+    @Test
     fun `a second yes that ends first leaves the first start's yes in place`() = test {
         val firstStarted = CompletableDeferred<Unit>()
         val finishFirst = CompletableDeferred<Unit>()
