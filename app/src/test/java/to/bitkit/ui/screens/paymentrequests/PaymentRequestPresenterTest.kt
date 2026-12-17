@@ -36,6 +36,29 @@ class PaymentRequestPresenterTest : BaseUnitTest() {
         assertEquals(0, sut.payableCount.value)
     }
 
+    @Test
+    fun `a check asked while one reads waits for it, then reads again and presents what arrived`() = test {
+        whenever(requests.changes).thenReturn(MutableSharedFlow())
+        val firstRead = CompletableDeferred<List<PaykitIncomingRequest>>()
+        var reads = 0
+        whenever(requests.incomingRequests()).doSuspendableAnswer {
+            if (++reads == 1) firstRead.await() else listOf(payable())
+        }
+        val sut = PaymentRequestPresenter(requests)
+        val shown = mutableListOf<PaykitIncomingRequest>()
+        val first = launch { sut.presentNext({ true }) { shown += it } }
+        testScheduler.runCurrent()
+
+        val second = launch { sut.presentNext({ true }) { shown += it } }
+        testScheduler.runCurrent()
+        firstRead.complete(emptyList())
+        first.join()
+        second.join()
+
+        assertEquals(2, reads)
+        assertEquals(listOf(payable().key), shown.map { it.key })
+    }
+
     private fun payable() = PaykitIncomingRequest(
         id = RequestId(ByteArray(32), ByteArray(32) { 1 }),
         payee = "pubky",
