@@ -38,9 +38,25 @@ apply(from = rootProject.file("gradle/bitkit-env.gradle.kts"))
 @Suppress("UNCHECKED_CAST")
 val sparkBuildConfig = extra["bitkitSparkBuildConfig"] as (String?) -> Map<String, Pair<String, Provider<String>>>
 
-// The watch app shares the phone app's application id, so the two must never use the same version code. The watch
-// takes the phone's version code plus this offset, and the phone's version name; docs/wear.md has the scheme.
+// The watch app shares the phone app's application id, so the two must never use the same version code. The watch's
+// code is this offset plus the phone's code times 100 plus wearVersionPatch, and its name is the phone's;
+// docs/wear.md has the scheme.
 val wearVersionCodeOffset = 1_000_000_000
+
+// Raise by one for a watch release that keeps the phone's version code, since Play takes each version code once.
+// Set back to 0 when the phone's version code moves.
+val wearVersionPatch = 0
+
+// Mainnet on the watch, for the Play testing track (WEAR_MAINNET=true in release-wear.yml). Off unless set, so a
+// local or CI build opens no mainnet wallet; with it on, the mainnet flavor carries the Breez API
+// key and the other flavors stay as they are.
+val isWearMainnetEnabled = providers.environmentVariable("WEAR_MAINNET")
+    .orElse(providers.gradleProperty("WEAR_MAINNET"))
+    .map {
+        it.toBooleanStrictOrNull() ?: throw GradleException("WEAR_MAINNET must be 'true' or 'false', not '$it'.")
+    }
+    .orElse(false)
+    .get()
 val phoneBuildScript = providers
     .fileContents(rootProject.layout.projectDirectory.file("app/build.gradle.kts"))
     .asText
@@ -76,8 +92,13 @@ android {
         applicationId = "to.bitkit"
         minSdk = 34
         targetSdk = 36
-        versionCode = wearVersionCodeOffset + phoneVersion("versionCode", """(\d+)""").toInt()
-        versionName = phoneVersion("versionName", """"([^"]+)"""")
+        val phoneVersionCode = phoneVersion("versionCode", """(\d+)""").toInt()
+        require(wearVersionPatch in 0..99) { "wearVersionPatch must be 0 to 99, not $wearVersionPatch." }
+        // Play's largest version code is 2 100 000 000.
+        require(phoneVersionCode < 11_000_000) { "The phone's version code $phoneVersionCode leaves no watch code." }
+        versionCode = wearVersionCodeOffset + phoneVersionCode * 100 + wearVersionPatch
+        val phoneVersionName = phoneVersion("versionName", """"([^"]+)"""")
+        versionName = if (wearVersionPatch == 0) phoneVersionName else "$phoneVersionName-wear.$wearVersionPatch"
     }
 
     flavorDimensions += "network"
@@ -217,13 +238,17 @@ androidComponents {
         val buildConfigFields = requireNotNull(variant.buildConfigFields) {
             "buildFeatures.buildConfig must stay enabled for '${variant.name}'."
         }
+        val isMainnetOn = isWearMainnetEnabled && variant.flavorName == "mainnet"
         // The watch runs no on-chain wallet, so it reads no Esplora URL.
         sparkBuildConfig(variant.flavorName).filterKeys { it != "ESPLORA_URL" }.forEach { (name, field) ->
-            // Regtest needs no Breez API key and mainnet is off on the watch (#2152), so the key stays out of the
-            // watch app until Env.IS_MAINNET_ENABLED turns on.
-            val value = if (name == "BREEZ_API_KEY") provider { "\"\"" } else field.second
+            // Regtest needs no Breez API key, so the key stays out of every build but a mainnet one with mainnet on.
+            val value = if (name == "BREEZ_API_KEY" && !isMainnetOn) provider { "\"\"" } else field.second
             buildConfigFields.put(name, value.map { BuildConfigField(type = field.first, value = it, comment = null) })
         }
+        buildConfigFields.put(
+            "IS_MAINNET_ENABLED",
+            BuildConfigField(type = "boolean", value = isMainnetOn.toString(), comment = null),
+        )
     }
 }
 
