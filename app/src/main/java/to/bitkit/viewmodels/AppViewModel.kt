@@ -517,6 +517,9 @@ class AppViewModel @Inject constructor(
     /** Whether the payer is approving the send; see [onSendApprovalChange]. */
     private val isSendApprovalPending = MutableStateFlow(false)
 
+    /** The network fee on screen at the last swipe, with its [sendSession]: the most the payer approved. */
+    private var swipedOnchainFee: Pair<Long, Long?>? = null
+
     /** The last [sendSession] whose payment started, so a finished wallet sync no longer estimates it again. */
     private var confirmedSendSession: Long? = null
 
@@ -7389,6 +7392,7 @@ class AppViewModel @Inject constructor(
     private fun onSwipeToPay() {
         Logger.debug("Swipe to pay event, checking send confirmation conditions", context = TAG)
         if (!_sendUiState.value.isAmountInputValid || !_sendUiState.value.isHardwareReviewReady) return
+        swipedOnchainFee = sendSession to _sendUiState.value.onchainFeeUi.sats
         viewModelScope.launch {
             whileSendSwipeRuns {
                 val review = preparedFeeReview
@@ -7556,7 +7560,10 @@ class AppViewModel @Inject constructor(
     }
 
     private suspend fun proceedWithPayment(contactPaymentContext: ContactPaymentContext?) {
-        val reviewedOnchainFeeSats = _sendUiState.value.onchainFeeUi.sats?.toULong() ?: 0uL
+        // Not the fee on screen now, which a refresh can replace while the PIN is entered
+        val reviewedFee = swipedOnchainFee?.takeIf { it.first == sendSession }?.second
+            ?: _sendUiState.value.onchainFeeUi.sats
+        val reviewedOnchainFeeSats = reviewedFee?.toULong() ?: 0uL
         val session = sendSession
         val generation = sendStateGeneration
         delay(SCREEN_TRANSITION_DELAY) // wait for screen transitions when applicable
@@ -7810,7 +7817,7 @@ class AppViewModel @Inject constructor(
             },
             approvedMiningFeeSats = reviewedFeeSats,
             reviewHigherFee = { receipt ->
-                reviewPreparedFee(receipt, session)
+                reviewPreparedFee(receipt, reviewedFeeSats, session)
                 // The request and its payer are checked again, since the renewed approval can come much later.
                 if (preparedPaymentProofRequest != null) {
                     paykitPaymentProofRepo.verifyOriginalOnchainPayer(
@@ -8031,11 +8038,10 @@ class AppViewModel @Inject constructor(
      * biometrics the first approval used. Throws when the send is cancelled, no longer the one on screen, or not
      * approved within [PREPARED_FEE_REVIEW_TIMEOUT]. The held transaction keeps the fee rate it was prepared at.
      */
-    private suspend fun reviewPreparedFee(receipt: OnchainPreparedReceipt, session: Long) =
+    private suspend fun reviewPreparedFee(receipt: OnchainPreparedReceipt, reviewedFeeSats: ULong, session: Long) =
         withContext(Dispatchers.Main.immediate) {
             val feeSats = requireNotNull(receipt.miningFeeSats)
             check(feeSats <= Long.MAX_VALUE.toULong())
-            val reviewedFeeSats = _sendUiState.value.onchainFeeUi.sats?.toULong() ?: 0uL
             val increase = formatMoneyValue(feeSats.safe() - reviewedFeeSats.safe())
             // The send was authorized, so leaving its confirmation before the review must not drop it silently.
             if (session != sendSession || currentSheet.value !is Sheet.Send || !isSendReviewVisible ||

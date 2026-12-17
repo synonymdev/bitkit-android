@@ -25785,6 +25785,46 @@ class AppViewModelSendFlowTest : BaseUnitTest() {
     }
 
     @Test
+    fun `a fee refreshed after the swipe does not raise the fee the payer approved`() = test {
+        var approvedFeeSats: ULong? = null
+        whenever(
+            lightningRepo.sendOnChain(
+                any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), any(), anyOrNull(),
+                any(), any(), any(), any(), anyOrNull(), anyOrNull(), anyOrNull(), anyOrNull(),
+                paymentDeadlineAt = anyOrNull(),
+                contactPublicKey = anyOrNull(),
+                approvedMiningFeeSats = argThat {
+                    approvedFeeSats = this
+                    true
+                },
+                reviewHigherFee = anyOrNull(),
+                recheckBeforeSubmission = any(),
+            ),
+        ).thenReturn(Result.failure(AppError("Stopped before sending")))
+        balanceState.value = BalanceState(maxSendOnchainSats = 100_000u)
+        sut.showSheet(Sheet.Send(SendRoute.Confirm))
+        runCurrent()
+        val reviewed = SendUiState(
+            address = "bcrt1qtest",
+            amount = 10_000u,
+            isAmountInputValid = true,
+            payMethod = SendMethod.ONCHAIN,
+            selectedUtxos = persistentListOf(mock<SpendableUtxo>()),
+            onchainFeeUi = OnchainFeeUi(sats = 141L),
+        )
+        setSendState(reviewed)
+
+        sut.setSendEvent(SendEvent.SwipeToPay)
+        runCurrent()
+        // The PIN check, while a refresh estimates a higher fee
+        setSendState(reviewed.copy(onchainFeeUi = OnchainFeeUi(sats = 500L)))
+        sut.setSendEvent(SendEvent.PayConfirmed)
+        advanceUntilIdle()
+
+        assertEquals(141uL, approvedFeeSats)
+    }
+
+    @Test
     fun `a withdrawal succeeding after its send stopped showing it closes nothing`() = test {
         for (replacesSheet in listOf(true, false)) {
             val withdraw = LnurlWithdrawData(
