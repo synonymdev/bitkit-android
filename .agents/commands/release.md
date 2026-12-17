@@ -113,7 +113,9 @@ If changelog collection updated `CHANGELOG.md` or deleted consumed fragments, ru
 
 ### 4. Create Version Bump PR
 
-Read `.github/pull_request_template.md` for structure. Create PR:
+Open each new version bump PR **ready for review** from `release-{newVersionName}` into `master` so draft-gated tests start on the PR opened event. Use `gh pr create` without `--draft` or set `draft: false` through the API. This overrides the default draft preference only for new version bump PRs. When resuming an existing PR, preserve its review status.
+
+Read `.github/pull_request_template.md` for structure.
 
 - **Title:** `chore: bump version {newVersionName}`
 - **Base:** master
@@ -139,7 +141,7 @@ N/A
 Sanity planning: deferred until the intended release candidates are available (step 8a). No sanity tests have run.
 ```
 
-Store the PR URL for the summary.
+Store the PR URL for the summary. Check `gh pr view {PR URL} --json isDraft,headRefOid,baseRefName` against the pushed commit and base. If the newly created PR unexpectedly reports `isDraft: true`, run `gh pr ready {PR URL}` and verify again. Allow PR workflows to schedule before checking for missing coverage in step 5a. Keep the GitHub release itself in draft and leave the PR unmerged until the store release is live.
 
 ### 5. Tag the Candidate and Prepare the GitHub Draft
 
