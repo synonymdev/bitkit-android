@@ -103,7 +103,6 @@
     <string name="contacts__edit_public_note">Обратите внимание: данные контактов хранятся в публичных файлах. Изменения контакта в Bitkit не обновят его профиль.</string>
     <string name="contacts__edit_save_error">Не удалось сохранить контакт</string>
     <string name="contacts__import_all">Импортировать Все</string>
-    <string name="contacts__import_from_pubky">Импорт из Pubky</string>
     <string name="contacts__import_overview_headline">Найдены\n&lt;accent&gt;профиль и контакты&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit нашёл данные профиля и контактов, связанные с pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Выбрать</string>
@@ -120,6 +119,7 @@
     <string name="contacts__nav_title">Контакты</string>
     <string name="contacts__not_saved">Этот контакт больше не сохранён</string>
     <string name="contacts__pubky">Pubky</string>
+    <string name="contacts__ring_unavailable">Контакты пока недоступны для профиля, связанного через Pubky Ring: он ещё не может подтверждать платежи Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Использовать это устройство</string>
     <string name="contacts__signer_takeover_text">Ваш профиль настроен для платежей на другом устройстве или в прежней установке. Использовать его на этом устройстве? Другое перестанет платить и получать.</string>
     <string name="contacts__signer_takeover_title">Использовать это устройство?</string>
@@ -619,6 +619,7 @@
     <string name="profile__add_link_note">Примечание: Любая ссылка, которую вы добавите, будет видна всем.</string>
     <string name="profile__add_tag">Добавить Тег</string>
     <string name="profile__auth_approval_authorize">Авторизовать</string>
+    <string name="profile__auth_approval_details">Подробности</string>
     <string name="profile__auth_approval_ok">Ок</string>
     <string name="profile__auth_approval_relay">Ретранслятор</string>
     <string name="profile__auth_approval_title">Авторизовать</string>
@@ -626,6 +627,9 @@
     <string name="profile__create_nav_title">Создать Профиль</string>
     <string name="profile__edit_nav_title">Редактировать Профиль</string>
     <string name="profile__nav_title">Профиль</string>
+    <string name="profile__pay_contacts_description">Используйте Bitkit, чтобы отправлять платежи контактам напрямую — когда угодно и где угодно.</string>
+    <string name="profile__pay_contacts_headline">Пусть ваши\nконтакты\n&lt;accent&gt;платят вам&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Платежи Контактам</string>
     <string name="profile__retry_load">Попробовать снова</string>
     <string name="profile__suggestions">Рекомендации</string>
     <string name="profile__suggestions_to_add">Рекомендации для добавления</string>
@@ -1229,6 +1233,19 @@
     <string name="wallet__min_possible_fee_rate_msg">Увеличьте заданную комиссию и попробуйте снова.</string>
     <string name="wallet__note">Заметка</string>
     <string name="wallet__payment_received">Получен Биткоин</string>
+    <string name="wallet__payment_request_blocked">Вы заблокировали этот контакт. Всё равно оплатить его запрос?</string>
+    <string name="wallet__payment_request_confirm_title">Оплатить этот запрос?</string>
+    <string name="wallet__payment_request_failed">Ваш платёж не прошёл. Ничего не отправлено.</string>
+    <string name="wallet__payment_request_held_after_restore">Этот запрос был задержан при восстановлении кошелька, и контакт мог его отменить. Всё равно оплатить?</string>
+    <string name="wallet__payment_request_may_be_paid">Предыдущий платёж по этому запросу, возможно, уже прошёл. Повторная оплата может оплатить его дважды.</string>
+    <string name="wallet__payment_request_on_its_way">Ваш платёж в пути.</string>
+    <string name="wallet__payment_request_other_wallet_failed">Другой ваш кошелёк сообщил, что его платёж по этому запросу не прошёл. Если он всё же прошёл, оплата здесь оплатит запрос дважды.</string>
+    <string name="wallet__payment_request_paid">Ваш платёж прошёл.</string>
+    <string name="wallet__payment_request_pay_from">Оплатить с</string>
+    <string name="wallet__payment_request_priced_by_rate">Сумма этого запроса зависит от обменного курса. Оплатить по текущему курсу?</string>
+    <string name="wallet__payment_request_refused">Этот запрос сейчас нельзя оплатить. Ничего не отправлено.</string>
+    <string name="wallet__payment_request_still_pending">Предыдущий платёж по этому запросу ещё в обработке. Повторная оплата может оплатить его дважды.</string>
+    <string name="wallet__payment_request_transfer">Ваш кошелёк оплатил бы другую сумму или другой актив, чем указано в запросе. Всё равно оплатить?</string>
     <string name="wallet__payment_restored_invoice">Bitkit не может подтвердить, что этот счёт не был оплачен до восстановления вашего кошелька. Запросите новый счёт.</string>
     <string name="wallet__peer_disconnected">Пир отключён.</string>
     <string name="wallet__receive">Получить</string>
@@ -1545,6 +1562,7 @@
     <string name="profile__add_tag_placeholder">Например: «Разработчик»</string>
     <string name="profile__auth_approval_authorizing">Авторизация…</string>
     <string name="profile__auth_approval_before_continue">Прежде чем продолжить</string>
+    <string name="profile__auth_approval_paykit_access_description">Этот сервис будет управлять вашими приватными данными Paykit и отправлять сообщения Paykit от вашего имени. Секрет вашего pubky и ключи кошелька остаются приватными.</string>
     <string name="profile__auth_approval_permissions">Запрашиваемые разрешения</string>
     <string name="profile__auth_approval_service">Сервис запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%1$s&lt;/accent&gt; и их изменение.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; запрашивает разрешение на доступ к вашим данным &lt;accent&gt;%2$s&lt;/accent&gt; и их изменение.</string>
@@ -1588,7 +1606,6 @@
     <string name="profile__delete_confirm_description">Удаление профиля удалит его из Pubky. У контактов могут остаться данные профиля и платёжные данные, которыми вы делились ранее.</string>
     <string name="profile__delete_confirm_title">Удалить Профиль?</string>
     <string name="profile__delete_error_description">Не удалось удалить данные вашего профиля. Повторите попытку или отключите этот pubky от Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">Этот телефон пока не тот, который платит из ваших контактов. Откройте Контакты и подтвердите, что он берёт это на себя, затем снова удалите профиль.</string>
     <string name="profile__delete_error_title">Не Удалось Удалить Профиль</string>
     <string name="profile__delete_profile">Удалить Профиль</string>
     <string name="profile__delete_success">Профиль удалён</string>

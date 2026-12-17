@@ -95,7 +95,6 @@
     <string name="contacts__edit_public_note">Tingues en compte que la informació dels contactes es desa en fitxers públics. Els canvis que facis a un contacte a Bitkit no actualitzaran el seu perfil.</string>
     <string name="contacts__edit_save_error">No s\'ha pogut desar el contacte</string>
     <string name="contacts__import_all">Importar-ho tot</string>
-    <string name="contacts__import_from_pubky">Importa des de Pubky</string>
     <string name="contacts__import_overview_headline">Perfil i contactes\n&lt;accent&gt;trobats&lt;/accent&gt;</string>
     <string name="contacts__import_overview_subtitle">Bitkit ha trobat dades de perfil i contactes vinculades al pubky &lt;accent&gt;%1$s&lt;/accent&gt;</string>
     <string name="contacts__import_select">Seleccionar</string>
@@ -112,6 +111,7 @@
     <string name="contacts__nav_title">Contactes</string>
     <string name="contacts__not_saved">Aquest contacte ja no està desat</string>
     <string name="contacts__pubky">Pubky</string>
+    <string name="contacts__ring_unavailable">Els contactes encara no estan disponibles per a un perfil vinculat des de Pubky Ring, que encara no pot aprovar pagaments de Bitkit.</string>
     <string name="contacts__signer_takeover_confirm">Fes servir aquest dispositiu</string>
     <string name="contacts__signer_takeover_text">El teu perfil està configurat per a pagaments en un altre dispositiu o en una instal·lació anterior. Vols fer-lo servir en aquest dispositiu? L\'altre deixarà de pagar i rebre.</string>
     <string name="contacts__signer_takeover_title">Vols fer servir aquest dispositiu?</string>
@@ -606,11 +606,15 @@
     <string name="profile__add_link_label_placeholder">Per exemple \'Website\'</string>
     <string name="profile__add_link_note">Nota: Qualsevol enllaç que afegiu serà visible públicament.</string>
     <string name="profile__add_tag">Afegeix etiqueta</string>
+    <string name="profile__auth_approval_details">Detalls</string>
     <string name="profile__auth_approval_relay">Relé</string>
     <string name="profile__auth_error_other_pubky">Aquesta sol·licitud és per a %1$s, no per al pubky d\'aquesta cartera.</string>
     <string name="profile__create_nav_title">Crear perfil</string>
     <string name="profile__edit_nav_title">Editar perfil</string>
     <string name="profile__nav_title">Perfil</string>
+    <string name="profile__pay_contacts_description">Utilitza Bitkit amb els teus contactes per enviar pagaments directament, en qualsevol moment i a qualsevol lloc.</string>
+    <string name="profile__pay_contacts_headline">Deixa que els\nteus contactes\n&lt;accent&gt;et paguin&lt;/accent&gt;</string>
+    <string name="profile__pay_contacts_title">Pagar contactes</string>
     <string name="profile__retry_load">Torna a intentar</string>
     <string name="profile__suggestions">Suggeriments</string>
     <string name="profile__unlink_confirm">Sí, desvincula</string>
@@ -1212,6 +1216,19 @@
     <string name="wallet__min_possible_fee_rate_msg">Augmenta la tarifa personalitzada i torna-ho a provar.</string>
     <string name="wallet__note">Nota</string>
     <string name="wallet__payment_received">Rebut Bitcoin</string>
+    <string name="wallet__payment_request_blocked">Has bloquejat aquest contacte. Vols pagar la seva sol·licitud igualment?</string>
+    <string name="wallet__payment_request_confirm_title">Vols pagar aquesta sol·licitud?</string>
+    <string name="wallet__payment_request_failed">El teu pagament no s\'ha completat. No s\'ha enviat res.</string>
+    <string name="wallet__payment_request_held_after_restore">Aquesta sol·licitud es va retenir en restaurar el teu moneder, i pot ser que el contacte l\'hagi cancel·lada. Vols pagar-la igualment?</string>
+    <string name="wallet__payment_request_may_be_paid">Pot ser que un pagament anterior d\'aquesta sol·licitud ja s\'hagi completat. Pagar de nou podria pagar-la dues vegades.</string>
+    <string name="wallet__payment_request_on_its_way">El teu pagament és en camí.</string>
+    <string name="wallet__payment_request_other_wallet_failed">Un altre dels teus moneders ha informat que el seu pagament d\'aquesta sol·licitud ha fallat. Si al final s\'ha completat, pagar aquí la pagaria dues vegades.</string>
+    <string name="wallet__payment_request_paid">El teu pagament s\'ha completat.</string>
+    <string name="wallet__payment_request_pay_from">Paga des de</string>
+    <string name="wallet__payment_request_priced_by_rate">L\'import d\'aquesta sol·licitud depèn d\'un tipus de canvi. Vols pagar-la al tipus actual?</string>
+    <string name="wallet__payment_request_refused">Ara mateix no es pot pagar aquesta sol·licitud. No s\'ha enviat res.</string>
+    <string name="wallet__payment_request_still_pending">Un pagament anterior d\'aquesta sol·licitud encara està pendent. Pagar de nou podria pagar-la dues vegades.</string>
+    <string name="wallet__payment_request_transfer">El teu moneder pagaria un import o un actiu diferent del que demana aquesta sol·licitud. Vols pagar igualment?</string>
     <string name="wallet__payment_restored_invoice">Bitkit no pot confirmar que aquesta factura no es va pagar abans que restauressis la cartera. Sol·licita una factura nova.</string>
     <string name="wallet__peer_disconnected">Parell desconnectat.</string>
     <string name="wallet__receive">Rebre</string>
@@ -1527,6 +1544,7 @@
     <string name="profile__auth_approval_authorizing">Autoritzant…</string>
     <string name="profile__auth_approval_before_continue">Abans de continuar</string>
     <string name="profile__auth_approval_ok">OK</string>
+    <string name="profile__auth_approval_paykit_access_description">Aquest servei gestionarà les teves dades privades de Paykit i enviarà missatges de Paykit en nom teu. El secret del teu pubky i les claus de la cartera es mantenen privats.</string>
     <string name="profile__auth_approval_permissions">Permisos sol·licitats</string>
     <string name="profile__auth_approval_service">Un servei sol·licita permís per accedir a les teves dades de &lt;accent&gt;%1$s&lt;/accent&gt; i editar-les.</string>
     <string name="profile__auth_approval_service_named">&lt;accent&gt;%1$s&lt;/accent&gt; sol·licita permís per accedir a les teves dades de &lt;accent&gt;%2$s&lt;/accent&gt; i editar-les.</string>
@@ -1571,7 +1589,6 @@
     <string name="profile__delete_confirm_description">Eliminar el teu perfil l\'esborra de Pubky. És possible que els contactes conservin la informació de perfil i de pagament que s\'hi hagi compartit abans.</string>
     <string name="profile__delete_confirm_title">Eliminar el perfil?</string>
     <string name="profile__delete_error_description">No hem pogut eliminar les dades del teu perfil. Torna-ho a provar o desconnecta aquest pubky de Bitkit.</string>
-    <string name="profile__delete_error_signer_takeover">Aquest telèfon encara no és el que paga des dels teus contactes. Obre Contactes i confirma que en prengui el relleu, i després torna a eliminar el perfil.</string>
     <string name="profile__delete_error_title">No s\'ha pogut eliminar el perfil</string>
     <string name="profile__delete_profile">Eliminar perfil</string>
     <string name="profile__delete_success">Perfil eliminat</string>

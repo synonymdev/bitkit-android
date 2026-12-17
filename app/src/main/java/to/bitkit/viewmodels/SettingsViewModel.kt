@@ -23,7 +23,6 @@ import to.bitkit.data.SettingsStore
 import to.bitkit.data.WidgetsStore
 import to.bitkit.ext.runSuspendCatching
 import to.bitkit.flags.PaykitFeatureFlags
-import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
 import to.bitkit.models.TransactionSpeed
 import to.bitkit.repositories.PubkyRepo
@@ -179,11 +178,7 @@ class SettingsViewModel @Inject constructor(
     val isPubkyAuthenticated = pubkyRepo.isAuthenticated
     val pubkyIdentityExists = pubkyRepo.identityExists
 
-    val arePubkyContactsConfirmedEmpty = combine(
-        pubkyRepo.identityExists,
-        pubkyRepo.contacts,
-        pubkyRepo.contactsLoadVersion,
-    ) { identityExists, contacts, loadVersion -> areContactsConfirmedEmpty(identityExists, contacts, loadVersion) }
+    val hasPubkyContacts = pubkyRepo.contacts.map { it.isNotEmpty() }
         .asStateFlow(initialValue = false)
 
     val quickPayIntroSeen = settingsStore.data.map { it.quickPayIntroSeen }
@@ -376,10 +371,3 @@ class SettingsViewModel @Inject constructor(
         initialValue: T,
     ): StateFlow<T> = stateIn(viewModelScope, started, initialValue)
 }
-
-/**
- * Whether the identity has no contacts for sure: it has no identity, or its saved records loaded and hold none. While
- * they load, as for a while after a cold start, this is false, so the drawer opens the list rather than the intro.
- */
-internal fun areContactsConfirmedEmpty(identityExists: Boolean?, contacts: List<PubkyProfile>, loadVersion: Long) =
-    identityExists == false || loadVersion > 0 && contacts.isEmpty()

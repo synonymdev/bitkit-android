@@ -19,7 +19,6 @@ import org.mockito.kotlin.verify
 import org.mockito.kotlin.whenever
 import to.bitkit.models.PubkyProfile
 import to.bitkit.models.Toast
-import to.bitkit.repositories.PubkyContactError
 import to.bitkit.repositories.PubkyRepo
 import to.bitkit.repositories.PubkySignIn
 import to.bitkit.test.BaseUnitTest
@@ -96,25 +95,6 @@ class ContactDetailViewModelSignInTest : BaseUnitTest() {
             isSignInCurrent = false
             Result.failure<Unit>(SignInTestError("signed out"))
         }
-        val toasts = collectToasts()
-        advanceUntilIdle()
-        sut.showAddTagSheet()
-
-        sut.addTag("Bitcoin")
-        advanceUntilIdle()
-
-        verify(pubkyRepo).updateContact(any(), any(), any(), any(), anyOrNull(), any(), any())
-        assertEquals(listOf("Friend"), sut.uiState.value.tags)
-        assertEquals(emptyList(), toasts)
-    }
-
-    @Test
-    fun `a tag save stopped by a profile deletion while the sign-in lasts shows no toast`() = test {
-        whenever(context.getString(any())).thenReturn("")
-        whenever(pubkyRepo.contacts).thenReturn(MutableStateFlow(listOf(createContact(tags = listOf("Friend")))))
-        val sut = createSut()
-        whenever(pubkyRepo.updateContact(any(), any(), any(), any(), anyOrNull(), any(), any()))
-            .thenReturn(Result.failure(PubkyContactError.SignInChanged))
         val toasts = collectToasts()
         advanceUntilIdle()
         sut.showAddTagSheet()

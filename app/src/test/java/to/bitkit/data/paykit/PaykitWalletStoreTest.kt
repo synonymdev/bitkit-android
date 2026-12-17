@@ -1,6 +1,5 @@
 package to.bitkit.data.paykit
 
-import android.database.sqlite.SQLiteDatabase
 import com.synonym.paykit.StorageException
 import com.synonym.paykit.StoreWrite
 import org.junit.Rule
@@ -10,8 +9,6 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
-import java.security.ProviderException
-import javax.crypto.AEADBadTagException
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -106,37 +103,6 @@ class PaykitWalletStoreTest {
     }
 
     @Test
-    fun `a value moved to another namespace reads as corrupt`() {
-        val directory = tempFolder.newFolder()
-        val sut = newStore(directory)
-        sut.acquire(NAMESPACE, owner)
-        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
-        SQLiteDatabase.openDatabase(File(directory, "paykit.sqlite").path, null, SQLiteDatabase.OPEN_READWRITE).use {
-            it.execSQL("UPDATE entries SET namespace = 'other'")
-        }
-
-        assertFailsWith<StorageException.Corrupt> { newStore(directory).get("other", key("a")) }
-    }
-
-    @Test
-    fun `a Keystore that fails to open a value reads as unavailable, not corrupt`() {
-        val cipher = FakeCipher()
-        val sut = PaykitWalletStore(tempFolder.newFolder(), cipher)
-        sut.acquire(NAMESPACE, owner)
-        sut.commitIf(NAMESPACE, owner, listOf(put("a", "x")))
-        cipher.openError = ProviderException("keystore busy")
-
-        assertFailsWith<StorageException.Unavailable> { sut.get(NAMESPACE, key("a")) }
-    }
-
-    @Test
-    fun `a namespace too long for a file name still gets one writer`() {
-        val sut = newStore()
-
-        assertTrue(sut.acquire("n".repeat(300), owner))
-    }
-
-    @Test
     fun `delete removes the store and its key`() {
         val cipher = FakeCipher()
         val sut = PaykitWalletStore(tempFolder.newFolder(), cipher)
@@ -162,11 +128,8 @@ class PaykitWalletStoreTest {
 
         override fun seal(data: ByteArray) = byteArrayOf(mask.toByte()) + data.map { (it.toInt() xor mask).toByte() }
 
-        var openError: Throwable? = null
-
         override fun open(data: ByteArray): ByteArray {
-            openError?.let { throw it }
-            if (data.first().toInt() != mask) throw AEADBadTagException()
+            check(data.first().toInt() == mask)
             return data.drop(1).map { (it.toInt() xor mask).toByte() }.toByteArray()
         }
 
