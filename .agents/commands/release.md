@@ -89,7 +89,7 @@ Read `CHANGELOG.md` and check whether `## [Unreleased]` has any entries beneath 
 
 **If entries exist:**
 1. Replace `## [Unreleased]` with `## [{newVersionName}] - {YYYY-MM-DD}` (today's date)
-2. Insert a fresh empty `## [Unreleased]` section above the new version heading
+2. Insert a fresh empty `## [Unreleased]` section above the new version heading. Verify exactly one blank line separates the last entry from the previous release heading before committing.
 3. Update the compare link references at the bottom of the file:
    - Change `[Unreleased]` link to compare from `v{newVersionName}...HEAD`
    - Add a new `[{newVersionName}]` link comparing `{previousReleaseTag}...v{newVersionName}`
@@ -215,12 +215,15 @@ Check the Play Console release notes editor for the intended version as early as
 
 Map each locale to reviewed wording. Reuse text only where the regional wording fits. Use the shared Google Doc in step 6b as the review and copy source. Label each language heading with all applicable locale codes. Put the paste-ready text immediately below it. Give distinct regional wording its own heading. Verify each locale occurs exactly once, with no extras or missing translations. Recheck wording and length per field. After any authorized save, reopen every field, compare it with its approved text and record the result per locale. Repeat after edits or resubmission. Missing access, missing copy or mismatches leave verification pending and block submission.
 
-After the language checks, read the latest unpublished GitHub draft for this RC. Insert or update the English summary once. Use this exact layout with one newline between adjacent lines, no blank lines around the summary and no trailing spaces:
+After the language checks, read the latest unpublished GitHub draft for this RC. Insert or update the English summary once. Use this layout with standard Markdown spacing:
 
 ```markdown
 ## Store Release Notes
+
 {English summary}
+
 ## Changelog
+
 {version section body starting with its first ### category}
 ```
 

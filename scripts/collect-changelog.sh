@@ -130,8 +130,7 @@ def insert_entries(body: str, category: str, entries: list[str]) -> str:
     if not stripped_body:
         return f"\n{block}"
 
-    trailing = body[len(stripped_body) :]
-    return f"{stripped_body}\n\n{block}{trailing}"
+    return f"{stripped_body}\n\n{block}"
 
 
 if not CHANGELOG.exists():
