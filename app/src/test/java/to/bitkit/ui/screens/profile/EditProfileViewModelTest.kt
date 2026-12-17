@@ -19,6 +19,7 @@ import org.mockito.kotlin.mock
 import org.mockito.kotlin.never
 import org.mockito.kotlin.times
 import org.mockito.kotlin.verify
+import org.mockito.kotlin.verifyBlocking
 import org.mockito.kotlin.whenever
 import to.bitkit.R
 import to.bitkit.models.PubkyAppLinkError
@@ -224,6 +225,22 @@ class EditProfileViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertFalse(sut.uiState.value.isLoading)
+        assertEquals(ProfileRemoval.UNLINK, sut.uiState.value.removal)
+    }
+
+    @Test
+    fun `the ring check waits until the repository has initialized`() = test {
+        val initialized = CompletableDeferred<Unit>()
+        whenever { pubkyRepo.awaitInitialization() }.doSuspendableAnswer { initialized.await() }
+        val sut = createSut(isRingIdentity = true)
+        advanceUntilIdle()
+
+        verifyBlocking(pubkyRepo, never()) { isRingAdoptedIdentity() }
+        assertTrue(sut.uiState.value.isLoading)
+
+        initialized.complete(Unit)
+        advanceUntilIdle()
+
         assertEquals(ProfileRemoval.UNLINK, sut.uiState.value.removal)
     }
 

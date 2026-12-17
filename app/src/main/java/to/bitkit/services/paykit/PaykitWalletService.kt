@@ -298,7 +298,8 @@ class PaykitWalletService @Inject constructor(
     private suspend fun startLocked(dispatchOrigin: String) {
         // Generation first: a reset sets the flag before it moves the generation, so one of the two catches it.
         val startedAt = generation.get()
-        if (nativeWallet != null || isTearingDown) return
+        // While the takeover question is open only its answer starts the wallet, so a joined start can't open past it.
+        if (nativeWallet != null || isTearingDown || _signerTakeoverNeeded.value) return
         val answersAtStart = takeoverAnswers.get()
         val secretKeyHex = ownSecretKeyHex() ?: return
         // Outside the lock: a sign-out holds the identity's lock while it waits for this one.
@@ -309,7 +310,8 @@ class PaykitWalletService @Inject constructor(
         }
         mutex.withLock {
             // A stop, sign-out or switch since this start began wins: the wallet stays closed.
-            if (!isCurrent() || nativeWallet != null || ownSecretKeyHex() != secretKeyHex) {
+            val isAsking = _signerTakeoverNeeded.value
+            if (!isCurrent() || nativeWallet != null || isAsking || ownSecretKeyHex() != secretKeyHex) {
                 return@withLock
             }
             val wallet = runSuspendCatching { open(secretKeyHex, dispatchOrigin, answersAtStart) }

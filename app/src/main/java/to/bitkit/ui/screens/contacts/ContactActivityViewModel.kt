@@ -84,6 +84,8 @@ class ContactActivityViewModel @Inject constructor(
             if (pubkyRepo.contacts.value.matchingContact() == null) pubkyRepo.loadContacts()
             pubkyRepo.contacts.value.matchingContact()?.let { cached ->
                 _uiState.update { it.copy(profile = cached) }
+                // A contact on its placeholder name gets its profile now, not behind bulk refreshes.
+                pubkyRepo.resolvePendingContactProfile(publicKey)
                 return@launch
             }
             pubkyRepo.fetchContactProfile(publicKey)

@@ -96,7 +96,7 @@ class ContactActivityViewModelTest : BaseUnitTest() {
     }
 
     @Test
-    fun `a saved contact not yet loaded is read from the wallet, not looked up`() = test {
+    fun `a saved contact not yet loaded is read from the wallet and resolved, not looked up`() = test {
         val contacts = MutableStateFlow<List<PubkyProfile>>(emptyList())
         whenever(pubkyRepo.contacts).thenReturn(contacts)
         whenever(activityRepo.activitiesChanged).thenReturn(MutableStateFlow(0L))
@@ -113,6 +113,7 @@ class ContactActivityViewModelTest : BaseUnitTest() {
         advanceUntilIdle()
 
         assertEquals("Alice", sut.uiState.value.profile?.name)
+        verifyBlocking(pubkyRepo) { resolvePendingContactProfile(CONTACT) }
         verifyBlocking(pubkyRepo, never()) { fetchContactProfile(any()) }
     }
 }
